@@ -1,15 +1,8 @@
 import Foundation
+internal import CYaml
 import Yams
 
-/// Form ⇄ YAML for one playbook.
-///
-/// The conversion is deliberately **lossless or refused**. The editor's promise
-/// is that a save never silently drops a field, and YAML is the surface where
-/// that promise is easiest to break: a key the form does not model, a scalar the
-/// emitter would requote, a number that would come back as a string. So this
-/// type round-trips through Yams `Node`s (which keep every scalar's style and
-/// every unknown key) and reports a refusal, with a line and column, rather than
-/// producing text that means something different.
+/// The editor retains the original YAML. The daemon receives its expanded JSON tree.
 enum PlaybookYAML {
     /// What a YAML parse produced.
     struct Parsed: Equatable, Sendable {
@@ -52,108 +45,12 @@ enum PlaybookYAML {
 
     // MARK: - YAML → document
 
-    /// Parse the editor's YAML into a document.
-    ///
-    /// The input is parsed, then **re-emitted and re-parsed** to prove the tree
-    /// survives a round trip. Text that fails that check is refused instead of
-    /// being loaded, because loading it is the step that would let a later save
-    /// overwrite the original.
     static func parse(_ text: String) throws -> Parsed {
-        let node: Node
-        do {
-            guard let composed = try Yams.compose(yaml: text) else {
-                throw Failure.shape(reason: L("内容为空。"))
-            }
-            node = composed
-        } catch let error as Failure {
-            throw error
-        } catch {
-            throw syntaxFailure(error)
-        }
-        // Yams resolves aliases while composing, so by the time the tree exists
-        // an `*alias` is indistinguishable from the mapping it pointed at — and
-        // re-emitting it would duplicate that mapping in the user's file. The
-        // tokens are therefore detected in the text, before parsing.
-        if let anchor = firstAnchorOrAlias(in: text) {
-            throw Failure.shape(reason: L("YAML 锚点与别名（\(anchor)）不支持，请展开后再编辑。"))
-        }
-        let raw = try value(from: node)
+        let raw = try Reader.read(text)
         guard case .object = raw else {
             throw Failure.shape(reason: L("顶层必须是键值映射（例如 name: 我的剧本）。"))
         }
-        // Prove the tree survives: emit it, read it back, compare.
-        do {
-            let emitted = try Yams.serialize(node: node, allowUnicode: true)
-            if let again = try Yams.compose(yaml: emitted) {
-                let second = try value(from: again)
-                if second != raw {
-                    throw Failure.lossy(reason: L("重新生成 YAML 后内容发生变化，已保留原文。"))
-                }
-            } else {
-                throw Failure.lossy(reason: L("重新生成 YAML 后无法再解析，已保留原文。"))
-            }
-        } catch let error as Failure {
-            throw error
-        } catch {
-            throw Failure.lossy(reason: L("重新生成 YAML 失败：\(error.localizedDescription)"))
-        }
         return Parsed(document: PlaybookDocument(raw: raw), text: text)
-    }
-
-    /// Convert a Yams node into the same JSON tree the daemon sends.
-    ///
-    /// Scalar resolution uses the node's *own* tag, so `default: "123"` stays a
-    /// string and `required: true` stays a bool — the two cases where a naive
-    /// `String(describing:)` would rewrite a value.
-    static func value(from node: Node) throws -> JSONValue {
-        switch node {
-        case .scalar(let scalar):
-            return scalarValue(scalar, tag: node.tag.rawValue)
-        case .sequence(let sequence):
-            return .array(try sequence.map(value(from:)))
-        case .mapping(let mapping):
-            var object: [String: JSONValue] = [:]
-            for (key, valueNode) in mapping {
-                guard let key = key.string else {
-                    throw Failure.shape(reason: L("映射的键必须是文本。"))
-                }
-                // A duplicate key is a real ambiguity: which one wins is an
-                // emitter detail, and picking one silently is a data loss.
-                if object[key] != nil {
-                    throw Failure.shape(reason: L("键「\(key)」出现了不止一次。"))
-                }
-                object[key] = try value(from: valueNode)
-            }
-            return .object(object)
-        case .alias:
-            throw Failure.shape(reason: L("YAML 别名（* / &）不支持，请展开后再编辑。"))
-        }
-    }
-
-    /// A scalar's value, decided by its **resolved tag** rather than its text.
-    ///
-    /// This is what keeps `default: "123"` a string and `required: true` a bool.
-    /// Guessing from the text would rewrite both, and a default that comes back as
-    /// a number is a different playbook.
-    private static func scalarValue(_ scalar: Node.Scalar, tag: String) -> JSONValue {
-        let text = scalar.string
-        switch tag {
-        case Tag.Name.null.rawValue: return .null
-        case Tag.Name.bool.rawValue:
-            switch text.lowercased() {
-            case "true", "yes", "on": return .bool(true)
-            case "false", "no", "off": return .bool(false)
-            default: return .string(text)
-            }
-        case Tag.Name.int.rawValue:
-            if let value = Int(text) { return .int(value) }
-            return .string(text)
-        case Tag.Name.float.rawValue:
-            if let value = Double(text) { return .double(value) }
-            return .string(text)
-        default:
-            return .string(text)
-        }
     }
 
     // MARK: - Document → YAML
@@ -167,7 +64,7 @@ enum PlaybookYAML {
     /// multi-line commands. It is more verbose than a hand-written file and never
     /// ambiguous, which is the right trade for a generated view.
     static func render(_ document: PlaybookDocument) throws -> String {
-        let node = try node(from: document.raw, isTopLevel: true)
+        let node = try node(from: document.raw)
         do {
             return try Yams.serialize(node: node, allowUnicode: true)
         } catch {
@@ -180,7 +77,7 @@ enum PlaybookYAML {
         try render(draft.document)
     }
 
-    private static func node(from value: JSONValue, isTopLevel: Bool = false) throws -> Node {
+    private static func node(from value: JSONValue) throws -> Node {
         switch value {
         case .null:
             // A null is only reachable for an optional field with no value; the
@@ -216,136 +113,274 @@ enum PlaybookYAML {
         return String(value)
     }
 
-    // MARK: - Errors
+}
 
-    /// `line N, column M` inside a Yams message, when it names one.
-    ///
-    /// Yams writes two positions: the one in front of the message (where parsing
-    /// stopped) and the one in the prose (where the construct began). The prose
-    /// one is what a person can act on.
-    static func positionInMessage(_ message: String) -> (line: Int, column: Int)? {
-        guard let range = message.range(of: "line ", options: .caseInsensitive) else { return nil }
-        let rest = message[range.upperBound...]
-        let digits = rest.prefix { $0.isNumber }
-        guard let line = Int(digits) else { return nil }
-        guard let columnRange = rest.range(of: "column ", options: .caseInsensitive) else {
-            return (line, 0)
+private extension PlaybookYAML {
+    /// Yams' composer replaces aliases with their targets and drops the reference's
+    /// location. Read events from the libyaml already bundled with Yams so the
+    /// expansion budget and diagnostics can be applied at each reference.
+    final class Reader {
+        private static let sourceLimit = 1_048_576
+        private static let nodeLimit = 32_768
+        private static let textLimit = 4_194_304
+        private static let depthLimit = 64
+
+        private let parser: UnsafeMutablePointer<yaml_parser_t>
+        private var anchors: [String: Value] = [:]
+        private var openAnchors: Set<String> = []
+        private var remainingNodes = Reader.nodeLimit
+        private var remainingText = Reader.textLimit
+
+        private init(_ parser: UnsafeMutablePointer<yaml_parser_t>) {
+            self.parser = parser
         }
-        let columnDigits = rest[columnRange.upperBound...].prefix { $0.isNumber }
-        guard let column = Int(columnDigits) else { return (line, 0) }
-        return (line, column)
-    }
 
-    /// The first `&anchor` or `*alias` token in the text, if any.
-    ///
-    /// Scans outside quoted scalars and comments, so a command that legitimately
-    /// contains `*` (a glob) or `&` (a shell background operator) is not
-    /// mistaken for YAML syntax.
-    static func firstAnchorOrAlias(in text: String) -> String? {
-        var inSingle = false
-        var inDouble = false
-        var atLineStart = true
-        var previousWasSpace = true
-        var index = text.startIndex
-        while index < text.endIndex {
-            let character = text[index]
-            if inSingle {
-                if character == "'" { inSingle = false }
-                index = text.index(after: index)
-                continue
+        static func read(_ text: String) throws -> JSONValue {
+            guard !text.isEmpty else { throw Failure.shape(reason: L("内容为空。")) }
+            guard text.utf8.count <= sourceLimit else {
+                throw Failure.shape(reason: L("YAML 原文超过 1 MiB。"))
             }
-            if inDouble {
-                if character == "\\" {
-                    index = text.index(after: index)
-                    if index < text.endIndex { index = text.index(after: index) }
-                    continue
+            return try Data(text.utf8).withUnsafeBytes { bytes in
+                var parser = yaml_parser_t()
+                guard yaml_parser_initialize(&parser) != 0 else {
+                    throw Failure.syntax(line: nil, column: nil, reason: L("无法初始化 YAML 解析器。"))
                 }
-                if character == "\"" { inDouble = false }
-                index = text.index(after: index)
-                continue
+                defer { yaml_parser_delete(&parser) }
+                return try withUnsafeMutablePointer(to: &parser) { pointer in
+                    let input = bytes.bindMemory(to: UInt8.self)
+                    yaml_parser_set_input_string(pointer, input.baseAddress, input.count)
+                    return try Reader(pointer).document()
+                }
             }
-            switch character {
-            case "'": inSingle = true
-            case "\"": inDouble = true
-            case "#":
-                // A comment runs to the end of the line.
-                while index < text.endIndex, text[index] != "\n" {
-                    index = text.index(after: index)
+        }
+
+        private func document() throws -> JSONValue {
+            _ = try next() // stream start
+            let start = try next()
+            guard start.type != YAML_STREAM_END_EVENT else {
+                throw Failure.shape(reason: L("内容为空。"))
+            }
+            let root = try read(try next(), depth: 1)
+            _ = try next() // document end
+            let end = try next()
+            guard end.type == YAML_STREAM_END_EVENT else {
+                throw end.failure(L("一个剧本只能包含一份 YAML 文档。"))
+            }
+            return root.json
+        }
+
+        /// Track a conservative cost for each expanded value. Merge operands count
+        /// even when some of their keys are overridden, so merge work is bounded too.
+        private struct Cost {
+            var nodes = 1
+            var textBytes = 0
+            var depth = 1
+
+            mutating func addChild(_ child: Cost) {
+                nodes += child.nodes
+                textBytes += child.textBytes
+                depth = max(depth, child.depth + 1)
+            }
+        }
+
+        private struct Value {
+            let json: JSONValue
+            var cost = Cost()
+            var key: String?
+            var isMerge = false
+        }
+
+        private func read(_ event: Event, depth: Int) throws -> Value {
+            guard depth <= Self.depthLimit else { throw expansionError(event) }
+
+            if event.type == YAML_ALIAS_EVENT {
+                let name = event.aliasName
+                if openAnchors.contains(name) {
+                    throw event.failure(L("YAML 别名 *\(name) 形成循环引用。"))
                 }
-                continue
-            case "&", "*":
-                // A token only when it starts a word: `a*b` is not an alias.
-                if previousWasSpace || atLineStart {
-                    var end = index
-                    while end < text.endIndex, !text[end].isWhitespace,
-                          !",]}".contains(text[end]) {
-                        end = text.index(after: end)
-                    }
-                    let token = String(text[index..<end])
-                    if token.count > 1 { return token }
+                guard let target = anchors[name] else {
+                    throw event.failure(L("YAML 别名 *\(name) 引用了未定义的锚点。"))
                 }
-            case "\n":
-                atLineStart = true
-                previousWasSpace = true
-                index = text.index(after: index)
-                continue
+                guard depth + target.cost.depth - 1 <= Self.depthLimit else {
+                    throw expansionError(event)
+                }
+                try consume(target.cost, at: event)
+                return target
+            }
+
+            let anchor = event.anchorName
+            if let anchor {
+                guard anchors[anchor] == nil, openAnchors.insert(anchor).inserted else {
+                    throw event.failure(L("YAML 锚点 &\(anchor) 重复定义。"))
+                }
+            }
+
+            let value: Value
+            switch event.type {
+            case YAML_SCALAR_EVENT:
+                value = try scalar(event)
+                try consume(value.cost, at: event)
+            case YAML_SEQUENCE_START_EVENT:
+                try event.checkCollectionTag(.seq)
+                try consume(Cost(), at: event)
+                value = try sequence(depth: depth)
+            case YAML_MAPPING_START_EVENT:
+                try event.checkCollectionTag(.map)
+                try consume(Cost(), at: event)
+                value = try mapping(depth: depth)
             default:
-                break
+                throw event.failure(L("预期 YAML 值。"))
             }
-            atLineStart = character == "\n"
-            previousWasSpace = character.isWhitespace
-            index = text.index(after: index)
-        }
-        return nil
-    }
 
-    /// The key names Yams listed in its duplicate-key message.
-    private static func duplicateKeys(in message: String) -> [String] {
-        var keys: [String] = []
-        for line in message.split(separator: "\n") {
-            let text = line.trimmingCharacters(in: .whitespaces)
-            guard let bracket = text.firstIndex(of: "(") else { continue }
-            let key = text[..<bracket].trimmingCharacters(in: .whitespaces)
-            if !key.isEmpty, !keys.contains(key) { keys.append(key) }
+            if let anchor {
+                openAnchors.remove(anchor)
+                anchors[anchor] = value
+            }
+            return value
         }
-        return keys
-    }
 
-    /// Yams reports `"line:column: error: parser: …"`. The numbers are 1-based and
-    /// are the only actionable part of the message, so they are lifted out and
-    /// the rest is kept as the reason.
-    static func syntaxFailure(_ error: any Error) -> Failure {
-        let message = String(describing: error)
-        // Yams refuses duplicate keys itself; its message names the keys and
-        // their lines, which is exactly what the editor should show.
-        if message.contains("expected all keys to be unique") {
-            let keys = duplicateKeys(in: message)
-            return .shape(reason: keys.isEmpty
-                          ? L("同一个键出现了不止一次。")
-                          : L("键「\(keys.joined(separator: L("、")))」出现了不止一次。"))
+        private func sequence(depth: Int) throws -> Value {
+            var items: [JSONValue] = []
+            var cost = Cost()
+            var event = try next()
+            while event.type != YAML_SEQUENCE_END_EVENT {
+                let item = try read(event, depth: depth + 1)
+                items.append(item.json)
+                cost.addChild(item.cost)
+                event = try next()
+            }
+            return Value(json: .array(items), cost: cost)
         }
-        let firstLine = message.split(separator: "\n").first.map(String.init) ?? message
-        var line: Int?
-        var column: Int?
-        var reason = firstLine
-        let parts = firstLine.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
-        if parts.count >= 3, let parsedLine = Int(parts[0].trimmingCharacters(in: .whitespaces)),
-           let parsedColumn = Int(parts[1].trimmingCharacters(in: .whitespaces)) {
-            line = parsedLine
-            column = parsedColumn
-            reason = parts[2].trimmingCharacters(in: .whitespaces)
-            if reason.hasPrefix("error:") {
-                reason = String(reason.dropFirst("error:".count)).trimmingCharacters(in: .whitespaces)
+
+        private func mapping(depth: Int) throws -> Value {
+            var fields: [String: JSONValue] = [:]
+            var inherited: [String: JSONValue] = [:]
+            var sawMerge = false
+            var cost = Cost()
+            var event = try next()
+            while event.type != YAML_MAPPING_END_EVENT {
+                let key = try read(event, depth: depth + 1)
+                guard let name = key.key else {
+                    throw event.failure(L("映射的键必须是文本。"))
+                }
+                let valueEvent = try next()
+                let value = try read(valueEvent, depth: depth + 1)
+                if key.isMerge {
+                    guard !sawMerge else {
+                        throw event.failure(L("键「\(name)」出现了不止一次。"))
+                    }
+                    sawMerge = true
+                    inherited = try mergedFields(value.json, at: valueEvent)
+                } else {
+                    guard fields.updateValue(value.json, forKey: name) == nil else {
+                        throw event.failure(L("键「\(name)」出现了不止一次。"))
+                    }
+                }
+                cost.addChild(key.cost)
+                cost.addChild(value.cost)
+                event = try next()
+            }
+            inherited.merge(fields) { _, explicit in explicit }
+            return Value(json: .object(inherited), cost: cost)
+        }
+
+        private func mergedFields(_ value: JSONValue, at event: Event) throws -> [String: JSONValue] {
+            var result: [String: JSONValue] = [:]
+            for operand in value.arrayValue ?? [value] {
+                guard let fields = operand.objectValue else {
+                    throw event.failure(L("YAML 合并键 << 的值必须是映射或映射列表。"))
+                }
+                // The first mapping in a YAML merge sequence takes precedence.
+                result.merge(fields) { first, _ in first }
+            }
+            return result
+        }
+
+        private func scalar(_ event: Event) throws -> Value {
+            let data = event.data.data.scalar
+            let buffer = UnsafeBufferPointer(start: data.value, count: data.length)
+            let text = String(decoding: buffer, as: UTF8.self)
+            let explicit = Event.string(data.tag)
+            let tag = explicit.map(Tag.Name.init(rawValue:))
+                ?? (data.style == YAML_PLAIN_SCALAR_STYLE ? Tag.Name(rawValue: Node(text).tag.rawValue) : .str)
+            let json: JSONValue
+            switch tag {
+            case .null: json = .null
+            case .bool:
+                guard let flag = Node(text, Tag(.bool)).bool else {
+                    throw event.failure(L("YAML 布尔值无效。"))
+                }
+                json = .bool(flag)
+            case .int:
+                if let number = Int(text) { json = .int(number) }
+                else if explicit == nil { json = .string(text) }
+                else { throw event.failure(L("YAML 整数超出范围或格式无效。")) }
+            case .float:
+                if let number = Double(text), number.isFinite { json = .double(number) }
+                else if explicit == nil { json = .string(text) }
+                else { throw event.failure(L("YAML 小数必须是有限数值。")) }
+            case .str, .merge, .nonSpecific: json = .string(text)
+            default:
+                guard explicit == nil else {
+                    throw event.failure(L("剧本 YAML 无法保留标记 \(tag.rawValue)。"))
+                }
+                json = .string(text)
+            }
+            return Value(json: json, cost: Cost(textBytes: text.utf8.count), key: text, isMerge: tag == .merge)
+        }
+
+        private func consume(_ cost: Cost, at event: Event) throws {
+            remainingNodes -= cost.nodes
+            remainingText -= cost.textBytes
+            guard remainingNodes >= 0, remainingText >= 0 else { throw expansionError(event) }
+        }
+
+        private func expansionError(_ event: Event) -> Failure {
+            event.failure(L("YAML 展开超过限制（32,768 个节点、4 MiB 文本或 64 层深度）。"))
+        }
+
+        private func next() throws -> Event {
+            let event = Event()
+            guard yaml_parser_parse(parser, &event.data) != 0 else {
+                let state = parser.pointee
+                let mark = state.context == nil ? state.problem_mark : state.context_mark
+                let reason = state.problem.map { String(cString: $0) } ?? L("无法读取 YAML。")
+                throw Failure.syntax(line: mark.line + 1, column: mark.column + 1, reason: reason)
+            }
+            return event
+        }
+
+        private final class Event {
+            var data = yaml_event_t()
+            deinit { yaml_event_delete(&data) }
+
+            var type: yaml_event_type_t { data.type }
+            var aliasName: String { Self.string(data.data.alias.anchor) ?? "" }
+
+            var anchorName: String? {
+                switch type {
+                case YAML_SCALAR_EVENT: Self.string(data.data.scalar.anchor)
+                case YAML_SEQUENCE_START_EVENT: Self.string(data.data.sequence_start.anchor)
+                case YAML_MAPPING_START_EVENT: Self.string(data.data.mapping_start.anchor)
+                default: nil
+                }
+            }
+
+            func checkCollectionTag(_ expected: Tag.Name) throws {
+                let pointer = type == YAML_SEQUENCE_START_EVENT
+                    ? data.data.sequence_start.tag : data.data.mapping_start.tag
+                if let tag = Self.string(pointer), tag != expected.rawValue, tag != "!" {
+                    throw failure(L("剧本 YAML 无法保留标记 \(tag)。"))
+                }
+            }
+
+            func failure(_ reason: String) -> Failure {
+                .syntax(line: data.start_mark.line + 1, column: data.start_mark.column + 1, reason: reason)
+            }
+
+            static func string(_ bytes: UnsafePointer<UInt8>?) -> String? {
+                bytes.map { String(decodingCString: $0, as: UTF8.self) }
             }
         }
-        // The leading position is where the parser *gave up*; the message usually
-        // names the place the problem *started*, and that is the line a person
-        // needs. Measured: an unclosed `[` reports `2:6` at the front and
-        // "in line 1, column 7" in the text — the bracket is on line 1.
-        if let named = positionInMessage(reason) {
-            line = named.line
-            column = named.column
-        }
-        return .syntax(line: line, column: column, reason: reason)
     }
 }

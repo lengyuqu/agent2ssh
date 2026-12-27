@@ -35,6 +35,12 @@ struct ConfigSyncSettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            RelatedNavigation(source: section == .snapshots || section == .templates ? .config : .sync,
+                              workspace: workspace) { destination in
+                guard workspace.configSync.pendingConfirmation == nil,
+                      ModuleNavigationInput.allowsNavigation() else { return }
+                section = destination == .config ? .snapshots : .sshSync
+            }
             Picker("", selection: $section) {
                 ForEach(Section.allCases) { item in
                     Text(item.title).tag(item)

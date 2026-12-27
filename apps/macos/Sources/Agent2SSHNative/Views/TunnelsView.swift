@@ -21,15 +21,33 @@ struct TunnelsView: View {
 
     private var store: TunnelStore { workspace.tunnels }
 
+    private var topologyTarget: TopologyTunnelTarget? {
+        guard let reveal = workspace.topology.reveal, reveal.scope == TopologyNavigationScope(workspace),
+              case .tunnels(let target) = reveal.destination else { return nil }
+        return target
+    }
+
+    private func matchingRules(for target: TopologyTunnelTarget) -> Set<UUID> {
+        let request = TopologyNavigationRequest.endpoint(nodeID: target.nodeID, address: target.address)
+        guard case .success(.tunnels(let current)) = TopologyModel.navigation(
+            request, in: workspace, from: TopologyNavigationScope(workspace)) else { return [] }
+        return Set(target.ruleIDs).intersection(current.ruleIDs)
+    }
+
     var body: some View {
+        let target = topologyTarget
+        let relatedIDs = target.map(matchingRules(for:)) ?? []
         VStack(alignment: .leading, spacing: 0) {
             header
             toolbar
+            if let target {
+                topologyLocation(target, relatedCount: relatedIDs.count)
+            }
             if let batchMessage {
                 Text(batchMessage).font(.caption).foregroundStyle(.orange).padding(.horizontal, 12)
             }
             Divider()
-            content
+            content(relatedIDs: relatedIDs)
         }
         .background(.background)
         .task {
@@ -70,6 +88,24 @@ struct TunnelsView: View {
         } message: { tunnel in
             Text(describe(tunnel) + L("\n\n删除后该端口立即释放，正在经它传输的连接会中断。"))
         }
+    }
+
+    private func topologyLocation(_ target: TopologyTunnelTarget, relatedCount: Int) -> some View {
+        let unavailableCount = target.unavailableCount + target.ruleIDs.count - relatedCount
+        return VStack(alignment: .leading, spacing: 3) {
+            Label(L("拓扑目标 \(target.address) · 定位 \(relatedCount) 条隧道"), systemImage: "scope")
+                .accessibilityIdentifier("topology-tunnel-reveal")
+            if !workspace.available {
+                Text(L("服务离线，显示缓存的拓扑位置。"))
+                    .accessibilityIdentifier("topology-tunnel-offline")
+            }
+            if unavailableCount > 0 {
+                Text(L("\(unavailableCount) 条关联隧道已无法定位。"))
+                    .accessibilityIdentifier("topology-tunnel-reveal-message")
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 12).padding(.bottom, 6)
     }
 
     private var header: some View {
@@ -146,7 +182,7 @@ struct TunnelsView: View {
         return L("连接 \(store.totalConnections.formatted()) · 流量 \(bytes)")
     }
 
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(relatedIDs: Set<UUID>) -> some View {
         if let error = store.error, store.rules.isEmpty {
             unavailable(error)
         } else if store.capability == .unsupported {
@@ -156,7 +192,7 @@ struct TunnelsView: View {
         } else if store.rules.isEmpty {
             emptyState
         } else {
-            list
+            list(relatedIDs: relatedIDs)
         }
     }
 
@@ -185,18 +221,29 @@ struct TunnelsView: View {
         .accessibilityIdentifier("tunnel-empty")
     }
 
-    private var list: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                if let report = store.lastEditReport, !report.succeeded { editReportBanner(report) }
-                if store.uncertain { uncertainBanner }
-                ForEach(store.sorted) { tunnel in
-                    row(tunnel)
+    private func list(relatedIDs: Set<UUID>) -> some View {
+        let sorted = store.sorted
+        let firstMatch = sorted.first { relatedIDs.contains($0.id) }?.id
+        return ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let report = store.lastEditReport, !report.succeeded { editReportBanner(report) }
+                    if store.uncertain { uncertainBanner }
+                    ForEach(sorted) { tunnel in
+                        row(tunnel, highlighted: relatedIDs.contains(tunnel.id))
+                            .id(tunnel.id)
+                    }
                 }
+                .padding(.horizontal, 12).padding(.vertical, 8)
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
+            .accessibilityIdentifier("tunnel-list")
+            .onChange(of: firstMatch, initial: true) { _, id in
+                if let id { reader.scrollTo(id, anchor: .center) }
+            }
+            .onChange(of: workspace.topology.reveal?.id) { _, _ in
+                if let firstMatch { reader.scrollTo(firstMatch, anchor: .center) }
+            }
         }
-        .accessibilityIdentifier("tunnel-list")
     }
 
     /// What an unfinished edit actually left behind, kept on the page after the
@@ -235,7 +282,7 @@ struct TunnelsView: View {
         .accessibilityIdentifier("tunnel-uncertain")
     }
 
-    private func row(_ tunnel: Tunnel) -> some View {
+    private func row(_ tunnel: Tunnel, highlighted: Bool) -> some View {
         let rule = tunnel.rule
         let busy = store.busy.contains(tunnel.id) || store.deleting.contains(tunnel.id)
         return VStack(alignment: .leading, spacing: 6) {
@@ -248,6 +295,10 @@ struct TunnelsView: View {
                 stateBadge(tunnel)
                 Text(rule.label).fontWeight(.medium)
                 Text(rule.host).font(.caption).foregroundStyle(.secondary)
+                if highlighted {
+                    Text(L("拓扑目标")).font(.caption2).foregroundStyle(Color.accentColor)
+                        .accessibilityIdentifier("topology-tunnel-match-\(rule.id.uuidString)")
+                }
                 Spacer(minLength: 6)
                 if busy { ProgressView().controlSize(.mini) }
                 if workspace.supportsShared("forwards.control") {
@@ -292,7 +343,8 @@ struct TunnelsView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
+        .background(highlighted ? AnyShapeStyle(Color.accentColor.opacity(0.12)) : AnyShapeStyle(.quinary),
+                    in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8)
             .strokeBorder(tunnel.stats?.state.isFailure == true
                           ? AnyShapeStyle(Color.orange.opacity(0.5)) : AnyShapeStyle(.quaternary)))

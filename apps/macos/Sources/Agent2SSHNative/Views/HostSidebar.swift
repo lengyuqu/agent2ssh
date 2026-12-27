@@ -7,7 +7,15 @@ struct HostSidebar: View {
     let open: (String, Bool) -> Void
     @Bindable var layout: LayoutPreferences
     var compact = false
+    var onSearchFocusChange: (Bool) -> Void = { _ in }
     @State private var search = ""
+    @State private var revealedGroup: String?
+    @State private var scrollRequest: Workspace.HostReveal?
+    private var foldedGroups: Set<String> {
+        var groups = layout.profile.foldedGroups
+        if let revealedGroup { groups.remove(revealedGroup) }
+        return groups
+    }
     /// The temporary attribute filter. Deliberately `@State` only: it is never
     /// written to preferences, unlike the display-field choice below.
     @State private var filter = HostAttributeFilter()
@@ -15,6 +23,7 @@ struct HostSidebar: View {
     /// Which optional host attributes the rows show. Persisted under its own
     /// key in `HostDisplayPreferences`, separate from the temporary filter.
     @State private var displayPreferences = HostDisplayPreferences.load()
+    @AppStorage(HostSortOrder.sidebarDefaultsKey) private var sortOrder: HostSortOrder = .defaultOrder
     @FocusState private var searchFocused: Bool
 
     /// Batch selection mode. While it is on, a click toggles a host instead of
@@ -30,9 +39,13 @@ struct HostSidebar: View {
     /// planning and confirming can be detected instead of deleting blind.
     @State private var batchPlan: HostBatchPlan?
 
+    private var retainedHostsForSorting: Set<String>? {
+        workspace.connectionsLoaded ? workspace.retainedHosts : nil
+    }
+
     private var directory: HostDirectory {
         HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: search,
-                      attributeFilter: filter)
+                      attributeFilter: filter, sortOrder: sortOrder, retainedHosts: retainedHostsForSorting)
     }
 
     var body: some View {
@@ -108,6 +121,20 @@ struct HostSidebar: View {
             }
         }
         .nativeSidebarTheme()
+        .onChange(of: workspace.hostReveal, initial: true) { _, request in
+            guard let request, !request.openTerminal,
+                  workspace.presentedHostRevealID != request.id, request.alias == workspace.selected,
+                  let host = workspace.hosts.first(where: { $0.name == request.alias }) else { return }
+            workspace.presentedHostRevealID = request.id
+            if !directory.matches.contains(where: { $0.name == request.alias }) {
+                clearSearchAndFilters()
+            }
+            let group = host.group ?? "default"
+            revealedGroup = layout.profile.foldedGroups.contains(group) ? group : nil
+            scrollRequest = request
+        }
+        .onChange(of: searchFocused) { _, focused in onSearchFocusChange(focused) }
+        .onDisappear { if searchFocused { onSearchFocusChange(false) } }
         .onChange(of: workspace.searchFocus) {
             searchFocused = true
         }
@@ -239,6 +266,7 @@ struct HostSidebar: View {
                         .accessibilityIdentifier("host-filter-clear-all")
                 }
                 Spacer(minLength: 0)
+                HostSortMenu(order: $sortOrder, identifier: "host-sort")
                 displayFieldsMenu
             }
             if filterExpanded {
@@ -413,7 +441,8 @@ struct HostSidebar: View {
     private func clearSearchAndFilters() {
         search = ""
         filter.clearAll()
-        let all = HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: "")
+        let all = HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: "",
+                                sortOrder: sortOrder, retainedHosts: retainedHostsForSorting)
         if let selected = workspace.selected,
            all.matches.contains(where: { $0.name == selected }) { return }
         workspace.selected = all.matches.first?.name
@@ -493,7 +522,7 @@ struct HostSidebar: View {
                             .padding(.horizontal, 8).padding(.top, 6)
                         if HostDirectory.isSectionExpanded(sectionId: section.id, query: search,
                                                            attributeFilter: filter,
-                                                           foldedGroups: layout.profile.foldedGroups) {
+                                                           foldedGroups: foldedGroups) {
                             ForEach(section.hosts) { host in
                                 hostRow(host, in: section.hosts)
                                     .id(host.name)
@@ -516,6 +545,12 @@ struct HostSidebar: View {
                 .padding(.vertical, 2)
             }
             .accessibilityIdentifier("host-list")
+            .task(id: scrollRequest) {
+                guard let request = scrollRequest else { return }
+                await Task.yield()
+                guard !Task.isCancelled, workspace.selected == request.alias else { return }
+                reader.scrollTo(request.alias, anchor: .center)
+            }
             .onChange(of: workspace.selected) { _, name in
                 if let name { reader.scrollTo(name, anchor: .center) }
             }
@@ -527,9 +562,10 @@ struct HostSidebar: View {
     private func groupHeader(_ section: HostSection) -> some View {
         let folded = !HostDirectory.isSectionExpanded(sectionId: section.id, query: search,
                                                       attributeFilter: filter,
-                                                      foldedGroups: layout.profile.foldedGroups)
+                                                      foldedGroups: foldedGroups)
         return Button {
-            layout.toggleGroup(section.id)
+            if revealedGroup == section.id { revealedGroup = nil }
+            else { layout.toggleGroup(section.id) }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: folded ? "chevron.right" : "chevron.down")
@@ -660,6 +696,7 @@ struct HostSidebar: View {
     /// happens to be selected.
     @ViewBuilder private func rowActions(_ host: Host) -> some View {
         let existing = workspace.tabs.existing(for: host)
+        let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)
         if existing != nil {
             Button(L("回到终端")) { open(host.name, false) }
         } else {
@@ -668,6 +705,10 @@ struct HostSidebar: View {
         }
         Button(L("在新标签页中连接")) { open(host.name, true) }
             .disabled(!workspace.available)
+        Button(L("打开文件管理"), systemImage: "folder") {
+            workspace.fileBrowser.open(workspace, target: filesTarget)
+        }
+        .accessibilityIdentifier("host-open-files-\(host.name)")
         if workspace.tabs.displayed && workspace.terminal != nil {
             ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
                 Button(L("\(direction.title)：\(host.name)"), systemImage: direction.icon) {
@@ -730,10 +771,8 @@ struct HostSidebar: View {
     private func toggle(_ host: Host, in section: [Host]? = nil) {
         let shift = NSEvent.modifierFlags.contains(.shift)
         if shift, let anchor, let section,
-           let from = section.firstIndex(where: { $0.name == anchor }),
-           let to = section.firstIndex(where: { $0.name == host.name }) {
-            let range = from <= to ? from...to : to...from
-            selection.formUnion(section[range].map(\.name))
+           let names = HostDirectory.range(from: anchor, through: host.name, in: section) {
+            selection.formUnion(names)
         } else {
             if selection.contains(host.name) { selection.remove(host.name) } else { selection.insert(host.name) }
         }
@@ -746,7 +785,7 @@ struct HostSidebar: View {
             .filter {
                 HostDirectory.isSectionExpanded(sectionId: $0.id, query: search,
                                                 attributeFilter: filter,
-                                                foldedGroups: layout.profile.foldedGroups)
+                                                foldedGroups: foldedGroups)
             }
             .flatMap { $0.hosts.map(\.name) })
     }
@@ -809,6 +848,7 @@ struct HostSidebar: View {
     }
 
     private func hostActions(_ host: Host) -> some View {
+        let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)
         let connection = workspace.connections.first { $0.host == host.name }
         let connected = connection?.connected == true || connection?.reconnecting == true
         let existing = workspace.tabs.existing(for: host)
@@ -845,6 +885,11 @@ struct HostSidebar: View {
                         .accessibilityIdentifier("new-host-tab")
                 }
             }.disabled(!workspace.available)
+            Button(L("打开文件管理"), systemImage: "folder") {
+                workspace.fileBrowser.open(workspace, target: filesTarget)
+            }
+            .buttonStyle(.borderless).font(.callout)
+            .accessibilityIdentifier("selected-host-open-files-\(host.name)")
             Button(connected ? L("断开保持连接") : L("保持连接"), systemImage: connected ? "link.badge.minus" : "link") {
                 workspace.retain(host.name, connect: !connected)
             }

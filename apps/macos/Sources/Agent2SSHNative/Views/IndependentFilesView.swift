@@ -4,9 +4,8 @@ import SwiftUI
 @MainActor
 struct IndependentFilesView: View {
     let workspace: Workspace
-    @State private var left: IndependentFilePaneModel
-    @State private var right: IndependentFilePaneModel
-    @State private var choseInitialRight = false
+    let left: IndependentFilePaneModel
+    let right: IndependentFilePaneModel
     @State private var queueError: String?
 
     private var resumable: [SavedDirectoryQueue] {
@@ -17,12 +16,6 @@ struct IndependentFilesView: View {
         }
     }
     @State private var drag = IndependentFileDragSession()
-
-    init(workspace: Workspace) {
-        self.workspace = workspace
-        _left = State(initialValue: IndependentFilePaneModel(workspace: workspace))
-        _right = State(initialValue: IndependentFilePaneModel(workspace: workspace))
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -74,15 +67,6 @@ struct IndependentFilesView: View {
             workspace.fileBrowser.refreshDestination(left)
             workspace.fileBrowser.refreshDestination(right)
         }
-        .onChange(of: initialRight, initial: true) { _, endpoint in
-            guard !choseInitialRight, let endpoint else { return }
-            choseInitialRight = true
-            right.select(endpoint)
-        }
-    }
-
-    private var initialRight: IndependentFilePaneModel.EndpointChoice? {
-        IndependentFileAPI.listingAvailable(workspace) ? right.options.dropFirst().first : nil
     }
 
     private func transferButton(_ title: String, symbol: String, id: String,
@@ -137,10 +121,16 @@ private struct IndependentFilePane: View {
                 listing
             }
         }
+        .relatedNavigation(.files, workspace: model.workspace, host: model.endpoint?.route?.host.name,
+                           identifier: "\(id)-related-navigation")
         .frame(minWidth: 310, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
-        .onChange(of: model.binding, initial: true) { _, _ in model.synchronize() }
+        .onChange(of: model.binding, initial: true) { _, _ in
+            model.synchronize()
+            pending = nil
+            directoryChoice = nil
+        }
         .onChange(of: model.permissionTarget) { _, _ in model.permissions.invalidate(ifChanged: model) }
         .onDisappear(perform: model.dismiss)
         .sheet(item: $pending) { change in confirmation(change) }
@@ -155,13 +145,25 @@ private struct IndependentFilePane: View {
 
     private var endpoints: some View {
         let choices = model.options
-        let validChoice = choices.contains(model.choice)
+        let targets = Dictionary(choices.compactMap { choice in
+            if case let .host(alias) = choice {
+                return (choice, IndependentFileHostTarget(workspace: model.workspace, alias: alias))
+            }
+            return nil
+        }, uniquingKeysWith: { first, _ in first })
+        let staleHost = model.hostTarget != nil && model.endpoint == nil
         return VStack(alignment: .leading, spacing: 3) {
-            Picker(L("文件端点"), selection: Binding(get: { model.choice }, set: { model.select($0) })) {
+            Picker(L("文件端点"), selection: Binding(get: { staleHost ? nil : model.choice }, set: { choice in
+                guard let choice else { return }
+                model.workspace.fileBrowser.selectEndpoint(choice, host: targets[choice], in: model)
+            })) {
                 ForEach(choices, id: \.self) { choice in
-                    Text(endpointTitle(choice)).tag(choice)
+                    Text(endpointTitle(choice)).tag(Optional(choice))
                 }
-                if !validChoice { Text(endpointTitle(model.choice)).tag(model.choice) }
+                if staleHost {
+                    Text(endpointTitle(model.choice) + " · " + L("主机已不可用"))
+                        .tag(nil as IndependentFilePaneModel.EndpointChoice?)
+                }
             }
             .labelsHidden()
             .disabled(model.busy)

@@ -199,7 +199,14 @@ import Testing
             "固定后没有调用统一侧栏展开入口")
     #expect(layoutSource.contains("sidebarOverlayRequested = narrow"),
             "固定后没有按宽度决定浮层")
-    #expect(source.contains("windowPolicy.narrow && layout.visible(.side) && overlays.sidebarOverlayRequested"))
+    #expect(source.contains("windowPolicy.sidebarOverlay(preference: layout.visible(.side)"))
+    #expect(source.contains("requested: overlays.sidebarOverlayRequested, navigating: navigationHosts"))
+    let narrow = LayoutWindowPolicy(width: 950)
+    #expect(narrow.sidebarOverlay(preference: true, requested: true, navigating: false))
+    #expect(!narrow.sidebarOverlay(preference: true, requested: false, navigating: false))
+    #expect(!narrow.sidebarOverlay(preference: false, requested: true, navigating: false))
+    #expect(narrow.sidebarOverlay(preference: false, requested: false, navigating: true))
+    #expect(!LayoutWindowPolicy(width: 1440).sidebarOverlay(preference: true, requested: true, navigating: true))
     // The overlay is a container so the host rows inside keep their own ids.
     let overlay = try #require(source.range(of: "private var sidebarOverlay: some View"))
     #expect(source[overlay.lowerBound...].prefix(1_200)

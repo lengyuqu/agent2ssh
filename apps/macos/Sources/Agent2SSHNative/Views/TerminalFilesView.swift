@@ -130,6 +130,12 @@ struct TerminalFilesView: View {
     var body: some View {
         VStack(spacing: 0) {
             fileBar
+            if !hasPrompt {
+                let scope = ModuleNavigationScope(workspace, pane: session)
+                RelatedNavigation(source: .files, workspace: workspace, identifier: "terminal-files-related-navigation") {
+                    ModuleNavigationRequest(module: $0, scope: scope).send()
+                }
+            }
             Divider()
             // The columns are budgeted from the *file area's* width, not each
             // side's: the spec's thresholds are about the panel as a whole, and

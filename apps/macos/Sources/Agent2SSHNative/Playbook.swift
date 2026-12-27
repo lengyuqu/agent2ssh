@@ -65,6 +65,20 @@ struct PlaybookDocument: Codable, Equatable, Sendable {
         (raw.objectValue.map { Array($0.keys) } ?? []).filter { !Self.knownKeys.contains($0) }
     }
 
+    /// The older typed write endpoint cannot add, edit or remove extension fields.
+    var hasExtensionFields: Bool {
+        if !unknownKeys.isEmpty { return true }
+        return (advancedSteps ?? []).contains { step in
+            let typedStepKeys = PlaybookStepDraft.knownKeys.union(["capture_stdout_as"])
+            let fields = step.objectValue ?? [:]
+            if !Set(fields.keys).isSubset(of: typedStepKeys) { return true }
+            return (fields["params"]?.arrayValue ?? []).contains { param in
+                let keys = (param.objectValue ?? [:]).keys
+                return !Set(keys).isSubset(of: PlaybookParamDraft.knownKeys)
+            }
+        }
+    }
+
     /// A one-line summary for the list, so an untouched document is described
     /// without being parsed into a form.
     var summary: String {
@@ -92,6 +106,15 @@ struct PlaybookDocument: Codable, Equatable, Sendable {
         if raw["description"] != nil, raw["description"]?.stringValue == nil {
             return L("字段 description 不是文本，表单编辑会改写它。")
         }
+        if let steps = raw["steps"], steps.arrayValue == nil {
+            return L("字段 steps 必须是列表。")
+        }
+        if let tags = raw["tags"], tags.arrayValue == nil {
+            return L("字段 tags 必须是列表。")
+        }
+        if let advanced = raw["advanced_steps"], advanced != .null, advanced.arrayValue == nil {
+            return L("字段 advanced_steps 必须是列表。")
+        }
         if hasNonStringStep {
             return L("字段 steps 含非文本项，表单编辑会丢失这些项。")
         }
@@ -105,6 +128,9 @@ struct PlaybookDocument: Codable, Equatable, Sendable {
                 }
                 guard step["command"]?.stringValue != nil else {
                     return L("advanced_steps 第 \(index + 1) 项缺少文本 command。")
+                }
+                if let params = step["params"], params.arrayValue == nil {
+                    return L("字段 params 必须是列表。")
                 }
                 if let params = step["params"]?.arrayValue {
                     for (paramIndex, param) in params.enumerated() {
@@ -298,10 +324,13 @@ struct PlaybookDraft: Codable, Equatable, Sendable {
     /// preview of a playbook nobody touched.
     private(set) var hadAdvancedKey = false
     private var hadRiskOverrideKey = false
+    /// A YAML document keeps its exact fields while unedited in the form.
+    private var formSource: PlaybookDocument?
+    private var formBaseline: PlaybookDocument?
 
     init() {}
 
-    init(document: PlaybookDocument) {
+    init(document: PlaybookDocument, preservingFields: Bool = false) {
         original = document
         name = document.name
         detail = document.detail
@@ -328,6 +357,10 @@ struct PlaybookDraft: Codable, Equatable, Sendable {
             }
         }
         extra = (document.raw.objectValue ?? [:]).filter { !PlaybookDocument.knownKeys.contains($0.key) }
+        if preservingFields {
+            formSource = document
+            formBaseline = formDocument
+        }
     }
 
     // MARK: Step access
@@ -379,10 +412,27 @@ struct PlaybookDraft: Codable, Equatable, Sendable {
     /// answer yes. A key that was present and is now empty is still written, so
     /// clearing tags is a real edit.
     var document: PlaybookDocument {
+        let current = formDocument
+        guard let formSource, let formBaseline, var fields = current.raw.objectValue else { return current }
+        // Preserve the values the user did not edit. The daemon requires these
+        // three fields, so leave their form defaults in place when YAML omitted them.
+        let required = ["name", "description", "steps"]
+        for key in PlaybookDocument.knownKeys where current.raw[key] == formBaseline.raw[key] {
+            if let original = formSource.raw[key] {
+                fields[key] = original
+            } else if !required.contains(key) {
+                fields.removeValue(forKey: key)
+            }
+        }
+        return PlaybookDocument(raw: .object(fields))
+    }
+
+    private var formDocument: PlaybookDocument {
+        let baseline = formSource ?? original
         var object = extra
         object["name"] = .string(name)
         object["description"] = .string(detail)
-        if !tags.isEmpty || original?.raw["tags"] != nil {
+        if !tags.isEmpty || baseline?.raw["tags"] != nil {
             object["tags"] = .strings(tags)
         } else {
             object.removeValue(forKey: "tags")
@@ -391,7 +441,7 @@ struct PlaybookDraft: Codable, Equatable, Sendable {
             object["risk_override"] = .string(riskOverride.rawValue)
         } else if let unrecognisedRiskOverride {
             object["risk_override"] = .string(unrecognisedRiskOverride)
-        } else if hadRiskOverrideKey || original?.raw["risk_override"] != nil {
+        } else if hadRiskOverrideKey || baseline?.raw["risk_override"] != nil {
             object["risk_override"] = .null
         } else {
             object.removeValue(forKey: "risk_override")
@@ -401,7 +451,7 @@ struct PlaybookDraft: Codable, Equatable, Sendable {
             // `steps` stays as loaded. The daemon ignores it beside
             // `advanced_steps`, and dropping it would rewrite a document the user
             // did not ask to change.
-            object["steps"] = original?.raw["steps"] ?? .array([])
+            object["steps"] = baseline?.raw["steps"] ?? .array([])
         } else {
             object["steps"] = .strings(stepDrafts.map(\.command))
             // A plain playbook the daemon returned carried an explicit null, so

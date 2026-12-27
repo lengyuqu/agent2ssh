@@ -31,6 +31,7 @@ struct CommandPalette: View {
 
     private var commands: [PaletteCommand] {
         if let mcpQuery {
+            guard workspace.remoteServiceName == nil else { return [] }
             return PaletteModel.mcpCommands(query: mcpQuery, workspace: workspace)
         }
         return PaletteSearch.filter(PaletteModel.commands(for: workspace), query: state.query)
