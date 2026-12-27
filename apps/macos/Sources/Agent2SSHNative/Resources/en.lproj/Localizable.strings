@@ -5104,3 +5104,15 @@
 "当前远程服务的命令面板没有此 MCP 工具的入口。" = "This MCP tool has no command palette action for the current remote service.";
 
 "该主机已删除或连接配置已变化，请重新选择。" = "The host was deleted or its connection settings changed. Select it again.";
+
+"请选择同一主机的已连接文件窗格，或使用支持绑定主机的文件批处理服务。" = "Select a connected file pane for this host or a service that supports host-bound file batches.";
+"远端文件路径无效。" = "The remote file path is invalid.";
+"请输入完整的剧本名称。" = "Enter the full playbook name.";
+"请先从当前服务加载并核对常驻环境。" = "Load and verify the resident environment on the current service first.";
+"当前服务的版本或访问权限未提供 %@ 能力。" = "The current service version or access scope does not provide %@.";
+"请输入完整的对象 UUID。" = "Enter the full object UUID.";
+"打开、定位或预填原生界面，操作须在目标界面确认。" = "Open, locate, or prefill the native UI. Confirm any operation there.";
+"请先处理当前会话草稿，再使用命令面板导航。" = "Finish or clear the current session draft before navigating with the command palette.";
+"请先处理当前文件草稿，再使用命令面板导航。" = "Finish or clear the current file draft before navigating with the command palette.";
+"当前服务找不到该剧本。" = "The current service could not find this playbook.";
+"请先处理当前剧本草稿，再使用命令面板导航。" = "Finish or clear the current playbook draft before navigating with the command palette.";
