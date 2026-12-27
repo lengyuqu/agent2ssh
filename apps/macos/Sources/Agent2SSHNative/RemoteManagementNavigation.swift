@@ -1,7 +1,7 @@
 import Foundation
 
 enum RemoteManagementDestination: Equatable {
-    case hosts, groups, proxies, proxy(HostProxy), keys, environments, containers
+    case hosts, importSSH, groups, proxies, proxy(HostProxy), keys, environments, containers
     case settings(RemoteServiceSettingsSection)
     case review, audit
 
@@ -24,6 +24,7 @@ enum RemoteManagementDestination: Equatable {
         else { return false }
         switch self {
         case .hosts: return true
+        case .importSSH: return workspace.canImportHosts
         case .groups: return workspace.canWriteGroups
         case .proxies, .proxy: return workspace.canWriteProxies
         case .keys: return workspace.canEditCredentials && workspace.canManageKeys

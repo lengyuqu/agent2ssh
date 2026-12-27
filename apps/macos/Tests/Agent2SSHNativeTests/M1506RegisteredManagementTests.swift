@@ -5,7 +5,7 @@ import Testing
 @Suite @MainActor
 struct M1506RegisteredManagementTests {
     private let fullAccess: Set<String> = [
-        "remote.workflow.management", "remote.workflow.private_management", "proxies.write", "keys.manage",
+        "remote.workflow.management", "remote.workflow.private_management", "proxies.write", "keys.manage", "hosts.import_path",
         "remote.workflow.service_management", "containers.discover", "remote.workflow.non_file",
         "remote.workflow.advanced", "webdav.sync", "webdav.expected_target",
     ]
@@ -17,6 +17,7 @@ struct M1506RegisteredManagementTests {
         let location = RemoteManagementLocation(.proxy(exact), workspace: service)
 
         #expect(location.matches(service))
+        #expect(RemoteManagementDestination.importSSH.isAvailable(in: service))
         #expect(NavigationModule.proxies.isAvailable(in: service))
         #expect(NavigationModule.keys.isAvailable(in: service))
         #expect(NavigationModule.recordings.isAvailable(in: service))
@@ -36,6 +37,7 @@ struct M1506RegisteredManagementTests {
         let limited = registered(presentation, permissions: [], settingsAllowed: false)
         #expect(!NavigationModule.proxies.isAvailable(in: limited))
         #expect(!NavigationModule.keys.isAvailable(in: limited))
+        #expect(!RemoteManagementDestination.importSSH.isAvailable(in: limited))
         #expect(!RemoteManagementDestination.review.isAvailable(in: limited))
         #expect(!RemoteManagementDestination.settings(.webdav).isAvailable(in: limited))
         #expect(!RemoteManagementDestination.settings(.webdav).isAvailable(in: Workspace()))

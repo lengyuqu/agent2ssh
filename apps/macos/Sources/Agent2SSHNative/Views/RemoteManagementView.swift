@@ -164,6 +164,9 @@ struct RemoteManagementView: View {
         }
         switch location.destination {
         case .hosts: page = .hosts
+        case .importSSH:
+            page = .hosts
+            importKind = .config
         case .groups: page = .groups
         case .proxies:
             proxyLocation = nil
