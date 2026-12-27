@@ -530,6 +530,9 @@ public sealed partial class MainWindow
             case "nav-containers": ShowContainers(); break;
             case "nav-snippets": ShowSnippets(); break;
             case "nav-recording": OpenManagementSection(RecordingPaneIndex); break;
+            case "nav-registered-connections": OpenRegisteredConnections(); break;
+            case "nav-registered-keys": OpenRegisteredKeys(); break;
+            case "open-webdav-sync": OpenWebDavQuickSync(); break;
             case "nav-registered-settings": OpenRegisteredSettings(); break;
             case "nav-diagnostics": OpenManagementSection(DiagnosticsPaneIndex); break;
             case "nav-help": OpenManagementSection(HelpPaneIndex); break;

@@ -229,6 +229,12 @@
                         <MenuFlyoutItem x:Name="MenuPalette" Text="命令面板" Click="OpenPaletteMenu"
                                         AutomationProperties.AutomationId="MenuPalette"
                                         KeyboardAcceleratorTextOverride="Ctrl+Shift+P"/>
+                        <MenuFlyoutItem x:Name="MenuRegisteredConnections" Text="登记服务连接…" Click="OpenRegisteredConnectionsClick"
+                                        AutomationProperties.AutomationId="MenuRegisteredConnections"/>
+                        <MenuFlyoutItem x:Name="MenuRegisteredKeys" Text="登记服务密钥…" Click="OpenRegisteredKeysClick"
+                                        AutomationProperties.AutomationId="MenuRegisteredKeys"/>
+                        <MenuFlyoutItem x:Name="MenuWebDavQuickSync" Text="WebDAV 立即同步…" Click="OpenWebDavQuickSyncClick"
+                                        AutomationProperties.AutomationId="MenuWebDavQuickSync"/>
                         <MenuFlyoutItem x:Name="MenuSettings" Text="设置与规则…" Click="OpenSettingsClick"
                                         AutomationProperties.AutomationId="MenuSettings"
                                         KeyboardAcceleratorTextOverride="Ctrl+,"/>

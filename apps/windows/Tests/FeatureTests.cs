@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System;
 using System.Linq;
 
@@ -796,6 +796,19 @@ internal static class FeatureTests
             CommandPaletteModel.RouteForTool("containers_start_service").Id);
 
         var builtIn = CommandPaletteModel.BuiltIn;
+        foreach (var (query, id) in new[] { ("登记服务连接", "nav-registered-connections"),
+            ("registered connections", "nav-registered-connections"), ("登记服务密钥", "nav-registered-keys"),
+            ("remote key references", "nav-registered-keys"), ("WebDAV 立即同步", "open-webdav-sync"),
+            ("webdav sync now", "open-webdav-sync"), ("WebDAV 备份", "settings-webdav"),
+            ("登记服务设置", "nav-registered-settings"), ("SSH 连接诊断", "nav-connections"),
+            ("密钥引用主机", "nav-key-references") })
+        {
+            var matches = CommandPaletteModel.Filter(builtIn, query);
+            Check(matches.Count > 0 && matches[0].Id == id &&
+                (id.StartsWith(CommandPaletteModel.SettingsPrefix, StringComparison.Ordinal) ||
+                 CommandPaletteModel.NavigableIds.Contains(id)), $"B14 palette route for {query}");
+        }
+        Console.WriteLine("PASS B14 registered service navigation and WebDAV confirmation routes");
         foreach (var (query, id) in new[] { ("键盘复核审批", "nav-approval-review"),
             ("approval keyboard", "nav-approval-review"), ("审批", "nav-approvals"),
             ("SFTP 编辑文件", "nav-independent-files"), ("双栏 拖放", "nav-independent-files") })

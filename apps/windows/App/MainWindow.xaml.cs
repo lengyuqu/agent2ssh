@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Text;
 using System.Linq;
 using Microsoft.UI;
@@ -122,6 +122,8 @@ public sealed partial class MainWindow : Window
             topologyWindow?.Close();
             approvalPolicyWindow?.ForceClose();
             localEnvironmentEditor?.ForceClose();
+            registeredKeys?.ForceClose();
+            registeredConnections?.ForceClose();
             CloseRegisteredSettingsForExit();
             CloseIndependentFiles();
             tunnelBatchWindow?.Close();

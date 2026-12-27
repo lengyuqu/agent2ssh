@@ -212,6 +212,14 @@ public sealed partial class MainWindow
             Add(ExitSubject.InflightOrUnknownOperation, "independent-file-write", "独立文件管理", 1,
                 ExitImpact.ResultUnknown, "文件操作的回执尚未确认，请先在原主机核对结果。");
 
+        if (registeredConnections?.HasUnknown == true)
+            Add(ExitSubject.InflightOrUnknownOperation, "registered-connection", "登记服务连接", 1,
+                ExitImpact.ResultUnknown, "连接操作未确认，请在原登记服务核对主机状态，不要重复提交。");
+
+        if (WebDavQuickSyncUnknown)
+            Add(ExitSubject.InflightOrUnknownOperation, "webdav-quick-sync", "WebDAV 立即同步", 1,
+                ExitImpact.ResultUnknown, "本次上传结果待确认，请先核对原 WebDAV 目标的备份状态。");
+
         if (RegisteredSettingsUnknown)
             Add(ExitSubject.InflightOrUnknownOperation, "registered-settings-write", "登记服务设置", 1,
                 ExitImpact.ResultUnknown, "快照或录制操作结果未确认，请在原服务核对后再操作。");
@@ -483,6 +491,17 @@ public sealed partial class MainWindow
         {
             SetExitStatusText("独立文件窗口仍有操作，请完成确认或等当前请求返回后再退出。");
             if (!editDialogOpen) OpenIndependentFiles();
+            return true;
+        }
+        if (registeredConnections is { Busy: true } connections)
+        {
+            SetExitStatusText("请先在登记服务连接窗口完成确认，或等待本次请求返回。");
+            connections.Activate();
+            return true;
+        }
+        if (WebDavQuickSyncBusy)
+        {
+            SetExitStatusText("WebDAV 立即同步正在核对、确认或上传，请等待操作结束后再退出。");
             return true;
         }
         if (RegisteredSettingsBusy)
