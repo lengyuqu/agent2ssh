@@ -51,7 +51,6 @@
     <Compile Include="../App/ConfigSyncModel.cs" LinkBase="App" />
     <Compile Include="../App/CommandPaletteModel.cs" LinkBase="App" />
     <!-- P3 batch 2 pure models: WebDAV update rules, container quoting/playbook binding, algo warnings. -->
-    <Compile Include="../App/WebDavModel.cs" LinkBase="App" />
     <Compile Include="../App/ContainerModel.cs" LinkBase="App" />
     <Compile Include="../App/PlaybookYaml.cs" LinkBase="App" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
