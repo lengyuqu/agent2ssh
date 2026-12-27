@@ -103,7 +103,7 @@ struct OrderedSFTPBatchWindow: View {
 
     private var editor: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if model.workspace.remoteServiceName != nil || model.workspace.remoteWorkflow.active != nil {
+            if !model.workspace.isPresentedService {
                 Text(L("请在当前远程服务的终端文件面板操作。"))
                     .font(.callout).foregroundStyle(.orange)
             } else if !model.workspace.supportsShared(OrderedSFTPBatchModel.boundRoute) {
@@ -111,8 +111,13 @@ struct OrderedSFTPBatchWindow: View {
                     .font(.callout).foregroundStyle(.orange)
             }
             HStack {
-                hostPicker(L("默认 SSH 主机"), selection: $model.host, usesDefault: false)
-                    .accessibilityIdentifier("sftp-ordered-batch-host")
+                if let selection = model.selection {
+                    Text(selection.scope.route.host.name + " · " + selection.scope.route.host.address)
+                        .accessibilityIdentifier("sftp-ordered-batch-host")
+                } else {
+                    hostPicker(L("默认 SSH 主机"), selection: $model.host, usesDefault: false)
+                        .accessibilityIdentifier("sftp-ordered-batch-host")
+                }
                 Spacer()
                 if model.supportsStop {
                     Toggle(L("遇到失败时停止"), isOn: $model.stopOnError)
@@ -164,8 +169,10 @@ struct OrderedSFTPBatchWindow: View {
                         }
                     }
                     .accessibilityIdentifier("sftp-ordered-batch-operation-\(index)")
-                    hostPicker(L("主机"), selection: row.host, usesDefault: true)
-                        .accessibilityIdentifier("sftp-ordered-batch-row-host-\(index)")
+                    if model.selection == nil {
+                        hostPicker(L("主机"), selection: row.host, usesDefault: true)
+                            .accessibilityIdentifier("sftp-ordered-batch-row-host-\(index)")
+                    }
                     Spacer()
                     Button { model.move(index, by: -1) } label: {
                         Label(L("上移"), systemImage: "arrow.up").labelStyle(.iconOnly)
