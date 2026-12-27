@@ -250,7 +250,9 @@ struct RemoteWorkflowView: View {
         case .execute:
             workspace.execution.launch(target: request.scope.host.map(SingleTarget.host) ?? .unselected)
         case .hosts:
-            if let host = request.scope.host { workspace.selected = host }
+            if let host = request.scope.host {
+                workspace.navigateToInspectedHost(host, openTerminal: false)
+            }
         case .files:
             if let host = request.scope.host { workspace.fileBrowser.open(workspace, host: host) }
             else { workspace.fileBrowser.open(workspace) }

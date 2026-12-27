@@ -510,7 +510,9 @@ struct MainWindow: View {
             workspace.terminal?.focus()
         case .execute: workspace.execution.launch(host: request.scope.host)
         case .hosts:
-            if let host = request.scope.host { workspace.selected = host }
+            if let host = request.scope.host {
+                workspace.navigateToInspectedHost(host, openTerminal: false)
+            }
         case .files:
             if let host = request.scope.host { workspace.fileBrowser.open(workspace, host: host) }
             else { workspace.fileBrowser.open(workspace) }
@@ -932,12 +934,22 @@ struct MainWindow: View {
             workspace.navigateToInspectedHost(host, openTerminal: true)
         }
         workspace.topology.onOpenExecution = { host in
-            guard workspace.hosts.contains(where: { $0.name == host }) else { return }
+            guard workspace.isPresentedService, workspace.hosts.contains(where: { $0.name == host }) else { return }
             workspace.execution.launch(host: host)
         }
-        workspace.topology.onOpenTunnels = { [workspace] in
-            workspace.activitySection = .tunnels
-            page = .activity
+        workspace.topology.onOpenTunnels = {
+            guard workspace.isPresentedService else { return }
+            showActivity(.tunnels)
+            lifecycle?.showMainWindow()
+        }
+        workspace.topology.onOpenActivity = {
+            guard workspace.isPresentedService else { return }
+            showActivity(.events)
+            lifecycle?.showMainWindow()
+        }
+        workspace.topology.onOpenProxyManagement = {
+            guard workspace.isPresentedService else { return }
+            showSettings(.proxies)
         }
     }
 
