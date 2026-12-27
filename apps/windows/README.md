@@ -340,4 +340,4 @@ $package = Join-Path $PWD "apps/windows/artifacts/Agent2SSH Native win-x64 $(Get
 - 发布到新目录，不覆盖旧版本。省略 `-OutputDirectory` 时使用带时间戳的默认目录。运行包包含 .NET 与 Windows App SDK。系统级组件仍需在独立机器上复验。
 - `prepare-ghostty.ps1` 在忽略的 `.build/` 下载并校验 Minisign，使用 [Ghostty 官方公钥](https://lib.ghostty.org/vt/installing.html) 验证发布清单签名，再按固定 SHA-256 校验 x64 压缩包。使用该包的 DLL、头文件和许可证。首次构建应用前可以单独运行此脚本。
 - `build.ps1` 按锁文件还原 NuGet 和 Cargo 依赖。Rust 构建输出隔离在 `.build/rust/`，不从 Tauri 的目标目录复用二进制。发布时显式包含应用 PRI 和两个 XBF 资源，缺失这些资源会导致窗口启动失败。
-- 冒烟测试需要已登录的交互式桌面。脚本在独立的中英文混合路径复制整个包，清除子进程的 .NET 和 NuGet 环境覆盖，PATH 仅保留 Windows 系统目录。分别核对两个辅助程序的版本。通过 UI Automation 启动、重建 VT、关闭、重开，确认四个关键模块均从该包加载。最后在临时副本内移走 DLL，验证缺失提示和正常退出。测试结束回收临时副本。界面文字和字体仍需目视复核。
+- 冒烟测试需要已登录的交互式桌面。脚本在独立的中英文混合路径复制整个包，清除子进程的 .NET 和 NuGet 环境覆盖，PATH 仅保留 Windows 系统目录。分别核对三个辅助程序的版本。通过 UI Automation 启动、重建 VT、关闭、重开，确认四个关键模块均从该包加载。最后在临时副本内移走 DLL，验证缺失提示和正常退出。测试结束回收临时副本。界面文字和字体仍需目视复核。

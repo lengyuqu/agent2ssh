@@ -61,8 +61,8 @@ try {
         throw 'Ghostty DLL differs from versions.json'
     }
 
-    foreach ($name in 'cli','daemon') {
-        $tool = if ($name -eq 'cli') { 'agent2ssh' } else { 'agent2ssh-daemon' }
+    foreach ($name in 'cli','daemon','mcp') {
+        $tool = if ($name -eq 'cli') { 'agent2ssh' } else { "agent2ssh-$name" }
         $info = New-IsolatedProcess "tools/$tool.exe"
         $info.CreateNoWindow = $true
         $info.RedirectStandardOutput = $true

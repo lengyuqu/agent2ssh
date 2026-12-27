@@ -418,7 +418,7 @@ try {
             $target -and $hostField -and $target.Current.Name -like "*$fullAlias*" -and $target.Current.Name -like '*ssh_exec*'
         } 'Execution workbench did not prefill the registered target.'
         $hostField = Product-Control 'RegisteredPaletteHost'
-        $selectedHost = @($hostField.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).GetCurrentSelection())
+        $selectedHost = @($hostField.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection())
         Check ($selectedHost.Count -eq 1 -and $selectedHost[0].Current.Name -ceq $hostAlias) 'Execution picked a different SSH alias.'
         Close-Target 'RegisteredPaletteTarget'
 
@@ -426,7 +426,7 @@ try {
         Click TopologyProxy
         $proxyList = Await { Product-Control 'RegisteredManagementProxyList' } 'Registered proxy management did not open.'
         $selected = Await {
-            @($proxyList.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).GetCurrentSelection()) |
+            @($proxyList.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()) |
                 Where-Object { $_.Current.Name -like "*$($selectedProxy.name)*127.0.0.1:$($selectedProxy.port)*" } | Select-Object -First 1
         } 'Proxy navigation picked the wrong record for duplicate display names.'
         Evidence 'proxy-selection' @{ automation_id = $selected.Current.AutomationId; label = $selected.Current.Name }

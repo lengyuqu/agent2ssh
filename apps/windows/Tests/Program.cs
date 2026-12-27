@@ -26,7 +26,9 @@ try
     RegisteredNotificationTests.Verify();
     RegisteredCredentialsTests.Verify();
     Console.WriteLine("PASS B18 registered notifications and credentials");
+    RegisteredOperationsTests.Verify();
     RegisteredOverviewTests.Verify();
+    Console.WriteLine("PASS B19 registered operation targets and live overview models");
     RegisteredOverviewRouteTests.Verify();
     RegisteredWorkspaceTests.Verify();
     Console.WriteLine("PASS B19 workspace and host reveal guards");

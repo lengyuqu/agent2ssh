@@ -738,4 +738,3 @@ public static class B19TerminalDesktop
         check_location = if ($failure) { $failure.ScriptStackTrace } else { $null } }
     Write-Host "Evidence at $evidence"
 }
-

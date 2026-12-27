@@ -409,6 +409,8 @@ try {
         Invoke-Named '继续拒绝'
         Invoke-Named '确认拒绝'
         $null = Await { (Approval-State $peer $toDecide.id) -ceq 'rejected' } 'Explicitly confirmed rejection did not reach its peer.'
+        # A peer state change may precede the proxy recording the completed HTTP response.
+        $null = Await { @(Decision-Posts).Count -ge 1 } 'Missing approval request in the completed relay trace.' 5
         $called = @(Decision-Posts)
         Check ($called.Count -eq 1 -and $called[0].path -ceq "/approvals/$($toDecide.id)/reject") 'Expected exactly one explicit decision on the bound approval.'
         $explicitDecisions = 1
