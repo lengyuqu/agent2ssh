@@ -19,9 +19,11 @@ struct ApprovalRewriteEditor: View {
         TimelineView(.periodic(from: .now, by: 1)) { timeline in
             let refusal = workspace.approvalRewriteRefusal(plan, now: timeline.date)
             let id = plan.request.id
+            let feedback = submitting ? L("正在等待服务确认…") :
+                [refusal, failure == refusal ? nil : failure].compactMap { $0 }.joined(separator: "\n")
             VStack(alignment: .leading, spacing: 10) {
                 Text(L("改写审批命令")).font(.headline)
-                Text(L("来源服务：\(workspace.remoteServiceName ?? L("本机")) · 目标：\(plan.request.host)"))
+                Text(L("来源服务：\(plan.serviceName ?? L("本机")) · 目标：\(plan.request.host)"))
                     .font(.callout)
                     .accessibilityIdentifier("approval-rewrite-target")
                 Text(L("请求原文")).font(.caption.weight(.semibold))
@@ -41,7 +43,7 @@ struct ApprovalRewriteEditor: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                if let feedback = submitting ? L("正在等待服务确认…") : (refusal ?? failure) {
+                if !feedback.isEmpty {
                     Text(feedback)
                         .font(.callout)
                         .foregroundStyle(submitting ? Color.secondary : Color.orange)
@@ -58,7 +60,7 @@ struct ApprovalRewriteEditor: View {
                             failure = nil
                             workspace.recheckApproval(id)
                         }
-                        .disabled(!workspace.available || workspace.checkingApprovals.contains(id))
+                        .disabled(!workspace.canRecheckApprovalRewrite(plan))
                         .accessibilityIdentifier("approval-rewrite-recheck")
                     }
                     Spacer()
@@ -86,6 +88,8 @@ struct ApprovalRewriteEditor: View {
             do {
                 try await workspace.submitApprovalRewrite(plan, draft: text)
                 close()
+            } catch let error as DaemonError where error.kind == .resultUnknown {
+                failure = L("改写结果待确认。请核对该服务的审批记录和审计。")
             } catch {
                 failure = error.localizedDescription
             }

@@ -21,7 +21,7 @@ import Testing
         let workspace = UUID()
         let daemon = UUID().uuidString
         let plan = ApprovalRewritePlan(request: original, workspaceInstance: workspace,
-                                       revision: revision, daemonInstance: daemon)
+                                       revision: revision, daemonInstance: daemon, serviceName: nil)
         #expect(plan.replacement("  echo revised\n") == "echo revised")
         #expect(plan.replacement("\n  ") == nil)
         #expect(plan.replacement("  echo original\n") == nil)
@@ -40,7 +40,7 @@ import Testing
             let fixed = try request(rewritable: flag)
             #expect(fixed.context?.rewritable == flag)
             let plan = ApprovalRewritePlan(request: fixed, workspaceInstance: UUID(), revision: UUID(),
-                                           daemonInstance: "fixture-instance")
+                                           daemonInstance: "fixture-instance", serviceName: nil)
             #expect(plan.replacement("echo revised") == nil)
         }
     }

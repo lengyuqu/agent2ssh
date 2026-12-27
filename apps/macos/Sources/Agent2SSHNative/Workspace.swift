@@ -1489,7 +1489,7 @@ final class Workspace {
               request.context?.rewritable == true, review.pending.contains(request),
               approvalReviewEligibility(request.id).isReady else { return nil }
         return ApprovalRewritePlan(request: request, workspaceInstance: instanceToken,
-                                   revision: revision, daemonInstance: instance)
+                                   revision: revision, daemonInstance: instance, serviceName: remoteServiceName)
     }
 
     private func approvalReviewEligibility(_ id: String, now: Date = .now) -> ApprovalEligibility {
@@ -1501,7 +1501,12 @@ final class Workspace {
 
     private func owns(_ plan: ApprovalRewritePlan) -> Bool {
         instanceToken == plan.workspaceInstance && revision == plan.revision &&
-            daemonHealth?.instanceId == plan.daemonInstance
+            daemonHealth?.instanceId == plan.daemonInstance && remoteServiceName == plan.serviceName
+    }
+
+    func canRecheckApprovalRewrite(_ plan: ApprovalRewritePlan) -> Bool {
+        owns(plan) && available && uncertainApprovals.contains(plan.request.id) &&
+            !checkingApprovals.contains(plan.request.id)
     }
 
     func approvalRewriteRefusal(_ plan: ApprovalRewritePlan, now: Date = .now) -> String? {

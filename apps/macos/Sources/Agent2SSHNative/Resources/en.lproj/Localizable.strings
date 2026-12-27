@@ -4930,3 +4930,4 @@
 "请输入不同于原文的非空命令。" = "Enter a command that differs from the original.";
 "服务未确认审批改写。" = "The service did not confirm the approval rewrite.";
 "当前服务无法定位审批的执行目标。" = "The current service could not resolve the approval’s execution target.";
+"改写结果待确认。请核对该服务的审批记录和审计。" = "The rewrite result is unknown. Check the service’s approval history and audit log.";
