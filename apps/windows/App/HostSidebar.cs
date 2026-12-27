@@ -55,12 +55,92 @@ public sealed partial class MainWindow
         Grid.SetColumnSpan(HostSidebar, docked ? 1 : 2);
         Canvas.SetZIndex(HostSidebar, docked ? 1 : 4);
         HostSidebar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        UpdateHostSortButton(HostConnectionSnapshot() is { Length: > 0 });
     }
 
     private readonly HostAttributeFilter hostFilter = new();
     private HostDirectoryView hostDirectory = new([], 0);
     private string? browsedHost, locatedHost;
     private bool rebuildingHosts;
+    private bool readingHostSortConnections;
+    private DateTimeOffset nextHostSortRead;
+    private Retained[]? failedHostSortSnapshot;
+
+    private void ShowHostSort(object sender, RoutedEventArgs e)
+    {
+        var menu = new MenuFlyout();
+        foreach (var order in Enum.GetValues<HostSortOrder>())
+        {
+            var option = new ToggleMenuFlyoutItem { Text = order.Title(), IsChecked = order == layout.HostSidebarSortOrder };
+            AutomationProperties.SetAutomationId(option, $"HostSort-{order}");
+            option.Click += (_, _) =>
+            {
+                if (order == layout.HostSidebarSortOrder) return;
+                layout.HostSidebarSortOrder = order;
+                SaveLayout();
+                RebuildList();
+            };
+            menu.Items.Add(option);
+        }
+        menu.ShowAt(HostSortButton);
+    }
+
+    private void BindHostSortRefresh(object sender, RoutedEventArgs e) => reviewClock.Tick += ReadHostSortConnections;
+
+    private void UnbindHostSortRefresh(object sender, RoutedEventArgs e) => reviewClock.Tick -= ReadHostSortConnections;
+
+    // Refresh only while status sorting is visible. GET /connections reports
+    // the supervisor snapshot; it never opens an SSH connection.
+    private async void ReadHostSortConnections(object? sender, object e)
+    {
+        if (closed || !sidebarOpen || !layout.HostSidebarSortOrder.UsesStatus() || managementBusy ||
+            readingHostSortConnections || DateTimeOffset.UtcNow < nextHostSortRead ||
+            review is not { } connection || inventory is not { } before) return;
+
+        bool CurrentSnapshot() => IsCurrentReview(connection) && !managementBusy &&
+            ReferenceEquals(inventory?.Connections, before.Connections);
+        static (string Host, bool Connected, bool Reconnecting, bool Healthy) Indicator(Retained row) =>
+            (row.Host, row.Connected, row.Reconnecting, row.Healthy);
+
+        readingHostSortConnections = true;
+        nextHostSortRead = DateTimeOffset.UtcNow.AddSeconds(2);
+        try
+        {
+            var rows = await connection.Client.Connections(connection.Token);
+            if (!CurrentSnapshot()) return;
+            if (!ReferenceEquals(failedHostSortSnapshot, before.Connections) &&
+                before.Connections.Select(Indicator).SequenceEqual(rows.Select(Indicator))) return;
+            failedHostSortSnapshot = null;
+            inventory = inventory! with { Connections = rows };
+            RebuildList();
+        }
+        catch (Exception ex) when (IdentityFailure(ex)) { RediscoverReview(connection); }
+        catch (Exception)
+        {
+            if (!CurrentSnapshot() || ReferenceEquals(failedHostSortSnapshot, before.Connections)) return;
+            failedHostSortSnapshot = before.Connections;
+            RebuildList();
+        }
+        finally { readingHostSortConnections = false; }
+    }
+
+    private Retained[]? HostConnectionSnapshot()
+    {
+        var rows = inventory?.Connections;
+        return rows == null || layout.HostSidebarSortOrder.UsesStatus() && ReferenceEquals(rows, failedHostSortSnapshot)
+            ? null
+            : rows;
+    }
+
+    private void UpdateHostSortButton(bool hasSnapshot)
+    {
+        if (HostSortButton == null) return;
+        var order = layout.HostSidebarSortOrder;
+        string status = order.UsesStatus() && !hasSnapshot ? " · 状态未知，暂用默认顺序" : "";
+        string hint = $"主机排序 · {order.Title()}{status}";
+        AutomationProperties.SetHelpText(HostSortButton, hint);
+        ToolTipService.SetToolTip(HostSortButton, hint);
+    }
 
     private void FilterHosts(object sender, TextChangedEventArgs e)
     {
@@ -83,8 +163,10 @@ public sealed partial class MainWindow
     {
         if (HostList == null) return;
         var snapshot = inventory;
+        var connections = HostConnectionSnapshot()?.ToLookup(connection => connection.Host, StringComparer.Ordinal);
+        var sortOrder = layout.HostSidebarSortOrder;
         hostDirectory = HostDirectoryView.Build(snapshot?.Hosts ?? [], GroupName, GroupOrder,
-            Search.Text, hostFilter, ModePreferences.CollapsedGroups, locatedHost);
+            Search.Text, hostFilter, ModePreferences.CollapsedGroups, locatedHost, sortOrder, connections);
         if (snapshot != null)
         {
             var names = snapshot.Hosts.Select(host => host.Name).ToHashSet(StringComparer.Ordinal);
@@ -98,8 +180,7 @@ public sealed partial class MainWindow
         {
             HostList.Items.Clear();
             bool filtering = HostDirectoryView.IsFiltering(Search.Text, hostFilter);
-            var connections = snapshot?.Connections.Where(connection => connection.Connected)
-                .ToLookup(connection => connection.Host, StringComparer.Ordinal);
+            UpdateHostSortButton(connections is { Count: > 0 });
             var fields = HostAttributes.All.Where(layout.HostDisplayFields.Contains).ToArray();
             foreach (var group in hostDirectory.Groups)
             {
@@ -108,8 +189,16 @@ public sealed partial class MainWindow
                 foreach (var host in group.Hosts)
                 {
                     var retained = connections?[host.Name].FirstOrDefault();
-                    string detail = host.Address + (retained == null ? "" :
-                        retained.Healthy ? " · 已保留连接" : " · 保留连接异常");
+                    string state = retained switch
+                    {
+                        { Reconnecting: true } => " · 保持连接正在重连",
+                        { Connected: true, Healthy: true } => " · 已保留连接",
+                        { Connected: true } => " · 保留连接异常",
+                        null when sortOrder.UsesStatus() => " · 连接状态未知",
+                        not null when sortOrder.UsesStatus() => " · 未保持连接",
+                        _ => ""
+                    };
+                    string detail = host.Address + state;
                     var item = new Item(host, detail, HostAttributes.Display(host, fields));
                     HostList.Items.Add(item);
                     if (batchMode)
