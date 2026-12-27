@@ -16,6 +16,19 @@ struct ConnectionSettingsView: View {
     private var kind: String { isProxy ? L("代理") : L("分组") }
     private var identifier: String { isProxy ? "proxy" : "group" }
 
+    private var revealedProxy: HostProxy? {
+        guard isProxy, let reveal = workspace.topology.reveal,
+              reveal.scope == TopologyNavigationScope(workspace),
+              case .proxy(let proxy) = reveal.destination else { return nil }
+        return proxy
+    }
+
+    private var focusedProxyID: String? {
+        guard let id = revealedProxy?.id, loaded,
+              proxies.filter({ $0.id == id }).count == 1 else { return nil }
+        return id
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -36,24 +49,47 @@ struct ConnectionSettingsView: View {
             if !busy && loaded && (isProxy ? proxies.isEmpty : groups.isEmpty) {
                 Text(L("暂无\(kind)。")).foregroundStyle(.secondary)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if isProxy {
-                        ForEach(proxies) { proxy in
-                            row(id: proxy.id, name: proxy.name,
-                                detail: "\(proxy.protocolName.uppercased()) · \(proxy.host):\(proxy.port)") {
-                                proxyEditor = ProxyDraft(profile: proxy, isNew: false)
-                            }
-                        }
-                    } else {
-                        ForEach(groups) { group in
-                            row(id: group.id, name: group.name,
-                                detail: L("顺序 \(group.sortOrder) · \(group.color)")) {
-                                groupEditor = GroupDraft(group: group, isNew: false)
-                            }
-                        }
+            if let proxy = revealedProxy {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(L("拓扑代理：\(proxy.name)（\(proxy.id)）"), systemImage: "network")
+                        .accessibilityIdentifier("topology-proxy-reveal")
+                    if !workspace.available {
+                        Text(L("服务离线，显示缓存的拓扑位置。"))
+                            .accessibilityIdentifier("topology-proxy-reveal-message")
+                    } else if loaded && focusedProxyID == nil {
+                        Text(TopologyNavigationIssue.proxyUnavailable.message)
+                            .accessibilityIdentifier("topology-proxy-reveal-message")
                     }
-                }.padding(.vertical, 4)
+                }
+                .font(.caption)
+            }
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if isProxy {
+                            ForEach(proxies) { proxy in
+                                row(id: proxy.id, name: proxy.name,
+                                    detail: "\(proxy.protocolName.uppercased()) · \(proxy.host):\(proxy.port)") {
+                                    proxyEditor = ProxyDraft(profile: proxy, isNew: false)
+                                }
+                                .id(proxy.id)
+                            }
+                        } else {
+                            ForEach(groups) { group in
+                                row(id: group.id, name: group.name,
+                                    detail: L("顺序 \(group.sortOrder) · \(group.color)")) {
+                                    groupEditor = GroupDraft(group: group, isNew: false)
+                                }
+                            }
+                        }
+                    }.padding(.vertical, 4)
+                }
+                .onChange(of: focusedProxyID, initial: true) { _, id in
+                    if let id { reader.scrollTo(id, anchor: .center) }
+                }
+                .onChange(of: workspace.topology.reveal?.id) { _, _ in
+                    if let id = focusedProxyID { reader.scrollTo(id, anchor: .center) }
+                }
             }
         }
         .padding(18)
@@ -117,6 +153,11 @@ struct ConnectionSettingsView: View {
             Text(L("\(detail) · \(count) 台主机")).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("\(identifier)-detail-\(id)")
             Divider()
+        }
+        .background {
+            if focusedProxyID == id {
+                RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.12))
+            }
         }
     }
 

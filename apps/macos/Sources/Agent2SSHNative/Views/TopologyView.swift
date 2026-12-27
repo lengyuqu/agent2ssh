@@ -5,18 +5,48 @@ import SwiftUI
 
 /// The single read-only topology window. Like the other tool windows it is a
 /// singleton that does not touch the main window's layout or terminal focus.
-@MainActor
+@MainActor @Observable
 final class TopologyCoordinator {
-    private weak var workspace: Workspace?
-    private var controller: TopologyWindowController?
-    var onLocateHost: ((String) -> Void)?
-    var onOpenTerminal: ((String) -> Void)?
-    var onOpenExecution: ((String) -> Void)?
-    var onOpenTunnels: (() -> Void)?
+    @ObservationIgnored private weak var workspace: Workspace?
+    @ObservationIgnored private var controller: TopologyWindowController?
+    @ObservationIgnored var onLocateHost: ((String) -> Void)?
+    @ObservationIgnored var onOpenTerminal: ((String) -> Void)?
+    @ObservationIgnored var onOpenExecution: ((String) -> Void)?
+    @ObservationIgnored var onOpenTunnels: (() -> Void)?
+    @ObservationIgnored var onOpenActivity: (() -> Void)?
+    @ObservationIgnored var onOpenProxyManagement: (() -> Void)?
+    private(set) var reveal: Reveal?
+
+    struct Reveal: Equatable {
+        let id = UUID()
+        let scope: TopologyNavigationScope
+        let destination: TopologyNavigationDestination
+    }
 
     init() {}
 
     func attach(_ workspace: Workspace) { self.workspace = workspace }
+
+    func navigate(_ request: TopologyNavigationRequest, in workspace: Workspace,
+                  from scope: TopologyNavigationScope) -> TopologyNavigationIssue? {
+        guard self.workspace === workspace else { return .snapshotChanged }
+        switch TopologyModel.navigation(request, in: workspace, from: scope) {
+        case .failure(let issue): return issue
+        case .success(let destination):
+            let open: (() -> Void)?
+            switch destination {
+            case .activity: open = onOpenActivity
+            case .proxy: open = onOpenProxyManagement
+            case .tunnels: open = onOpenTunnels
+            }
+            guard let open else { return .destinationUnavailable }
+            reveal = Reveal(scope: scope, destination: destination)
+            open()
+            return nil
+        }
+    }
+
+    func clearReveal() { reveal = nil }
 
     func launch(selecting nodeID: String? = nil, kind: TopologyNode.Kind? = nil, query: String? = nil) {
         guard let workspace else { return }
@@ -45,13 +75,11 @@ final class TopologyCoordinator {
 final class TopologyWindowController: NSWindowController, NSWindowDelegate {
     let workspace: Workspace
     weak var coordinator: TopologyCoordinator?
-    private var selectionRequest: String?
 
     init(workspace: Workspace, coordinator: TopologyCoordinator,
          selecting nodeID: String?, kind: TopologyNode.Kind?, query: String?) {
         self.workspace = workspace
         self.coordinator = coordinator
-        self.selectionRequest = nodeID
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1120, height: 720),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
@@ -77,11 +105,9 @@ final class TopologyWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func select(nodeID: String) {
-        selectionRequest = nodeID
-        if let hosting = window?.contentView as? NSHostingView<TopologyView> {
-            _ = hosting
-        }
-        NotificationCenter.default.post(name: .topologySelectRequest, object: nodeID)
+        guard let coordinator else { return }
+        NotificationCenter.default.post(name: .topologySelectRequest, object: coordinator,
+                                        userInfo: ["nodeID": nodeID])
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -126,6 +152,8 @@ struct TopologyView: View {
     @State private var initialQuery: String
 
     @State private var graph = TopologyGraph(nodes: [], edges: [], issues: [], online: false, statsAvailable: false)
+    @State private var graphScope: TopologyNavigationScope?
+    @State private var navigationIssue: TopologyNavigationIssue?
     @State private var layout = TopologyLayout(positions: [:], columns: [:], size: (320, 200))
     @State private var loaded = false
     @State private var selectedID: String?
@@ -158,6 +186,14 @@ struct TopologyView: View {
         VStack(spacing: 0) {
             toolbar
             Divider()
+            if let navigationIssue {
+                Label(navigationIssue.message, systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .accessibilityIdentifier("topology-navigation-message")
+            }
             if graph.nodes.isEmpty {
                 emptyState
             } else {
@@ -186,12 +222,13 @@ struct TopologyView: View {
         }
         .onDisappear { workspace.tunnels.stopPolling() }
         .onReceive(NotificationCenter.default.publisher(for: .topologySelectRequest)) { note in
-            if let id = note.object as? String, graph.node(id) != nil {
-                selectedID = id
-            }
+            guard let sender = note.object as? TopologyCoordinator, sender === coordinator,
+                  let id = note.userInfo?["nodeID"] as? String else { return }
+            if graph.node(id) != nil { selectedID = id }
+            else { navigationIssue = .snapshotChanged }
         }
-        .onChange(of: graph.nodes.map(\.id)) { _, ids in
-            if let selectedID, !ids.contains(selectedID) { self.selectedID = nil }
+        .onChange(of: selectedID) { _, id in
+            if id != nil { navigationIssue = nil }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("topology-view")
@@ -201,7 +238,7 @@ struct TopologyView: View {
     /// pane reads directly while the graph remains in place.
     private var signature: TopologyBuildInputs {
         TopologyBuildInputs(
-            hosts: workspace.hosts, proxies: workspace.proxies,
+            scope: TopologyNavigationScope(workspace), hosts: workspace.hosts, proxies: workspace.proxies,
             rules: workspace.tunnels.rules, stats: workspace.tunnels.stats,
             statsAvailable: workspace.tunnels.capability == .live,
             connections: workspace.connections, online: workspace.available,
@@ -226,24 +263,32 @@ struct TopologyView: View {
             let result = await Task.detached(priority: .userInitiated) { inputs.build() }.value
             guard generation == token, !Task.isCancelled else { return }
             computing = false
-            apply(result.0, result.1)
+            apply(result.0, result.1, scope: inputs.scope)
         } else {
             computing = false
             let result = inputs.build()
-            apply(result.0, result.1)
+            apply(result.0, result.1, scope: inputs.scope)
         }
     }
 
     @MainActor
-    private func apply(_ graph: TopologyGraph, _ layout: TopologyLayout) {
+    private func apply(_ graph: TopologyGraph, _ layout: TopologyLayout, scope: TopologyNavigationScope) {
+        let changedScope = graphScope.map { $0 != scope } ?? false
         self.graph = graph
+        graphScope = scope
         self.layout = layout
         loaded = true
+        if changedScope {
+            initialSelection = nil
+            if selectedID != nil { navigationIssue = .snapshotChanged }
+            selectedID = nil
+        }
         if let initial = initialSelection, graph.node(initial) != nil {
             selectedID = initial
             initialSelection = nil
         } else if let selectedID, graph.node(selectedID) == nil {
             self.selectedID = nil
+            if initialSelection == nil { navigationIssue = .snapshotChanged }
         }
         if followsFit { fit() }
     }
@@ -679,6 +724,38 @@ struct TopologyView: View {
         return L("\(edge.kind.title)：来自 \(other) → 当前节点")
     }
 
+    private func navigate(_ request: TopologyNavigationRequest) {
+        guard let graphScope else {
+            navigationIssue = .snapshotChanged
+            return
+        }
+        guard let coordinator else {
+            navigationIssue = .destinationUnavailable
+            return
+        }
+        navigationIssue = coordinator.navigate(request, in: workspace, from: graphScope)
+    }
+
+    private func withCurrentNode(host: String? = nil, tunnel: String? = nil, _ action: () -> Void) {
+        guard graphScope == TopologyNavigationScope(workspace),
+              host.map({ alias in workspace.hosts.contains { $0.name == alias } }) ?? true,
+              tunnel.map({ id in workspace.tunnels.rules.contains { TopologyModel.tunnelID($0.id) == id } }) ?? true
+        else {
+            navigationIssue = .snapshotChanged
+            return
+        }
+        navigationIssue = nil
+        action()
+    }
+
+    private func openTunnels(host: String? = nil, tunnel: String? = nil) {
+        withCurrentNode(host: host, tunnel: tunnel) {
+            coordinator?.clearReveal()
+            if let tunnels = coordinator?.onOpenTunnels { tunnels() }
+            else { workspace.activitySection = .tunnels }
+        }
+    }
+
     @ViewBuilder private func actions(_ node: TopologyNode) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             switch node.kind {
@@ -686,27 +763,32 @@ struct TopologyView: View {
                 if let alias = node.alias {
                     if coordinator?.onOpenTerminal != nil || workspace.available {
                         Button(L("打开终端"), systemImage: "terminal") {
-                            if let open = coordinator?.onOpenTerminal { open(alias) }
-                            else { workspace.openTerminal(for: alias) }
+                            withCurrentNode(host: alias) {
+                                if let open = coordinator?.onOpenTerminal { open(alias) }
+                                else { workspace.openTerminal(for: alias) }
+                            }
                         }
                         .disabled(!workspace.available || !workspace.hosts.contains { $0.name == alias })
                         .accessibilityIdentifier("topology-open-terminal")
                     }
                     Button(L("定位主机"), systemImage: "sidebar.left") {
-                        if let locate = coordinator?.onLocateHost { locate(alias) }
-                        else { workspace.selected = alias }
+                        withCurrentNode(host: alias) {
+                            if let locate = coordinator?.onLocateHost { locate(alias) }
+                            else { workspace.selected = alias }
+                        }
                     }
                     .accessibilityIdentifier("topology-locate-host")
                     Button(L("打开执行窗口并预填目标"), systemImage: "play.rectangle") {
-                        if let prefill = coordinator?.onOpenExecution { prefill(alias) }
-                        else { workspace.execution.launch(host: alias) }
+                        withCurrentNode(host: alias) {
+                            if let prefill = coordinator?.onOpenExecution { prefill(alias) }
+                            else { workspace.execution.launch(host: alias) }
+                        }
                     }
                     .disabled(!workspace.available)
                     .accessibilityIdentifier("topology-prefill-execution")
                     if graph.nodes.contains(where: { $0.kind == .tunnel && $0.alias == alias }) {
                         Button(L("查看相关隧道"), systemImage: "arrow.left.arrow.right") {
-                            if let tunnels = coordinator?.onOpenTunnels { tunnels() }
-                            else { workspace.activitySection = .tunnels }
+                            openTunnels(host: alias)
                         }
                         .accessibilityIdentifier("topology-open-tunnels")
                     }
@@ -737,11 +819,14 @@ struct TopologyView: View {
                     .accessibilityIdentifier("topology-tunnel-via")
                 }
                 Button(L("打开隧道管理"), systemImage: "list.bullet") {
-                    if let tunnels = coordinator?.onOpenTunnels { tunnels() }
-                    else { workspace.activitySection = .tunnels }
+                    openTunnels(tunnel: node.id)
                 }
                 .accessibilityIdentifier("topology-open-tunnels")
             case .proxy:
+                Button(L("打开代理管理"), systemImage: "network") {
+                    navigate(.proxy(nodeID: node.id))
+                }
+                .accessibilityIdentifier("topology-open-proxy-management")
                 let users = graph.edges.filter { $0.kind == .proxy && $0.to == node.id }
                     .compactMap { graph.node($0.from) }
                 if users.isEmpty {
@@ -751,10 +836,22 @@ struct TopologyView: View {
                     ForEach(users) { user in
                         Button(user.label) { selectedID = user.id }
                             .buttonStyle(.link)
+                            .accessibilityIdentifier("topology-proxy-host-\(user.id)")
                     }
                 }
-            case .daemon, .endpoint:
-                EmptyView()
+            case .daemon:
+                Button(L("打开活动"), systemImage: "waveform.path") { navigate(.activity) }
+                    .accessibilityIdentifier("topology-open-activity")
+            case .endpoint:
+                Button(L("查看相关隧道"), systemImage: "arrow.left.arrow.right") {
+                    navigate(.endpoint(nodeID: node.id, address: node.label))
+                }
+                .accessibilityIdentifier("topology-open-endpoint-tunnels")
+                ForEach(graph.tunnels(targeting: node.id)) { tunnel in
+                    Button("\(tunnel.label) · \(tunnel.alias ?? "")") { selectedID = tunnel.id }
+                        .buttonStyle(.link)
+                        .accessibilityIdentifier("topology-related-\(tunnel.id.replacingOccurrences(of: ":", with: "-"))")
+                }
             }
         }
         .buttonStyle(.bordered)
@@ -851,6 +948,7 @@ struct TopologyView: View {
 
 /// Sendable snapshot for off-main graph/layout computation.
 private struct TopologyBuildInputs: Sendable, Equatable {
+    let scope: TopologyNavigationScope
     let hosts: [Host]
     let proxies: [HostProxy]
     let rules: [ForwardRule]
@@ -863,7 +961,7 @@ private struct TopologyBuildInputs: Sendable, Equatable {
     let daemon: TopologyDaemonFacts
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.hosts == rhs.hosts && lhs.proxies == rhs.proxies && lhs.rules == rhs.rules
+        lhs.scope == rhs.scope && lhs.hosts == rhs.hosts && lhs.proxies == rhs.proxies && lhs.rules == rhs.rules
             && lhs.online == rhs.online && lhs.connectionsKnown == rhs.connectionsKnown
             && lhs.statsAvailable == rhs.statsAvailable && lhs.terminalCounts == rhs.terminalCounts
             && lhs.daemon.address == rhs.daemon.address && lhs.daemon.version == rhs.daemon.version

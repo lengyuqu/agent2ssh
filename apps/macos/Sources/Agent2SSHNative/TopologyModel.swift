@@ -159,6 +159,9 @@ struct TopologyGraph: Equatable, Sendable {
     }
 
     func node(_ id: String) -> TopologyNode? { nodesByID[id] }
+    func tunnels(targeting endpoint: String) -> [TopologyNode] {
+        edges.filter { $0.kind == .tunnelTarget && $0.to == endpoint }.compactMap { node($0.from) }
+    }
     var hostNodes: [TopologyNode] { nodes.filter { $0.kind == .host } }
     var orphanIDs: [String] {
         let linked = Set(edges.flatMap { [$0.from, $0.to] })
@@ -191,6 +194,51 @@ struct TopologyDaemonFacts: Equatable, Sendable {
     var lastOnlineAt: Date?
 }
 
+struct TopologyNavigationScope: Equatable, Sendable {
+    let instance: UUID
+    let revision: UUID?
+    let service: String?
+
+    @MainActor
+    init(_ workspace: Workspace) {
+        instance = workspace.instanceToken
+        revision = workspace.hostRevision
+        service = workspace.remoteServiceName
+    }
+}
+
+enum TopologyNavigationRequest {
+    case activity
+    case proxy(nodeID: String)
+    case endpoint(nodeID: String, address: String)
+}
+
+struct TopologyTunnelTarget: Equatable {
+    let nodeID: String
+    let address: String
+    let ruleIDs: [UUID]
+    let unavailableCount: Int
+}
+
+enum TopologyNavigationDestination: Equatable {
+    case activity
+    case proxy(HostProxy)
+    case tunnels(TopologyTunnelTarget)
+}
+
+enum TopologyNavigationIssue: Error, Equatable {
+    case snapshotChanged, proxyUnavailable, tunnelsUnavailable, destinationUnavailable
+
+    var message: String {
+        switch self {
+        case .snapshotChanged: L("拓扑节点已失效，请在当前服务中重新选择。")
+        case .proxyUnavailable: L("当前服务中无法定位该代理。")
+        case .tunnelsUnavailable: L("当前服务中找不到该端点可定位的隧道。")
+        case .destinationUnavailable: L("当前服务没有可用的管理页面入口。")
+        }
+    }
+}
+
 enum TopologyModel {
     static let daemonID = "daemon"
     static let hostPrefix = "host:"
@@ -208,6 +256,31 @@ enum TopologyModel {
     static func endpointAddress(host: String, port: Int) -> String {
         let address = host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
         return address.contains(":") ? "[\(address)]:\(port)" : "\(address):\(port)"
+    }
+
+    @MainActor
+    static func navigation(_ request: TopologyNavigationRequest, in workspace: Workspace,
+                           from scope: TopologyNavigationScope) -> Result<TopologyNavigationDestination, TopologyNavigationIssue> {
+        guard TopologyNavigationScope(workspace) == scope else { return .failure(.snapshotChanged) }
+        switch request {
+        case .activity:
+            return .success(.activity)
+        case .proxy(let nodeID):
+            let matches = workspace.proxies.filter { proxyID($0.id) == nodeID }
+            guard matches.count == 1, let proxy = matches.first else { return .failure(.proxyUnavailable) }
+            return .success(.proxy(proxy))
+        case .endpoint(let nodeID, let address):
+            let hosts = Dictionary(grouping: workspace.hosts, by: \.name)
+            let rules = Dictionary(grouping: workspace.tunnels.rules, by: \.id)
+            let matching = workspace.tunnels.rules.filter {
+                endpointID(host: $0.targetHost, port: $0.targetPort) == nodeID
+            }
+            let valid = matching.filter { hosts[$0.host]?.count == 1 && rules[$0.id]?.count == 1 }
+            guard !valid.isEmpty else { return .failure(.tunnelsUnavailable) }
+            let ids = valid.map(\.id).sorted { $0.uuidString < $1.uuidString }
+            return .success(.tunnels(TopologyTunnelTarget(
+                nodeID: nodeID, address: address, ruleIDs: ids, unavailableCount: matching.count - ids.count)))
+        }
     }
 
     /// Builds the read-only graph from the state the workspace already holds.
