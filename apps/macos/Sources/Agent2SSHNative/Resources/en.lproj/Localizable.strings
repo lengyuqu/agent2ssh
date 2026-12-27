@@ -4993,3 +4993,6 @@
 "此主机配置了登录后自动执行命令。请使用主终端连接。" = "This host runs a command on login. Connect from the main terminal.";
 "请先关闭或移入已打开的快捷终端。" = "Close or move the open Quick Terminal first.";
 "快捷终端使用当前服务中的 SSH 主机。" = "Quick Terminal uses SSH hosts from the selected service.";
+"已安装版本：%@（构建 %@）" = "Installed version: %@ (build %@)";
+"源码提交" = "Source commit";
+"%@（含本地修改）" = "%@ (with local changes)";
