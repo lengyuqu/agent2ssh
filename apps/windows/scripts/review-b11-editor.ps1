@@ -296,6 +296,30 @@ default_host_max_sessions = 16
         } finally { $null = Api '/gate/resume' POST @{ source = 'fixture' } }
         Pass 'daemon Gate refused the editor write' @{ status = $paused.StatusCode }
 
+        $handler = [Net.Http.HttpClientHandler]::new()
+        $handler.UseProxy = $false
+        $http = [Net.Http.HttpClient]::new($handler)
+        try {
+            $http.DefaultRequestHeaders.Add('Authorization', $auth.Authorization)
+            $request = WriteBody (ReadBody $profile 'approval.txt') (Digest $originalB64) $replacementB64
+            $json = $request | ConvertTo-Json -Depth 12 -Compress
+            $bodyContent = [Net.Http.StringContent]::new($json, [Text.Encoding]::UTF8, 'application/json')
+            try {
+                $posts = Writes
+                $pendingWrite = $http.PostAsync("http://127.0.0.1:$proxy/sftp/write", $bodyContent)
+                Await { PendingApproval 'approval.txt' } 'Daemon did not issue the isolated approval.'
+                $approval = PendingApproval 'approval.txt'
+                $decision = Api "/approvals/$($approval.id)/reject" POST -Raw
+                Check ($decision.StatusCode -eq 200) 'Daemon did not accept rejection.'
+                $denied = $pendingWrite.WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
+                try {
+                    Check ([int]$denied.StatusCode -eq 403 -and (RemoteB64 $ssh 'approval.txt') -ceq $originalB64 -and
+                        (Writes) -eq ($posts + 1)) 'Rejected approval wrote or replayed the request.'
+                } finally { $denied.Dispose() }
+            } finally { $bodyContent.Dispose() }
+        } finally { $http.Dispose() }
+        Pass 'real daemon approval rejected the SSH write' @{ approval = $approval.id; writePosts = (Writes) - $posts }
+
         $lost = ReadBody $profile 'lost.txt'
         $posts = Writes
         $null = Fault '/sftp/write' drop
@@ -417,6 +441,13 @@ default_host_max_sessions = 16
         Pass 'lost write reply verified by read with one write POST' @{ writePosts = (Writes) - $posts; digest = (Digest $replacementB64) }
     }
 
+    $audit = @(foreach ($row in (Api '/audit?limit=120')) {
+        if ($row.host -ceq $profile.name -and $row.command -like "sftp write $folder/*") { $row }
+    })
+    Check (@($audit | Where-Object { $_.command -ceq "sftp write $folder/lost.txt" -and $_.exit_code -eq 0 }).Count -eq 1 -and
+        @($audit | Where-Object { $_.command -ceq "sftp write $folder/approval.txt" -and $_.decision -eq 'rejected' }).Count -eq 1) 'Expected verified write and rejected write audit rows are missing.'
+    ConvertTo-Json -InputObject $audit -Depth 8 | Set-Content -LiteralPath (Join-Path $outDir 'editor-audit.json') -Encoding utf8
+    Pass 'daemon recorded one lost-reply write success and one approval rejection' @{ verified = 1; rejected = 1 }
     $after = @(Api '/sessions' | Where-Object { $_ }).Count
     $pty = @(Trace | Where-Object { $_.path -match '^/terminal(?:[/?]|$)|^/sftp/terminal/' })
     Check ($before -eq 0 -and $after -eq 0 -and $pty.Count -eq 0) 'Editor started or relied on a PTY.'
