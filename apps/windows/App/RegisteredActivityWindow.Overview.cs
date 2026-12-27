@@ -33,7 +33,8 @@ internal sealed partial class RegisteredActivityWindow
             (ActivityView.Activity, "实时活动"), (ActivityView.Overview, "服务概览"), (ActivityView.Topology, "连接拓扑") })
         {
             var tab = Id(new ToggleButton { Content = title }, $"{page}Tab");
-            tab.Click += (_, _) => ShowView(page);
+            tab.Checked += (_, _) => { if (view != page) ShowView(page); };
+            tab.Click += (_, _) => { if (view == page) tab.IsChecked = true; };
             viewTabs.Add(page, tab);
             tabs.Children.Add(tab);
         }
