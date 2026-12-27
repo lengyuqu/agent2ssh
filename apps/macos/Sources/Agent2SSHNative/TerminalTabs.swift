@@ -231,7 +231,7 @@ enum TerminalTabMoveDirection: Int, CaseIterable {
     case right = 1
 }
 
-/// Each rendered tab strip owns its drag state. The provider only carries a
+/// Each rendered tab strip owns its drag state. The pointer gesture carries a
 /// nonce, so another strip cannot apply the drop, even over the same workspace.
 @MainActor
 final class TerminalTabDrag {

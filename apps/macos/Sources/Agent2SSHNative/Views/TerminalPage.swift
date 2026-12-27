@@ -329,9 +329,7 @@ private struct TerminalTabBar: View {
     let newTab: () -> Void
     @State private var renaming: TerminalTab?
     @State private var tabDrag = TerminalTabDrag()
-    @State private var dragToken: Data?
-    @State private var tabFrames: [UUID: CGRect] = [:]
-    @GestureState private var dropTarget: UUID?
+    @State private var dropTarget: UUID?
 
     private var density: LayoutDensity { layout.mode.density }
     private var rowHeight: CGFloat { density.tabHeight + 4 }
@@ -360,7 +358,6 @@ private struct TerminalTabBar: View {
         .sheet(item: $renaming, onDismiss: { workspace.terminal?.focus() }) { tab in
             TabTitleEditor(tab: tab)
         }
-        .onPreferenceChange(TabFrameKey.self) { tabFrames = $0 }
         .onDisappear(perform: cancelTabDrag)
         .onChange(of: workspace.isPresentedService) { _, _ in cancelTabDrag() }
     }
@@ -639,7 +636,15 @@ private struct TerminalTabBar: View {
             .accessibilityIdentifier("tab-\(tab.originHost)-\(tab.originNumber)")
             .accessibilityAddTraits(active ? [.isSelected] : [])
             .accessibilityActions { tabMoveActions(for: tab, showUnavailable: false) }
-            .simultaneousGesture(reorderGesture(for: tab))
+            .overlay {
+                TabPointerArea(tabID: tab.id, strip: tabDrag, instance: workspace.instanceToken,
+                               hover: $dropTarget, select: { workspace.selectTab(tab) },
+                               move: { nonce, target in
+                    tabDrag.drop(nonce, onto: target, tabs: workspace.tabs,
+                                 instance: workspace.instanceToken, presented: workspace.isPresentedService)
+                })
+                .accessibilityHidden(true)
+            }
             Button {
                 workspace.requestCloseTab(tab)
             } label: {
@@ -664,9 +669,6 @@ private struct TerminalTabBar: View {
         }
         .contentShape(Rectangle())
         .help("\(tab.address) · \(tab.active.status)")
-        .background(GeometryReader { geometry in
-            Color.clear.preference(key: TabFrameKey.self, value: [tab.id: geometry.frame(in: .global)])
-        })
         .contextMenu {
             if workspace.hosts.contains(where: tab.active.matches) {
                 Button(L("为 \(tab.active.host) 新建标签页")) { workspace.openTerminal(for: tab.active.host, newTab: true) }
@@ -678,30 +680,9 @@ private struct TerminalTabBar: View {
         }
     }
 
-    // The label is a Button. A pasteboard drag on its parent does not
-    // receive the pointer sequence that began inside the button.
-    private func reorderGesture(for tab: TerminalTab) -> some Gesture {
-        DragGesture(minimumDistance: 5, coordinateSpace: .global)
-            .updating($dropTarget) { value, target, _ in
-                target = tabFrames.first(where: { $0.value.contains(value.location) })?.key
-            }
-            .onChanged { _ in
-                guard dragToken == nil, workspace.isPresentedService, workspace.tabs.displayed,
-                      workspace.tabs.tabs.count > 1 else { return }
-                dragToken = tabDrag.begin(tab.id, instance: workspace.instanceToken)
-            }
-            .onEnded { value in
-                defer { cancelTabDrag() }
-                guard let dragToken,
-                      let target = tabFrames.first(where: { $0.value.contains(value.location) })?.key else { return }
-                _ = tabDrag.drop(dragToken, onto: target, tabs: workspace.tabs,
-                                 instance: workspace.instanceToken, presented: workspace.isPresentedService)
-            }
-    }
-
     private func cancelTabDrag() {
         tabDrag.cancel()
-        dragToken = nil
+        dropTarget = nil
     }
 
     private func tabMoveActions(for tab: TerminalTab, showUnavailable: Bool) -> some View {
@@ -720,13 +701,6 @@ private struct TerminalTabBar: View {
                 .accessibilityIdentifier("tab-move-\(left ? "left" : "right")-\(tab.originHost)-\(tab.originNumber)")
             }
         }
-    }
-}
-
-private struct TabFrameKey: PreferenceKey {
-    static let defaultValue: [UUID: CGRect] = [:]
-    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
 }
 
