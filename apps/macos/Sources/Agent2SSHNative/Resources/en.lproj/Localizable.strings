@@ -5047,3 +5047,8 @@
 "别名按值展开，序列作为列表值使用。保存提交展开后的剧本，注释、锚点和别名仅保留在当前编辑器。" = "Aliases expand to values. A sequence reference stays a list. Saving submits the expanded playbook. The original comments, anchors and aliases stay in this editor.";
 "表单内容已变化。这里仍保留之前的 YAML 原文。切回表单可继续操作，或确认重新生成。" = "The form has changed. This editor still holds the previous YAML source. Return to the form or choose to regenerate it.";
 "当前 daemon 无法完整保存剧本的扩展字段。草稿已保留。" = "This daemon cannot fully save playbook extension fields. The draft has been kept.";
+"导航" = "Navigate";
+"关联导航" = "Related modules";
+"打开当前服务中的模块" = "Open the module on the current service";
+"当前服务不提供此模块" = "This module is unavailable on the current service";
+"导航来源已变化，请重新选择。" = "The navigation source changed. Choose it again.";

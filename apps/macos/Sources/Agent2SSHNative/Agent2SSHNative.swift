@@ -172,6 +172,11 @@ struct MainWindow: View {
     /// two overlays have different shortcuts and different lifetimes.
     @State private var commandPaletteOpen = false
     @State private var commandPaletteMCPDirectory = false
+    @State private var paletteNavigationScope: ModuleNavigationScope?
+    @State private var navigationHosts = false
+    @State private var hostSearchFocused = false
+    @State private var navigationApprovals = false
+    @State private var servicePickerOpen = false
     @State private var binaryFileWindow = BinaryFileWindowCoordinator()
     @State private var orderedSFTPBatch = OrderedSFTPBatchWindowCoordinator()
     @State private var paletteFocusReturn: CommandPaletteFocusReturn?
@@ -200,7 +205,7 @@ struct MainWindow: View {
     /// The sidebar is shown when the preference says so, unless the window is
     /// too narrow for a docked sidebar. The override is a rendering decision.
     private var sidebarVisible: Bool {
-        windowPolicy.sidebarVisible(preference: layout.visible(.side))
+        windowPolicy.sidebarVisible(preference: layout.visible(.side) || navigationHosts)
     }
 
     private var canDockApproval: Bool {
@@ -210,13 +215,13 @@ struct MainWindow: View {
     /// At a narrow width the sidebar can only be an overlay, and only because
     /// the user asked for it — never because a new approval arrived.
     private var sidebarOverlayShown: Bool {
-        windowPolicy.narrow && layout.visible(.side) && overlays.sidebarOverlayRequested
+        windowPolicy.narrow && ((layout.visible(.side) && overlays.sidebarOverlayRequested) || navigationHosts)
     }
 
     /// The approval panel takes a grid column only when there is room for both
     /// it and a readable terminal.
     private var approvalDocked: Bool {
-        (layout.visible(.review) || overlays.autoOpened) && canDockApproval
+        (layout.visible(.review) || overlays.autoOpened || navigationApprovals) && canDockApproval
     }
 
     /// Too narrow to dock: the user's open approval preference becomes an
@@ -224,7 +229,7 @@ struct MainWindow: View {
     /// open puts it on screen.
     private var approvalOverlayShown: Bool {
         (windowPolicy.approvalOverlay(preference: layout.visible(.review), sidebarDocked: sidebarVisible)
-            || overlays.approvalOverlayForced)
+            || overlays.approvalOverlayForced || (navigationApprovals && !canDockApproval))
             && !overlays.overlayDismissed
     }
 
@@ -236,17 +241,11 @@ struct MainWindow: View {
             .onAppear {
                 if let injectedLayout { layout = injectedLayout }
                 bindTopologyCallbacks()
-                workspace.dismissCommandPalette = { closeCommandPalette() }
-                lifecycle?.openSettings = { openSettings() }
-                lifecycle?.presentCommandPalette = { openCommandPalette() }
                 lifecycle?.showApprovals = {
                     overlays.revealApprovalsOverlayForNavigation(layout: layout,
                                                                  canDockApproval: canDockApproval,
                                                                  forceOverlay: !canDockApproval)
                 }
-            }
-            .onChange(of: commandPaletteOpen, initial: true) { _, open in
-                workspace.isCommandPaletteOpen = open
             }
             .onChange(of: workspace.mainPageRequest) { _, request in
                 guard let request else { return }
@@ -254,16 +253,8 @@ struct MainWindow: View {
                 page = request
                 if request == .terminal { workspace.terminal?.focus() }
             }
-            .overlay {
-                if commandPaletteOpen {
-                    CommandPalette(workspace: workspace, mcpDirectory: commandPaletteMCPDirectory,
-                                   onChoose: runPaletteCommand,
-                                   onClose: { closeCommandPalette() })
-                        .transition(.opacity)
-                        .zIndex(50)
-                }
-            }
             .focusedSceneValue(\.consoleActions, actions)
+            .focusedSceneValue(\.moduleNavigation, moduleNavigation)
             .overlay(alignment: .top) {
                 // While a confirmed broadcast waits for approval the sheet is
                 // dismissed so this window (and its approval sidebar) stays
@@ -373,11 +364,13 @@ struct MainWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            RemoteWorkflowPicker(local: workspace)
+            RemoteWorkflowPicker(local: workspace, onPresentationChange: { servicePickerOpen = $0 })
             WorkRecoveryArea(workspace: workspace.remoteWorkflow.active ?? workspace)
                 .id(ObjectIdentifier(workspace.remoteWorkflow.active ?? workspace))
             if let remote = workspace.remoteWorkflow.active {
-                RemoteWorkflowView(workspace: remote, workflow: workspace.remoteWorkflow, layout: layout)
+                RemoteWorkflowView(workspace: remote, workflow: workspace.remoteWorkflow, layout: layout,
+                                   navigationBlocked: servicePickerOpen,
+                                   revealWindowForNavigation: { lifecycle?.showMainWindow() })
                     .id(remote.instanceToken)
             } else {
                 localBody
@@ -388,6 +381,28 @@ struct MainWindow: View {
         }
         .onChange(of: workspace.remoteWorkflow.active?.hostReveal) { _, request in
             if let remote = workspace.remoteWorkflow.active { presentInspection(request, in: remote) }
+        }
+        .onAppear {
+            workspace.dismissCommandPalette = { closeCommandPalette() }
+            lifecycle?.openSettings = { openSettings() }
+            lifecycle?.presentCommandPalette = { openCommandPalette() }
+        }
+        .onChange(of: workspace.remoteWorkflow.active?.instanceToken) { _, _ in
+            closeCommandPalette(restoreFocus: false)
+        }
+        .overlay {
+            if commandPaletteOpen, let scope = paletteNavigationScope {
+                CommandPalette(workspace: scope.workspace, mcpDirectory: commandPaletteMCPDirectory,
+                               onChoose: runPaletteCommand,
+                               onClose: { closeCommandPalette() })
+                    .transition(.opacity)
+                    .zIndex(50)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ModuleNavigationRequest.notification)) { notice in
+            guard let request = notice.object as? ModuleNavigationRequest,
+                  workspace.remoteWorkflow.active == nil, request.scope.workspace === workspace else { return }
+            navigateModule(request, revealMainWindow: true)
         }
     }
 
@@ -408,6 +423,8 @@ struct MainWindow: View {
                 if promptPollingRevision != nil { await workspace.credentials.pollPrompts() }
             }
             .onChange(of: page) { _, current in
+                navigationHosts = false
+                navigationApprovals = false
                 workspace.tabs.displayed = current == .terminal
                 if current == .terminal { workspace.terminal?.focus() }
             }
@@ -423,6 +440,7 @@ struct MainWindow: View {
             TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
                       toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
                       leaveFocus: leaveFocus, openMcpOperations: { openCommandPalette(mcpDirectory: true) })
+            relatedNavigationBar
             FileDraftRecoveryBanner(store: workspace.remoteEditors)
             content
                 .overlay(alignment: .topTrailing) { approvalNotificationBanner }
@@ -430,6 +448,95 @@ struct MainWindow: View {
                        openTerminal: returnToTerminal, locate: locate)
         }
         .overlay(alignment: .topLeading) { peeks }
+    }
+
+    private var relatedNavigationBar: some View {
+        let scope = navigationScope
+        return RelatedNavigation(source: navigationSource, workspace: workspace) { module in
+            navigateModule(ModuleNavigationRequest(module: module, scope: scope))
+        }
+    }
+
+    private var navigationSource: NavigationModule {
+        if navigationHosts || hostSearchFocused { return .hosts }
+        switch page {
+        case .terminal:
+            return workspace.terminal == nil || (sidebarVisible && workspace.selected != workspace.terminal?.host)
+                ? .hosts : .terminal
+        case .audit: return .audit
+        case .activity:
+            switch workspace.activitySection {
+            case .overview: return .dashboard
+            case .tunnels: return .tunnels
+            case .sessions: return .residentSessions
+            case .containers: return .containers
+            case .events, .jobs: return .activity
+            }
+        case .credentials: return .dashboard
+        }
+    }
+
+    private var navigationScope: ModuleNavigationScope {
+        .current(workspace, onTerminal: page == .terminal, preferHost: navigationSource == .hosts)
+    }
+
+    private var moduleNavigation: ModuleNavigationActions {
+        ModuleNavigationActions(available: { $0.isAvailable(in: workspace) }, open: { module in
+            navigateModule(ModuleNavigationRequest(module: module, scope: navigationScope))
+        })
+    }
+
+    private func navigateModule(_ request: ModuleNavigationRequest, revealMainWindow: Bool = false) {
+        let module = request.module
+        guard !commandPaletteOpen, !paletteOpen, !servicePickerOpen,
+              workspace.remoteWorkflow.active == nil, !workspace.remoteWorkflow.busy,
+              !workspace.isCommandPaletteOpen, workspace.pendingSnippet == nil,
+              ModuleNavigationInput.allowsNavigation(), module.isAvailable(in: workspace) else { return }
+        guard request.scope.matches(workspace, module: module) else {
+            workspace.noteAction(L("导航来源已变化，请重新选择。"))
+            return
+        }
+        navigationHosts = module == .hosts
+        navigationApprovals = module == .approvals
+        if revealMainWindow { lifecycle?.showMainWindow() }
+        switch module {
+        case .approvals:
+            overlays.sidebarOverlayRequested = false
+            overlays.overlayDismissed = false
+        case .dashboard: showActivity(.overview)
+        case .terminal:
+            page = .terminal
+            workspace.tabs.displayed = true
+            workspace.terminal?.focus()
+        case .execute: workspace.execution.launch(host: request.scope.host)
+        case .hosts:
+            if let host = request.scope.host { workspace.selected = host }
+        case .files:
+            if let host = request.scope.host { workspace.fileBrowser.open(workspace, host: host) }
+            else { workspace.fileBrowser.open(workspace) }
+        case .tunnels: showActivity(.tunnels)
+        case .audit: page = .audit
+        case .activity: showActivity(.events)
+        case .topology: workspace.topology.launch()
+        case .residentSessions:
+            workspace.sessions.navigate(to: .resident(id: nil))
+            showActivity(.sessions)
+        case .containers: showActivity(.containers)
+        case .proxies: showSettings(.proxies)
+        case .keys: showSettings(.keys)
+        case .recordings: showSettings(.recordings)
+        case .sync, .config: showSettings(.configSync)
+        }
+    }
+
+    private func showActivity(_ section: TunnelSection) {
+        workspace.activitySection = section
+        page = .activity
+    }
+
+    private func showSettings(_ section: SettingsSection) {
+        workspace.settingsSection = section
+        openSettings()
     }
 
     @ViewBuilder private var approvalNotificationBanner: some View {
@@ -581,7 +688,13 @@ struct MainWindow: View {
     /// closing restores focus where the user was. Re-triggering while open
     /// never creates a second panel; it just keeps focus in the search field.
     private func openCommandPalette(mcpDirectory: Bool = false) {
-        guard !commandPaletteOpen, let window = NSApp.keyWindow else { return }
+        guard !commandPaletteOpen, !servicePickerOpen, !workspace.remoteWorkflow.busy,
+              !workspace.remoteWorkflow.needsReselection,
+              ModuleNavigationInput.allowsNavigation(), let window = NSApp.keyWindow else { return }
+        let scope = workspace.remoteWorkflow.active.map { ModuleNavigationScope.current($0, onTerminal: $0.tabs.displayed) }
+            ?? navigationScope
+        paletteNavigationScope = scope
+        scope.workspace.isCommandPaletteOpen = true
         paletteFocusReturn = CommandPaletteFocusReturn(window: window)
         commandPaletteMCPDirectory = mcpDirectory
         commandPaletteOpen = true
@@ -594,6 +707,9 @@ struct MainWindow: View {
     private func closeCommandPalette(restoreFocus: Bool = true) {
         guard commandPaletteOpen else { return }
         commandPaletteOpen = false
+        let source = paletteNavigationScope?.workspace
+        paletteNavigationScope = nil
+        source?.isCommandPaletteOpen = false
         let focus = paletteFocusReturn
         paletteFocusReturn = nil
         guard restoreFocus, let focus else { return }
@@ -601,7 +717,7 @@ struct MainWindow: View {
             guard !commandPaletteOpen, let window = focus.window, window.isKeyWindow,
                   window.attachedSheet == nil, !focus.restore()
             else { return }
-            if let session = workspace.terminal, !session.isClosed {
+            if let session = source?.terminal, !session.isClosed {
                 session.focus()
             } else {
                 window.makeFirstResponder(nil)
@@ -617,6 +733,19 @@ struct MainWindow: View {
     /// returned to the original surface. Every branch is navigation or a
     /// pre-fill through an existing confirmation-protected entry point.
     private func runPaletteCommand(_ destination: PaletteDestination) {
+        if case let .module(module) = destination {
+            let scope = paletteNavigationScope
+            closeCommandPalette(restoreFocus: false)
+            guard let scope else { return }
+            let request = ModuleNavigationRequest(module: module, scope: scope)
+            if scope.workspace === workspace { navigateModule(request) }
+            else { request.send() }
+            return
+        }
+        guard paletteNavigationScope?.workspace === workspace, workspace.remoteWorkflow.active == nil else {
+            closeCommandPalette()
+            return
+        }
         closeCommandPalette()
         switch destination {
         case .page(let destinationPage):
@@ -760,6 +889,8 @@ struct MainWindow: View {
             workspace.splitTerminal(direction)
         case .refresh:
             workspace.refresh()
+        case .module:
+            break
         }
     }
 
@@ -839,7 +970,7 @@ struct MainWindow: View {
         HStack(spacing: 0) {
             if sidebarVisible {
                 HostSidebar(workspace: workspace, action: $hostAction, open: open, layout: layout,
-                            compact: density == .compact)
+                            compact: density == .compact, onSearchFocusChange: { hostSearchFocused = $0 })
                     // A fixed width, not `idealWidth`: the drag writes this
                     // value on drop, so the layout must not also be trying to
                     // pull it back to a stored ideal on every frame.
@@ -851,7 +982,10 @@ struct MainWindow: View {
             main
             if approvalDocked {
                 ApprovalPanel(workspace: workspace, layout: layout, openAudit: openAudit,
-                              onFold: { overlays.autoOpened = false })
+                              onFold: {
+                                  overlays.autoOpened = false
+                                  navigationApprovals = false
+                              }, localNavigation: AnyView(relatedApprovalNavigation))
                     .frame(minWidth: 260, idealWidth: 320, maxWidth: 380)
             }
         }
@@ -867,7 +1001,7 @@ struct MainWindow: View {
     /// `side` preference keeps whatever the user last chose.
     private var sidebarOverlay: some View {
         HostSidebar(workspace: workspace, action: $hostAction, open: open, layout: layout,
-                    compact: density == .compact)
+                    compact: density == .compact, onSearchFocusChange: { hostSearchFocused = $0 })
             .frame(width: max(240, min(320, layout.profile.width)))
             .frame(maxHeight: .infinity)
             .background(NativeAppColors.chrome)
@@ -878,6 +1012,7 @@ struct MainWindow: View {
             .overlay(alignment: .topTrailing) {
                 Button {
                     overlays.sidebarOverlayRequested = false
+                    navigationHosts = false
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 13))
@@ -953,7 +1088,8 @@ struct MainWindow: View {
     /// of taking a column, so the terminal keeps its readable width; closing it
     /// is an overlay decision and does not rewrite the `review` preference.
     private var approvalOverlay: some View {
-        ApprovalPanel(workspace: workspace, layout: layout, openAudit: openAudit)
+        ApprovalPanel(workspace: workspace, layout: layout, openAudit: openAudit,
+                      localNavigation: AnyView(relatedApprovalNavigation))
             .frame(width: min(340, max(260, windowWidth * 0.42)))
             .frame(maxHeight: .infinity)
             .background(NativeAppColors.raised)
@@ -967,6 +1103,7 @@ struct MainWindow: View {
                 Button {
                     // Overlay only: the preference stays as the user left it.
                     overlays.dismissApprovalOverlay()
+                    navigationApprovals = false
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 13))
@@ -978,6 +1115,13 @@ struct MainWindow: View {
                 .accessibilityLabel(L("收起审批浮层"))
                 .accessibilityIdentifier("close-approval-overlay")
             }
+    }
+
+    private var relatedApprovalNavigation: some View {
+        let scope = ModuleNavigationScope.current(workspace, onTerminal: false)
+        return RelatedNavigation(source: .approvals, workspace: workspace, identifier: "approval-related-navigation") {
+            navigateModule(ModuleNavigationRequest(module: $0, scope: scope))
+        }
     }
 
     private func openAudit(_ host: String, _ source: String?) {
@@ -1087,6 +1231,10 @@ struct MainWindow: View {
     }
 
     private func toggleSidebar() {
+        if navigationHosts {
+            navigationHosts = false
+            return
+        }
         if windowPolicy.narrow {
             if sidebarOverlayShown {
                 overlays.sidebarOverlayRequested = false
@@ -1101,6 +1249,10 @@ struct MainWindow: View {
     }
 
     private func toggleApprovals() {
+        if navigationApprovals {
+            navigationApprovals = false
+            return
+        }
         overlays.toggleApprovals(layout: layout,
                                  canDockApproval: canDockApproval,
                                  approvalOverlayShown: approvalOverlayShown,
@@ -1285,6 +1437,7 @@ struct SettingsView: View {
             ConfigSyncSettingsView(workspace: workspace)
         case .recordings:
             RecordingSettingsView(workspace: workspace)
+                .relatedNavigation(.recordings, workspace: workspace)
         case .connection:
             ConnectionAlgorithmSettingsView(workspace: workspace)
         case .security:
@@ -1299,12 +1452,14 @@ struct SettingsView: View {
             AgentIntegrationSettingsView(workspace: workspace)
         case .keys:
             ManagedKeysView(workspace: workspace)
+                .relatedNavigation(.keys, workspace: workspace)
         case .groups:
             ConnectionSettingsView(workspace: workspace, isProxy: false, revision: workspace.hostRevision)
                 .id("groups-\(workspace.hostRevision?.uuidString ?? "")")
         case .proxies:
             ConnectionSettingsView(workspace: workspace, isProxy: true, revision: workspace.hostRevision)
                 .id("proxies-\(workspace.hostRevision?.uuidString ?? "")")
+                .relatedNavigation(.proxies, workspace: workspace)
         case .trust:
             TrustSettingsView(workspace: workspace, revision: workspace.hostRevision)
                 .id("trust-\(workspace.hostRevision?.uuidString ?? "")")

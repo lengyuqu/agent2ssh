@@ -51,6 +51,7 @@ struct ConsoleCommands: Commands {
     let lifecycle: AppLifecycle
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.consoleActions) private var actions
+    @FocusedValue(\.moduleNavigation) private var navigation
 
     var body: some Commands {
         let _ = AppearancePreferences.shared.language
@@ -169,6 +170,15 @@ struct ConsoleCommands: Commands {
             Divider()
             Button(L("退出专注")) { actions?.leaveFocus() }
                 .disabled(actions?.mode != .focus)
+        }
+        CommandMenu(L("导航")) {
+            ForEach(Array(NavigationModule.shortcuts.enumerated()), id: \.element) { index, module in
+                Button(module.title) { navigation?.open(module) }
+                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))),
+                                      modifiers: [.control, .command])
+                    .disabled(navigation?.available(module) != true)
+                    .accessibilityIdentifier("menu-navigate-\(module.id)")
+            }
         }
     }
 }

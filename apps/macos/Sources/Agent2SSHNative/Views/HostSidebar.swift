@@ -7,6 +7,7 @@ struct HostSidebar: View {
     let open: (String, Bool) -> Void
     @Bindable var layout: LayoutPreferences
     var compact = false
+    var onSearchFocusChange: (Bool) -> Void = { _ in }
     @State private var search = ""
     @State private var revealedGroup: String?
     @State private var scrollRequest: Workspace.HostReveal?
@@ -127,6 +128,8 @@ struct HostSidebar: View {
             revealedGroup = layout.profile.foldedGroups.contains(group) ? group : nil
             scrollRequest = request
         }
+        .onChange(of: searchFocused) { _, focused in onSearchFocusChange(focused) }
+        .onDisappear { if searchFocused { onSearchFocusChange(false) } }
         .onChange(of: workspace.searchFocus) {
             searchFocused = true
         }
