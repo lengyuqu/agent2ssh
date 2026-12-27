@@ -196,8 +196,17 @@ function Open-WebDav {
     }
     $condition = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::NameProperty, 'WebDAV 备份')
-    $category = (Ui SettingsCategories).FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-    $category.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $categoryFilter = $condition
+    $selection = @{}
+    Await {
+        $categories = Ui SettingsCategories
+        if (!$categories) { return $false }
+        $item = $categories.FindFirst([Windows.Automation.TreeScope]::Descendants, $categoryFilter)
+        if (!$item -or !$item.Current.IsEnabled) { return $false }
+        $selection.row = $item
+        return $true
+    } 'The WebDAV settings category was not ready.'
+    $selection.row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Await { Visible WebDavAutoBackupStatus } 'The integrated package did not expose the local automatic backup panel.'
 }
 function New-LocalHost([string]$alias) {

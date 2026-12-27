@@ -181,17 +181,35 @@ public sealed partial class MainWindow
     private static string ImportSummary(TrustImport value) =>
         $"新增 {value.Imported} 条 · 跳过 {value.Skipped} 条 · 冲突 {value.Conflicts} 条";
 
-    private async void ForgetOpenSshTrust(object sender, RoutedEventArgs e)
+    private async void ForgetOpenSshTrust(object sender, RoutedEventArgs e) =>
+        await ReviewSystemTrust(null, client);
+
+    private async Task ReviewSystemTrust(HostEntry? selected, DaemonClient? original)
     {
+        if (original == null || !original.Endpoint.IsLoopback || original != client ||
+            !Supports("known-hosts.system-forget") || !MayOpenServiceTools) return;
         await RunManagement(async (source, ct) =>
         {
-            var host = Field("TrustForgetHost", "主机地址");
-            var port = Field("TrustForgetPort", "端口", "22");
+            async Task CheckProfile()
+            {
+                if (source != original || source != client) throw new DaemonInstanceChangedException();
+                if (selected == null) return;
+                var entry = (await source.Hosts(ct)).SingleOrDefault(item => item.Name == selected.Name);
+                if (entry == null || entry.ChangesConnection(selected) || source != client)
+                    throw new InvalidOperationException("主机地址或连接信息已变化，请重新选择。");
+            }
+            await CheckProfile();
+            var host = Field("TrustForgetHost", "主机地址", selected?.Host);
+            var port = Field("TrustForgetPort", "端口", (selected?.Port ?? 22).ToString(CultureInfo.InvariantCulture));
             string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ssh", "known_hosts");
             SystemTrust? preview = null;
             await EditDialog("预览移除 OpenSSH 记录", "预览",
                 Form(new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap }, host, port),
-                async () => preview = await source.ForgetSystemTrust(Required(host), Port(port), path, null, ct), ct);
+                async () =>
+                {
+                    await CheckProfile();
+                    preview = await source.ForgetSystemTrust(Required(host), Port(port), path, null, ct);
+                }, ct);
             if (preview == null) return;
             string summary = $"{preview.HostName}:{preview.Port}\n匹配 {preview.Matching} 条\n" +
                 $"文件 · {preview.Path}\n备份 · {preview.BackupPath}";
@@ -202,6 +220,7 @@ public sealed partial class MainWindow
             }
             await ConfirmManagement("移除这些 OpenSSH 记录？", "移除", summary, async () =>
             {
+                await CheckProfile();
                 var result = await source.ForgetSystemTrust(preview.HostName, preview.Port, preview.Path, preview.Revision, ct);
                 ManagementStatus.Text = $"已移除 {result.Removed} 条 · 备份 {result.BackupPath}";
             }, ct);

@@ -428,6 +428,11 @@ function Desktop-Directory {
     Matches 4
     Select-Host
     Check (Exact-Target $east) 'Initial selection resolved to the wrong East address.'
+    foreach ($order in '别名升序','别名降序','地址升序','地址降序','保持连接状态升序','保持连接状态降序','默认顺序') {
+        Select-Combo $editor RegisteredConnectionsSort $order
+        $null = Await { (Exact-Target $east) -and (Enabled Connect) } "Lost selected East host for $order"
+    }
+    Write-Host 'PASS B18 seven registered directory orders preserve the selected endpoint.'
     Click Group-beta
     $null = Await { !(Enabled Connect) -and !(Control "Host-$hostAlias") -and (Text Detail) -like '*已隐藏*' } 'Fold did not suspend the selected host.'
     Set-Search 'Staging stage-worker'
@@ -437,7 +442,7 @@ function Desktop-Directory {
     Matches 4
     Check (!(Enabled Connect) -and (Text Group-beta) -like '展开分组*') 'Clearing search did not restore the fold.'
 
-    Select-Combo $editor RegisteredConnectionsSort '按保持状态'
+    Select-Combo $editor RegisteredConnectionsSort '保持连接状态升序'
     Toggle-DisplayOwner
     Set-Facet env @('value-Stage', 'value-prod')
     Matches 3
@@ -491,12 +496,12 @@ function Desktop-Directory {
     Service $eastAlias
     Matches 4
     $sort = (Control Sort).GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
-    Check ($sort.Count -eq 1 -and $sort[0].Current.Name -ceq '按保持状态' -and (Text Display) -like '*（1）*' -and
+    Check ($sort.Count -eq 1 -and $sort[0].Current.Name -ceq '保持连接状态升序' -and (Text Display) -like '*（1）*' -and
         (Text Group-beta) -like '展开分组*East Staging*' -and !(Control "Host-$hostAlias") -and
         (Read-Search) -ceq '' -and (Text Filter) -ceq '筛选') 'East did not restore only its durable preferences.'
     Service $westAlias
     $sort = (Control Sort).GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
-    Check ($sort.Count -eq 1 -and $sort[0].Current.Name -ceq '按别名' -and (Text Display) -ceq '显示字段' -and
+    Check ($sort.Count -eq 1 -and $sort[0].Current.Name -ceq '默认顺序' -and (Text Display) -ceq '显示字段' -and
         (Text Group-beta) -like '收起分组*West Staging*') 'West preferences changed after process restart.'
     # Compare the final read-only phase against the existing East retention.
     $writes = @((Relay $local stats).requests | Where-Object { $_.method -ceq 'POST' -and $_.path -match '/connections/' })

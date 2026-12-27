@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
+using System.Text.Json.Serialization;
 using System.Linq;
 using System.Text.Json;
 
@@ -8,7 +10,19 @@ namespace Agent2SSHNative;
 
 internal sealed class RegisteredDirectoryPreferences
 {
-    public bool SortByState { get; set; }
+    public HostSortOrder SortOrder { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? SortByState
+    {
+        get => null;
+        set
+        {
+            // Preserve the previous two explicitly stored orders. New profiles
+            // start with the original order supplied by their registered service.
+            if (value.HasValue) SortOrder = value.Value ? HostSortOrder.StatusAscending : HostSortOrder.AliasAscending;
+        }
+    }
     public HashSet<string> FoldedGroups { get; set; } = new(StringComparer.Ordinal);
     public HashSet<HostAttribute> DisplayFields { get; set; } = new();
 }
@@ -36,6 +50,7 @@ internal sealed class RegisteredDirectoryPreferencesStore
     {
         if (services.TryGetValue(alias, out var preferences) && preferences != null)
         {
+            if (!Enum.IsDefined(preferences.SortOrder)) preferences.SortOrder = HostSortOrder.Default;
             preferences.FoldedGroups ??= new(StringComparer.Ordinal);
             preferences.DisplayFields ??= new();
             preferences.DisplayFields.IntersectWith(HostAttributes.All);
@@ -133,9 +148,31 @@ internal sealed class RegisteredDirectoryState(RegisteredDirectoryPreferences pr
         return new(groups, matches.Length, revealsNonMatch);
     }
 
-    private RegisteredConnectionRow[] Sort(IEnumerable<RegisteredConnectionRow> rows) =>
-        (Preferences.SortByState
-            ? rows.OrderBy(row => row.State).ThenBy(row => row.Host.Name, StringComparer.OrdinalIgnoreCase)
-            : rows.OrderBy(row => row.Host.Name, StringComparer.OrdinalIgnoreCase))
-        .ThenBy(row => row.Host.Name, StringComparer.Ordinal).ToArray();
+    private RegisteredConnectionRow[] Sort(IEnumerable<RegisteredConnectionRow> rows)
+    {
+        var order = Preferences.SortOrder;
+        var entries = rows.ToArray();
+        if (order == HostSortOrder.Default || (order.UsesStatus() && entries.All(row => row.StatusUnavailable)))
+            return entries;
+
+        var culture = CultureInfo.CurrentCulture.CompareInfo;
+        var natural = Comparer<string>.Create((a, b) =>
+            culture.Compare(a, b, CompareOptions.IgnoreCase | CompareOptions.NumericOrdering));
+        var aliases = Comparer<string>.Create((a, b) =>
+        {
+            int diff = natural.Compare(a, b);
+            return diff != 0 ? diff : string.CompareOrdinal(a, b);
+        });
+        IOrderedEnumerable<RegisteredConnectionRow> primary = order switch
+        {
+            HostSortOrder.AliasDescending => entries.OrderByDescending(row => row.Host.Name, aliases),
+            HostSortOrder.AddressAscending => entries.OrderBy(row => row.Host.Address, natural),
+            HostSortOrder.AddressDescending => entries.OrderByDescending(row => row.Host.Address, natural),
+            HostSortOrder.StatusAscending or HostSortOrder.StatusDescending =>
+                entries.OrderBy(row => row.State is RegisteredConnectionState.Unknown or RegisteredConnectionState.Unavailable
+                    ? int.MaxValue : order == HostSortOrder.StatusDescending ? -(int)row.State : (int)row.State),
+            _ => entries.OrderBy(row => row.Host.Name, aliases)
+        };
+        return primary.ThenBy(row => row.Host.Name, aliases).ToArray();
+    }
 }

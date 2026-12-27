@@ -73,7 +73,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(matchCount, AutomationLiveSetting.Polite);
-        sort.ItemsSource = new[] { "按别名", "按保持状态" };
+        sort.ItemsSource = Enum.GetValues<HostSortOrder>().Select(order => order.Title()).ToArray();
         sort.SelectedIndex = 0;
 
         AddRow(Bar(services, refreshServices));
@@ -113,7 +113,8 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         sort.SelectionChanged += (_, _) =>
         {
             if (changingDirectory || directory is not { } state || Busy || loading) return;
-            state.Preferences.SortByState = sort.SelectedIndex == 1;
+            if (!Enum.IsDefined((HostSortOrder)sort.SelectedIndex)) return;
+            state.Preferences.SortOrder = (HostSortOrder)sort.SelectedIndex;
             SaveDirectory();
             ShowRows();
         };
@@ -395,7 +396,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         try
         {
             search.Text = directory?.Query ?? "";
-            sort.SelectedIndex = directory?.Preferences.SortByState == true ? 1 : 0;
+            sort.SelectedIndex = (int)(directory?.Preferences.SortOrder ?? HostSortOrder.Default);
         }
         finally { changingDirectory = false; }
     }

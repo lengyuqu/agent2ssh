@@ -415,6 +415,9 @@ public sealed partial class MainWindow
         var tunnel = new MenuFlyoutItem { Text = "新建隧道…" };
         var execute = new MenuFlyoutItem { Text = "执行命令…" };
         var files = new MenuFlyoutItem { Text = "查看文件" };
+        var trust = new MenuFlyoutItem { Text = "移除 OpenSSH 信任记录…" };
+        AutomationProperties.SetAutomationId(trust, "SidebarContextSystemTrust");
+        var original = client;
         AutomationProperties.SetAutomationId(newTab, "SidebarContextNewTab");
         AutomationProperties.SetAutomationId(right, "SidebarContextRight");
         AutomationProperties.SetAutomationId(below, "SidebarContextBelow");
@@ -430,6 +433,8 @@ public sealed partial class MainWindow
         menu.Items.Add(tunnel);
         menu.Items.Add(execute);
         menu.Items.Add(files);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(trust);
         menu.Opening += (_, _) =>
         {
             bool existing = FindTerminalTab(item.Host) != null;
@@ -439,6 +444,8 @@ public sealed partial class MainWindow
             right.IsEnabled = below.IsEnabled = newTab.IsEnabled && currentPane != null;
             tunnel.IsEnabled = TunnelCapable && !tunnelBusy;
             execute.IsEnabled = ExecutionCapable;
+            trust.IsEnabled = original != null && original == client && original.Endpoint.IsLoopback &&
+                Supports("known-hosts.system-forget") && MayOpenServiceTools && !managementBusy;
         };
         open.Click += (_, _) => OpenTerminal(item.Host, alwaysNew: false);
         newTab.Click += (_, _) => OpenTerminal(item.Host, alwaysNew: true);
@@ -449,6 +456,11 @@ public sealed partial class MainWindow
         execute.Tag = item.Host;
         execute.Click += (_, _) => ShowExecutionForHost(item.Host);
         files.Click += (_, _) => OpenFilesForHost(item.Host);
+        trust.Click += async (_, _) =>
+        {
+            if (original != null && original == client && MayOpenServiceTools && !managementBusy)
+                await ReviewSystemTrust(item.Host, original);
+        };
         args.ItemContainer.ContextFlyout = menu;
     }
 }

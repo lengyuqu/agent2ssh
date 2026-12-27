@@ -371,7 +371,7 @@ try {
     Reset-Trace
     if (!$FixtureOnly) {
         Open-Desktop
-        Select-Combo Sort '按保持状态'
+        Select-Combo Sort '保持连接状态升序'
         $search = Control Search
         $search.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($hostAlias)
         $null = Await { (Choice (Control HostList) $hostAlias) -and !(Choice (Control HostList) $otherAlias) } 'Host search was not applied.'

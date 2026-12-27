@@ -27,20 +27,38 @@ internal static class RegisteredDirectoryTests
         var temporary = Directory.CreateTempSubdirectory("a2s-registered-directory-");
         try
         {
+            File.WriteAllText(Path.Combine(temporary.FullName, "registered-directory.json"),
+                """{"old":{"SortByState":true},"otherOld":{"SortByState":false}}""");
             var store = new RegisteredDirectoryPreferencesStore(temporary.FullName);
+            Check(store.ForService("old").SortOrder == HostSortOrder.StatusAscending &&
+                store.ForService("otherOld").SortOrder == HostSortOrder.AliasAscending, "legacy preference migration");
+            var sample = Snapshot(binding, [worker with { Name = "node10", Host = "10.0.0.2" },
+                api with { Host = "10.0.0.10", User = "tester", Port = 2201 }, console with { Name = "node2", Host = "10.0.0.2" }]);
+            foreach (var (order, expected) in new[]
+            {
+                (HostSortOrder.Default, "node10,api,node2"), (HostSortOrder.AliasAscending, "api,node2,node10"),
+                (HostSortOrder.AliasDescending, "node10,node2,api"), (HostSortOrder.AddressAscending, "node2,node10,api"),
+                (HostSortOrder.AddressDescending, "api,node2,node10"), (HostSortOrder.StatusAscending, "node2,node10,api"),
+                (HostSortOrder.StatusDescending, "api,node2,node10")
+            })
+            {
+                var test = new RegisteredDirectoryState(new() { SortOrder = order });
+                Check(string.Join(",", test.Build(sample).VisibleRows.Select(r => r.Host.Name)) == expected, order.Title());
+            }
+            Console.WriteLine("PASS B18 seven registered sort orders and preference migration");
             var state = new RegisteredDirectoryState(store.ForService("peer"));
             var other = new RegisteredDirectoryState(store.ForService("other"));
             state.Preferences.FoldedGroups.Add("apps");
             state.Preferences.DisplayFields.Add(HostAttribute.Owner);
-            state.Preferences.SortByState = true;
+            state.Preferences.SortOrder = HostSortOrder.StatusAscending;
             Check(store.Save(), "save directory preferences");
             Check(!File.Exists(Path.Combine(temporary.FullName, "layout.json")), "dedicated file leaves local layout alone");
-            Check(!other.Preferences.SortByState && other.Preferences.FoldedGroups.Count == 0 &&
+            Check(other.Preferences.SortOrder == HostSortOrder.Default && other.Preferences.FoldedGroups.Count == 0 &&
                 other.Preferences.DisplayFields.Count == 0, "preferences are service-specific");
 
             var restored = new RegisteredDirectoryPreferencesStore(temporary.FullName);
             var saved = restored.ForService("peer");
-            Check(saved.SortByState && saved.FoldedGroups.SetEquals(["apps"]) &&
+            Check(saved.SortOrder == HostSortOrder.StatusAscending && saved.FoldedGroups.SetEquals(["apps"]) &&
                 saved.DisplayFields.SetEquals([HostAttribute.Owner]), "sort, fold and display recover after restart");
             Check(new RegisteredDirectoryState(saved) is { Query: "", IsFiltering: false, SelectedHost: null },
                 "temporary directory state does not persist");
@@ -49,9 +67,9 @@ internal static class RegisteredDirectoryTests
             Check(initial.MatchCount == 5 && !initial.Groups[0].Expanded && initial.Groups[0].Title == group.Name &&
                 initial.Groups[0].Rows.Select(row => row.Host.Name).SequenceEqual(["console", "stage-worker", "api"]) &&
                 initial.Groups.Any(section => section.Id == "unknown" && section.Title == "unknown"), "ordered named, folded and unknown groups");
-            state.Preferences.SortByState = false;
+            state.Preferences.SortOrder = HostSortOrder.AliasAscending;
             Check(state.Build(snapshot).Groups[0].Rows[0].Host.Name == "api", "B14 alias sort remains available");
-            state.Preferences.SortByState = true;
+            state.Preferences.SortOrder = HostSortOrder.StatusAscending;
             Check(HostAttributes.Display(worker, state.Preferences.DisplayFields) == "负责人：Alice", "field preference renders metadata");
 
             state.Select(snapshot, snapshot.Find(worker.Name)!);
