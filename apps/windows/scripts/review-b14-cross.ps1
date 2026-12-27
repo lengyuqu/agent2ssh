@@ -1,6 +1,6 @@
 #requires -Version 7.3
 # Run by review-b4-hosts.ps1 with a throwaway local broker, UI and two test SSH endpoints.
-if (!($B14Cross -or $B15Cross -or $B16Cross) -or !$app -or !$window -or !$left -or !$right) {
+if (!($B14Cross -or $B15Cross -or $B16Cross -or $B16Catalog) -or !$app -or !$window -or !$left -or !$right) {
     throw 'Run review-b4-hosts.ps1 -Package <directory> -B14Cross'
 }
 . "$PSScriptRoot/review-navigation-helpers.ps1"
@@ -108,6 +108,10 @@ token = "$peerToken"
     $before = Read-RegisteredEffects
     $effects = Read-Effects
     Assert-Target 0
+    if ($B16Catalog) {
+        & "$PSScriptRoot/review-b16-catalog.ps1"
+        return
+    }
     Select-Host stage-worker
     Choose-Navigation '登记服务密钥' 'nav-registered-keys'
     Wait-Until { Visible RegisteredKeysService } 'No registered key window'
