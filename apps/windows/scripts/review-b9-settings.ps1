@@ -246,14 +246,25 @@ function Open-Desktop {
     $script:app = Spawn $exe @() $local -relay
     Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start.'
     $script:main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    # This button is in the local management view. The overlay retains its local snapshots.
-    $entry = Ui $main OpenSettingsButton
-    if (!$entry -or $entry.Current.IsOffscreen) {
-        Invoke-Element (Ready $main ManagementTab)
-        Await { $node = Ui $main OpenSettingsButton; $node -and !$node.Current.IsOffscreen } 'The settings entry is unavailable.'
-    }
+    Invoke-Element (Ready $main ManagementTab)
+    # Initial discovery replaces the review connection and closes overlays. Wait for the
+    # management page to report the fixture PID before opening its settings overlay.
+    $managementReady = Property name "daemon $($local.health.pid)"
+    Await { $null -ne (Find $main $managementReady) } 'Management did not finish loading the fixture daemon.'
+    Await { $node = Ui $main OpenSettingsButton; $node -and !$node.Current.IsOffscreen } 'The settings entry is unavailable.'
     Invoke-Element (Ready $main OpenSettingsButton)
-    Invoke-Element (Ready $main OpenRegisteredSettingsButton)
+    Await {
+        $overlay = Ui $main SettingsOverlay
+        $overlay -and !$overlay.Current.IsOffscreen -and $overlay.Current.BoundingRectangle.Width -gt 100
+    } 'The settings overlay did not become visible.'
+    $settings = @{}
+    Await {
+        $overlay = Ui $main SettingsOverlay
+        $settings.button = Ui $overlay OpenRegisteredSettingsButton
+        if (!$settings.button) { $settings.button = Ui $main OpenRegisteredSettingsButton }
+        $settings.button -and $settings.button.Current.IsEnabled -and !$settings.button.Current.IsOffscreen
+    } 'The visible settings overlay does not contain the registered-settings entry.'
+    Invoke-Element $settings.button
     Await { $script:editor = App-Windows | Where-Object { Ui $_ 'RegisteredSettingsService' } | Select-Object -First 1; $null -ne $editor } 'Registered settings did not open.'
     Select-Option $peerAlias
     # WinUI can render the child before the main window has connected its client.
@@ -482,6 +493,18 @@ allowed_hosts = ["b9-restricted-fixture"]
 }
 catch {
     $failure = $_
+    if (!$FixtureOnly -and $main) {
+        try {
+            $controls = @(foreach ($element in $main.FindAll([Windows.Automation.TreeScope]::Descendants,
+                [Windows.Automation.Condition]::TrueCondition)) {
+                $state = $element.Current
+                if ($state.AutomationId -like '*Settings*' -or $state.Name -like '*设置*' -or $state.Name -like '*daemon*') {
+                    @{ id = $state.AutomationId; name = $state.Name; enabled = $state.IsEnabled; offscreen = $state.IsOffscreen }
+                }
+            })
+            Save-Evidence ui-controls-on-failure $controls
+        } catch {}
+    }
     if (!$FixtureOnly -and $editor) {
         try { Write-Host "Registered settings status: $(Label Status) · $(Label Result)" } catch {}
     }
