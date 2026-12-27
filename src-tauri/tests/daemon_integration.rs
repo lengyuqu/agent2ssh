@@ -5932,7 +5932,7 @@ fn fixed_action_strings(source: &str) -> BTreeSet<String> {
     let control = item_body_of(source, "control_connection").expect("connection preflight");
     assert!(control.contains("action.policy_command()"));
     let (_, mapping) = source
-        .split_once("fn policy_command(")
+        .split_once("fn policy_command")
         .expect("connection actions");
     let open = opening_brace(mapping).expect("start of connection actions");
     let close = closing_brace(mapping, open).expect("end of connection actions");
