@@ -59,6 +59,8 @@ def check(case, endpoints):
                     return
                 time.sleep(0.1)
             raise AssertionError("Copy did not reach the selected endpoint")
+    if case == "mcp-monitor":
+        (root / "selected-pid").write_text(str(peer.process.pid))
     if case == "peer-topology-tunnel":
         peer.request("/forwards", {"host": "poc", "direction": "local", "bind_port": 0,
                                     "target_host": "127.0.0.1", "target_port": 8222})

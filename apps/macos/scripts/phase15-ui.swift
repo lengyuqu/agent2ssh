@@ -176,7 +176,12 @@ case "mcp-mkdir":
 case "mcp-monitor":
     tool("ssh_metrics")
     _ = wait("remote-mcp-monitor-form")
-    _ = wait("monitor-current-comparison")
+    let expected = try String(contentsOf: bundle.deletingLastPathComponent().appending(path: "selected-pid"), encoding: .utf8)
+    _ = wait("monitor-result-remote-qa-peer")
+    _ = until("selected daemon PID") {
+        find { node in attribute(node, kAXValueAttribute) as? String == expected }
+    }
+    ensureAbsent("monitor-result-local")
 case "mcp-rules":
     tool("ssh_algo_prefs_get")
     _ = wait("remote-service-settings-content-algorithms")
