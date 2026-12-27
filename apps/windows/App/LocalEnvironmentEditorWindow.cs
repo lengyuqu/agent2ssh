@@ -12,7 +12,7 @@ using Windows.Graphics;
 
 namespace Agent2SSHNative;
 
-internal sealed class LocalEnvironmentEditorWindow : Window
+internal sealed partial class LocalEnvironmentEditorWindow : Window
 {
     private readonly MainWindow owner;
     private readonly CancellationTokenSource lifetime = new();
@@ -44,8 +44,10 @@ internal sealed class LocalEnvironmentEditorWindow : Window
     private bool editing, dirty, busy, painting, conflict, closed, allowClose, writing;
     private ContentDialog? prompt;
 
-    private sealed record VariableRow(Grid Panel, TextBox Name, TextBox Value);
+    private sealed record VariableRow(Grid Panel, TextBox Name, TextBox Value, CheckBox? Replace = null);
 
+    internal string ExitSourceLabel => $"{SourceLabel}执行环境";
+    internal bool IsRemoteSource => IsRemote;
     internal bool HasDraft => editing && dirty;
     internal bool HasUnconfirmedWrite => writing || unconfirmed != null;
 
@@ -56,6 +58,7 @@ internal sealed class LocalEnvironmentEditorWindow : Window
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         AppWindow.ResizeClient(new SizeInt32(Math.Min(area.Width, 900), Math.Min(area.Height, 750)));
 
+        AddRow(Bar(sources, refreshSources, registryStatus), GridLength.Auto);
         AddRow(Bar(add, refresh, reload), GridLength.Auto);
         AddRow(path, GridLength.Auto);
         AddRow(status, GridLength.Auto);
@@ -69,16 +72,21 @@ internal sealed class LocalEnvironmentEditorWindow : Window
         AddRow(body, new GridLength(1, GridUnitType.Star));
         AddRow(validation, GridLength.Auto);
         AddRow(Bar(save, delete, close), GridLength.Auto);
-        foreach (var field in new[] { id, description, cwd, shell as FrameworkElement, distro, prelude, addVariable, variables })
+        foreach (var field in new[] { id, description, cwd, shell as FrameworkElement, distro, keepPrelude, prelude, addVariable, variables })
             form.Children.Add(field);
         Content = root;
+        ShowSources();
         Paint();
 
         add.Click += async (_, _) => { if (await ConfirmDiscard()) StartEditing(null); };
         refresh.Click += async (_, _) => await Read();
+        refreshSources.Click += async (_, _) => await ReadSources();
+        sources.SelectionChanged += async (_, _) => await ChangeSource();
+        keepPrelude.Checked += (_, _) => FormChanged();
+        keepPrelude.Unchecked += (_, _) => FormChanged();
         reload.Click += async (_, _) =>
         {
-            if (await Confirm("放弃草稿并重新读取？", "读取当前本机环境配置。表单中的草稿将丢弃。", "放弃并读取"))
+            if (await Confirm("放弃草稿并重新读取？", $"读取{SourceLabel}的环境配置。表单中的草稿将丢弃。", "放弃并读取"))
                 await Read(discard: true);
         };
         addVariable.Click += (_, _) => { AddVariable("", ""); FormChanged(); };
@@ -87,7 +95,7 @@ internal sealed class LocalEnvironmentEditorWindow : Window
         close.Click += async (_, _) => await CloseEditor();
         foreach (var box in new[] { id, description, distro, cwd, prelude }) box.TextChanged += (_, _) => FormChanged();
         shell.SelectionChanged += (_, _) => FormChanged();
-        root.Loaded += async (_, _) => await Read();
+        root.Loaded += async (_, _) => await Task.WhenAll(Read(), ReadSources());
         AppWindow.Closing += async (_, args) =>
         {
             if (allowClose || (!busy && prompt == null && !HasDraft && unconfirmed == null)) return;
@@ -113,8 +121,8 @@ internal sealed class LocalEnvironmentEditorWindow : Window
     private async Task CloseEditor()
     {
         if (closed || busy || prompt != null) return;
-        if ((HasDraft || unconfirmed != null) && !await Confirm("关闭本机环境编辑器？",
-            "未保存的草稿会丢失。重新打开可读取当前本机配置。", "确认关闭", "继续编辑")) return;
+        if ((HasDraft || unconfirmed != null) && !await Confirm("关闭环境编辑器？",
+            $"未保存的草稿会丢失。重新打开并选择{SourceLabel}可读取当前配置。", "确认关闭", "继续编辑")) return;
         ForceClose();
     }
 
@@ -152,7 +160,9 @@ internal sealed class LocalEnvironmentEditorWindow : Window
         return current;
     }
 
-    private async Task Read(bool discard = false)
+    private Task Read(bool discard = false) => IsRemote ? ReadRemote(discard) : ReadLocal(discard);
+
+    private async Task ReadLocal(bool discard)
     {
         if (closed || busy || prompt != null) return;
         busy = true;
@@ -201,10 +211,15 @@ internal sealed class LocalEnvironmentEditorWindow : Window
     private void Adopt(LocalEnvironmentEditorProfile currentProfile, LocalEnvironmentSnapshot current, string? selectedId)
     {
         profile = currentProfile;
+        AdoptSnapshot(current, currentProfile.File, selectedId);
+    }
+
+    private void AdoptSnapshot(LocalEnvironmentSnapshot current, string file, string? selectedId)
+    {
         snapshot = current;
         conflict = false;
         unconfirmed = null;
-        path.Text = currentProfile.File;
+        path.Text = file;
         rows.Children.Clear();
         foreach (var item in current.Definitions)
         {
@@ -236,18 +251,23 @@ internal sealed class LocalEnvironmentEditorWindow : Window
         distro.Text = item?.Distro ?? "";
         cwd.Text = item?.Cwd ?? "";
         prelude.Text = item?.Prelude ?? "";
+        var protectedFields = RemoteFields(item);
+        keepPrelude.Visibility = protectedFields?.HasPrelude == true ? Visibility.Visible : Visibility.Collapsed;
+        keepPrelude.IsChecked = protectedFields?.HasPrelude == true;
         variables.Children.Clear();
         variableRows.Clear();
         nextVariable = 0;
         if (item != null)
             foreach (var pair in item.Env.OrderBy(pair => pair.Key, StringComparer.Ordinal)) AddVariable(pair.Key, pair.Value);
+        if (protectedFields != null)
+            foreach (var name in protectedFields.EnvNames.Order(StringComparer.Ordinal)) AddVariable(name, "", isHidden: true);
         dirty = item == null;
         painting = false;
         Paint();
     }
 
     private int nextVariable;
-    private void AddVariable(string name, string value)
+    private void AddVariable(string name, string value, bool isHidden = false)
     {
         int index = nextVariable++;
         var nameBox = Field("变量名", $"VariableName{index}");
@@ -267,7 +287,21 @@ internal sealed class LocalEnvironmentEditorWindow : Window
         panel.Children.Add(nameBox);
         panel.Children.Add(valueBox);
         panel.Children.Add(remove);
-        var row = new VariableRow(panel, nameBox, valueBox);
+        CheckBox? replace = null;
+        if (isHidden)
+        {
+            valueBox.PlaceholderText = "值存于服务设备";
+            replace = Id(new CheckBox { Content = "替换隐藏值" }, $"VariableReplace{index}");
+            AutomationProperties.SetHelpText(replace, $"替换变量 {name} 的隐藏值");
+            panel.RowDefinitions.Add(new RowDefinition());
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(replace, 1);
+            Grid.SetColumn(replace, 1);
+            panel.Children.Add(replace);
+            replace.Checked += (_, _) => FormChanged();
+            replace.Unchecked += (_, _) => { nameBox.Text = name; valueBox.Text = ""; FormChanged(); };
+        }
+        var row = new VariableRow(panel, nameBox, valueBox, replace);
         variableRows.Add(row);
         variables.Children.Add(panel);
         nameBox.TextChanged += (_, _) => FormChanged();
@@ -279,21 +313,23 @@ internal sealed class LocalEnvironmentEditorWindow : Window
     {
         if (!editing || snapshot == null) return (null, null);
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        var retained = RetainedNames;
         foreach (var variable in variableRows)
         {
+            if (variable.Replace?.IsChecked == false) continue;
             // Preserve existing multiline values through WinUI's newline normalization.
             string key = variable.Name.Text.Trim();
             string value = variable.Value.Text;
             if (original?.Env.TryGetValue(key, out string? originalValue) == true &&
                 NormalizeNewline(originalValue) == NormalizeNewline(value)) value = originalValue;
-            if (!values.TryAdd(key, value)) return (null, $"变量名「{key}」重复。");
+            if (!values.TryAdd(key, value) || retained.Contains(key, StringComparer.Ordinal)) return (null, $"变量名「{key}」重复。");
         }
         string baseName = shell.SelectedItem as string ?? "default";
         var definition = new LocalEnvironmentDefinition(id.Text.Trim(), Optional(description.Text, original?.Description),
             baseName == "default" && original?.Base != "default" ? null : baseName,
             baseName.Trim().Equals("wsl", StringComparison.OrdinalIgnoreCase) ? Optional(distro.Text, original?.Distro) : null,
             Optional(cwd.Text, original?.Cwd), Optional(prelude.Text, original?.Prelude), values);
-        return (definition, LocalEnvironmentEditorModel.Validate(definition, original?.Id, snapshot));
+        return (definition, LocalEnvironmentEditorModel.Validate(definition, original?.Id, snapshot, IsRemote, retained.Length));
     }
 
     private static string NormalizeNewline(string value) => value.Replace("\r\n", "\n").Replace('\r', '\n');
@@ -305,29 +341,41 @@ internal sealed class LocalEnvironmentEditorWindow : Window
     {
         if (painting || closed) return;
         var (draft, error) = ReadForm();
-        dirty = editing && (original == null || error != null || draft == null || !LocalEnvironmentEditorModel.SameDefinition(original, draft));
+        dirty = editing && (original == null || error != null || draft == null ||
+            (IsRemote ? !BuildRemoteEdit(new("save", Definition: draft)).SameDraft(original, RemoteFields(original))
+                : !LocalEnvironmentEditorModel.SameDefinition(original, draft)));
         Paint();
     }
 
     private void Paint()
     {
         bool idle = !busy && prompt == null;
-        bool canWrite = idle && !conflict && unconfirmed == null && snapshot != null && owner.LocalEnvironmentSource != null;
+        bool editable = idle && (!IsRemote || remoteBinding?.Trusted == true);
+        bool canWrite = editable && !conflict && !HasUnconfirmedWrite && snapshot != null && owner.LocalEnvironmentSource != null;
         var (_, error) = ReadForm();
         refresh.IsEnabled = idle;
-        reload.IsEnabled = idle && (conflict || HasDraft || unconfirmed != null);
-        add.IsEnabled = idle && snapshot != null && !conflict && unconfirmed == null;
-        foreach (var child in rows.Children.OfType<Button>()) child.IsEnabled = add.IsEnabled;
+        reload.IsEnabled = idle && (conflict || HasDraft || HasUnconfirmedWrite);
+        sources.IsEnabled = idle && !loadingSources;
+        refreshSources.IsEnabled = sources.IsEnabled;
+        add.IsEnabled = canWrite;
+        foreach (var child in rows.Children.OfType<Button>())
+            child.IsEnabled = idle && snapshot != null && !HasUnconfirmedWrite;
         form.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var field in form.Children.OfType<Control>()) field.IsEnabled = idle;
-        foreach (var field in variables.Children.OfType<Grid>().SelectMany(row => row.Children.OfType<Control>()))
-            field.IsEnabled = idle;
+        foreach (var field in form.Children.OfType<Control>()) field.IsEnabled = editable;
+        prelude.IsEnabled = editable && keepPrelude.IsChecked != true;
+        foreach (var row in variableRows)
+        {
+            foreach (var field in row.Panel.Children.OfType<Control>()) field.IsEnabled = editable;
+            row.Name.IsEnabled = row.Value.IsEnabled = editable && row.Replace?.IsChecked != false;
+        }
         distro.Visibility = (shell.SelectedItem as string)?.Trim().Equals("wsl", StringComparison.OrdinalIgnoreCase) == true
             ? Visibility.Visible : Visibility.Collapsed;
         save.IsEnabled = canWrite && HasDraft && error == null;
         delete.IsEnabled = canWrite && original != null;
         close.IsEnabled = idle;
-        validation.Text = error ?? (snapshot?.Diagnostic == null ? "" : "执行目录无法载入当前文件，请查看工作台的环境诊断。");
+        validation.Text = error ?? (snapshot?.Diagnostic == null ? "" : IsRemote
+            ? "服务无法载入全部环境，请在服务设备上检查 environments.toml。"
+            : "执行目录无法载入当前文件，请查看工作台的环境诊断。");
     }
 
     private async Task<bool> ConfirmDiscard() => !HasDraft ||
@@ -353,7 +401,9 @@ internal sealed class LocalEnvironmentEditorWindow : Window
         finally { prompt = null; if (!closed) Paint(); }
     }
 
-    private async Task Apply(bool deleteEntry)
+    private Task Apply(bool deleteEntry) => IsRemote ? ApplyRemote(deleteEntry) : ApplyLocal(deleteEntry);
+
+    private async Task ApplyLocal(bool deleteEntry)
     {
         if (closed || busy || conflict || unconfirmed != null || snapshot == null || profile == null) return;
         var (definition, error) = ReadForm();

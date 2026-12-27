@@ -12,7 +12,7 @@ internal static class LocalEnvironmentEditorModel
     internal static readonly string[] Bases = ["default", "pwsh", "cmd", "gitbash", "vs", "wsl"];
 
     internal static string? Validate(LocalEnvironmentDefinition item, string? originalId,
-        LocalEnvironmentSnapshot snapshot)
+        LocalEnvironmentSnapshot snapshot, bool remote = false, int retainedVariables = 0)
     {
         if (!Regex.IsMatch(item.Id, @"\A[a-z0-9][a-z0-9_-]{0,31}\z"))
             return "环境 ID 需要 1 至 32 个小写字母、数字、短横线或下划线，并以字母或数字开头。";
@@ -26,13 +26,14 @@ internal static class LocalEnvironmentEditorModel
         if (item.Distro != null && (!wsl || !Regex.IsMatch(item.Distro, @"\A(?!-)[A-Za-z0-9._-]+\z")))
             return "发行版仅用于 WSL，名称支持字母、数字、点、短横线和下划线，不可以短横线开头。";
         if (item.Cwd is { } cwd && (cwd.Contains('\0') ||
-            !(Path.IsPathFullyQualified(cwd) || cwd.StartsWith("~/", StringComparison.Ordinal) || cwd.StartsWith("~\\", StringComparison.Ordinal))))
+            !remote && !(Path.IsPathFullyQualified(cwd) || cwd.StartsWith("~/", StringComparison.Ordinal) || cwd.StartsWith("~\\", StringComparison.Ordinal))))
             return "工作目录需要使用绝对路径或 ~/ 开头的路径。";
         if (item.Prelude is { } prelude && (string.IsNullOrWhiteSpace(prelude) || prelude.Contains('\r') ||
             prelude.Contains('\n') || prelude.Contains('\0') || Encoding.UTF8.GetByteCount(prelude.Trim()) > 4096))
             return "前置命令需要填写单行，长度最多 4096 字节。";
-        if (wsl && item.Env.Count != 0) return "WSL 请在前置命令使用 export 设置变量。";
-        if (item.Env.Count > 64) return "最多可设置 64 个变量。";
+        int variableCount = item.Env.Count + retainedVariables;
+        if (wsl && variableCount != 0) return "WSL 请在前置命令使用 export 设置变量。";
+        if (variableCount > 64) return "最多可设置 64 个变量。";
         foreach (var (name, value) in item.Env)
         {
             if (!Regex.IsMatch(name, @"\A[A-Za-z_][A-Za-z0-9_]*\z") ||
