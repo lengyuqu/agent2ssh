@@ -1,6 +1,8 @@
 using System;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -35,9 +37,11 @@ public sealed partial class MainWindow
         }
     }
 
-    private sealed class TerminalTabDrag(TerminalTabGroup source, Pointer pointer, Point origin)
+    private sealed record TerminalTabIntent(TerminalTabGroup Source, TerminalTabMove<TerminalTabGroup> Move, long Version);
+
+    private sealed class TerminalTabDrag(TerminalTabIntent intent, Pointer pointer, Point origin)
     {
-        internal TerminalTabGroup Source { get; } = source;
+        internal TerminalTabIntent Intent { get; } = intent;
         internal Pointer Pointer { get; } = pointer;
         internal Point Origin { get; } = origin;
         internal bool Started;
@@ -45,6 +49,7 @@ public sealed partial class MainWindow
 
     private TerminalTabDrag? terminalTabDrag;
     private TerminalTabGroup? terminalTabDropTarget;
+    private long terminalTabMoveVersion;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct TabScreenPoint { internal int X, Y; }
@@ -60,6 +65,16 @@ public sealed partial class MainWindow
 
     private bool CanReorderTerminalTabs => !closed && !exiting && !closeDialog && !remotePage;
 
+    private TerminalTabWorkspace? LiveTabWorkspace(TerminalTabGroup group) =>
+        CanReorderTerminalTabs && group.Source == client && (group.Target == null || group.Target.IsBound)
+            ? group.Workspace : null;
+
+    private TerminalTabIntent CaptureTerminalTabMove(TerminalTabGroup source) =>
+        new(source, new(tabs, source, LiveTabWorkspace), ++terminalTabMoveVersion);
+
+    private bool CanMoveTerminalTab(TerminalTabIntent intent, TerminalTabGroup target) =>
+        intent.Version == terminalTabMoveVersion && intent.Move.CanMove(tabs, target, LiveTabWorkspace);
+
     private void AddTerminalTabMenu(TerminalTabGroup group)
     {
         var menu = new MenuFlyout();
@@ -68,6 +83,8 @@ public sealed partial class MainWindow
         rename.Click += RenameTabFromMenu;
         menu.Items.Add(rename);
         menu.Items.Add(new MenuFlyoutSeparator());
+        TerminalTabIntent? intent = null;
+        menu.Opening += (_, _) => intent = CaptureTerminalTabMove(group);
         AddMove(-1, "向左移动标签页", "TabContextMoveLeft", "\uE72B");
         AddMove(1, "向右移动标签页", "TabContextMoveRight", "\uE72A");
         AutomationProperties.SetHelpText(group.Item, "拖放调整标签顺序，或使用右键菜单向左或向右移动。");
@@ -77,12 +94,12 @@ public sealed partial class MainWindow
         {
             var item = new MenuFlyoutItem { Text = text, Icon = new FontIcon { Glyph = glyph } };
             AutomationProperties.SetAutomationId(item, id);
-            menu.Opening += (_, _) => item.IsEnabled = CanReorderTerminalTabs &&
-                TerminalTabOrder.Adjacent(tabs, group, direction) != null;
-            item.Click += (_, _) =>
+            menu.Opening += (_, _) => item.IsEnabled = intent is { } captured &&
+                captured.Move.Adjacent(direction) is { } target && CanMoveTerminalTab(captured, target);
+            item.Click += async (_, _) =>
             {
-                if (TerminalTabOrder.Adjacent(tabs, group, direction) is { } target)
-                    MoveTerminalTab(group, target);
+                if (intent is { } captured && captured.Move.Adjacent(direction) is { } target)
+                    await VerifyAndMoveTerminalTab(captured, target);
             };
             menu.Items.Add(item);
         }
@@ -97,10 +114,10 @@ public sealed partial class MainWindow
         {
             if (ReferenceEquals(e.OriginalSource, Root)) CancelIfCaptured(e);
         };
-        TerminalPage.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => CancelTerminalTabDrag());
+        TerminalPage.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => InvalidateTerminalTabMoves());
         Activated += (_, e) =>
         {
-            if (e.WindowActivationState == WindowActivationState.Deactivated) CancelTerminalTabDrag();
+            if (e.WindowActivationState == WindowActivationState.Deactivated) InvalidateTerminalTabMoves();
         };
 
         void CancelIfCaptured(PointerRoutedEventArgs e)
@@ -120,7 +137,7 @@ public sealed partial class MainWindow
             if (element is ButtonBase) return false;
         CancelTerminalTabDrag();
         if (!Root.CapturePointer(e.Pointer)) return false;
-        terminalTabDrag = new(group, e.Pointer, point.Position);
+        terminalTabDrag = new(CaptureTerminalTabMove(group), e.Pointer, point.Position);
         return true;
     }
 
@@ -136,11 +153,12 @@ public sealed partial class MainWindow
         if (!IsTerminalTabDrag(drag, point.Position)) return;
         drag.Started = true;
         var target = TerminalTabUnderPointer(e);
-        ShowTerminalTabDropTarget(target != drag.Source ? target : null);
+        ShowTerminalTabDropTarget(target != null && PointerOverTerminalTabWindow() && CanMoveTerminalTab(drag.Intent, target)
+            ? target : null);
         e.Handled = true;
     }
 
-    private void ReleaseTerminalTabPointer(object sender, PointerRoutedEventArgs e)
+    private async void ReleaseTerminalTabPointer(object sender, PointerRoutedEventArgs e)
     {
         if (terminalTabDrag is not { } drag || drag.Pointer.PointerId != e.Pointer.PointerId) return;
         var point = e.GetCurrentPoint(Root);
@@ -149,8 +167,8 @@ public sealed partial class MainWindow
         CancelTerminalTabDrag();
         e.Handled = true;
         if (!CanReorderTerminalTabs || target == null || !PointerOverTerminalTabWindow()) return;
-        if (IsTerminalTabDrag(drag, point.Position)) MoveTerminalTab(drag.Source, target);
-        else if (ReferenceEquals(target, drag.Source))
+        if (IsTerminalTabDrag(drag, point.Position)) await VerifyAndMoveTerminalTab(drag.Intent, target);
+        else if (ReferenceEquals(target, drag.Intent.Source))
         {
             SelectTerminalItem(target.Item);
             SetCurrentPane(target.Active);
@@ -194,10 +212,36 @@ public sealed partial class MainWindow
         return true;
     }
 
+    private void InvalidateTerminalTabMoves()
+    {
+        terminalTabMoveVersion++;
+        CancelTerminalTabDrag();
+    }
+
+    private async Task VerifyAndMoveTerminalTab(TerminalTabIntent intent, TerminalTabGroup target)
+    {
+        if (!CanMoveTerminalTab(intent, target)) return;
+        var source = intent.Source;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        try
+        {
+            if (source.Target is { } registered)
+                await source.Source.ReadRegisteredTerminalWorkspace(registered.Binding, deadline.Token);
+            else
+                await source.Source.VerifyTerminalWorkspace(deadline.Token);
+        }
+        catch (Exception error)
+        {
+            if (CanMoveTerminalTab(intent, target)) WarnTab(source.Active, RegisteredTerminalError(error));
+            return;
+        }
+        if (!CanMoveTerminalTab(intent, target)) return;
+        InvalidateTerminalTabMoves();
+        MoveTerminalTab(source, target);
+    }
+
     private void MoveTerminalTab(TerminalTabGroup source, TerminalTabGroup target)
     {
-        if (!CanReorderTerminalTabs) return;
-        CancelTerminalTabDrag();
         if (TerminalTabOrder.Move(tabs, source, target) is not { } move) return;
         var selected = currentPane?.Group.Item ?? DemoTab;
         var focus = FocusManager.GetFocusedElement(Root.XamlRoot) as Control;

@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Windows.Graphics;
+using Windows.Foundation;
 
 namespace Agent2SSHNative;
 
@@ -24,6 +25,8 @@ internal sealed partial class RegisteredConnectionsWindow : Window
     private readonly Button filter = Button("筛选", "Filter");
     private readonly Button display = Button("显示字段", "Display");
     private readonly Button clearFilters = Button("清除筛选", "ClearFilters");
+    private readonly Button restoreDirectory = Button("恢复目录视图", "RestoreDirectory");
+    private readonly Button returnOrigin = Button("返回来源", "ReturnOrigin");
     private readonly TextBlock matchCount = Text("MatchCount");
     private readonly Button refresh = Button("刷新连接状态", "Refresh");
     private readonly ListView hosts = Id(new ListView { SelectionMode = ListViewSelectionMode.Single }, "HostList");
@@ -42,6 +45,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
     private RegisteredConnectionSnapshot? snapshot;
     private DaemonClient? snapshotSource;
     private RegisteredConnectionOperation? inDoubt;
+    private Func<bool>? returnToOrigin;
     private ContentDialog? prompt;
     private string? alias;
     private bool changingServices, changingDirectory, rebuildingHosts, preferencesUnsaved;
@@ -85,14 +89,21 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         searchRow.Children.Add(sort);
         AddRow(searchRow);
         AddRow(Bar(filter, display, clearFilters, refresh));
+        AddRow(Bar(restoreDirectory, returnOrigin));
         AddRow(matchCount);
         AddRow(status);
         AddRow(result);
         AddRow(hosts, fill: true);
         AddRow(detail);
-        AddRow(Bar(terminal, files, terminalNotice));
+        AddRow(Bar(terminal, files));
+        AddRow(terminalNotice);
         AddRow(Bar(connect, disconnect, reconnect, review, close));
-        Content = root;
+        hosts.MinHeight = 110;
+        root.Height = 525;
+        var viewport = new ScrollViewer { Content = root, HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        viewport.SizeChanged += (_, args) => root.Height = Math.Max(args.NewSize.Width < 430 ? 575 : 525, args.NewSize.Height);
+        Content = viewport;
 
         services.SelectionChanged += async (_, _) =>
         {
@@ -108,7 +119,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         {
             if (changingDirectory || directory is not { } state || Busy || loading) return;
             state.Query = search.Text;
-            state.EndReveal();
+            DismissReveal();
             ShowRows();
         };
         sort.SelectionChanged += (_, _) =>
@@ -122,6 +133,8 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         filter.Click += (_, _) => ShowFilters();
         display.Click += (_, _) => ShowDisplayFields();
         clearFilters.Click += (_, _) => ClearDirectoryFilters();
+        restoreDirectory.Click += (_, _) => RestoreDirectory();
+        returnOrigin.Click += async (_, _) => await ReturnToOrigin();
         hosts.SelectionChanged += (_, _) => SelectionChanged();
         terminal.Click += async (_, _) => await VisitHost(true);
         files.Click += async (_, _) => await VisitHost(false);
@@ -172,12 +185,12 @@ internal sealed partial class RegisteredConnectionsWindow : Window
     }
 
     internal async Task<string?> LocateAsync(DaemonClient source, string alias, string revision, Guid localId,
-        Guid peerId, HostEntry host, Func<bool> current)
+        Guid peerId, HostEntry host, Func<bool> current, Func<bool>? returnToOrigin = null)
     {
         if (closed || loading || Busy || HasUnknown)
             return "登记服务连接窗口正在处理其他操作。";
         bool Current() => !closed && owner.RegisteredSettingsSource == source && current();
-        if (!Current()) return "登记服务或所选引用已变化。请重新选择。";
+        if (!Current() || !CanLocate(host.Name)) return "登记服务或所选引用已变化。请重新选择。";
 
         loading = true;
         Paint();
@@ -188,7 +201,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
             if (!Current() || contents.Find(host.Name) is not { } row || row.Host.ChangesConnection(host))
                 return "登记服务或所选主机已变化。请刷新引用后重试。";
 
-            ApplySnapshot(source, contents, row);
+            ApplySnapshot(source, contents, row, returnToOrigin);
             if (loaded && hosts.SelectedItem is { } selected) hosts.ScrollIntoView(selected);
             SetText(result, $"已定位主机「{host.Name}」。");
             return null;
@@ -248,7 +261,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         expected ??= pending?.Binding;
         loading = true;
         reviewed = false;
-        ClearSnapshot("正在读取登记服务与连接状态…");
+        ClearSnapshot("正在读取登记服务与连接状态…", keepReveal: true);
         Paint();
         try
         {
@@ -387,6 +400,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
     private void SetAlias(string? value)
     {
         if (alias == value) return;
+        DismissReveal();
         alias = value;
         directory = null;
         if (value != null)
@@ -404,14 +418,20 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         finally { changingDirectory = false; }
     }
 
-    private void ApplySnapshot(DaemonClient source, RegisteredConnectionSnapshot contents, RegisteredConnectionRow? locate = null)
+    private void ApplySnapshot(DaemonClient source, RegisteredConnectionSnapshot contents,
+        RegisteredConnectionRow? locate = null, Func<bool>? returnToOrigin = null)
     {
         SetAlias(contents.Binding.Alias);
         SetServices(contents.Binding.Registry);
         snapshotSource = source;
         snapshot = contents;
         directory!.ValidateSelection(contents);
-        if (locate != null) directory.Select(contents, locate, reveal: true);
+        if (locate != null)
+        {
+            directory.Select(contents, locate, reveal: true);
+            this.returnToOrigin = returnToOrigin;
+        }
+        else if (directory.RevealedHost == null) this.returnToOrigin = null;
         var notices = new[] { contents.Notice, contents.GroupNotice }.Where(notice => notice != null);
         SetText(status, string.Join(" · ", new[] { $"{contents.Binding.Label} · {contents.Rows.Length} 台可读主机" }.Concat(notices)));
         ShowRows();
@@ -425,12 +445,63 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         changingServices = false;
     }
 
-    private void ClearSnapshot(string message)
+    private void ClearSnapshot(string message, bool keepReveal = false)
     {
+        if (!keepReveal) DismissReveal();
         snapshotSource = null;
         snapshot = null;
         SetText(status, message);
         ShowRows();
+    }
+
+    private static bool CanLocate(string name) => !string.IsNullOrWhiteSpace(name) && name != "local" &&
+        !name.StartsWith("local:", StringComparison.Ordinal);
+
+    private void DismissReveal()
+    {
+        directory?.EndReveal();
+        returnToOrigin = null;
+    }
+
+    private void RestoreDirectory()
+    {
+        if (directory is not { RevealedHost: not null } state || !CanEditDirectory(state)) return;
+        DismissReveal();
+        SetText(result, "已恢复目录视图。");
+        ShowRows();
+        if (hosts.SelectedItem is HostItem selected)
+        {
+            hosts.ScrollIntoView(selected);
+            selected.Focus(FocusState.Programmatic);
+        }
+        else search.Focus(FocusState.Programmatic);
+    }
+
+    private async Task ReturnToOrigin()
+    {
+        if (directory is not { RevealedHost: not null } state || !CanEditDirectory(state) || HasUnknown ||
+            snapshot is not { } before || snapshotSource is not { } source || returnToOrigin is not { } activate ||
+            SelectedRow is not { } row || state.RevealedHost != row.Host.Name) return;
+        var binding = before.Binding;
+        loading = true;
+        Paint();
+        try
+        {
+            using var deadline = Deadline(30);
+            var fresh = await source.ReadRegisteredConnections(binding.Alias, deadline.Token,
+                binding.Registry.Revision, binding.Local.InstanceId, binding.Peer.InstanceId, includeStatus: false);
+            if (!Ready || snapshot != before || !binding.SameTarget(fresh.Binding) ||
+                fresh.Find(row.Host.Name) is not { } current || !RegisteredDirectoryState.SameHost(row, current))
+                throw new DaemonInstanceChangedException();
+            DismissReveal();
+            ShowRows();
+            SetText(result, activate() ? "已返回来源。" : "来源已关闭或已变化。已恢复目录视图。");
+        }
+        catch (Exception error)
+        {
+            if (!closed) ClearSnapshot(Failure(error));
+        }
+        finally { loading = false; Paint(); }
     }
 
     private void ShowRows()
@@ -456,7 +527,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
                     }
                 }
                 var count = $"匹配 {view.MatchCount} / {contents.Rows.Length} 台";
-                if (view.RevealsNonMatch) count += $" · 已临时显示「{state.RevealedHost}」";
+                if (state.RevealedHost is { } revealed) count += $" · 已临时显示「{revealed}」";
                 if (preferencesUnsaved) count += " · 目录偏好未能保存";
                 SetText(matchCount, count);
             }
@@ -476,7 +547,11 @@ internal sealed partial class RegisteredConnectionsWindow : Window
                 {
                     bool hadReveal = state.RevealedHost != null;
                     state.Select(contents, row);
-                    if (hadReveal) ShowRows();
+                    if (hadReveal)
+                    {
+                        DismissReveal();
+                        ShowRows();
+                    }
                 }
             }
             else
@@ -525,7 +600,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
             if (!CanEditDirectory(state) || state.IsFiltering) return;
             bool changed = group.Expanded ? state.Preferences.FoldedGroups.Add(group.Id) :
                 state.Preferences.FoldedGroups.Remove(group.Id);
-            if (group.Rows.Any(row => row.Host.Name == state.RevealedHost)) state.EndReveal();
+            if (group.Rows.Any(row => row.Host.Name == state.RevealedHost)) DismissReveal();
             if (changed) SaveDirectory();
             ShowRows();
             hosts.Items.OfType<ListViewItem>().Select(item => item.Content).OfType<Button>()
@@ -546,6 +621,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
     {
         if (directory is not { } state || !CanEditDirectory(state)) return;
         state.ClearFilters();
+        DismissReveal();
         changingDirectory = true;
         try { search.Text = state.Query; }
         finally { changingDirectory = false; }
@@ -571,7 +647,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
                     bool enabled = choice.IsChecked == true;
                     if (!CanEditDirectory(state) || state.Filter.Contains(field, value) == enabled) return;
                     state.Filter.Set(field, value, enabled);
-                    state.EndReveal();
+                    DismissReveal();
                     ShowRows();
                 }
                 choice.Checked += ApplyChoice;
@@ -624,6 +700,10 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         filter.Content = active == 0 ? "筛选" : $"筛选（{active}）";
         display.Content = fields == 0 ? "显示字段" : $"显示字段（{fields}）";
         clearFilters.Visibility = Ready && directory?.IsFiltering == true ? Visibility.Visible : Visibility.Collapsed;
+        bool revealing = Ready && directory?.RevealedHost != null;
+        restoreDirectory.Visibility = revealing ? Visibility.Visible : Visibility.Collapsed;
+        returnOrigin.Visibility = revealing && returnToOrigin != null ? Visibility.Visible : Visibility.Collapsed;
+        restoreDirectory.IsEnabled = returnOrigin.IsEnabled = idle && !HasUnknown;
         connect.IsEnabled = canWrite && row?.Allows(RegisteredConnectionAction.Connect) == true;
         disconnect.IsEnabled = canWrite && row?.Allows(RegisteredConnectionAction.Disconnect) == true;
         reconnect.IsEnabled = canWrite && row?.Allows(RegisteredConnectionAction.Reconnect) == true;
@@ -631,6 +711,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         review.IsEnabled = idle && Ready && reviewed;
         close.IsEnabled = !Busy;
         PaintHostActions();
+        terminalNotice.Visibility = string.IsNullOrEmpty(terminalNotice.Text) ? Visibility.Collapsed : Visibility.Visible;
         SetText(detail, Ready ? (row?.Detail ?? (directory?.SelectedHost is { } selected
             ? $"所选主机「{selected}」已隐藏。" : "")) : "");
     }
@@ -679,11 +760,48 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         AutomationProperties.SetHelpText(block, message);
     }
 
-    private static StackPanel Bar(params UIElement[] elements)
+    private static Panel Bar(params UIElement[] elements)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var row = new ActionRow();
         foreach (var element in elements) row.Children.Add(element);
         return row;
+    }
+
+    private sealed class ActionRow : Panel
+    {
+        protected override Size MeasureOverride(Size size)
+        {
+            foreach (var child in Children) child.Measure(new Size(size.Width, double.PositiveInfinity));
+            return Layout(size.Width, arrange: false);
+        }
+
+        protected override Size ArrangeOverride(Size size)
+        {
+            Layout(size.Width, arrange: true);
+            return size;
+        }
+
+        private Size Layout(double width, bool arrange)
+        {
+            const double spacing = 8;
+            double x = 0, y = 0, rowHeight = 0, usedWidth = 0;
+            foreach (var child in Children)
+            {
+                if (child.Visibility == Visibility.Collapsed) continue;
+                var size = child.DesiredSize;
+                if (x > 0 && x + size.Width > width)
+                {
+                    x = 0;
+                    y += rowHeight + spacing;
+                    rowHeight = 0;
+                }
+                if (arrange) child.Arrange(new Rect(x, y, size.Width, size.Height));
+                usedWidth = Math.Max(usedWidth, x + size.Width);
+                x += size.Width + spacing;
+                rowHeight = Math.Max(rowHeight, size.Height);
+            }
+            return new Size(usedWidth, y + rowHeight);
+        }
     }
 
     private void AddRow(FrameworkElement element, bool fill = false)
