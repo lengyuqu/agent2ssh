@@ -757,7 +757,7 @@ struct ApprovalPanel: View {
             .disabled(!workspace.available)
             .accessibilityIdentifier("approval-prefill-execution")
         }
-        .buttonStyle(.link)
+        .buttonStyle(.borderless)
         .font(.caption)
     }
 

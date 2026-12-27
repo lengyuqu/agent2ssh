@@ -7,6 +7,24 @@ import SwiftUI
 final class IndependentFilesWindow: NSObject, NSWindowDelegate {
     @ObservationIgnored private var window: NSWindow?
     private(set) var transfer: BrowserStreamTransfer?
+    /// Only the visible destination on this workspace is refreshed. The
+    /// source selection and another directory opened meanwhile stay intact.
+    private(set) var completedBatch = UUID()
+    @ObservationIgnored private var completedLocation: (Data, RemoteEditorRoutePayload?)?
+
+    func completed(_ plan: ManagedFileBatchPlan) {
+        guard window != nil else { return }
+        completedLocation = (Data(plan.destinationDirectory.utf8), plan.destination.route.map(RemoteEditorRoutePayload.init))
+        completedBatch = UUID()
+    }
+
+    func refreshDestination(_ pane: IndependentFilePaneModel) {
+        guard let (path, route) = completedLocation, !pane.busy,
+              pane.currentLocation != nil, let endpoint = pane.endpoint,
+              Data(pane.directory.utf8) == path,
+              endpoint.route.map(RemoteEditorRoutePayload.init) == route else { return }
+        pane.refresh()
+    }
     var transferring: Bool { transfer?.files.transferring == true }
 
     func open(_ workspace: Workspace) {
@@ -80,6 +98,7 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         dismiss()
+        completedLocation = nil
         window?.contentView = nil
         window = nil
     }

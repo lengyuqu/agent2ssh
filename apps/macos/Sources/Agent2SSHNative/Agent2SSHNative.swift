@@ -711,6 +711,11 @@ struct MainWindow: View {
             let selected = workspace.remoteWorkflow.active ?? workspace
             selected.fileBrowser.open(selected)
         case .openFiles:
+            let selected = workspace.remoteWorkflow.active ?? workspace
+            if selected.terminal?.canUseFiles != true || selected !== workspace {
+                selected.fileBrowser.open(selected)
+                return
+            }
             page = .terminal
             workspace.tabs.displayed = true
             layout.set(.files, shown: true)

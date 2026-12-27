@@ -69,6 +69,10 @@ struct IndependentFilesView: View {
                 set: { if !$0 { queueError = nil } })) {
             Button(L("关闭")) { queueError = nil }
         } message: { Text(queueError ?? "") }
+        .onChange(of: workspace.fileBrowser.completedBatch) { _, _ in
+            workspace.fileBrowser.refreshDestination(left)
+            workspace.fileBrowser.refreshDestination(right)
+        }
         .onChange(of: initialRight, initial: true) { _, endpoint in
             guard !choseInitialRight, let endpoint else { return }
             choseInitialRight = true

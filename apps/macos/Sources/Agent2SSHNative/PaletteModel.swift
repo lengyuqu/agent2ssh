@@ -361,6 +361,7 @@ enum McpPaletteCondition: Equatable, Sendable {
                 ? .enabled : .disabled(L("需要至少 \(count) 台已配置主机"))
         case .activeTerminal:
             guard workspace.available else { return .disabled(L("本地 daemon 离线或尚未就绪")) }
+            if IndependentFileAPI.listingAvailable(workspace), !workspace.hosts.isEmpty { return .enabled }
             guard workspace.supportsTerminalFiles else {
                 return .disabled(L("需要已连接的终端窗格才能浏览远端文件"))
             }

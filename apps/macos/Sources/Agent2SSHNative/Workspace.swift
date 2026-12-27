@@ -3084,6 +3084,7 @@ final class Workspace {
     /// `~/.ssh/config` must not gain or lose that entry because of this one.
     func refreshBatchDestination(_ plan: ManagedFileBatchPlan) {
         guard hostRevision == plan.revision else { return }
+        fileBrowser.completed(plan)
         for session in tabs.sessions {
             switch plan.destination {
             case .local:
