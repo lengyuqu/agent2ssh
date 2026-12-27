@@ -222,7 +222,7 @@ internal sealed partial class RegisteredFilesWindow
         readback.IsEnabled = free && current && row?.State == ManagedFileState.Unknown;
         review.IsEnabled = free && (run?.UnknownDirectory == true || row?.State == ManagedFileState.Unknown);
         remove.IsEnabled = free && run is { HasUnknown: false };
-        batchReport.IsEnabled = queue.Batch != null && prompt == null;
+        batchReport.IsEnabled = queue.Batch is { Busy: false } && prompt == null;
     }
 
     private async Task ShowBatchReport()

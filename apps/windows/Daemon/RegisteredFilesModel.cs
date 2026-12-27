@@ -116,7 +116,7 @@ internal static class RegisteredFilesError
 
     internal static string Describe(Exception error) => error switch
     {
-        DaemonInstanceChangedException or DaemonApiException { Code: "remote_binding_changed" or "ssh_route_changed" } =>
+        DaemonInstanceChangedException or DaemonApiException { Code: "remote_registry_changed" or "remote_instance_changed" or "route_changed" } =>
             "登记版本、daemon 实例或 SSH 路由已变化。请重新选择并预览。",
         MonitorReadException selected => selected.Issue.Message(),
         DaemonApiException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } =>
@@ -125,6 +125,7 @@ internal static class RegisteredFilesError
             "所选文件连接或回执已失效 · " + error.Message,
         DaemonApiException { StatusCode: HttpStatusCode.MethodNotAllowed or HttpStatusCode.PreconditionFailed } =>
             "当前 daemon 版本缺少登记文件功能 · " + error.Message,
+        TerminalFileRateLimitException limit => $"SSH 文件操作达到服务限额，{limit.Seconds} 秒后可继续 · {error.Message}",
         OperationCanceledException => "操作等待已结束。",
         _ => error.Message
     };
