@@ -30,7 +30,7 @@ internal sealed record RegisteredPaletteScope(RegisteredConnectionBinding Bindin
             RegisteredPaletteAccess.NonFile => "remote.workflow.non_file",
             RegisteredPaletteAccess.Settings => "remote.workflow.service_settings",
             RegisteredPaletteAccess.Service => "remote.workflow.service_management",
-            RegisteredPaletteAccess.Container => "remote.workflow.container_actions",
+            RegisteredPaletteAccess.Container => "remote.workflow.service_management",
             _ => null
         };
         if (upstream != null && !Both(upstream)) return $"两端 daemon 需支持 {upstream}。";
@@ -50,7 +50,7 @@ internal sealed record RegisteredPaletteScope(RegisteredConnectionBinding Bindin
             RegisteredPaletteAccess.NonFile => NonFile,
             RegisteredPaletteAccess.Settings => Settings && (Trusted || tool.Name.StartsWith("ssh_algo_", StringComparison.Ordinal)),
             RegisteredPaletteAccess.Service => Service,
-            RegisteredPaletteAccess.Container => Service && Trusted && Container,
+            RegisteredPaletteAccess.Container => Service && Trusted,
             _ => true
         };
         return authorized ? null : "当前登记、服务令牌或连接方式不允许此操作。";

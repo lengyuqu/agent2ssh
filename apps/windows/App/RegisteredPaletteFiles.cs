@@ -239,9 +239,43 @@ internal sealed partial class RegisteredPaletteOperation
                 action is "chmod" or "search" ? Required("Parameter") : null);
             var call = BatchCall([item], destructive);
             if (!destructive) await Inspect(call, ct, [host]);
-            else await Change(call, $"{host} · {action}\n{path}" +
-                ((item["new_path"] ?? item["target_path"]) is { } to ? $"\n→ {to}" : ""), ct, [host]);
+            else
+            {
+                await Recheck(ct, [host]);
+                string? destination = (item["new_path"] ?? item["target_path"])?.GetValue<string>();
+                string? original = action == "mkdir" ? null : await FileFingerprint(host, path, ct);
+                string? originalDestination = destination == null ? null : await OptionalFileFingerprint(host, destination, ct);
+                await Change(call, $"{host} · {action}\n{path}" +
+                    (destination == null ? "" : $"\n→ {destination}"), ct, [host], validateTarget: RecheckPaths);
+
+                async Task RecheckPaths(CancellationToken token)
+                {
+                    if (original != null && await FileFingerprint(host, path, token) != original ||
+                        destination != null && await OptionalFileFingerprint(host, destination, token) != originalDestination)
+                        throw new InvalidDataException("选定文件或目标路径已变化，请重新核对后再提交。");
+                }
+            }
         }, mutation: true);
+    }
+
+    private async Task<string> FileFingerprint(string host, string path, CancellationToken ct) =>
+        await OptionalFileFingerprint(host, path, ct) ??
+        throw new InvalidDataException("所选远端对象已不存在。");
+
+    private async Task<string?> OptionalFileFingerprint(string host, string path, CancellationToken ct)
+    {
+        var result = await Request(BatchCall([FileItem(host, path, "stat")], mutation: false), ct);
+        var row = Rows(result, "results").Single();
+        if (Member(row, "ok").ValueKind == JsonValueKind.True)
+        {
+            var metadata = Member(row, "result");
+            if (metadata.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("服务未返回文件属性。");
+            return metadata.GetRawText();
+        }
+        var error = Member(row, "error");
+        if (Field(error, "code") == "sftp_not_found" || Field(row, "status") == "404") return null;
+        throw new InvalidDataException(Field(error, "error") is { Length: > 0 } detail ? detail : "无法核对远端路径。");
     }
 
     private void BatchFileForm()

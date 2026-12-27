@@ -352,5 +352,3 @@ internal sealed class RegisteredPaletteWindow : Window
         return panel;
     }
 }
-
-

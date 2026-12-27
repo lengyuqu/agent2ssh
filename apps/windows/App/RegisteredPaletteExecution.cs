@@ -43,7 +43,7 @@ internal sealed partial class RegisteredPaletteOperation
                     string host = Required("Host");
                     return Inspect(RegisteredPaletteCall.Post("ping", new
                     {
-                        hosts = new[] { host }, timeout_secs = Number("Timeout", 1, 60), expected_routes = Routes([host])
+                        hosts = new[] { host }, timeout_secs = Number("Timeout", 1, 60), expected_routes = Routes(new[] { host })
                     }), ct, [host]);
                 });
                 return true;
@@ -203,17 +203,10 @@ internal sealed partial class RegisteredPaletteOperation
         {
             string host = Required("Environment");
             await Recheck(ct);
-            if (sources.TryGetValue(host, out var previous))
-            {
-                var current = Rows(await Read("local-environments", ct), "environments")
-                    .SingleOrDefault(row => Field(row, "id") == host);
-                if (current.ValueKind == JsonValueKind.Undefined || current.GetRawText() != previous.GetRawText())
-                    throw new InvalidDataException("登记服务的环境已变化，请重新选择。");
-            }
             if (resident)
             {
                 await Change(RegisteredPaletteCall.Post("resident-sessions", new { host, force = false }, mutation: true),
-                    $"常驻环境：{host}", ct);
+                    $"常驻环境：{host}", ct, validateTarget: RecheckEnvironment);
                 return;
             }
             string command = Required("Command");
@@ -228,7 +221,29 @@ internal sealed partial class RegisteredPaletteOperation
                 summary = selection.Confirmation(command);
             }
             await Change(RegisteredPaletteCall.Post("local-exec", request, mutation: true), summary, ct,
-                receipt: row => Field(row, "host") == request.Host && Field(row, "command") == request.Command);
+                receipt: row => Field(row, "host") == request.Host && Field(row, "command") == request.Command,
+                validateTarget: RecheckEnvironment);
+
+            async Task RecheckEnvironment(CancellationToken token)
+            {
+                if (sources.TryGetValue(host, out var previous))
+                {
+                    var current = Rows(await Read("local-environments", token), "environments")
+                        .SingleOrDefault(row => Field(row, "id") == host);
+                    if (current.ValueKind == JsonValueKind.Undefined || current.GetRawText() != previous.GetRawText())
+                        throw new InvalidDataException("登记服务的环境已变化，请重新选择。");
+                }
+                if (containers.TryGetValue(host, out var expected))
+                {
+                    var current = Rows(await Read(RemoteContainerService.ContainersPath(false, null), token), "containers")
+                        .Where(row => Field(row, "id") == expected.Id).ToArray();
+                    var input = current.Length == 1
+                        ? current[0].Deserialize<ContainerDiscoveryTarget>(DaemonClient.ReviewJson) : null;
+                    if (input == null ||
+                        JsonSerializer.Serialize(ContainerCaptureTarget.From(input)) != JsonSerializer.Serialize(ContainerCaptureTarget.From(expected)))
+                        throw new InvalidDataException("登记服务的容器身份已变化，请重新选择。");
+                }
+            }
         }, mutation: true);
     }
 
@@ -317,4 +332,3 @@ internal sealed partial class RegisteredPaletteOperation
         }
     }
 }
-
