@@ -52,6 +52,9 @@ public sealed partial class MainWindow
                 var proxy = ProxyList.Items.OfType<HostProxy>().Single(item => item.Id == target.Node.Key);
                 ProxyList.SelectedItem = proxy;
                 ProxyList.ScrollIntoView(proxy);
+                // The proxy page can already be selected. In that case no Pivot
+                // change fires to load references for the freshly verified proxy.
+                _ = LoadManagement(source);
                 UpdateManagementActions();
                 Activate();
                 return $"已定位代理「{proxy.Name}」 · ID {proxy.Id}";

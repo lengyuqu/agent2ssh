@@ -128,7 +128,7 @@ public sealed partial class MainWindow
         inventory = current with { Hosts = hosts };
         Activate();
         if (remotePage) Page(TerminalPage);
-        LocatePaletteHost(host);
+        LocatePaletteHost(host, transient: expectedInstance.HasValue);
         return $"已在侧栏定位 {alias}";
     }
 }

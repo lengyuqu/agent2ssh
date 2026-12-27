@@ -15,6 +15,9 @@
     <Compile Include="../App/LayoutPreferences.cs" LinkBase="App" />
     <Compile Include="../App/HostDirectoryView.cs" LinkBase="App" />
     <Compile Include="../App/TopologyModel.cs" LinkBase="App" />
+    <Compile Include="../App/TopologyNavigationModel.cs" LinkBase="App" />
+    <Compile Include="../App/PingNavigationModel.cs" LinkBase="App" />
+    <Compile Include="../App/HostReferenceModel.cs" LinkBase="App" />
     <Compile Include="../App/TunnelBatchModel.cs" LinkBase="App" />
     <Compile Include="../App/TunnelFilterModel.cs" LinkBase="App" />
     <Compile Include="../App/WorkspaceLayout.cs" LinkBase="App" />

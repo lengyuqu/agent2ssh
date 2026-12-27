@@ -16,6 +16,9 @@ try
     TunnelFilterTests.Verify();
     Console.WriteLine("PASS B12 host files, sort and tunnel filter models");
     TopologyTests.Verify();
+    TopologyNavigationTests.Verify();
+    PingNavigationTests.Verify();
+    Console.WriteLine("PASS B13 topology and Ping navigation bindings");
     TunnelBatchTests.Verify();
     WorkspaceTests.Verify();
     FeatureTests.Verify();
