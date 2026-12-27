@@ -196,7 +196,7 @@ public sealed partial class MainWindow
 
     private string PublishRegisteredSystemNotification(RegisteredNotification route)
     {
-        if (!RefreshApprovalNotificationStatus()) return "仅在应用内显示。";
+        if (!RefreshApprovalNotificationStatus()) return SystemApprovalNotificationStatus.Text;
         try
         {
             var notification = new AppNotificationBuilder()

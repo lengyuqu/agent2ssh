@@ -390,6 +390,7 @@ try {
         $approvalId = $notice.Current.AutomationId
         Click-Notice $approvalId '已定位待审批请求'
         $deliveryText = Read-Control $center RegisteredNotificationsDelivery
+        if ($SystemDelivery) { Check (![string]::IsNullOrWhiteSpace($deliveryText)) 'Missing Windows notification status.' }
         $nativeDelivery = if ($deliveryText -like '*Windows 已接收*') { 'Windows App SDK accepted the notification; visual delivery and native invocation unverified' }
             elseif ($SystemDelivery) { 'native delivery unavailable under existing Windows settings or session' } else { 'isolated app preference disabled' }
         Check ((Approval-State $peer $pending.id) -ceq 'pending' -and @(Decision-Posts).Count -eq 0) 'Locating approval caused a decision.'
@@ -442,7 +443,8 @@ try {
     throw
 } finally {
     @{ passed = $null -eq $failure; fixture_only = $FixtureOnly.IsPresent; checks = $checks;
-       system_delivery = $nativeDelivery; app_notifications = $inApp; activation = $activation;
+       system_delivery = $nativeDelivery; app_notifications = $inApp; activation = $activation
+       delivery_status = $deliveryText;
        lock_screen = 'not changed by fixture'; explicit_decision_posts = $explicitDecisions;
        implicit_decision_posts = if (!$failure) { @(Decision-Posts).Count - $explicitDecisions } else { $null } } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $evidence 'summary.json') -Encoding utf8NoBOM
