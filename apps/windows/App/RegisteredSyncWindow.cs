@@ -268,6 +268,9 @@ internal sealed class RegisteredSyncWindow : Window
         {
             status.Text = "正在复核登记服务、Include 目标和 SSH 差异…";
             var fresh = await Bind(source, reviewed.Binding.Alias, reviewed.Binding, budget.Token);
+            // A changed diff carries this fresh binding. Retain it for the next
+            // confirmation so an older view uptime cannot look like a restart.
+            SetBinding(source, fresh);
             var receipt = await source.ExportRegisteredSync(fresh, reviewed, budget.Token, () =>
             {
                 budget.Token.ThrowIfCancellationRequested();
