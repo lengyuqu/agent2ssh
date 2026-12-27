@@ -246,7 +246,8 @@ internal sealed partial class RegisteredFilesWindow
             string detail = row?.Result is { } payload ? Truncate(payload.GetRawText()) : row?.Error?.Text ?? "";
             return $"{index + 1}. {item.Path} · {row?.Outcome ?? "待回执"}\n{detail}";
         });
-        var text = Paragraph($"{current.Target.Label}\n批次 {current.Request.BatchId:D}\n{current.Message}\n\n{string.Join("\n\n", info)}");
+        var text = Id(Paragraph($"{current.Target.Label}\n批次 {current.Request.BatchId:D}\n{current.Message}\n\n{string.Join("\n\n", info)}"),
+            "BatchReceiptText");
         bool canLookup = !queue.Busy && current.Source == owner.RegisteredSettingsSource;
         if (await Confirm("有序文件批处理回执", Scroller(text), canLookup ? "查询原批次" : "", "Report"))
             await queue.QueryBatch();

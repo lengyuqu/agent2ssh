@@ -129,16 +129,22 @@ internal sealed partial class RegisteredPaletteOperation
                 $"需要审批：{Field(preview, "requires_approval")}\n超时：{timeout} 秒\n\n{command}";
             if (endpoint != "exec-multi" || tool.Name != "ssh_exec_compare")
             {
-                await Change(RegisteredPaletteCall.Post(endpoint, request, mutation: true), summary, ct, hosts);
+                await Change(RegisteredPaletteCall.Post(endpoint, request, mutation: true), summary, ct, hosts, receipt: endpoint switch
+                {
+                    "exec" => row => Field(row, "host") == hosts[0] &&
+                        Member(row, "exit_code").ValueKind is JsonValueKind.Number or JsonValueKind.Null &&
+                        Member(row, "stdout").ValueKind == JsonValueKind.String && Member(row, "stderr").ValueKind == JsonValueKind.String,
+                    "tasks" => row => Field(row, "host") == hosts[0] && RegisteredPaletteModel.TaskId(Field(row, "task_id")),
+                    "exec-multi" => raw => ReadExecutionBatch(raw, hosts) != null,
+                    _ => null
+                });
                 return;
             }
             if (!await Confirm("执行并比较结果？", summary)) return;
             await Recheck(ct, hosts);
             var raw = await Request(RegisteredPaletteCall.Post(endpoint, request, mutation: true), ct);
-            ExecMultiBatch result;
-            try { result = ExecMultiParser.Parse(raw); }
-            catch (Exception error) when (error is InvalidDataException or JsonException)
-            { throw new ManagementResultUnknownException(error); }
+            var result = ReadExecutionBatch(raw, hosts) ?? throw new ManagementResultUnknownException(
+                new InvalidDataException("执行回执与提交的主机列表不一致。"));
             if (result.Results.Any(row => row.ErrorDetails?.OutcomeUnknown == true))
                 throw new ManagementResultUnknownException(new InvalidDataException("至少一台主机的结果待确认。"));
             Show(JsonSerializer.SerializeToElement(new { comparison = ExecutionModel.Compare(result.Results), result }));
@@ -157,6 +163,19 @@ internal sealed partial class RegisteredPaletteOperation
                 : new { host = hosts[0], command, timeout_secs = timeout };
             return (hosts, command, timeout, body);
         }
+    }
+
+    private static ExecMultiBatch? ReadExecutionBatch(JsonElement raw, string[] hosts)
+    {
+        if (raw.ValueKind != JsonValueKind.Object) return null;
+        ExecMultiBatch batch;
+        try { batch = ExecMultiParser.Parse(raw); }
+        catch (Exception error) when (error is InvalidOperationException or InvalidDataException or JsonException)
+        { return null; }
+        var names = batch.Results.Select(row => row.Host).ToHashSet(StringComparer.Ordinal);
+        return batch.TotalHosts == hosts.Length && names.Count == batch.Results.Length && names.All(host => hosts.Contains(host, StringComparer.Ordinal)) &&
+            batch.Results.All(row => row.Result?.Host == row.Host || row.Result == null && row.Error != null) &&
+            batch.Results.Length + batch.Skipped == hosts.Length ? batch : null;
     }
 
     private void EnvironmentForm(bool resident)

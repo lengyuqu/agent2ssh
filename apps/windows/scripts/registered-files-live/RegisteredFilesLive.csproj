@@ -10,7 +10,7 @@
     <Compile Include="../../Daemon/*.cs" Exclude="../../Daemon/PtySession.cs" LinkBase="Daemon" />
     <Compile Include="../../App/SharedCoreModel.cs;../../App/ServiceMonitorModel.cs;../../App/ExecutionModel.cs;../../App/ContainerModel.cs;../../App/TerminalFileTransfer.cs;../../App/TerminalFileWorkspace.cs;../../App/TerminalDirectoryMerge.cs;../../App/FileBrowserModel.cs;../../App/ManagedFileBatches.cs" LinkBase="App" />
     <Compile Include="../../App/RegisteredFilesPlanner.cs;../../App/RegisteredFilesTransfer.cs;../../App/RegisteredFilesQueue.cs" LinkBase="App" />
-    <Compile Include="../../Tests/RegisteredFilesTests.cs" LinkBase="Tests" />
+    <Compile Include="../../Tests/RegisteredFilesTests.cs;../../Tests/RegisteredOperationsTests.cs" LinkBase="Tests" />
   </ItemGroup>
   <Import Project="../RegisteredOverview.props" />
 </Project>

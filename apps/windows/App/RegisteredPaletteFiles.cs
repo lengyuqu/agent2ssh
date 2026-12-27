@@ -316,9 +316,13 @@ internal sealed partial class RegisteredPaletteOperation
         {
             var plan = Plan();
             var id = Guid.NewGuid();
+            var expected = new RegisteredBatchRequest(id, plan.Items.Select(item => new RegisteredBatchItem(
+                item["id"]!.GetValue<string>(), plan.Host, item["operation"]!.GetValue<string>(),
+                item["path"]!.GetValue<string>(), item["expected_route"]!)).ToArray());
             ((Microsoft.UI.Xaml.Controls.TextBox)inputs["BatchId"]).Text = id.ToString("D");
             return Change(BatchCall(plan.Items, mutation: true, id), $"{plan.Host}\n" +
-                string.Join("\n", plan.Items.Select(item => $"{item["operation"]} {item["path"]}")), ct, [plan.Host]);
+                string.Join("\n", expected.Items.Select(item => $"{item.Operation} {item.Path}")), ct, [plan.Host],
+                receipt: row => ValidReceipt(row, expected));
         }, mutation: true);
         ActionButton("读取批次回执", "Read", ct => Inspect(RegisteredPaletteCall.Get(
             $"sftp/batch/{Guid.ParseExact(Required("BatchId"), "D"):D}"), ct, [Required("Host")]));
@@ -354,6 +358,17 @@ internal sealed partial class RegisteredPaletteOperation
                 }
                 return result;
             }).ToArray());
+        }
+
+        static bool ValidReceipt(JsonElement row, RegisteredBatchRequest expected)
+        {
+            if (row.ValueKind != JsonValueKind.Object) return false;
+            SftpBatchReport? report;
+            try { report = row.Deserialize<SftpBatchReport>(DaemonClient.ReviewJson); }
+            catch (JsonException) { return false; }
+            return report is { Finished: true } && expected.Matches(report) &&
+                report.Results.All(item => item.Ok || item.Status is >= 400 and < 500 &&
+                    item.Error?.Code is not ("result_unknown" or "sftp_write_unverified"));
         }
     }
 

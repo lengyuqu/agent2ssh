@@ -12,6 +12,7 @@ param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [switch]$FixtureOnly,
+    [switch]$B19Operations,
     [string]$DockerPath = 'docker.exe'
 )
 
@@ -313,9 +314,16 @@ allowed_hosts = ["$hostAlias"]
         }
         $null = Await { (Read-Label QueueStatus) -like '*文件 3/3*' } 'Download completion was not reported.'
         Click Batch
+        if ($B19Operations) { Select-Combo BatchItem0 '校验 SHA-256' }
         Confirm '执行所选操作'
         Click BatchReport
         $null = Await { Find $window 'name' '查询原批次' } 'Batch receipt lookup was unavailable.'
+        if ($B19Operations) {
+            $receiptText = Read-Label BatchReceiptText
+            Check ($receiptText -match '成功 3.+失败 0' -and $receiptText -match '"sha256"\s*:\s*"[a-f0-9]{64}"') `
+                'WinUI did not return the expected mixed batch receipt.'
+            Pass 'WinUI selected a per-file checksum and received an ordered mixed batch result.'
+        }
         Confirm '查询原批次'
         Check ((Login-Count $left) -eq $localLogins) 'WinUI contacted the same-named local SSH host.'
         Pass 'WinUI download and byte hashes on both Windows and SSH, ordered stat submission and receipt lookup.'
