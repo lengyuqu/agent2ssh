@@ -506,6 +506,8 @@ public sealed partial class MainWindow
                 ReviewTabs.SelectedIndex = AuditPaneIndex;
                 break;
             case "nav-tunnels": ShowTunnels(this, new RoutedEventArgs()); break;
+            case "nav-tunnel-batch": OpenTunnelBatchEditor(); break;
+            case "nav-tunnel-batch": OpenTunnelBatchEditor(); break;
             case "nav-sessions": ShowSessions(SessionModeMain); break;
             case "nav-occupancy": ShowSessions(SessionModeOccupancy); break;
             case "nav-connections": ShowSessions(SessionModeConnections); break;

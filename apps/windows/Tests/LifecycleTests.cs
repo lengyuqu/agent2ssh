@@ -54,7 +54,8 @@ internal static class LifecycleTests
             ExitSubject.ForegroundSingleExec, ExitSubject.ForegroundBatchExec, ExitSubject.BackgroundExecTask,
             ExitSubject.SnippetExecution, ExitSubject.PlaybookExecution, ExitSubject.PlaybookDraft,
             ExitSubject.ApprovalPolicyDraft, ExitSubject.LocalEnvironmentDraft, ExitSubject.InflightOrUnknownOperation,
-            ExitSubject.ChildExclusiveOperation, ExitSubject.ObservationWindow
+            ExitSubject.ChildExclusiveOperation, ExitSubject.ObservationWindow,
+            ExitSubject.RemoteEnvironmentDraft, ExitSubject.TunnelBatchDraft
         };
         foreach (var subject in required)
             Check(!string.IsNullOrWhiteSpace(subject.Title()), $"subject title {subject}");
@@ -73,6 +74,15 @@ internal static class LifecycleTests
         var empty = LifecycleCollector.Build([], "inst-1");
         Check(!empty.RequiresConfirmation, "idle snapshot needs no confirmation");
         Check(empty.FormatSummary().Contains("共享 daemon 将继续运行"), "idle summary states daemon keeps running");
+
+        var pending = LifecycleCollector.Build([
+            new ExitStateItem(ExitSubject.RemoteEnvironmentDraft, "peer", "登记服务「peer」执行环境", 1,
+                ExitImpact.UnsavedDraft, "关闭会放弃草稿"),
+            new ExitStateItem(ExitSubject.TunnelBatchDraft, "tunnel-draft", "批量新建隧道", 1,
+                ExitImpact.UnsavedDraft, "尚未提交")], "inst-1");
+        string pendingText = pending.FormatSummary();
+        Check(pending.RequiresConfirmation && pendingText.Contains("登记服务「peer」") &&
+            !pendingText.Contains("本机环境") && pendingText.Contains("未提交的隧道规则"), "B8 draft origins on exit");
 
         // Observation-only child windows and daemon-managed tasks alone do NOT block idle exit.
         var infoOnly = LifecycleCollector.Build([

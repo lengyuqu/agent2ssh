@@ -190,11 +190,22 @@ public sealed partial class MainWindow
         if (localEnvironmentEditor is { } environmentEditor)
         {
             if (environmentEditor.HasDraft)
-                Add(ExitSubject.LocalEnvironmentDraft, "local-environment-draft", "本机执行环境", 1,
-                    ExitImpact.UnsavedDraft, "退出会放弃未保存的本机环境草稿。");
+                Add(environmentEditor.IsRemoteSource ? ExitSubject.RemoteEnvironmentDraft : ExitSubject.LocalEnvironmentDraft,
+                    "environment-draft:" + environmentEditor.ExitSourceLabel, environmentEditor.ExitSourceLabel, 1,
+                    ExitImpact.UnsavedDraft, "退出会放弃未保存的环境草稿。");
             if (environmentEditor.HasUnconfirmedWrite)
-                Add(ExitSubject.InflightOrUnknownOperation, "local-environment-write", "本机环境写入", 1,
-                    ExitImpact.ResultUnknown, "可重新打开编辑器读取本机配置。");
+                Add(ExitSubject.InflightOrUnknownOperation, "environment-write:" + environmentEditor.ExitSourceLabel,
+                    environmentEditor.ExitSourceLabel, 1, ExitImpact.ResultUnknown, "请在原服务重新读取环境配置，核对写入结果。");
+        }
+
+        if (tunnelBatchWindow is { } tunnels)
+        {
+            if (tunnels.HasDraft)
+                Add(ExitSubject.TunnelBatchDraft, "tunnel-batch-draft", "批量新建隧道", 1,
+                    ExitImpact.UnsavedDraft, "退出会放弃未提交的规则。");
+            if (tunnels.HasUnknownResult)
+                Add(ExitSubject.InflightOrUnknownOperation, "tunnel-batch-write", "批量新建隧道", 1,
+                    ExitImpact.ResultUnknown, "部分规则结果未确认。请先刷新隧道列表核对。");
         }
 
         if (review is { } connection)
@@ -247,6 +258,7 @@ public sealed partial class MainWindow
         if (exiting || closed) return;
         args.Cancel = true;
         if (closeFlowRunning) return;
+        if (TunnelBatchBlocksExit()) return;
 
         closeFlowRunning = true;
         try
@@ -438,9 +450,18 @@ public sealed partial class MainWindow
         }
     }
 
+    private bool TunnelBatchBlocksExit()
+    {
+        if (tunnelBatchWindow is not { IsSubmitting: true } batch) return false;
+        SetExitStatusText("批量新建隧道正在提交。请等待当前规则返回结果，或先停止后续提交。");
+        batch.Activate();
+        return true;
+    }
+
     private async Task ReleaseMainWindowForExitAsync()
     {
-        if (exiting || closed) return;
+        // A child window can start a submission while an exit confirmation is visible.
+        if (exiting || closed || TunnelBatchBlocksExit()) return;
         exiting = true;
         try { exitDialog?.Hide(); } catch { }
         exitDialog = null;

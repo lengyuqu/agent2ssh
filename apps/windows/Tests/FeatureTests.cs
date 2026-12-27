@@ -802,6 +802,13 @@ internal static class FeatureTests
             var entries = CommandPaletteModel.Filter(builtIn, query);
             Check(entries.Count > 0 && entries[0].Id == id, $"B7 route for {query}");
         }
+        foreach (var (query, id) in new[] { ("批量新建隧道", "nav-tunnel-batch"), ("batch forward", "nav-tunnel-batch"),
+            ("远程环境", "nav-environments"), ("登记服务 容器", "nav-containers"), ("隧道", "nav-tunnels") })
+        {
+            var matches = CommandPaletteModel.Filter(builtIn, query);
+            Check(matches.Count > 0 && matches[0].Id == id && CommandPaletteModel.NavigableIds.Contains(id),
+                $"B8 palette navigation for {query}");
+        }
         Check(CommandPaletteModel.RouteForTool("ssh_health_snapshot").Id == "nav-health-snapshot" &&
             CommandPaletteModel.RouteForTool("ssh_doctor").Id == "nav-doctor", "MCP opens read-only B7 monitors");
         Check(CommandPaletteModel.RouteForTool("local_exec").Id == "open-execution-local",

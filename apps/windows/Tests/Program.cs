@@ -11,9 +11,12 @@ try
     LayoutTests.Verify();
     HostDirectoryTests.Verify();
     TopologyTests.Verify();
+    TunnelBatchTests.Verify();
     WorkspaceTests.Verify();
     FeatureTests.Verify();
     LocalEnvironmentCaptureTests.Verify();
+    RemoteEnvironmentTests.Verify();
+    RemoteContainerTests.Verify();
     TerminalTransferTests.Verify();
     FileBrowserTests.Verify();
     AdvancedSftpTests.Verify();
