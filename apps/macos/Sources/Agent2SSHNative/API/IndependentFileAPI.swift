@@ -50,6 +50,28 @@ enum IndependentFileAPI {
             && workspace.supportsShared("sftp.managed_exchange_tree")
     }
 
+    static func browserPermissionsAvailable(_ workspace: Workspace) -> Bool {
+        workspace.available && workspace.supportsShared("sftp.browser.attach")
+            && workspace.supportsShared("sftp.terminal.advanced")
+    }
+
+    static func permissions<Reply: Decodable & Sendable>(_ type: Reply.Type, _ request: SftpAdvancedRequest,
+                                                        scope: SftpAdvancedScope, workspace: Workspace) async throws -> Reply {
+        guard browserPermissionsAvailable(workspace), workspace.instanceToken == scope.instance,
+              workspace.hostRevision == scope.revision,
+              workspace.sharedHostRoute(scope.host).map(RemoteEditorRoutePayload.init) == scope.route
+        else { throw RemoteClientFile.destinationChanged }
+        var body = request
+        body.expectedRoute = scope.route
+        var path = "/sftp/terminal/\(scope.terminal.uuidString)/advanced"
+        if workspace.remoteServiceName != nil {
+            path += "?host=" + DaemonSettings.pathSegment(scope.host)
+        }
+        return try await workspace.sharedPost(type, path, capability: "sftp.terminal.advanced",
+                                              revision: scope.revision, body: body, timeout: 900,
+                                              bindLocalInstance: true)
+    }
+
     static func list(workspace: Workspace, endpoint: ManagedFileEndpoint, path: String,
                      revision: UUID?) async throws -> FileListing {
         guard let route = endpoint.route else {

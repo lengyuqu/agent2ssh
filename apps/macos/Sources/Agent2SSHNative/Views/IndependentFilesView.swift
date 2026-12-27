@@ -129,6 +129,10 @@ private struct IndependentFilePane: View {
                     detail: model.preview.detail, clipboard: model.workspace.clipboard, reportCopy: { message, failed in
                         if failed { model.workspace.noteError(message) } else { model.workspace.noteAction(message) }
                     }, close: model.preview.close)
+                if model.canEdit {
+                    Button(L("编辑"), systemImage: "square.and.pencil") { Task { await model.openEditor() } }
+                        .accessibilityIdentifier(id + "-preview-edit")
+                }
             } else {
                 listing
             }
@@ -137,8 +141,13 @@ private struct IndependentFilePane: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
         .onChange(of: model.binding, initial: true) { _, _ in model.synchronize() }
+        .onChange(of: model.permissionTarget) { _, _ in model.permissions.invalidate(ifChanged: model) }
         .onDisappear(perform: model.dismiss)
         .sheet(item: $pending) { change in confirmation(change) }
+        .sheet(isPresented: Binding(get: { model.permissions.presented },
+                                    set: { if !$0 { model.permissions.close() } })) {
+            IndependentFilePermissionsView(pane: model, id: id)
+        }
         .sheet(item: $directoryChoice) { target in
             IndependentRemoteDirectoryPicker(model: model, target: target, id: id) { directoryChoice = nil }
         }
@@ -219,6 +228,14 @@ private struct IndependentFilePane: View {
                     if let entry = model.selectedDirectory { model.open(entry) }
                 }
                 icon(L("预览"), "doc.text.magnifyingglass", "preview", disabled: !model.canPreviewFile, model.openPreview)
+                icon(L("编辑"), "square.and.pencil", "edit", disabled: !model.canEdit) {
+                    Task { await model.openEditor() }
+                }
+                if model.choice != .local {
+                    icon(L("远端权限"), "key", "permissions", disabled: model.permissionTarget == nil) {
+                        model.permissions.open(in: model)
+                    }
+                }
                 if model.choice == .local {
                     icon(L("追加本机文件"), "doc.badge.plus", "append-files",
                          disabled: model.busy || model.currentLocation == nil, appendFiles)

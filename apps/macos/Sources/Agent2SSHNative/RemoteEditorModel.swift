@@ -1213,6 +1213,7 @@ extension Notification.Name {
 final class RemoteEditorStore {
     private(set) var drafts: [UUID: RemoteDraftModel] = [:]
     @ObservationIgnored private var order: [UUID] = []
+    @ObservationIgnored private var browserDrafts = Set<UUID>()
     var activeDraftID: UUID?
     private(set) var isShuttingDown = false
 
@@ -1326,6 +1327,29 @@ final class RemoteEditorStore {
         return register(model)
     }
 
+    func openBrowserDraft(local target: LocalEditorTarget, originAlive: @escaping @MainActor () -> Bool,
+                          refresh: @escaping @MainActor (URL) -> Void) -> RemoteDraftModel? {
+        guard !isShuttingDown else { return nil }
+        let draft = RemoteDraftModel(localTarget: target, originAlive: originAlive,
+            onClose: { [weak self] id in self?.removeDraft(id) },
+            onLocalSave: { [weak self] directory in
+                self?.refreshLocalDirectories(directory)
+                refresh(directory)
+            }, onStateChange: { [weak self] in self?.notifyChanged() })
+        return register(draft, inBrowser: true)
+    }
+
+    func openBrowserDraft(remote target: RemoteEditorTarget, originAlive: @escaping @MainActor () -> Bool)
+        -> RemoteDraftModel? {
+        guard !isShuttingDown, let workspace else { return nil }
+        let transport = transportFactory?() ?? WorkspaceRemoteEditorTransport(workspace: workspace,
+                                                                                browserIsCurrent: originAlive)
+        let draft = RemoteDraftModel(target: target, transport: transport, originAlive: originAlive,
+            onClose: { [weak self] id in self?.removeDraft(id) },
+            onStateChange: { [weak self] in self?.notifyChanged() })
+        return register(draft, inBrowser: true)
+    }
+
     /// Direct entry used by tests that do not require a live TerminalSession.
     @discardableResult
     func openDraft(target: RemoteEditorTarget,
@@ -1345,11 +1369,13 @@ final class RemoteEditorStore {
         return register(model)
     }
 
-    private func register(_ model: RemoteDraftModel, readTarget: Bool = true) -> RemoteDraftModel {
+    private func register(_ model: RemoteDraftModel, readTarget: Bool = true, inBrowser: Bool = false)
+        -> RemoteDraftModel {
         model.attachRecovery(recovery)
         drafts[model.id] = model
         order.append(model.id)
-        activeDraftID = model.id
+        if inBrowser { browserDrafts.insert(model.id) }
+        else { activeDraftID = model.id }
         if readTarget { model.startLoad() }
         notifyChanged()
         return model
@@ -1358,8 +1384,9 @@ final class RemoteEditorStore {
     private func removeDraft(_ id: UUID) {
         guard drafts.removeValue(forKey: id) != nil else { return }
         order.removeAll { $0 == id }
+        if browserDrafts.remove(id) != nil { workspace?.fileBrowser.editorDidClose(id) }
         if activeDraftID == id {
-            activeDraftID = order.last
+            activeDraftID = order.last { !browserDrafts.contains($0) }
         }
         notifyChanged()
     }
@@ -1376,7 +1403,11 @@ final class RemoteEditorStore {
     /// and tests: navigates back to terminal page, opens the file drawer and
     /// selects this draft without writing or discarding anything.
     func reveal(draftID: UUID) {
-        guard let workspace, drafts[draftID] != nil else { return }
+        guard let workspace, let draft = drafts[draftID] else { return }
+        if browserDrafts.contains(draftID) {
+            workspace.fileBrowser.revealEditor(draft, workspace: workspace)
+            return
+        }
         activeDraftID = draftID
         layoutSetter(.files, true)
         workspace.tabs.displayed = true

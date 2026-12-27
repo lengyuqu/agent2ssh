@@ -55,6 +55,7 @@ final class IndependentFilePaneModel {
         var initialName: String { kind == .rename ? entries.first?.name ?? "" : "" }
     }
 
+    let id = UUID()
     let workspace: Workspace
     private let initialLocalPath: String
     private(set) var choice: EndpointChoice = .local
@@ -68,6 +69,7 @@ final class IndependentFilePaneModel {
     private(set) var error: String?
     private(set) var receiptUnknown = false
     let preview = FilePreviewModel()
+    let permissions = IndependentFilePermissions()
     private var applied: Binding?
     private var navigation = UUID()
 
@@ -141,6 +143,36 @@ final class IndependentFilePaneModel {
             && (choice == .local || workspace.supportsShared("sftp.content.bound_route"))
     }
 
+    var canEdit: Bool {
+        guard !busy, selectedFile != nil, !workspace.fileBrowser.openingEditor else { return false }
+        if choice == .local { return true }
+        return workspace.available && workspace.remoteEditors.supportsBoundEditing(workspace)
+            && (workspace.remoteServiceName == nil || workspace.supportsShared("sftp.browser.attach"))
+    }
+
+    var permissionTarget: IndependentFilePermissions.Target? {
+        guard !busy, let location = currentLocation, let route = endpoint?.route,
+              let revision = location.binding.revision, IndependentFileAPI.browserPermissionsAvailable(workspace)
+        else { return nil }
+        let entries = selectedEntries
+        guard !entries.isEmpty, entries.count <= 20 else { return nil }
+        return .init(location: location, route: route, revision: revision,
+                     paths: entries.map { FilePath.join(directory, $0.name) })
+    }
+
+    func openEditor() async {
+        guard canEdit, let selected = selectedFile, let location = currentLocation, let endpoint else { return }
+        error = nil
+        do {
+            try await workspace.fileBrowser.edit(workspace: workspace, pane: self, location: location,
+                                                endpoint: endpoint, entry: selected)
+        } catch {
+            if currentLocation == location, !(error is CancellationError) {
+                self.error = (error as? DaemonError)?.policyExplanation ?? error.localizedDescription
+            }
+        }
+    }
+
     func select(_ choice: EndpointChoice) {
         guard !busy else { return }
         self.choice = choice
@@ -155,6 +187,8 @@ final class IndependentFilePaneModel {
         let previous = browser
         previous.cancelRead()
         preview.close()
+        permissions.close()
+        workspace.fileBrowser.invalidateEditorLink(paneID: id)
         clearAppendedFiles()
         let path = choice == .local ? initialLocalPath : "."
         browser = FileBrowser(path: path)
@@ -220,6 +254,8 @@ final class IndependentFilePaneModel {
     func dismiss() {
         browser.cancelRead()
         preview.close()
+        permissions.close()
+        workspace.fileBrowser.invalidateEditorLink(paneID: id)
         applied = nil
     }
 
