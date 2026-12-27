@@ -49,6 +49,11 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
 }
 
 @Suite @MainActor struct FileSortAndDropTests {
+    // Finder's ordering of these names differs between English and Chinese systems.
+    private static let directoryNames = ["甲 目录", "乙 目录"].sorted {
+        $0.localizedStandardCompare($1) == .orderedAscending
+    }
+
     private static let sample = [
         entry("f10.txt", size: 100, modified: 300),
         entry("f2.txt", size: 20, modified: 100),
@@ -62,14 +67,14 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
 
     @Test func defaultSortGroupsDirectoriesFirstAndUsesNaturalNameOrder() {
         let names = FileEntrySort.sorted(Self.sample, by: .default).map(\.name)
-        #expect(names == ["甲 目录", "乙 目录", "f2.txt", "f10.txt", "no-size", "no-time", "same-a", "same-b"])
+        #expect(names == Self.directoryNames + ["f2.txt", "f10.txt", "no-size", "no-time", "same-a", "same-b"])
     }
 
     @Test func nameSortTogglesDirectionWhileDirectoriesStayAhead() {
         let asc = FileEntrySort.sorted(Self.sample, by: FileSort(key: .name, direction: .ascending)).map(\.name)
         let desc = FileEntrySort.sorted(Self.sample, by: FileSort(key: .name, direction: .descending)).map(\.name)
-        #expect(asc.prefix(2) == ["甲 目录", "乙 目录"])
-        #expect(desc.prefix(2) == ["乙 目录", "甲 目录"])
+        #expect(Array(asc.prefix(2)) == Self.directoryNames)
+        #expect(Array(desc.prefix(2)) == Array(Self.directoryNames.reversed()))
         #expect(Array(asc.dropFirst(2)) == Array(desc.dropFirst(2).reversed()))
         #expect(FileSort.default.toggling(.name) == FileSort(key: .name, direction: .descending))
         #expect(FileSort.default.toggling(.size) == FileSort(key: .size, direction: .ascending))
@@ -78,15 +83,15 @@ private final class M02Transport: TerminalFileTransport, @unchecked Sendable {
     @Test func sizeSortKeepsMissingValuesLastAndTiesStable() {
         let asc = FileEntrySort.sorted(Self.sample, by: FileSort(key: .size, direction: .ascending)).map(\.name)
         let desc = FileEntrySort.sorted(Self.sample, by: FileSort(key: .size, direction: .descending)).map(\.name)
-        #expect(asc == ["甲 目录", "乙 目录", "f2.txt", "same-a", "same-b", "no-time", "f10.txt", "no-size"])
-        #expect(desc == ["甲 目录", "乙 目录", "f10.txt", "no-time", "f2.txt", "same-a", "same-b", "no-size"])
+        #expect(asc == Self.directoryNames + ["f2.txt", "same-a", "same-b", "no-time", "f10.txt", "no-size"])
+        #expect(desc == Self.directoryNames + ["f10.txt", "no-time", "f2.txt", "same-a", "same-b", "no-size"])
     }
 
     @Test func modifiedSortKeepsMissingValuesLastAndTiesStable() {
         let asc = FileEntrySort.sorted(Self.sample, by: FileSort(key: .modified, direction: .ascending)).map(\.name)
         let desc = FileEntrySort.sorted(Self.sample, by: FileSort(key: .modified, direction: .descending)).map(\.name)
-        #expect(asc == ["甲 目录", "乙 目录", "f2.txt", "same-a", "same-b", "no-size", "f10.txt", "no-time"])
-        #expect(desc == ["甲 目录", "乙 目录", "f10.txt", "no-size", "f2.txt", "same-a", "same-b", "no-time"])
+        #expect(asc == Self.directoryNames + ["f2.txt", "same-a", "same-b", "no-size", "f10.txt", "no-time"])
+        #expect(desc == Self.directoryNames + ["f10.txt", "no-size", "f2.txt", "same-a", "same-b", "no-time"])
     }
 
     @Test func selectionFilterRefreshAndDirectoryChangeFollowFileIdentity() async throws {
