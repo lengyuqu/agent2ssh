@@ -175,13 +175,17 @@ function Wait-NoWrite([int]$puts, [int]$posts, [string]$stage) {
     Check (@(Uploads).Count -eq $puts -and @(Pushes).Count -eq $posts) "$stage submitted an unexpected upload."
 }
 function Start-App {
+    # Relay history survives an application / daemon restart. Wait for a new
+    # inventory read and terminal initialization from this process.
+    $previousReads = @((Relay stats).requests | Where-Object { $_.path -eq '/hosts' }).Count
     $script:app = Start-Fixture $appExe @() $relayAddress
     Await {
         $app.Refresh()
         if ($app.HasExited) { throw "WinUI exited with code $($app.ExitCode)." }
         if ($app.MainWindowHandle -eq [IntPtr]::Zero) { return $false }
         $script:window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-        (Ui PageMenu) -and @((Relay stats).requests | Where-Object { $_.path -eq '/hosts' }).Count -gt 0
+        (Ui PageMenu) -and (Ui PreviewStatus).Current.Name -like '*回读成功*' -and
+            @((Relay stats).requests | Where-Object { $_.path -eq '/hosts' }).Count -gt $previousReads
     } 'WinUI did not connect to the isolated daemon.' 35
 }
 function Open-WebDav {
