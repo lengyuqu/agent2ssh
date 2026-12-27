@@ -192,6 +192,33 @@ struct SshSyncDiff: Decodable, Equatable, Sendable {
     let summary: String
 }
 
+extension SshSyncDiff {
+    func matchesReviewedDiff(_ other: Self) -> Bool {
+        // The daemon builds arrays from hash maps. Compare the rows without
+        // making confirmation depend on their order on the wire.
+        onlyInAgent2Ssh.sorted { $0.name < $1.name } == other.onlyInAgent2Ssh.sorted { $0.name < $1.name }
+            && onlyInSshConfig.sorted { $0.name < $1.name } == other.onlyInSshConfig.sorted { $0.name < $1.name }
+            && conflicts.sorted { ($0.name, $0.field) < ($1.name, $1.field) }
+                == other.conflicts.sorted { ($0.name, $0.field) < ($1.name, $1.field) }
+            && matching.sorted() == other.matching.sorted()
+    }
+}
+
+struct RegisteredSyncToolsTarget: Hashable, Sendable {
+    let serviceName: String
+    let instance: UUID
+    let hostRevision: UUID
+
+    // Both endpoints use fixed paths resolved under the target daemon account.
+    static let sshConfig = "~/.ssh/config"
+    static let sshInclude = "~/.ssh/config.d/agent2ssh.conf"
+}
+
+struct RegisteredSshSyncDraft: Equatable, Sendable {
+    let target: RegisteredSyncToolsTarget
+    let diff: SshSyncDiff
+}
+
 struct SshSyncExportResult: Decodable, Equatable, Sendable {
     let path: String
     let hostsExported: Int

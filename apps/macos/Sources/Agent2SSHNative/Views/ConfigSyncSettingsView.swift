@@ -87,7 +87,7 @@ struct ConfigSnapshotSettingsView: View {
     }
 }
 
-private struct ConfigSyncConfirmationView: ViewModifier {
+struct ConfigSyncConfirmationView: ViewModifier {
     let workspace: Workspace
 
     func body(content: Content) -> some View {
@@ -100,7 +100,7 @@ private struct ConfigSyncConfirmationView: ViewModifier {
             presenting: workspace.configSync.pendingConfirmation
         ) { plan in
             Button(plan.confirmTitle, role: plan.kind == .delete ? .destructive : nil) {
-                Task { await workspace.configSync.confirmPending() }
+                Task { await workspace.configSync.confirmPending(id: plan.id) }
             }
             .accessibilityIdentifier("config-sync-confirm")
             Button(L("取消"), role: .cancel) {
@@ -517,14 +517,25 @@ private struct TransportSectionView: View {
 
 // MARK: - SSH config sync
 
-private struct SshSyncSectionView: View {
+struct SshSyncSectionView: View {
     let store: ConfigSyncStore
+    var registeredTarget: RegisteredSyncToolsTarget? = nil
+
+    private var canShowDiff: Bool { store.sshDiffTarget == registeredTarget }
+
+    private var canExport: Bool {
+        guard store.busyAction == nil, store.pendingConfirmation == nil else { return false }
+        if registeredTarget == nil { return true }
+        return canShowDiff && store.sshDiffLoaded && store.sshDiffError == nil && !store.sshDiffLoading
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text(L("比较 Agent2SSH 主机与 ~/.ssh/config 的差异。差异视图只读，不会修改任何文件。"))
+                    Text(registeredTarget == nil
+                         ? L("比较 Agent2SSH 主机与 ~/.ssh/config 的差异。差异视图只读，不会修改任何文件。")
+                         : L("比较登记服务中的 Agent2SSH 主机和该服务账户的 \(RegisteredSyncToolsTarget.sshConfig)。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -533,14 +544,15 @@ private struct SshSyncSectionView: View {
                     } label: {
                         Label(L("刷新差异"), systemImage: "arrow.clockwise")
                     }
-                    .disabled(store.sshDiffLoading)
+                    .disabled(store.sshDiffLoading || store.busyAction != nil)
                     .accessibilityIdentifier("ssh-sync-refresh")
                 }
                 if store.sshDiffLoading { ProgressView().controlSize(.small) }
                 NoticeLine(text: store.sshDiffError, error: true, identifier: "ssh-sync-error")
+                NoticeLine(text: store.sshError, error: true, identifier: "ssh-sync-export-error")
                 NoticeLine(text: store.sshNotice, error: false, identifier: "ssh-sync-notice")
 
-                if let diff = store.sshDiff {
+                if canShowDiff, let diff = store.sshDiff {
                     Text(diff.summary)
                         .font(.callout.weight(.medium))
                         .fixedSize(horizontal: false, vertical: true)
@@ -556,7 +568,7 @@ private struct SshSyncSectionView: View {
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("ssh-sync-matching")
-                } else if store.sshDiffLoaded {
+                } else if canShowDiff && store.sshDiffLoaded {
                     Text(L("没有可显示的差异数据。")).font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -564,11 +576,14 @@ private struct SshSyncSectionView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(L("导出 SSH 配置 include 文件"), systemImage: "doc.badge.arrow.up")
                         .font(.callout.weight(.medium))
-                    Text(L("导出写入 daemon 主机的 ~/.ssh/config.d/agent2ssh.conf（具体路径以返回为准），为每台主机生成 Host 段。不会直接覆盖 ~/.ssh/config 主文件；写入前需要确认。"))
+                    Text(registeredTarget == nil
+                         ? L("导出写入 daemon 主机的 ~/.ssh/config.d/agent2ssh.conf（具体路径以返回为准），为每台主机生成 Host 段。不会直接覆盖 ~/.ssh/config 主文件；写入前需要确认。")
+                         : L("目标文件位于登记服务账户下：\(RegisteredSyncToolsTarget.sshInclude)"))
+                        .accessibilityIdentifier("ssh-sync-export-path")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button(L("导出 include 文件…")) { store.beginSshExport() }
-                        .disabled(store.busyAction != nil)
+                    Button(L("导出 include 文件…")) { store.beginSshExport(registeredTarget: registeredTarget) }
+                        .disabled(!canExport)
                         .accessibilityIdentifier("ssh-sync-export")
                     if let result = store.lastSshExport {
                         Text(L("最近导出：\(result.path)（\(result.hostsExported) 台主机）"))
