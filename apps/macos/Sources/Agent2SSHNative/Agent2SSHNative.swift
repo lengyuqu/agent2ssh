@@ -762,6 +762,12 @@ struct MainWindow: View {
             closeCommandPalette()
             return
         }
+        if case let .webDavSync(request) = destination {
+            guard ModuleNavigationInput.allowsNavigation(), request.prepare(in: workspace) else { return }
+            closeCommandPalette(restoreFocus: false)
+            openSettings()
+            return
+        }
         closeCommandPalette()
         switch destination {
         case .page(let destinationPage):
@@ -905,7 +911,7 @@ struct MainWindow: View {
             workspace.splitTerminal(direction)
         case .refresh:
             workspace.refresh()
-        case .module, .remote:
+        case .module, .remote, .webDavSync:
             break
         }
     }

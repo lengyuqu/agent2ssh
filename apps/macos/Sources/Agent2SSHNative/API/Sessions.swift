@@ -121,6 +121,7 @@ enum SessionNavigation: Equatable, Sendable {
 struct SessionNavigationRequest: Equatable {
     let id = UUID()
     let target: SessionNavigation
+    var paletteScope: RemotePaletteScope? = nil
 }
 
 enum SessionOperation: Equatable, Sendable {

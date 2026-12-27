@@ -2400,3 +2400,250 @@ ttl_secs = 30
 
     let _ = fs::remove_dir_all(&scratch);
 }
+
+fn register_connection_peer(
+    broker: &TestDaemon,
+    alias: &str,
+    peer: &TestDaemon,
+    token: &str,
+) -> String {
+    let cli = || {
+        let mut command = Command::new(CLI_BINARY);
+        command
+            .env(CONFIG_DIR_ENV, &broker.dir)
+            .env("AGENT2SSH_SECRETS_BACKEND", "memory")
+            .env_remove("AGENT2SSH_DAEMON_ADDR")
+            .args(["daemon", "registry"]);
+        command
+    };
+    let snapshot = || {
+        let output = cli().arg("list").output().expect("list local registry");
+        assert!(output.status.success());
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["snapshot"]["revision"].as_str().unwrap().to_owned()
+    };
+    let mut child = cli()
+        .arg("apply")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("edit local registry");
+    serde_json::to_writer(
+        child.stdin.take().unwrap(),
+        &json!({
+            "expected_revision": snapshot(), "operation": "add",
+            "alias": alias, "url": peer.url(""), "credential": {"mode":"token","token":token}
+        }),
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let receipt: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    snapshot()
+}
+
+#[test]
+fn m14_registered_connection_guards_keep_the_legacy_endpoint() {
+    let broker = IsolatedDaemon::start("m14-broker");
+    let peer = IsolatedDaemon::start("m14-peer");
+    let broker = &broker.daemon;
+    let scoped_token = peer.seed_scoped_token();
+    let peer = &peer.daemon;
+    for service in [broker, peer] {
+        expect_ok(
+            service,
+            "POST",
+            "/hosts",
+            Some(json!({"name":"same alias","host":"127.0.0.1"})),
+        );
+    }
+    let registry = register_connection_peer(broker, "peer", peer, &peer.token);
+    let binding = expect_ok(
+        broker,
+        "POST",
+        "/remote-workflow/bind",
+        Some(json!({"alias":"peer","registry":registry})),
+    );
+    let health = &binding["health"];
+    assert!(health["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|capability| capability == "remote.workflow.connection_control"));
+    let instance = health["instance_id"].as_str().unwrap();
+    let prefix = format!("/remote-workflow/peer/{registry}/{instance}");
+    let path = format!("{prefix}/connections/same%20alias/disconnect");
+    let route = &binding["routes"][0];
+    let expected =
+        json!({"expected_route":{"profiles":route["profiles"],"proxies":route["proxies"]}});
+    let wrong = json!({"expected_route":{"profiles":[{"name":"same alias","host":"another"}],"proxies":[]}});
+    let stale_instance = format!(
+        "/remote-workflow/peer/{registry}/00000000-0000-0000-0000-000000000000/connections/same%20alias/connect"
+    );
+
+    let (code, error) = admin(broker, "POST", &stale_instance, Some(expected.clone()));
+    assert_eq!(
+        (code, error["code"].as_str()),
+        (409, Some("remote_instance_changed")),
+        "{error}"
+    );
+    let (code, error) = admin(broker, "POST", &path, Some(wrong));
+    assert_eq!(
+        (code, error["code"].as_str()),
+        (409, Some("route_changed")),
+        "{error}"
+    );
+    let (code, error) = admin(broker, "POST", &path, None);
+    assert_eq!(code, 400, "{error}");
+    assert!(error["error"]
+        .as_str()
+        .unwrap()
+        .contains("confirmed SSH route"));
+    expect_ok(
+        peer,
+        "POST",
+        "/gate/pause",
+        Some(json!({"reason":"m14 probe"})),
+    );
+    let (code, error) = admin(broker, "POST", &path, Some(expected.clone()));
+    assert_ne!(code, 200, "{error}");
+    assert!(error.to_string().contains("paused"), "{error}");
+    expect_ok(
+        peer,
+        "POST",
+        "/gate/resume",
+        Some(json!({"reason":"m14 probe"})),
+    );
+    let broker_audit = line_count(&broker.dir.join("audit.jsonl"));
+    let peer_audit = line_count(&peer.dir.join("audit.jsonl"));
+    assert_eq!(
+        expect_ok(broker, "POST", &path, Some(expected.clone()))["ok"],
+        true
+    );
+    assert_eq!(line_count(&broker.dir.join("audit.jsonl")), broker_audit);
+    assert_eq!(line_count(&peer.dir.join("audit.jsonl")), peer_audit + 1);
+
+    // Existing CLI/API callers use the same endpoint without a request body.
+    assert_eq!(
+        expect_ok(peer, "POST", "/connections/same%20alias/disconnect", None)["ok"],
+        true
+    );
+    let scoped_registry = register_connection_peer(broker, "scoped", peer, scoped_token);
+    let scoped_path = format!(
+        "/remote-workflow/scoped/{scoped_registry}/{instance}/connections/same%20alias/disconnect"
+    );
+    let (code, error) = admin(broker, "POST", &scoped_path, Some(expected));
+    assert_eq!(
+        (code, error["code"].as_str()),
+        (403, Some("remote_workflow_scoped")),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn m14_registered_connection_lifecycle_stays_on_the_selected_service() {
+    let Some(sshd) = SshdFixture::start() else {
+        assert_ne!(
+            std::env::var("AGENT2SSH_TEST_REQUIRE_SSH").as_deref(),
+            Ok("1")
+        );
+        return;
+    };
+    let broker = IsolatedDaemon::start("m14-live-broker");
+    let peer = IsolatedDaemon::start("m14-live-peer");
+    let broker = &broker.daemon;
+    let peer = &peer.daemon;
+    let host = json!({
+        "name":"fixture", "host":"127.0.0.1", "port":sshd.port,
+        "user":sshd.user, "key_path":sshd.key_path,
+    });
+    for service in [broker, peer] {
+        expect_ok(service, "POST", "/hosts", Some(host.clone()));
+    }
+    let registry = register_connection_peer(broker, "peer", peer, &peer.token);
+    let binding = expect_ok(
+        broker,
+        "POST",
+        "/remote-workflow/bind",
+        Some(json!({"alias":"peer","registry":registry})),
+    );
+    let instance = binding["health"]["instance_id"].as_str().unwrap();
+    let base = format!("/remote-workflow/peer/{registry}/{instance}/connections");
+    let route = &binding["routes"][0];
+    let body = json!({"expected_route":{"profiles":route["profiles"],"proxies":route["proxies"]}});
+    for (action, connected) in [
+        ("connect", true),
+        ("reconnect", true),
+        ("disconnect", false),
+    ] {
+        let path = format!("{base}/fixture/{action}");
+        let receipt = expect_ok(broker, "POST", &path, Some(body.clone()));
+        assert_eq!(receipt["ok"], true);
+        let remote = expect_ok(broker, "GET", &base, None);
+        assert_eq!(remote[0]["host"], "fixture", "{remote}");
+        assert_eq!(remote[0]["connected"], connected, "{remote}");
+        let local = expect_ok(broker, "GET", "/connections", None);
+        assert_eq!(local[0]["connected"], false, "{local}");
+    }
+
+    fs::write(
+        peer.dir.join("approval_policies.toml"),
+        "mode = \"ask\"\n[[policies]]\nname = \"m14 disconnect\"\nhosts = [\"fixture\"]\ncommand_pattern = \"disconnect\"\nrequires_approval = true\nttl_secs = 30\n",
+    ).unwrap();
+    expect_ok(
+        broker,
+        "POST",
+        &format!("{base}/fixture/connect"),
+        Some(body.clone()),
+    );
+    std::thread::scope(|scope| {
+        let operation = scope.spawn(|| {
+            admin(
+                broker,
+                "POST",
+                &format!("{base}/fixture/disconnect"),
+                Some(body.clone()),
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let id = loop {
+            let rows = expect_ok(peer, "GET", "/approvals", None);
+            if let Some(id) = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["status"] == "pending")
+                .and_then(|row| row["id"].as_str())
+            {
+                break id.to_owned();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the peer never presented the approval"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let mut changed = host.clone();
+        changed["host"] = json!("localhost");
+        fs::write(
+            peer.dir.join("hosts.json"),
+            json!({"schema_version":1,"hosts":[changed]}).to_string(),
+        )
+        .unwrap();
+        expect_ok(peer, "POST", &format!("/approvals/{id}/approve"), None);
+        let (status, error) = operation.join().unwrap();
+        assert_eq!(
+            (status, error["code"].as_str()),
+            (409, Some("route_changed")),
+            "{error}"
+        );
+        let remote = expect_ok(broker, "GET", &base, None);
+        assert_eq!(
+            remote[0]["connected"], true,
+            "stale confirmation disconnected the transport: {remote}"
+        );
+    });
+}

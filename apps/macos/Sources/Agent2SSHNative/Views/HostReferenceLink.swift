@@ -13,17 +13,16 @@ enum HostReferenceSource {
         case .proxy(let proxy):
             return route.host.proxyId == proxy.id && route.proxies.contains(proxy)
         case .key(let key):
-            return Self.keyMatches(key, path: route.host.keyPath, remote: remote)
+            return key.references(route.host, remote: remote)
         }
     }
 
     static func keyMatches(_ key: ManagedKey, path: String?, remote: Bool) -> Bool {
-        guard let path, !path.isEmpty else { return false }
-        return remote ? path.utf8.elementsEqual(key.privatePath.utf8) : key.matches(path: path)
+        key.matchesConfiguredPath(path, remote: remote)
     }
 
     @MainActor
-    func stillExists(in workspace: Workspace, revision: UUID) async throws -> Bool {
+    func stillExists(in workspace: Workspace, route: SharedHostRoute, revision: UUID) async throws -> Bool {
         switch self {
         case .tunnel(let rule):
             let current = try await workspace.tunnels.rulesForBatch(revision: revision)
@@ -32,10 +31,10 @@ enum HostReferenceSource {
             // verifySharedHostRoutes checks the referenced proxy as part of the SSH route.
             return true
         case .key(let key):
+            guard workspace.isPresentedService, workspace.canManageKeys else { return false }
             let current = try await workspace.managedKeys(revision: revision)
             return current.contains {
-                $0.id == key.id && $0.privatePath.utf8.elementsEqual(key.privatePath.utf8) &&
-                    $0.publicKey == key.publicKey && $0.createdAt == key.createdAt
+                $0.sameInventoryEntry(as: key) && $0.references(route.host, remote: workspace.remoteServiceName != nil)
             }
         }
     }
@@ -65,6 +64,7 @@ struct HostReferenceTarget {
               workspace.hosts.contains(where: { $0.name == alias }),
               source.matches(current, remote: workspace.remoteServiceName != nil) else { return false }
         if case .tunnel(let rule) = source { return workspace.tunnels.rules.contains(rule) }
+        if case .key = source { return workspace.canManageKeys }
         return true
     }
 
@@ -75,9 +75,16 @@ struct HostReferenceTarget {
         defer {
             if workspace.hostReferenceRequest == request { workspace.hostReferenceRequest = nil }
         }
-        guard try await source.stillExists(in: workspace, revision: revision) else { return false }
-        try Task.checkCancellation()
-        try await workspace.verifySharedHostRoutes([route], revision: revision, strict: true)
+        if case .key = source {
+            // A symlink can change without changing the host profile in /access.
+            try await workspace.verifySharedHostRoutes([route], revision: revision, strict: true)
+            guard !Task.isCancelled, workspace.hostReferenceRequest == request, matches(workspace),
+                  try await source.stillExists(in: workspace, route: route, revision: revision) else { return false }
+        } else {
+            guard try await source.stillExists(in: workspace, route: route, revision: revision) else { return false }
+            try Task.checkCancellation()
+            try await workspace.verifySharedHostRoutes([route], revision: revision, strict: true)
+        }
         guard !Task.isCancelled, workspace.hostReferenceRequest == request, matches(workspace) else { return false }
         return workspace.navigateToInspectedHost(alias, openTerminal: false, expectedRoute: route)
     }

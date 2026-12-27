@@ -16,6 +16,7 @@ import tempfile
 import time
 import traceback
 import uuid
+from urllib.parse import urlencode
 
 SCRIPTS = Path(__file__).resolve().parent
 M8 = runpy.run_path(str(SCRIPTS / "m8-05-live.py"))
@@ -54,11 +55,14 @@ def configure_paths(endpoint, paths):
                    env=endpoint.env, stdout=endpoint.log, stderr=endpoint.log, timeout=20, check=True)
 
 
-def terminal(stack, endpoint, host):
+def terminal(stack, endpoint, host, *, prefix="", expected_route=None):
+    headers = {"Authorization": f"Bearer {endpoint._token}"}
+    if expected_route is not None:
+        headers["X-Agent2SSH-Terminal-Route"] = base64.b64encode(json.dumps(expected_route).encode()).decode()
     started = time.monotonic()
     ws = websocket.create_connection(
-        f"ws://{endpoint.addr}/terminal?host={host}",
-        header={"Authorization": f"Bearer {endpoint._token}"}, timeout=12, suppress_origin=True,
+        f"ws://{endpoint.addr}{prefix}/terminal?{urlencode({'host': host})}",
+        header=headers, timeout=12, suppress_origin=True,
     )
     stack.callback(ws.close, timeout=0.5)
     hello = json.loads(ws.recv())
@@ -66,21 +70,22 @@ def terminal(stack, endpoint, host):
     return ws, hello["terminal_id"], round((time.monotonic() - started) * 1000, 2)
 
 
-def round_trip(endpoint, host, terminal_id, cycle):
-    route = f"/sftp/terminal/{terminal_id}/client-bytes?host={host}"
+def round_trip(endpoint, host, terminal_id, cycle, *, client=None, prefix=""):
+    client = client or endpoint
+    route = f"{prefix}/sftp/terminal/{terminal_id}/client-bytes?{urlencode({'host': host})}"
     source = endpoint.files / "bytes 远程.bin"
     target = endpoint.files / f"m11-upload-{cycle}.bin"
     payload_hash = digest(endpoint.payload)
 
     def download(path):
-        result = endpoint.request(route, {
+        result = client.request(route, {
             "operation": "download", "path": str(path), "transfer_id": str(uuid.uuid4()),
         })
         return base64.b64decode(result["content_base64"], validate=True)
 
     content = download(source)
     assert digest(content) == payload_hash, "source SFTP download digest changed"
-    upload = endpoint.request(route, {
+    upload = client.request(route, {
         "operation": "upload", "path": str(target), "replace": False,
         "content_base64": base64.b64encode(content).decode(), "transfer_id": str(uuid.uuid4()),
     })
@@ -244,7 +249,8 @@ def active_shutdown(endpoint, ssh, http, evidence):
         until("shutdown closes all relays", lambda: all(
             not item.counters()["active"] for item in [*ssh.values(), *http.values()]
         ))
-        evidence("active_shutdown", terminal_closed=True, event_stream_closed=True, shell_gone=True)
+        evidence("active_shutdown", service=endpoint.label,
+                 terminal_closed=True, event_stream_closed=True, shell_gone=True)
 
 
 def exercise_native_workspace(endpoint, out, evidence):

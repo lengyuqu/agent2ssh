@@ -6,10 +6,14 @@ import SwiftUI
 /// `GET /webdav/config`. `GET /webdav/status` belongs to the CLI's versioned
 /// sync and is never consulted here.
 struct WebDAVSyncView: View {
-    let store: WebDavStore
+    let workspace: Workspace
     var confirmationMessage: (String) -> String = { $0 }
+    private var store: WebDavStore { workspace.webdav }
 
     var body: some View {
+        let instance = workspace.instanceToken
+        let revision = workspace.hostRevision
+        let confirmation = store.pendingConfirmation
         Group {
             if !store.supportsWebDAV {
                 Label(L("当前 daemon 不支持 WebDAV 同步（webdav.sync），WebDAV 设置已隐藏。更新 daemon 后可用，其他配置管理功能不受影响。"),
@@ -24,21 +28,46 @@ struct WebDAVSyncView: View {
             }
         }
         .task { await store.loadIfNeeded() }
-        .confirmationDialog(
-            store.pendingConfirmation?.title ?? L("确认操作？"),
-            isPresented: Binding(
-                get: { store.pendingConfirmation != nil },
-                set: { if !$0 { store.cancelConfirmation() } }),
-            presenting: store.pendingConfirmation
-        ) { plan in
-            Button(plan.confirmTitle, role: plan.kind == .push ? nil : .destructive) {
-                Task { await store.confirmPending() }
+        .onChange(of: workspace.isPresentedService) { _, presented in
+            if !presented { store.cancelConfirmation() }
+        }
+        .onDisappear { store.cancelConfirmation() }
+        // An automatic confirmationDialog dismissal can clear the plan
+        // before the asynchronous button handler consumes it. A sheet
+        // stays bound until confirmPending or explicit cancellation wins.
+        .sheet(item: Binding(
+            get: { workspace.isPresentedService ? store.pendingConfirmation : nil },
+            set: { if $0 == nil, let confirmation { store.cancelConfirmation(id: confirmation.id) } }
+        )) { plan in
+            VStack(alignment: .leading, spacing: 14) {
+                Text(plan.title).font(.headline)
+                ScrollView {
+                    Text(confirmationMessage(plan.message))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 225)
+                HStack {
+                    Spacer()
+                    Button(L("取消"), role: .cancel) { store.cancelConfirmation(id: plan.id) }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("webdav-confirm-cancel")
+                    Button(plan.confirmTitle, role: plan.kind == .push ? nil : .destructive) {
+                        Task {
+                            guard workspace.instanceToken == instance, workspace.hostRevision == revision,
+                                  workspace.isPresentedService else {
+                                store.cancelConfirmation(id: plan.id)
+                                return
+                            }
+                            await store.confirmPending(id: plan.id)
+                        }
+                    }
+                    .accessibilityIdentifier("webdav-confirm")
+                }
             }
-            .accessibilityIdentifier("webdav-confirm")
-            Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
-                .accessibilityIdentifier("webdav-confirm-cancel")
-        } message: { plan in
-            Text(confirmationMessage(plan.message))
+            .padding(20)
+            .frame(width: 480)
         }
     }
 
@@ -180,8 +209,7 @@ struct WebDAVSyncView: View {
                     .disabled(store.busy != nil || store.formDirty || store.config == nil)
                     .accessibilityIdentifier("webdav-test")
                 Button(L("立即上传…")) { store.beginPush() }
-                    .disabled(!store.canConfirmRemoteTarget || store.busy != nil || store.formDirty || store.config?.enabled != true
-                              || store.config?.configured != true)
+                    .disabled(!workspace.isPresentedService || store.pushUnavailableReason != nil)
                     .accessibilityIdentifier("webdav-push")
             }
             HStack(spacing: 8) {

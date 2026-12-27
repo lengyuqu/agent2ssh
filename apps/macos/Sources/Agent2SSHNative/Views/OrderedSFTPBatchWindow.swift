@@ -6,6 +6,33 @@ final class OrderedSFTPBatchWindowCoordinator {
     private var controller: NSWindowController?
     private var model: OrderedSFTPBatchModel?
 
+    func openFromPalette(workspace: Workspace, host: String, operation: OrderedSFTPAction?, path: String?) {
+        if model?.workspace !== workspace {
+            open(workspace: workspace, host: host)
+        }
+        guard let model, model.workspace === workspace, let controller else { return }
+
+        let first = model.drafts.first
+        let empty = model.drafts.count == 1 && first?.action == .stat
+            && first?.host.isEmpty == true && first?.path.isEmpty == true
+            && first?.destination.isEmpty == true && first?.parameter.isEmpty == true
+            && first?.content.isEmpty == true && model.receiptQuery.isEmpty && model.stopOnError
+        let sameTarget = model.host == host && (operation == nil || (model.drafts.count == 1
+            && first?.action == operation && first?.host.isEmpty == true
+            && (path == nil || first?.path.utf8.elementsEqual((path ?? "").utf8) == true)))
+        let isComposing = NativeKeyboardInput.hasMarkedText(controller.window?.firstResponder)
+        guard !isComposing, sameTarget || (empty && model.batchID == nil && model.preview == nil && !model.busy) else {
+            workspace.noteAction(L("请先处理当前文件草稿，再使用命令面板导航。"))
+            return
+        }
+        if !sameTarget {
+            model.host = host
+            model.drafts = [OrderedSFTPDraft(action: operation ?? .stat, path: path ?? "")]
+        }
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
     func open(workspace: Workspace, host: String?, checksumPath: String? = nil) {
         if let controller, let model, model.workspace === workspace {
             if let checksumPath, model.batchID == nil, model.preview == nil, !model.busy,

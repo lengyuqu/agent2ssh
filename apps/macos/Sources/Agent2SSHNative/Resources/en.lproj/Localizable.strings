@@ -5104,3 +5104,35 @@
 "当前远程服务的命令面板没有此 MCP 工具的入口。" = "This MCP tool has no command palette action for the current remote service.";
 
 "该主机已删除或连接配置已变化，请重新选择。" = "The host was deleted or its connection settings changed. Select it again.";
+
+"断开连接" = "Disconnect";
+"重连" = "Reconnect";
+"断开保持连接？" = "Disconnect retained connection?";
+"重新建立保持连接？" = "Reconnect retained connection?";
+"正在处理连接。若需审批，请在审阅中处理。" = "Updating the connection. If approval is required, open Review.";
+"服务已确认：%@" = "Service confirmed: %@";
+"操作结果待确认。请核对连接状态；请求未自动重发。" = "The result is unknown. Check the connection status. The request was sent once.";
+"管理连接需要完整登记和管理员令牌。" = "Connection control requires an unrestricted registration and an administrator token.";
+"请更新两端 daemon 后管理保持连接。" = "Update both daemons to manage retained connections.";
+"服务未确认连接操作。" = "The service did not confirm the connection operation.";
+"此操作可能中断该主机上正在使用的 SSH 通道。" = "This operation can interrupt active SSH channels for this host.";
+"刷新连接状态" = "Refresh Connection Status";
+"远程服务仅支持完整路径匹配。使用 ~/ 或符号链接的引用可能未显示。" = "This service matches full paths only. References using ~/ or symbolic links may be missing.";
+"受管密钥已变化，请重新选择。" = "The managed key has changed. Select it again.";
+"请选择同一主机的已连接文件窗格，或使用支持绑定主机的文件批处理服务。" = "Select a connected file pane for this host or a service that supports host-bound file batches.";
+"远端文件路径无效。" = "The remote file path is invalid.";
+"请输入完整的剧本名称。" = "Enter the full playbook name.";
+"请先从当前服务加载并核对常驻环境。" = "Load and verify the resident environment on the current service first.";
+"当前服务的版本或访问权限未提供 %@ 能力。" = "The current service version or access scope does not provide %@.";
+"请输入完整的对象 UUID。" = "Enter the full object UUID.";
+"打开、定位或预填原生界面，操作须在目标界面确认。" = "Open, locate, or prefill the native UI. Confirm any operation there.";
+"请先处理当前会话草稿，再使用命令面板导航。" = "Finish or clear the current session draft before navigating with the command palette.";
+"请先处理当前文件草稿，再使用命令面板导航。" = "Finish or clear the current file draft before navigating with the command palette.";
+"当前服务找不到该剧本。" = "The current service could not find this playbook.";
+"请先处理当前剧本草稿，再使用命令面板导航。" = "Finish or clear the current playbook draft before navigating with the command palette.";
+"WebDAV 立即同步…" = "Sync now with WebDAV…";
+"在 WebDAV 设置中核对目标并确认上传" = "Review the destination and confirm in WebDAV settings";
+"请先完成当前配置确认。" = "Finish the current configuration confirmation first.";
+"请等待当前 WebDAV 操作完成。" = "Wait for the current WebDAV operation to finish.";
+"请先完成当前 WebDAV 确认。" = "Finish the current WebDAV confirmation first.";
+"未能确认 WebDAV 上传结果。" = "The WebDAV upload result could not be confirmed.";

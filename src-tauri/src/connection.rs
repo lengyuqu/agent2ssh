@@ -560,7 +560,7 @@ async fn acquire(
     let config = load_config()?;
     let key = connection_key_for_config(host, snapshot.unwrap_or(&config))?;
     let current = config.hosts.iter().find(|h| h.name == *name);
-    if snapshot.is_none() {
+    if snapshot.is_none() || intent != Intent::Borrow {
         let current = current.ok_or_else(|| anyhow!("unknown host profile: {name}"))?;
         if connection_key_for_config(current, &config)? != key {
             return Err(anyhow!("connection profile changed before connecting"));
@@ -914,9 +914,38 @@ pub async fn reconnect_host(host_name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Use the checked host and jump/proxy snapshot for the actual dial.
+pub async fn connect_host_with_config(
+    host: &HostProfile,
+    config: &AppConfig,
+    reconnect: bool,
+) -> Result<()> {
+    let intent = if reconnect {
+        Intent::Replace
+    } else {
+        Intent::Retain
+    };
+    acquire(host, 60, intent, Some(config)).await?;
+    Ok(())
+}
+
 pub async fn disconnect_host(host_name: &str) -> Result<()> {
+    disconnect_host_with_route(host_name, None).await
+}
+
+pub async fn disconnect_host_with_route(
+    host_name: &str,
+    route: Option<&crate::route_binding::ExpectedRoute>,
+) -> Result<()> {
     let removed = {
         let mut store = connections().lock().await;
+        if let Some(route) = route {
+            crate::route_binding::validate_routes(
+                &load_config()?,
+                &[host_name.to_owned()],
+                std::slice::from_ref(route),
+            )?;
+        }
         let pending = store.cancel_pending(host_name, "connection disconnected during setup");
         store.entries.remove(host_name).is_some() || pending
     };

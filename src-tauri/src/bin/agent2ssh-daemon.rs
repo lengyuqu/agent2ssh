@@ -37,8 +37,9 @@ use agent2ssh::highlight::{
     update_rule as update_highlight_rule,
 };
 use agent2ssh::keys::{
-    delete_unreferenced_key_core, generate_key_core_with, import_key_core, list_keys_core,
-    KeyAlgorithm, KeyDeleteError, KeyNameConflict, SshKeyInfo,
+    delete_unreferenced_key_core, generate_key_core_with, import_key_core,
+    list_keys_with_references_core, KeyAlgorithm, KeyDeleteError, KeyNameConflict,
+    ManagedKeyInventoryEntry, SshKeyInfo,
 };
 use agent2ssh::limits::{load_execution_limits, ExecutionLimitRejection, ExecutionLimiter};
 use agent2ssh::netcatty_import::{import_netcatty_core, ImportOptions, ImportReport};
@@ -1796,7 +1797,7 @@ async fn health() -> Json<serde_json::Value> {
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file", remote_workflow::APPROVAL_REWRITE_CAPABILITY,
-                         "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY],
+                         "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY, remote_workflow::management::CONNECTION_CONTROL_CAPABILITY],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -2403,11 +2404,11 @@ async fn trust_host(
 
 async fn list_managed_keys(
     Extension(auth): Extension<AuthContext>,
-) -> Result<Json<Vec<SshKeyInfo>>, CredentialError> {
+) -> Result<Json<Vec<ManagedKeyInventoryEntry>>, CredentialError> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
     tokio::task::spawn_blocking(|| {
-        list_keys_core()
+        list_keys_with_references_core()
             .map(Json)
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
     })
@@ -6292,148 +6293,188 @@ async fn connection_status(
             .collect(),
     ))
 }
+#[derive(Clone, Copy, PartialEq)]
+enum ConnectionAction {
+    Connect,
+    Disconnect,
+    Reconnect,
+}
+
+impl ConnectionAction {
+    fn policy_command(self) -> &'static str {
+        match self {
+            Self::Connect | Self::Reconnect => "connect",
+            Self::Disconnect => "disconnect",
+        }
+    }
+}
+
 async fn ssh_connect(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(host): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
-    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    let source = source_from_transport();
-    let tags = host_tags(&host);
-    reject_if_gate_paused(&source, &host, "connect")?;
-    let targets = vec![(host.clone(), tags.clone())];
-    reject_if_rate_limited(&s, &source, &targets, "connect").await?;
-    check_daemon_scope(&auth.scope, &host, &tags, "connect")
-        .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
-    let (risk, _) = authorize_command(
-        &auth.scope,
-        &source,
-        &host,
-        &tags,
-        None,
-        "connect",
-        false,
-        None,
-        None,
-    )
-    .await?;
-    let started = Instant::now();
-    match connect_host(&host).await {
-        Ok(()) => {
-            append_operation_audit(
-                &source,
-                &host,
-                "connect",
-                risk,
-                Some(0),
-                started.elapsed().as_millis(),
-                None,
-            );
-            Ok(Json(OkBody { ok: true }))
-        }
-        Err(e) => {
-            let message = e.to_string();
-            append_operation_audit(
-                &source,
-                &host,
-                "connect",
-                risk,
-                None,
-                started.elapsed().as_millis(),
-                Some(&message),
-            );
-            Err(err(StatusCode::BAD_REQUEST, e))
-        }
-    }
+    control_connection(s, auth, host, headers, body, ConnectionAction::Connect).await
 }
+
 async fn ssh_reconnect(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(host): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
-    let pf = preflight_guarded_request(
-        &s,
-        &auth,
-        &host,
-        host_tags(&host),
-        source_from_transport(),
-        "connect",
-        None,
-        false,
-        Some("manual reconnect".into()),
-        None,
-    )
-    .await?;
-    let started = Instant::now();
-    let result = agent2ssh::connection::reconnect_host(&host).await;
-    let failure = result.as_ref().err().map(|error| format!("{error:#}"));
-    append_operation_audit(
-        &pf.source,
-        &host,
-        "connect",
-        pf.risk,
-        result.is_ok().then_some(0),
-        started.elapsed().as_millis(),
-        failure.as_deref().or(Some("manual reconnect")),
-    );
-    result
-        .map(|_| Json(OkBody { ok: true }))
-        .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+    control_connection(s, auth, host, headers, body, ConnectionAction::Reconnect).await
 }
 
 async fn ssh_disconnect(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(host): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
+    control_connection(s, auth, host, headers, body, ConnectionAction::Disconnect).await
+}
+
+fn check_connection_route(
+    host: &str,
+    expected: &agent2ssh::route_binding::ExpectedRoute,
+) -> Result<agent2ssh::types::AppConfig, (StatusCode, Json<ErrorBody>)> {
+    let config = load_config().map_err(|e| err(StatusCode::CONFLICT, e))?;
+    agent2ssh::route_binding::validate_routes(
+        &config,
+        &[host.to_owned()],
+        std::slice::from_ref(expected),
+    )
+    .map_err(|e| {
+        (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded(
+                "route_changed",
+                format!("SSH route changed: {e:#}"),
+            )),
+        )
+    })?;
+    Ok(config)
+}
+
+async fn control_connection(
+    s: AppState,
+    auth: AuthContext,
+    host: String,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+    action: ConnectionAction,
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    let bound = headers.contains_key(remote_workflow::INSTANCE_HEADER);
+    let expected = if bound {
+        if agent2ssh::types::is_local_host(&host) {
+            return Err(err(StatusCode::BAD_REQUEST, "Expected an SSH host alias"));
+        }
+        let data = serde_json::from_slice(&body)
+            .map_err(|_| err(StatusCode::BAD_REQUEST, "Expected a confirmed SSH route"))?;
+        let route = remote_workflow::management::parse_connection_route(data)?;
+        check_connection_route(&host, &route)?;
+        Some(route)
+    } else {
+        None
+    };
+
     let source = source_from_transport();
+    let command = action.policy_command();
     let tags = host_tags(&host);
-    reject_if_gate_paused(&source, &host, "disconnect")?;
-    let targets = vec![(host.clone(), tags.clone())];
-    reject_if_rate_limited(&s, &source, &targets, "disconnect").await?;
-    check_daemon_scope(&auth.scope, &host, &tags, "disconnect")
-        .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
-    let (risk, _) = authorize_command(
-        &auth.scope,
+    let reconnect = action == ConnectionAction::Reconnect;
+    let risk = if reconnect {
+        preflight_guarded_request(
+            &s,
+            &auth,
+            &host,
+            tags,
+            source.clone(),
+            command,
+            None,
+            false,
+            Some("manual reconnect".into()),
+            None,
+        )
+        .await?
+        .risk
+    } else {
+        reject_if_gate_paused(&source, &host, command)?;
+        let targets = vec![(host.clone(), tags.clone())];
+        reject_if_rate_limited(&s, &source, &targets, command).await?;
+        check_daemon_scope(&auth.scope, &host, &tags, command)
+            .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
+        authorize_command(
+            &auth.scope,
+            &source,
+            &host,
+            &tags,
+            None,
+            command,
+            false,
+            None,
+            None,
+        )
+        .await?
+        .0
+    };
+
+    let started = Instant::now();
+    let result = run_connection_action(&host, action, expected.as_ref()).await;
+    let failure = result.as_ref().err().map(|(_, body)| body.0.error.as_str());
+    append_operation_audit(
         &source,
         &host,
-        &tags,
-        None,
-        "disconnect",
-        false,
-        None,
-        None,
-    )
-    .await?;
-    let started = Instant::now();
-    match disconnect_host(&host).await {
-        Ok(()) => {
-            append_operation_audit(
-                &source,
-                &host,
-                "disconnect",
-                risk,
-                Some(0),
-                started.elapsed().as_millis(),
-                None,
-            );
-            Ok(Json(OkBody { ok: true }))
+        command,
+        risk,
+        result.is_ok().then_some(0),
+        started.elapsed().as_millis(),
+        failure.or(reconnect.then_some("manual reconnect")),
+    );
+    result.map(|()| Json(OkBody { ok: true }))
+}
+
+async fn run_connection_action(
+    host: &str,
+    action: ConnectionAction,
+    expected: Option<&agent2ssh::route_binding::ExpectedRoute>,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    let config = expected
+        .map(|route| check_connection_route(host, route))
+        .transpose()?;
+    let result = match (action, config) {
+        (ConnectionAction::Disconnect, Some(_)) => {
+            agent2ssh::connection::disconnect_host_with_route(host, expected).await
         }
-        Err(e) => {
-            let message = e.to_string();
-            append_operation_audit(
-                &source,
-                &host,
-                "disconnect",
-                risk,
-                None,
-                started.elapsed().as_millis(),
-                Some(&message),
-            );
-            Err(err(StatusCode::BAD_REQUEST, e))
+        (ConnectionAction::Disconnect, None) => disconnect_host(host).await,
+        (action, Some(config)) => {
+            let profile = config
+                .hosts
+                .iter()
+                .find(|profile| profile.name == host)
+                .ok_or_else(|| err(StatusCode::CONFLICT, "The confirmed host is unavailable."))?;
+            agent2ssh::connection::connect_host_with_config(
+                profile,
+                &config,
+                action == ConnectionAction::Reconnect,
+            )
+            .await
+        }
+        (ConnectionAction::Connect, None) => connect_host(host).await,
+        (ConnectionAction::Reconnect, None) => agent2ssh::connection::reconnect_host(host).await,
+    };
+    if result.is_err() {
+        if let Some(route) = expected {
+            // Prefer a route conflict if a concurrent edit raced the pool operation.
+            check_connection_route(host, route)?;
         }
     }
+    result.map_err(|error| err(StatusCode::BAD_REQUEST, error))
 }
 
 // Versioned portable-configuration sync status. Credentials are resolved by
