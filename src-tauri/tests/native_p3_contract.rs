@@ -2663,6 +2663,13 @@ fn m15_live_activity_stays_on_the_bound_peer_and_closes_on_registry_change() {
         Some(json!({"alias":"peer","registry":registry})),
     );
     let instance = binding["health"]["instance_id"].as_str().unwrap();
+    let usage = format!("/remote-workflow/peer/{registry}/{instance}/sessions/usage");
+    let occupied = expect_ok(broker, "GET", &usage, None);
+    assert_eq!(occupied["sessions"], json!([]));
+    assert_eq!(
+        admin(broker, "GET", &format!("{usage}?host=a"), None).0,
+        400
+    );
     let path = format!("/remote-workflow/peer/{registry}/{instance}/events/stream");
     let bad = path.replace(instance, "00000000-0000-0000-0000-000000000000");
     let (status, error) = admin(broker, "GET", &bad, None);
@@ -2701,6 +2708,8 @@ fn m15_live_activity_stays_on_the_bound_peer_and_closes_on_registry_change() {
     let next = register_connection_peer(broker, "restricted", peer, &scoped);
     expect_ok(peer, "POST", "/gate/resume", Some(json!({})));
     assert!(frames.next().is_none());
+    let usage = format!("/remote-workflow/restricted/{next}/{instance}/sessions/usage");
+    assert_eq!(admin(broker, "GET", &usage, None).0, 403);
     let restricted = format!("/remote-workflow/restricted/{next}/{instance}/events/stream");
     let (status, error) = admin(broker, "GET", &restricted, None);
     assert_eq!(

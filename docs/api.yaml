@@ -5490,6 +5490,10 @@ paths:
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for health, metrics, metrics/trend, GET health-snapshot, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
+        With remote.workflow.session_usage on the broker and sessions.usage on
+        the selected service, unrestricted non_file access permits GET sessions/usage.
+        This returns the selected service's limits and occupied sessions without
+        consuming PTY output or changing session state.
         With remote.workflow.service_settings and service_settings on the selected
         binding, the same methods as on the peer apply to config/snapshots, algo/prefs,
         webdav/config and test/push/pull/restore, recordings/config and recordings,

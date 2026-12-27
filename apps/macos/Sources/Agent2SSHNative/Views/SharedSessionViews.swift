@@ -21,6 +21,7 @@ struct SessionOccupancyView: View {
                 if let actionError { Text(actionError).foregroundStyle(.orange).font(.caption) }
                 if let report {
                     Text(L("当前占用 \(report.sessions.count) 个会话")).font(.headline)
+                        .accessibilityIdentifier("session-occupancy-count")
                     if !report.limits.enabled { Text(L("会话限额未启用")).font(.caption) }
                     ForEach(report.counts) { count in
                         HStack {

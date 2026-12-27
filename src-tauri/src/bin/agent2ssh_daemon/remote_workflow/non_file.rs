@@ -36,7 +36,8 @@ impl Operation {
                 ["gate" | "approvals" | "playbooks" | "snippets" | "sessions" | "resident-sessions"
                 | "forwards" | "local-environments"]
                 | ["playbooks", "documents" | "runs"]
-                | ["forwards", "stats"],
+                | ["forwards", "stats"]
+                | ["sessions", "usage"],
             ) => Read,
             (&Method::GET, ["playbooks", "runs", id] | ["resident-sessions", id]) if uuid(id) => {
                 Read

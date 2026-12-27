@@ -443,6 +443,7 @@ final class Workspace {
     var terminal: TerminalSession? { tabs.current }
     private(set) var available = false
     private(set) var daemonHealth: Health?
+    private var remoteSessionUsageProxy = false
     private var remoteEventProxy = false
     @ObservationIgnored private var remoteEventTask: Task<Void, Never>?
     private(set) var eventStreamOnline = false
@@ -597,6 +598,7 @@ final class Workspace {
         workspace.parentWorkflow = remoteWorkflow
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
+        workspace.remoteSessionUsageProxy = hostCapabilities.contains("remote.workflow.session_usage")
         workspace.remoteEventProxy = hostCapabilities.contains("remote.workflow.events")
         workspace.remoteContainerPTY = binding.containerTerminal == true
         workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
@@ -820,6 +822,11 @@ final class Workspace {
             "forwards.stats", "forwards.control", "forwards.control.save_current",
             "local-environments.list", "local-environments.shells", "approval.notification_instance",
         ]
+        if allowed && remoteSessionUsageProxy && daemonHealth?.supports("sessions.usage") == true {
+            hostCapabilities.insert("sessions.usage")
+        } else {
+            hostCapabilities.remove("sessions.usage")
+        }
         let previous = remoteOperationsSupported
         if allowed, let daemon, let revision {
             hostCapabilities.formUnion(Set(daemonHealth?.capabilities ?? []).intersection(optionalCapabilities))
