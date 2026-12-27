@@ -8,6 +8,10 @@ import argparse
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import plistlib
+import shutil
+import runpy
+import uuid
 import shlex
 import subprocess
 import sys
@@ -93,8 +97,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
     parser.add_argument("--ui", action="store_true",
-                        help="verify the candidate window while INT holds the shared UI lock")
+                        help="verify a separately identified copy of the candidate under the shared UI lock")
+    parser.add_argument("--lock-root", type=Path, help="Shared lock directory for GUI acceptance")
     args = parser.parse_args()
+    if args.ui and (not args.lock_root or not args.lock_root.is_dir()):
+        parser.error("--ui requires --lock-root and an existing handoff directory")
     app = args.app.resolve(strict=True)
     helpers = app / "Contents/Helpers"
     with tempfile.TemporaryDirectory(prefix="a9-01-", dir="/private/tmp") as directory, ExitStack() as stack:
@@ -104,6 +111,17 @@ def main():
             if args.ui:
                 binary = root / "m9-01-ui"
                 subprocess.run(["swiftc", "-o", binary, PROJECT / "scripts/m9-01-ui.swift"], check=True)
+                lock = runpy.run_path(str(PROJECT / "scripts/m8-04-live.py"))["foreground"]
+                stack.enter_context(lock(args.lock_root, 180))
+                isolated = root / "Clipboard Fixture.app"
+                shutil.copytree(app, isolated, symlinks=True)
+                info = isolated / "Contents/Info.plist"
+                data = plistlib.loads(info.read_bytes())
+                data["CFBundleIdentifier"] = "org.agent2ssh.fixture.m901-" + uuid.uuid4().hex
+                info.write_bytes(plistlib.dumps(data))
+                subprocess.run(["codesign", "--force", "--sign", "-", isolated], check=True)
+                subprocess.run(["codesign", "--verify", "--deep", "--strict", isolated], check=True)
+                app = isolated
                 process = subprocess.Popen(
                     [app / "Contents/MacOS/Agent2SSHNative", "-AppleLanguages", "(en)"], env=env,
                     stdout=stack.enter_context((root / "app.log").open("wb")), stderr=subprocess.STDOUT,

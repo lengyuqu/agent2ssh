@@ -13,7 +13,7 @@ else { fail("Requires the isolated candidate PID and existing Accessibility auth
 
 let bundle = URL(fileURLWithPath: CommandLine.arguments[2]).resolvingSymlinksInPath()
 let root = URL(fileURLWithPath: CommandLine.arguments[3]).resolvingSymlinksInPath()
-guard root.lastPathComponent.hasPrefix("a9-01-"), root.deletingLastPathComponent().path == "/private/tmp"
+guard root.lastPathComponent.hasPrefix("a9-01-"), root.deletingLastPathComponent().path == URL(fileURLWithPath: "/private/tmp", isDirectory: true).resolvingSymlinksInPath().path
 else { fail("Missing isolated M9-01 fixture directory") }
 
 func until<T>(_ operation: () -> T?, seconds: TimeInterval = 10) -> T? {
