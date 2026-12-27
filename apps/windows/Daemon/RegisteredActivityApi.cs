@@ -57,8 +57,9 @@ internal sealed partial class DaemonClient
             binding.Local.InstanceId, ct).ConfigureAwait(false));
         // /bind omits permission when a peer does not support it, and /access reports
         // its raw permission. Compare only where both sides support the operation.
-        if (scope.ManagementIssue != MonitorIssue.Unsupported && inventory.Management != binding.Management ||
-            scope.OperationsIssue != MonitorIssue.Unsupported && inventory.NonFile != scope.NonFile)
+        if (scope.OperationsIssue != MonitorIssue.Unsupported && inventory.NonFile != scope.NonFile)
+            throw new MonitorReadException(MonitorIssue.Refused);
+        if (scope.ManagementIssue != MonitorIssue.Unsupported && inventory.Management != binding.Management)
             throw new DaemonInstanceChangedException();
         return inventory;
     }

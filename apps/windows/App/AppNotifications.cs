@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
@@ -13,6 +14,9 @@ namespace Agent2SSHNative;
 public sealed partial class MainWindow
 {
     private AppNotificationManager? systemNotifications;
+    private readonly Dictionary<Guid, Guid> registeredSystemRoutes = [];
+    private Guid registeredSystemAuthorization = Guid.NewGuid();
+    private bool systemNotificationAvailable;
     private bool notificationSettingsLoaded;
     private bool notificationPreferenceSaved = true;
     private (string Instance, Guid Id)? notificationLocation;
@@ -66,7 +70,7 @@ public sealed partial class MainWindow
         if (!SystemApprovalNotifications.IsOn)
         {
             SystemApprovalNotificationStatus.Text = "已关闭 · 窗口内提示仍可用" + suffix;
-            return false;
+            return RememberNotificationAvailability(false);
         }
         try
         {
@@ -89,16 +93,28 @@ public sealed partial class MainWindow
                         "Windows 通知权限已关闭 · 仅窗口内提示",
                     _ => "系统通知不可用 · 仅窗口内提示"
                 }) + suffix;
-                return setting == AppNotificationSetting.Enabled;
+                return RememberNotificationAvailability(setting == AppNotificationSetting.Enabled);
             }
         }
         catch (Exception) { } // Unsupported session, SDK activation or registration failure.
         SystemApprovalNotificationStatus.Text = "系统通知不可用（如管理员模式）· 仅窗口内提示" + suffix;
-        return false;
+        return RememberNotificationAvailability(false);
+    }
+
+    private bool RememberNotificationAvailability(bool available)
+    {
+        if (systemNotificationAvailable != available)
+        {
+            systemNotificationAvailable = available;
+            registeredSystemAuthorization = Guid.NewGuid();
+            registeredSystemRoutes.Clear();
+        }
+        return available;
     }
 
     private void UnregisterApprovalNotifications()
     {
+        RememberNotificationAvailability(false);
         if (systemNotifications is not { } manager) return;
         systemNotifications = null;
         manager.NotificationInvoked -= OnApprovalNotificationInvoked;
@@ -151,7 +167,15 @@ public sealed partial class MainWindow
     }
 
     private void OnApprovalNotificationInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args)
+        => HandleNotificationInvocation(args);
+
+    internal void HandleNotificationInvocation(AppNotificationActivatedEventArgs args)
     {
+        if (args.Arguments.TryGetValue("registered", out var registered))
+        {
+            DispatcherQueue.TryEnqueue(() => ActivateRegisteredNotification(registered));
+            return;
+        }
         if (!args.Arguments.TryGetValue("instance", out var instance) ||
             !args.Arguments.TryGetValue("approval", out var approval) ||
             !Guid.TryParse(approval, out var id) || id == Guid.Empty) return;
@@ -169,6 +193,32 @@ public sealed partial class MainWindow
             }
         });
     }
+
+    private string PublishRegisteredSystemNotification(RegisteredNotification route)
+    {
+        if (!RefreshApprovalNotificationStatus()) return "仅在应用内显示。";
+        try
+        {
+            var notification = new AppNotificationBuilder()
+                .AddArgument("registered", route.Activation.ToString("N"))
+                .AddText("Agent2SSH · " + route.Title)
+                .AddText(RegisteredNotification.SystemBody)
+                .BuildNotification();
+            notification.Tag = route.Activation.ToString("N");
+            notification.Group = "registered-activity";
+            systemNotifications!.Show(notification);
+            if (notification.Id != 0)
+            {
+                registeredSystemRoutes[route.Activation] = registeredSystemAuthorization;
+                return "Windows 已接收通知。";
+            }
+        }
+        catch (Exception) { }
+        return "Windows 未接收通知 · 仅在应用内显示。";
+    }
+
+    private bool IsCurrentRegisteredSystemNotification(Guid activation) => RefreshApprovalNotificationStatus() &&
+        registeredSystemRoutes.TryGetValue(activation, out var authorization) && authorization == registeredSystemAuthorization;
 
     private void LocateSystemNotification(ReviewConnection connection)
     {

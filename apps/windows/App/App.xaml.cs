@@ -1,4 +1,7 @@
+using System;
 using Microsoft.UI.Xaml;
+using Microsoft.Windows.AppLifecycle;
+using Microsoft.Windows.AppNotifications;
 
 namespace Agent2SSHNative;
 
@@ -14,5 +17,12 @@ public partial class App : Application
         window = main;
         main.LoadApprovalNotifications();
         window.Activate();
+        try
+        {
+            var activation = AppInstance.GetCurrent().GetActivatedEventArgs();
+            if (activation.Kind == ExtendedActivationKind.AppNotification && activation.Data is AppNotificationActivatedEventArgs notification)
+                main.HandleNotificationInvocation(notification);
+        }
+        catch (Exception) { } // Startup still works when the platform has no activation data.
     }
 }
