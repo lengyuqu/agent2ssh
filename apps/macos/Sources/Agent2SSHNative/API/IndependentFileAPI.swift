@@ -86,6 +86,32 @@ enum IndependentFileAPI {
         }
     }
 
+    static func localFileRoots(_ urls: [URL]) async throws -> [DirectoryTransferRoot] {
+        try await Task.detached {
+            var directories: [Data: FileListing] = [:]
+            var roots: [DirectoryTransferRoot] = []
+            for url in urls {
+                guard url.isFileURL, FilePath.validName(url.lastPathComponent) else { throw directoryChanged }
+                let directory = url.deletingLastPathComponent().path
+                let key = Data(directory.utf8)
+                let listing: FileListing
+                if let known = directories[key] {
+                    listing = known
+                } else {
+                    listing = try LocalFiles.list(directory)
+                    directories[key] = listing
+                }
+                let name = Data(url.lastPathComponent.utf8)
+                guard let entry = listing.entries.first(where: { $0.id == name }), entry.kind == .regular else {
+                    throw DaemonError(message: L("请选择普通文件或目录。符号链接与特殊文件不参与传输。")
+                        + " " + url.path)
+                }
+                roots.append(DirectoryTransferRoot(directory: listing.path, entry: entry))
+            }
+            return roots
+        }.value
+    }
+
     static func preview(workspace: Workspace, endpoint: ManagedFileEndpoint, path: String,
                         revision: UUID?, size: UInt64?) async throws -> FilePreviewContent {
         let limit = FilePreviewPlanner.byteLimit

@@ -47,7 +47,8 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         guard (source.endpoint.route == nil) != (destination.route == nil),
               let route = source.endpoint.route ?? destination.route else { throw DirectoryQueueIssue.stale }
         let plan = FileTransferPlan(direction: source.endpoint.route == nil ? .local : .remote,
-                                    source: source.directory, destination: path, entries: source.entries, replacing: [])
+                                    source: source.directory, destination: path, entries: source.entries,
+                                    replacing: [], sourceRoots: source.sourceRoots)
         try attach(workspace: workspace, route: route, revision: source.revision, plan: plan, refresh: refresh)
     }
 
