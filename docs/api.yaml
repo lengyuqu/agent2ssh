@@ -6564,7 +6564,11 @@ paths:
         replace is true and it is still a regular file. Replacement preserves the
         destination's ordinary POSIX permission bits on Unix and excludes special
         mode bits. Remote replacement requires the OpenSSH POSIX rename extension.
-        Download is capped at 100 MiB per file.
+        Download defaults to 100 MiB per file. With sftp.terminal.large_download,
+        a resumable local terminal download may opt in to streaming a larger file.
+        With sftp.terminal.directory_copy, directory_fingerprint reads a regular
+        file's SHA-256 for a planned replacement. Pass directory_copy conditions
+        to the same attachment when applying each reviewed operation.
         Read previews a regular remote file on the same attachment without
         writing anything: `maxBytes` (default 1 MiB, at most 4 MiB) bounds the
         text returned. A file larger than `maxBytes` reports `truncated: true`;
@@ -6597,7 +6601,7 @@ paths:
               type: object
               required: [operation, path]
               properties:
-                operation: { type: string, enum: [list, mkdir, rename, remove, upload, download, read] }
+                operation: { type: string, enum: [list, mkdir, rename, remove, upload, download, read, directory_fingerprint] }
                 path: { type: string, description: Remote path }
                 to: { type: string, description: Required destination for rename }
                 directory: { type: boolean, default: false, description: Remove a directory }
@@ -6605,6 +6609,20 @@ paths:
                 local_path: { type: string, description: Required absolute daemon-machine path for upload or download }
                 transfer_id: { type: string, format: uuid, description: Required client-generated UUID for upload or download; with resume it also scopes the partial file and metadata sidecar }
                 replace: { type: boolean, default: false, description: Replace an existing regular file after user confirmation }
+                large_file:
+                  type: boolean
+                  default: false
+                  description: Opt in to a large download with resume enabled.
+                directory_copy:
+                  type: object
+                  description: Directory plan preconditions. For mkdir send an empty object. For file transfers send the source version and, for replacement only, the SHA-256 of the reviewed destination.
+                  properties:
+                    source:
+                      type: object
+                      properties:
+                        size: { type: integer, format: int64 }
+                        modified_unix: { type: number }
+                    overwrite_hash: { type: string }
                 resume: { type: boolean, default: false, description: "Upload or download only: continue from the owned partial file after an interruption or cancellation instead of transferring the whole file again." }
                 maxBytes: { type: integer, format: int64, default: 1048576, minimum: 1, maximum: 4194304, description: "Read only: maximum text bytes to return; above the cap only metadata is returned." }
       responses:
@@ -12403,6 +12421,10 @@ paths:
     get:
       summary: List managed and terminal transfers
       description: >
+        A binding with managed_exchange_tree allows registered clients to plan
+        directories via route-checked entry listing, path resolution and exclusive
+        mkdir. Dispatch regular files as individual exchanges. For replacement,
+        expected_destination pins the observed size and modified_unix.
         With sftp.exchange.restart, retained SSH-to-SSH exchanges can survive a daemon
         restart. The recovered_after_restart flag identifies these rows. Rebind to
         the current daemon and verify paths before explicit resume. An uncertain
