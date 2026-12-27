@@ -381,7 +381,9 @@ try {
         Click Open
         $null = Await { (Text-Value Path) -ceq $file -and (Control Submit) -and (Read-Label Target) -match $fullAlias } 'Path prefill or service identity did not match.'
         Check ((Text-Value Base64) -eq '') 'Palette unexpectedly populated file contents.'
-        Pass 'WinUI scoped refusal, unknown alias and exact host/path prefill were exercised.'
+        Click Read
+        $null = Await { (Text-Value Output) -match [regex]::Escape($digest) } 'Explicit WinUI read did not verify the actual peer file.'
+        Pass 'WinUI scoped refusal, unknown alias, exact prefill and an explicit peer read were exercised.'
     }
     $after = Mutation-Count
     Check ($before -eq $after) 'Navigation issued an unexpected write or command.'
@@ -390,6 +392,14 @@ try {
     $nextRevision = Register -Changed
     Check ($nextRevision -cne $revision) 'Fixture did not update the registry revision.'
     Api-Error $broker "$primaryPath/sftp/write" $explicitWrite 409 'Changed registration must be rejected.'
+    if (!$FixtureOnly) {
+        Set-Text Base64 $payload
+        $beforeRefusal = Mutation-Count
+        Click Submit
+        $null = Await { (Read-Label OperationStatus) -like '*已变化*' } 'WinUI accepted the stale registry.'
+        Check ((Mutation-Count) -eq $beforeRefusal) 'A stale WinUI form dispatched a peer write.'
+        Pass 'WinUI held the draft after a registry change and refused the submission.'
+    }
     Check ((Login-Count $left) -eq $leftLogins) 'A refused operation fell back to the broker SSH endpoint.'
     Pass 'No implicit command or write, preserved file and broker host, and old registry revision refused.'
     Evidence 'palette' @{ before_writes = $before; after_writes = $after; file_digest = $digest; task_id = $id }
