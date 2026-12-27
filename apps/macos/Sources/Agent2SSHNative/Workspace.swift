@@ -125,6 +125,7 @@ final class Workspace {
         let openTerminal: Bool
     }
     private(set) var hostReveal: HostReveal?
+    @ObservationIgnored var hostReferenceRequest: UUID?
     @ObservationIgnored var presentedHostRevealID: UUID?
 
     var isPresentedService: Bool {

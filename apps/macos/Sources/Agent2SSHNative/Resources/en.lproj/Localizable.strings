@@ -5076,3 +5076,9 @@
 "%@ 条关联隧道已无法定位。" = "Related tunnels no longer located: %@.";
 "拓扑目标" = "Topology Destination";
 "当前远程服务不支持连通性检查。" = "This registered service does not support connectivity checks.";
+
+"主机引用或服务已变化，请刷新后重试。" = "The host reference or service has changed. Refresh and try again.";
+
+"收起引用主机" = "Show fewer hosts";
+
+"展开全部引用主机" = "Show all linked hosts";
