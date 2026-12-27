@@ -5425,17 +5425,71 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /remote-workflow/{alias}/{registry}/{instance}/events/stream:
+    get:
+      summary: Subscribe to activity from the selected registered service
+      description: >
+        With remote.workflow.events the broker supports GET events/stream as a
+        live text/event-stream from that specific service. This needs unrestricted
+        local and peer tokens, an unrestricted registration and non_file access.
+        No query string is accepted. The stream ends if the registration changes,
+        the peer disconnects or the broker shuts down. Refresh snapshots after a gap.
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string }
+        - name: registry
+          in: path
+          required: true
+          schema: { type: string }
+        - name: instance
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Live frames and keep-alives in the same format as GET /events/stream.
+          content:
+            text/event-stream:
+              schema: { type: string }
+        "400":
+          description: Invalid input or an unsupported operation for this target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer, or unavailable registered credential.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: The local or remote identity or registration lacks unrestricted access.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The registration or service instance changed. Select the service again.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "412":
+          description: Remote service identity, version or capabilities cannot support this workflow.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: No live stream could be established with the service.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /remote-workflow/{alias}/{registry}/{instance}/{operation}:
     get:
       summary: Read an operation on the selected service
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for health, metrics, metrics/trend, GET health-snapshot, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
-        With remote.workflow.events the broker supports GET events/stream as a
-        live text/event-stream from that specific service. This needs unrestricted
-        local and peer tokens, an unrestricted registration and non_file access.
-        No query string is accepted. The stream ends if the registration changes,
-        the peer disconnects or the broker shuts down. Refresh snapshots after a gap.
         With remote.workflow.service_settings and service_settings on the selected
         binding, the same methods as on the peer apply to config/snapshots, algo/prefs,
         webdav/config and test/push/pull/restore, recordings/config and recordings,
