@@ -56,15 +56,52 @@ internal sealed partial class IndependentFilesPane
         return controls;
     }
 
-    private static VariableSizedWrapGrid WrapControls(params FrameworkElement[] children)
+    private static Panel WrapControls(params FrameworkElement[] children)
     {
-        var controls = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal };
+        var controls = new FileControlsRow();
         foreach (var child in children)
         {
             child.Margin = new Thickness(0, 0, 7, 3);
             controls.Children.Add(child);
         }
         return controls;
+    }
+
+    private sealed class FileControlsRow : Panel
+    {
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            foreach (var child in Children)
+                child.Measure(new Size(availableSize.Width, double.PositiveInfinity));
+            return PlaceControls(availableSize.Width, arrange: false);
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            PlaceControls(finalSize.Width, arrange: true);
+            return finalSize;
+        }
+
+        private Size PlaceControls(double availableWidth, bool arrange)
+        {
+            double x = 0, y = 0, rowHeight = 0, width = 0;
+            foreach (var child in Children)
+            {
+                if (child.Visibility == Visibility.Collapsed) continue;
+                var desired = child.DesiredSize;
+                if (x > 0 && x + desired.Width > availableWidth)
+                {
+                    x = 0;
+                    y += rowHeight;
+                    rowHeight = 0;
+                }
+                if (arrange) child.Arrange(new Rect(x, y, desired.Width, desired.Height));
+                x += desired.Width;
+                width = Math.Max(width, x);
+                rowHeight = Math.Max(rowHeight, desired.Height);
+            }
+            return new Size(width, y + rowHeight);
+        }
     }
 
     private bool FileTypeMatches(TerminalFileEntry entry) =>
