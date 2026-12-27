@@ -28,17 +28,17 @@ internal sealed class TunnelBatchWindow : Window
 
     private readonly DaemonClient source;
     private readonly Func<bool> isCurrent;
-    private readonly Action showApprovals;
     private readonly Action refreshTunnels;
     private readonly CancellationTokenSource lifetime = new();
     private readonly TunnelBatchModel model = new();
     private readonly List<DraftFields> fields = new();
     private readonly Dictionary<Guid, TunnelBatchRow> displayed = new();
+    private ForwardStatus[] listening = [];
     private HostEntry[] hosts = [];
     private Guid? instance;
     private bool reading, closed;
     private string? initialHost;
-    private int rowNumber;
+    private int rowNumber, runSequence;
 
     private readonly ComboBox host = Identify(new ComboBox { Header = "共用主机", MinWidth = 230 }, "TunnelBatchHost");
     private readonly StackPanel editor = new() { Spacing = 12 };
@@ -68,7 +68,6 @@ internal sealed class TunnelBatchWindow : Window
     {
         this.source = source;
         this.isCurrent = isCurrent;
-        this.showApprovals = showApprovals;
         this.refreshTunnels = refreshTunnels;
         Title = "批量新建 SSH 隧道 · Agent2SSH";
         if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -265,10 +264,22 @@ internal sealed class TunnelBatchWindow : Window
     private async Task Run()
     {
         if (closed || reading || model.Stage != TunnelBatchStage.Reviewing) return;
+        int run = ++runSequence;
+        listening = [];
         await model.Run(expected => source.ReadTunnelBatch(expected, lifetime.Token),
             (expected, row) => source.AddForward(row.Request, row.Via, CancellationToken.None, expected),
             () => RefreshStage(), isCurrent);
-        if (!closed && isCurrent()) refreshTunnels();
+        if (closed || !isCurrent() || instance is not { } confirmedInstance) return;
+        refreshTunnels();
+        if (!model.Receipts.Values.Any(receipt => receipt.Outcome == TunnelBatchOutcome.Created)) return;
+        try
+        {
+            var statuses = await source.ReadTunnelBatchStatuses(confirmedInstance, lifetime.Token);
+            if (closed || !isCurrent() || run != runSequence || model.Stage != TunnelBatchStage.Finished) return;
+            listening = statuses;
+            RefreshStage(updateStatus: false);
+        }
+        catch (Exception) { }
     }
 
     private void Cancel()
@@ -348,7 +359,9 @@ internal sealed class TunnelBatchWindow : Window
             };
             var result = Identify(new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
                 $"TunnelBatchReceipt{index + 1}");
-            SetText(result, receipt == null ? label : $"{label} · {receipt.Text}");
+            var listener = listening.FirstOrDefault(status => status.Id == receipt?.RuleId && status.Listening);
+            string livePort = listener?.EffectivePort is > 0 ? $" · 已核对监听端口 {listener.EffectivePort}" : "";
+            SetText(result, receipt == null ? label : $"{label} · {receipt.Text}{livePort}");
             results.Children.Add(result);
         }
     }

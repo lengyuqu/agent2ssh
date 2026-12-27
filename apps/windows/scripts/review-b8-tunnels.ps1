@@ -79,9 +79,10 @@ function Daemon([string]$action) {
     $process = Spawn $cli @('daemon', $action) $address
     Check ($process.WaitForExit(18000) -and $process.ExitCode -eq 0) "Fixture daemon $action failed."
 }
-function Api([string]$path, [string]$method = 'GET', $body) {
+function Api([string]$path, [string]$method = 'GET', $body, [string]$binding) {
     $request = @{ Uri = "http://$address$path"; Headers = @{ Authorization = "Bearer $token" }
         NoProxy = $true; TimeoutSec = 24; Method = $method }
+    if ($binding) { $request.Headers["x-agent2ssh-workflow-instance"] = $binding }
     if ($null -ne $body) {
         $request.ContentType = 'application/json; charset=utf-8'
         $request.Body = ConvertTo-Json -InputObject $body -Depth 14 -Compress
@@ -94,9 +95,6 @@ function Relay([string]$operation, [hashtable]$extra = @{}) {
     Invoke-RestMethod @request
 }
 function Requests { @((Relay stats).requests) }
-function Forward-Posts {
-    @(Requests | Where-Object { $_.method -eq 'POST' -and $_.path -match '^/forwards(?:\?|$)' })
-}
 function Rules { @(Api '/forwards') | ForEach-Object { $_ } }
 function Stats { @(Api '/forwards/stats') | ForEach-Object { $_ } }
 function Snapshot([string]$name, [int]$writes, [int]$total, $extra = @{}) {
@@ -109,9 +107,10 @@ function Snapshot([string]$name, [int]$writes, [int]$total, $extra = @{}) {
     $stages.Add($name)
     Write-Host "PASS $name"
 }
-function Add-Seed([int]$bind) {
-    Api '/forwards' POST @{ host = $fixtureAlias; direction = 'local'; bind_port = $bind
+function Add-Seed([int]$bind, [string]$binding = $health.instance_id) {
+    $payload = @{ host = $fixtureAlias; direction = 'local'; bind_port = $bind
         target_host = '127.0.0.1'; target_port = $sshPort }
+    Api '/forwards' POST $payload $binding
 }
 function Set-Hosts([int]$port) {
     $first = @{ name = $fixtureAlias; host = '127.0.0.1'; port = $port; user = $sshUser; key_path = $key }
@@ -275,6 +274,10 @@ ttl_secs = 100
     Await { $null -ne (Relay stats) } 'Fixture request relay did not start.'
 
     if ($FixtureOnly) {
+        $refusal = $null
+        try { $null = Add-Seed $goodPort ([Guid]::NewGuid().ToString("D")) }
+        catch [Microsoft.PowerShell.Commands.HttpResponseException] { $refusal = $_.Exception.Response.StatusCode }
+        Check ($refusal -eq [Net.HttpStatusCode]::Conflict -and @(Rules).Count -eq 0) "Unexpected instance did not reject the write."
         $seed = Add-Seed $goodPort
         $nonce = Through-Tunnel
         Snapshot 'fixture-real-openssh-roundtrip' 0 1 @{ id = $seed.id; output = $nonce }
@@ -310,6 +313,7 @@ ttl_secs = 100
 
         $null = Relay reset
         $occupied = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $partialPort)
+        $occupied.ExclusiveAddressUse = $true
         $occupied.Start()
         $window = Open-Batch
         Fill $window 1 "$goodPort"
@@ -324,6 +328,7 @@ ttl_secs = 100
         $autoRule = @(Rules | Where-Object bind_port -eq 0)[0]
         $auto = @(Stats | Where-Object id -eq $autoRule.id)[0]
         Check ($auto.listening -and $auto.effective_port -gt 0) 'Auto port was not reported listening by the daemon.'
+        Await { (Text TunnelBatchReceipt3 $window) -like "*监听端口 $($auto.effective_port)*" } 'Auto port was missing from the row receipt.'
         Snapshot 'partial-failure-confirm-once-and-openssh-roundtrip' 3 2 @{ roundtrip = $nonce; automatic_port = $auto.effective_port }
         $occupied.Stop()
         $occupied = $null
@@ -351,7 +356,8 @@ ttl_secs = 100
         } 'The first real forward did not enter the approval queue.'
         Click TunnelBatchCancel $window
         Await { (Text TunnelBatchStatus $window) -like '*正在等待当前规则回执*' } 'Cancellation did not wait for approval and receipt.'
-        Check (@(Forward-Posts).Count -eq 1 -and @(Rules).Count -eq 3) 'Cancel dispatched more work during the pending approval.'
+        $pending = @(Api '/approvals' | Where-Object { $_.status -eq 'pending' -and $_.command -like 'forward *' })
+        Check ($pending.Count -eq 1 -and $pending[0].id -eq $approval.item.id -and @(Rules).Count -eq 3) 'Cancel advanced past the pending approval.'
         Click TunnelBatchApprovals $window
         Click "Approve-$($approval.item.id)" $main
         Await { (Text TunnelBatchReceipt1 $window) -like '已创建*' -and (Text TunnelBatchReceipt2 $window) -like '未发送*' } 'Cancel lost the first row or sent the remainder.'
