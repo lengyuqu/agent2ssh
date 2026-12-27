@@ -20,6 +20,7 @@
     <Compile Include="../App/RegisteredNotificationSession.cs" LinkBase="App" />
     <Compile Include="../App/TopologyModel.cs" LinkBase="App" />
     <Compile Include="../App/TopologyNavigationModel.cs" LinkBase="App" />
+    <Compile Include="../App/RegisteredOverviewRoute.cs" LinkBase="App" />
     <Compile Include="../App/PingNavigationModel.cs" LinkBase="App" />
     <Compile Include="../App/HostReferenceModel.cs" LinkBase="App" />
     <Compile Include="../App/TunnelBatchModel.cs" LinkBase="App" />

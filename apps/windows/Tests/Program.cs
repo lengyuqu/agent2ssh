@@ -26,6 +26,9 @@ try
     RegisteredNotificationTests.Verify();
     RegisteredCredentialsTests.Verify();
     Console.WriteLine("PASS B18 registered notifications and credentials");
+    RegisteredOverviewRouteTests.Verify();
+    RegisteredWorkspaceTests.Verify();
+    Console.WriteLine("PASS B19 workspace and host reveal guards");
     RegisteredTerminalTests.Verify();
     Console.WriteLine("PASS B18 registered PTY route and reuse checks");
     AutoBackupTests.Verify();
