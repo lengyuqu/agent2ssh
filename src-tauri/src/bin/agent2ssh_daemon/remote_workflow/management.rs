@@ -3,10 +3,13 @@ use super::*;
 
 pub(crate) const PRIVATE_CAPABILITY: &str = "remote.workflow.private_management";
 pub(crate) const CAPABILITY: &str = "remote.workflow.management";
+pub(crate) const CONNECTION_CONTROL_CAPABILITY: &str = "remote.workflow.connection_control";
+const CONNECTION_RESULT_UNKNOWN: &str = "remote_connection_result_unknown";
 
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     Read,
+    ConnectionControl,
     HostWrite,
     PrivateHostWrite,
     PrivateProxyWrite,
@@ -29,6 +32,11 @@ impl Operation {
         let parts = path.split('/').collect::<Vec<_>>();
         Some(match (method, parts.as_slice()) {
             (&Method::GET, ["host-groups" | "proxies" | "connections"]) => Read,
+            (&Method::POST, ["connections", name, "connect" | "disconnect" | "reconnect"])
+                if stable_segment(name) =>
+            {
+                ConnectionControl
+            }
             (
                 &Method::GET,
                 ["approval", "mode" | "policies"] | ["approval", "policies", "editor"],
@@ -65,6 +73,9 @@ impl Operation {
                 .any(|field| !profile[*field].is_null())
         };
         match self {
+            Self::ConnectionControl => {
+                parse_connection_route(data.clone())?;
+            }
             Self::HostWrite | Self::PrivateHostWrite => {
                 let host = instruction_field(&data["host"], "name")?;
                 if agent2ssh::types::is_local_host(host) {
@@ -101,6 +112,28 @@ impl Operation {
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectionControlBody {
+    expected_route: agent2ssh::route_binding::ExpectedRoute,
+}
+
+pub(crate) fn parse_connection_route(
+    data: Value,
+) -> Result<agent2ssh::route_binding::ExpectedRoute, Failure> {
+    serde_json::from_value::<ConnectionControlBody>(data)
+        .map(|body| body.expected_route)
+        .map_err(|_| err(StatusCode::BAD_REQUEST, "Expected a confirmed SSH route"))
+}
+
+fn connection_result_unknown() -> Failure {
+    coded(
+        StatusCode::BAD_GATEWAY,
+        CONNECTION_RESULT_UNKNOWN,
+        "The selected service did not confirm the connection operation. Read its state before taking another action.",
+    )
 }
 
 fn stable_segment(segment: &str) -> bool {
@@ -154,6 +187,19 @@ pub(super) async fn dispatch(
             "Private management not supported by selected service",
         ));
     }
+    let is_connection = matches!(operation, Operation::ConnectionControl);
+    if is_connection
+        && !has_capability(
+            &target.read("/health", instance).await?,
+            CONNECTION_CONTROL_CAPABILITY,
+        )
+    {
+        return Err(coded(
+            StatusCode::PRECONDITION_FAILED,
+            "remote_connection_control_unsupported",
+            "The selected daemon does not support bound connection control.",
+        ));
+    }
     let original = match operation {
         Operation::PrivateHostWrite => "hosts",
         Operation::PrivateProxyWrite => "proxies",
@@ -169,7 +215,7 @@ pub(super) async fn dispatch(
     operation.validate(&mut data)?;
     let mut request = target
         .bound_request(method, &format!("/{original}"), instance)?
-        .timeout(Duration::from_secs(60));
+        .timeout(Duration::from_secs(if is_connection { 600 } else { 60 }));
     if !data.is_null() {
         request = request.json(&data);
     }
@@ -183,7 +229,20 @@ pub(super) async fn dispatch(
         );
     }
     registration.still_selects(&target)?;
-    http_response(request.send().await.map_err(|_| transport_failed())?).await
+    let response = request.send().await.map_err(|_| {
+        if is_connection {
+            connection_result_unknown()
+        } else {
+            transport_failed()
+        }
+    })?;
+    http_response(response).await.map_err(|error| {
+        if is_connection {
+            connection_result_unknown()
+        } else {
+            error
+        }
+    })
 }
 
 fn require_peer_admin(auth: &AuthContext, headers: &HeaderMap) -> Result<(), Failure> {

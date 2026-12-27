@@ -5104,3 +5104,16 @@
 "当前远程服务的命令面板没有此 MCP 工具的入口。" = "This MCP tool has no command palette action for the current remote service.";
 
 "该主机已删除或连接配置已变化，请重新选择。" = "The host was deleted or its connection settings changed. Select it again.";
+
+"断开连接" = "Disconnect";
+"重连" = "Reconnect";
+"断开保持连接？" = "Disconnect retained connection?";
+"重新建立保持连接？" = "Reconnect retained connection?";
+"正在处理连接。若需审批，请在审阅中处理。" = "Updating the connection. If approval is required, open Review.";
+"服务已确认：%@" = "Service confirmed: %@";
+"操作结果待确认。请核对连接状态；请求未自动重发。" = "The result is unknown. Check the connection status. The request was sent once.";
+"管理连接需要完整登记和管理员令牌。" = "Connection control requires an unrestricted registration and an administrator token.";
+"请更新两端 daemon 后管理保持连接。" = "Update both daemons to manage retained connections.";
+"服务未确认连接操作。" = "The service did not confirm the connection operation.";
+"此操作可能中断该主机上正在使用的 SSH 通道。" = "This operation can interrupt active SSH channels for this host.";
+"刷新连接状态" = "Refresh Connection Status";

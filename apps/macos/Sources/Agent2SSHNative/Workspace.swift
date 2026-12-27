@@ -172,6 +172,9 @@ final class Workspace {
     private var remoteConnectionSnapshot = RemoteConnectionSnapshot()
     private var remoteConnectionAccessIssue: RemoteConnectionSnapshot.State? = .unsupported
     private var remoteConnectionProxySupported = false
+    private var remoteConnectionControlProxySupported = false
+    private(set) var remoteConnectionFeedback: [String: RemoteConnectionFeedback] = [:]
+    private(set) var remoteConnectionSubmitting: Set<String> = []
     @ObservationIgnored private var remoteConnectionTask: Task<Void, Never>?
 
     var remoteConnectionState: RemoteConnectionSnapshot.State {
@@ -220,6 +223,78 @@ final class Workspace {
         remoteConnectionSnapshot.invalidate()
         connectionsLoaded = false
     }
+
+    var remoteConnectionControlIssue: String? {
+        guard available, isPresentedService else { return L("服务离线，连接状态未知。") }
+        if remoteConnectionAccessIssue == .permissionRequired {
+            return L("管理连接需要完整登记和管理员令牌。")
+        }
+        guard remoteConnectionControlProxySupported, hasSharedCapability(RemoteConnectionAction.capability),
+              remoteConnectionAccessIssue == nil else {
+            return L("请更新两端 daemon 后管理保持连接。")
+        }
+        if gate?.paused == true { return L("执行已暂停") }
+        return nil
+    }
+
+    func remoteConnectionPlan(_ action: RemoteConnectionAction, matching host: Host) -> RemoteConnectionPlan? {
+        guard remoteConnectionControlIssue == nil,
+              action.isAvailable(for: remoteConnectionState.statuses[host.name]),
+              !remoteConnectionSubmitting.contains(host.name),
+              let service = remoteServiceName, let hostRevision, let route = sharedHostRoute(host.name),
+              !host.changesConnection(from: route.host) else { return nil }
+        return .init(action: action, service: service, instance: instanceToken, revision: hostRevision, route: route)
+    }
+
+    private func isCurrentConnectionPlan(_ plan: RemoteConnectionPlan) -> Bool {
+        isPresentedService && available
+            && plan.matches(service: remoteServiceName, instance: instanceToken, revision: hostRevision,
+                            route: sharedHostRoute(plan.host))
+    }
+
+    func submitRemoteConnection(_ plan: RemoteConnectionPlan) {
+        let host = plan.host
+        guard isPresentedService, remoteServiceName == plan.service, instanceToken == plan.instance,
+              !remoteConnectionSubmitting.contains(host) else { return }
+        guard isCurrentConnectionPlan(plan), remoteConnectionControlIssue == nil,
+              plan.action.isAvailable(for: remoteConnectionState.statuses[host]),
+              let daemon, daemon.remoteWorkflow?.alias == plan.service,
+              revision == plan.revision else {
+            remoteConnectionFeedback[host] = .refused(remoteConnectionControlIssue
+                ?? L("主机连接配置已变化，请重新选择目标。"))
+            refreshRemoteConnections()
+            return
+        }
+
+        remoteConnectionSubmitting.insert(host)
+        remoteConnectionFeedback[host] = .submitting
+        Task { [weak self] in
+            guard let self else { return }
+            defer { remoteConnectionSubmitting.remove(host) }
+            let feedback: RemoteConnectionFeedback
+            do {
+                try await verifySharedHostRoutes([plan.route], revision: plan.revision)
+                guard isCurrentConnectionPlan(plan), remoteConnectionControlIssue == nil else {
+                    throw DaemonError(message: remoteConnectionControlIssue
+                        ?? L("主机连接配置已变化，请重新选择目标。"))
+                }
+                refresh([.approvals, .gate])
+                let result = try await daemon.mutateDefinitive(Acknowledgment.self, plan.path,
+                    method: "POST", body: plan.body, revision: plan.revision, timeout: 610)
+                guard result.ok else {
+                    throw DaemonError(message: L("服务未确认连接操作。"), kind: .resultUnknown)
+                }
+                feedback = .accepted(plan.action)
+            } catch {
+                feedback = RemoteConnectionFeedback.failure(error)
+            }
+            guard instanceToken == plan.instance, hostRevision == plan.revision else { return }
+            remoteConnectionFeedback[host] = feedback
+            invalidateRemoteConnections()
+            if isPresentedService { refresh([.connections, .approvals, .gate]) }
+        }
+    }
+
     /// Cached proxy list for the read-only overview and topology views.
     /// Read with the other snapshots; an old daemon without `/proxies` leaves
     /// it empty rather than failing the refresh.
@@ -502,6 +577,7 @@ final class Workspace {
         workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
         workspace.remoteApprovalRewriteProxy = hostCapabilities.contains("remote.workflow.approval_rewrite")
         workspace.remoteConnectionProxySupported = hostCapabilities.contains("remote.workflow.management")
+        workspace.remoteConnectionControlProxySupported = hostCapabilities.contains(RemoteConnectionAction.capability)
         try workspace.adoptRemote(binding)
         let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
         let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
@@ -664,8 +740,12 @@ final class Workspace {
         let privateCapabilities: Set<String> = ["remote.workflow.private_management", "keys.manage", "keys.delete"]
         let advertised = Set(health.capabilities ?? [])
         var next = hostCapabilities.subtracting(capabilities.union(privateCapabilities))
+        next.remove(RemoteConnectionAction.capability)
         if allowed == true {
             next.formUnion(advertised.intersection(capabilities))
+            if remoteConnectionControlProxySupported && advertised.contains(RemoteConnectionAction.capability) {
+                next.insert(RemoteConnectionAction.capability)
+            }
             if sensitive && advertised.contains("remote.workflow.private_management") {
                 next.formUnion(advertised.intersection(privateCapabilities))
             }
