@@ -12,19 +12,23 @@ using System.Threading.Tasks;
 namespace Agent2SSHNative;
 
 internal sealed record RegisteredFilesInventory(RegisteredConnectionSnapshot Snapshot, bool? Files,
-    bool Advanced, bool Tree, string[] Extensions)
+    bool Advanced, bool Tree, string[] Extensions, bool? AttachmentAccess = true)
 {
     internal RegisteredConnectionBinding Binding => Snapshot.Binding;
-    internal string? Issue => Files == null || !Extensions.Contains("sftp.browser.attach")
+    internal string? Issue => Files == false || AttachmentAccess == false ? "当前登记或令牌缺少文件权限。"
+        : Files == null || AttachmentAccess == null || !SupportsFile("sftp.browser.attach")
         ? "登记文件浏览需要更新两端 daemon。"
-        : Files != true ? "当前登记或令牌缺少文件权限。" : null;
+        : null;
 
-    internal bool CanStream => Issue == null && Extensions.Contains("sftp.terminal.client_stream") &&
-        Extensions.Contains("sftp.terminal.client_stream_recovery");
+    private bool SupportsFile(string capability) => Extensions.Contains(capability) &&
+        Binding.Local.Capabilities?.Contains(capability) == true;
+
+    internal bool CanStream => Issue == null && SupportsFile("sftp.terminal.client_stream") &&
+        SupportsFile("sftp.terminal.client_stream_recovery");
     internal bool CanBatch => Issue == null && Advanced &&
         Binding.Peer.Capabilities?.Contains("sftp.batch.bound_route") == true &&
         Binding.Peer.Capabilities.Contains("sftp.batch.stop_on_error");
-    internal bool CanCreateDirectories => CanStream && Tree && Extensions.Contains("sftp.terminal.client_directory");
+    internal bool CanCreateDirectories => CanStream && Tree && SupportsFile("sftp.terminal.client_directory");
 
     internal RegisteredFilesTarget Select(string host)
     {
@@ -175,7 +179,7 @@ internal sealed partial class DaemonClient
 {
     private sealed record RegisteredFilesBindReply([property: JsonRequired] MonitorHealth Health,
         [property: JsonRequired] HostEntry[] Hosts, ExpectedExecRoute[]? Routes, bool? Management, bool? Files,
-        bool Advanced, bool ManagedExchangeTree, string[]? FileExtensions);
+        bool Advanced, bool ManagedExchangeTree, string[]? FileExtensions, bool? NonFile);
 
     internal async Task<RegisteredFilesInventory> BindRegisteredFiles(string alias, CancellationToken ct,
         RegisteredConnectionBinding? expected = null)
@@ -200,7 +204,7 @@ internal sealed partial class DaemonClient
             throw new MonitorReadException(MonitorIssue.InvalidResponse);
         var hosts = result.Hosts.Where(host => host.Name != "local" && !host.Name.StartsWith("local:", StringComparison.Ordinal)).ToArray();
         return new(RegisteredConnectionSnapshot.Create(binding, hosts, result.Routes, null), result.Files,
-            result.Advanced, result.ManagedExchangeTree, result.FileExtensions ?? []);
+            result.Advanced, result.ManagedExchangeTree, result.FileExtensions ?? [], result.NonFile);
     }
 
     internal async Task OpenRegisteredFileLink(ClientWebSocket socket, RegisteredFilesTarget target, CancellationToken ct)
