@@ -294,7 +294,7 @@ try {
 
     if ($FixtureOnly) {
         $rejected = $null
-        $request = @{ action = 'stop'; ids = $ids }
+        $request = [ordered]@{ action = 'stop'; ids = $ids }
         try { $null = Api '/forwards/control' POST $request ([Guid]::NewGuid().ToString('D')) }
         catch [Microsoft.PowerShell.Commands.HttpResponseException] { $rejected = $_.Exception.Response.StatusCode }
         Check ($rejected -eq [Net.HttpStatusCode]::Conflict -and (Listener $firstPort) -and (Listener $secondPort)) 'A stale instance did not fail before applying.'

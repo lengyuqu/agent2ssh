@@ -19,11 +19,32 @@ $health = Api '/health'
 foreach ($field in 'cli','daemon','mcp') {
     Check ($versions.$field -like "*$($health.version)*") "Unexpected $field version in manifest"
 }
-Foreground
-Choose-Navigation '帮助' 'nav-help'
+function Show-VersionSection([string]$name) {
+    $section = @{}
+    Wait-Until {
+        $picker = Ui ManagementSectionPicker
+        if (!$picker -or !$picker.Current.IsEnabled) { return $false }
+        $section.picker = $picker
+        return $true
+    } 'No management section picker'
+    $popup = $section.picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $popup.Expand()
+    Wait-Until {
+        $rows = $section.picker.FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty,$true))
+        foreach ($row in $rows) {
+            if ($row.Current.Name -ceq $name) { $section.row = $row; return $true }
+        }
+        return $false
+    } "Missing management section: $name"
+    $section.row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    if ($popup.Current.ExpandCollapseState -eq 'Expanded') { $popup.Collapse() }
+}
+Invoke-Ui ManagementTab
+Show-VersionSection '帮助'
 Wait-Until { (Label HelpVersion) -ceq "Agent2SSH Windows $version" } 'Missing native app version in Help'
 $help = Label HelpVersion
-Choose-Navigation '诊断' 'nav-diagnostics'
+Show-VersionSection '诊断'
 Wait-Until { (Label DiagnosticsVersion) -ceq "$help · daemon $($health.version) · PID $($health.pid)" } 'Diagnostics does not distinguish the client from the running daemon'
 Write-Json 'b19-version.json' @{ mac=$macVersion; app=$version; assembly=$assembly; info=$info; help=$help;
     diagnostics=(Label DiagnosticsVersion); daemon=$health.version; cli=$versions.cli; mcp=$versions.mcp }

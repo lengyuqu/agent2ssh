@@ -403,11 +403,11 @@ try {
             Click Back
             function Pick-Confirmation([string]$name) {
                 $element = [Windows.Automation.AutomationElement]
-                $condition = [Windows.Automation.AndCondition]::new(
+                $confirmationFilter = [Windows.Automation.AndCondition]::new(
                     [Windows.Automation.PropertyCondition]::new($element::NameProperty, $name),
                     [Windows.Automation.PropertyCondition]::new($element::IsInvokePatternAvailableProperty, $true))
                 Activate-Control (Await {
-                    Windows | ForEach-Object { $_.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition) } |
+                    Windows | ForEach-Object { $_.FindFirst([Windows.Automation.TreeScope]::Descendants, $confirmationFilter) } |
                         Select-Object -First 1
                 } "Palette confirmation '$name' unavailable.")
             }

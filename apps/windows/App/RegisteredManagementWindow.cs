@@ -350,6 +350,7 @@ internal sealed partial class RegisteredManagementWindow : Window
     private void ClearSection(bool keepSection = false)
     {
         if (!keepSection) section = "management";
+        proxySelection = null;
         pane.Children.Clear();
         ClearWebDav();
         execCommand.Text = "";

@@ -445,7 +445,28 @@ try {
             $row = Product-Control "RegisteredTunnelsRule-$($second.id)"
             $row -and $row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
         } 'Single-tunnel action did not select the exact rule ID.'
+        Activate-Control (Product-Control 'RegisteredTunnelsLocateHost')
+        $null = Await {
+            $detail = Product-Control 'RegisteredConnectionsDetail'
+            $detail -and ($detail.Current.Name + $detail.Current.HelpText) -like "*$hiddenAlias*:$($right.port)*" -and
+                (Product-Control 'RegisteredConnectionsReturnOrigin').Current.IsEnabled
+        } 'Tunnel did not locate the exact owner or preserve the return action.'
+        Activate-Control (Product-Control 'RegisteredConnectionsReturnOrigin')
+        $null = Await {
+            $row = Product-Control "RegisteredTunnelsRule-$($second.id)"
+            (Product-Control 'RegisteredConnectionsResult').Current.Name -like '*已返回来源*' -and
+                $row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+        } 'Returning from host location did not preserve the original tunnel selection.'
+        Close-Target 'RegisteredConnectionsService'
+        Activate-Control (Product-Control 'RegisteredTunnelsControl')
+        $null = Await {
+            $choice = Product-Control 'RegisteredPaletteForward'
+            $choice -and (Product-Control 'RegisteredPaletteTarget').Current.Name -like '*ssh_forward_control*' -and
+                $choice.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()[0].Current.Name -ceq $second.id
+        } 'Rule control did not prefill the exact rule UUID.'
+        Close-Target 'RegisteredPaletteTarget'
         Close-Target 'RegisteredTunnelsList'
+        Pass 'Tunnel ownership, return selection and rule control prefill preserve the exact target.'
 
         Select-Node Daemon daemon
         Click TopologyActivity
@@ -513,8 +534,7 @@ try {
     Check ($changed -cne $revision -and
         (Api $broker "$primaryPath/access" -raw).StatusCode -eq 409) 'The broker accepted a topology read from an expired registration.'
     if (!$FixtureOnly) {
-        $null = Await { (Read-Label Status) -like '*登记已变化*' -and !(Activity "TopologyHost-$hostAlias") }
-            'The activity window did not retire the expired registry scope.'
+        $null = Await { (Read-Label Status) -like '*登记已变化*' -and !(Activity "TopologyHost-$hostAlias") } 'The activity window did not retire the expired registry scope.'
     }
     Pass 'Registry changes invalidate the selected peer snapshot.'
 } catch {
