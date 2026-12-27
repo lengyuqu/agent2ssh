@@ -132,13 +132,46 @@ token = "$peerToken"
     Wait-Until { (Is-PeerTarget) -and (Tool-Window RegisteredConnectionsService).Current.NativeWindowHandle -eq $connectionsHandle } 'Palette navigation reset the selected peer'
     Pass 'Menu, command palette and repeated reference navigation reused the two registered windows'
     Check (Selected-Alias stage-worker) 'The local sidebar selection changed'
+    Invoke-Ui RegisteredConnectionsConnect
+    Wait-Until {
+        $text = Label RegisteredConnectionsConfirmTarget
+        $text.Contains($peerAlias) -and $text.Contains('stage-worker') -and $text.Contains(":$($left.Port)")
+    } 'Confirmation did not identify the service, alias and peer address'
+    $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    Wait-Until {
+        (Ui PreviewStatus).Current.HelpText -like '*登记服务连接窗口*' -and
+            (Visible RegisteredConnectionsConfirmTarget)
+    } 'Main exit lost the active connection confirmation'
+    $peerWindow = Tool-Window RegisteredConnectionsConfirmTarget
+    $cancel = $peerWindow.FindFirst([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, '取消'),
+            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [Windows.Automation.ControlType]::Button)))
+    Check ($null -ne $cancel) 'No cancel action in the peer window'
+    $cancel.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-Until {
+        !(Visible RegisteredConnectionsConfirmTarget) -and (Is-PeerTarget) -and
+            (Ui RegisteredConnectionsConnect -popup).Current.IsEnabled
+    } 'Cancelling lost the selected peer or did not release the operation'
+    Pass 'Main exit protected the pending peer action and cancellation kept the original selection'
+    $webBefore = Api '/webdav/config'
+    Check (!$webBefore.configured) 'Unexpected local WebDAV configuration'
+    Tool-Menu MenuWebDavQuickSync
+    Wait-Until { (Visible WebDavUrl) -and (Visible WebDavNotice) -and (Label WebDavNotice) -like '*尚未配置*' } 'Local shortcut did not direct the user to the unconfigured WebDAV page'
+    Check (!(Ui WebDavPush).Current.IsEnabled -and !(Visible ManagementDialogBody)) 'Unconfigured quick sync offered to submit'
+    Invoke-Ui SettingsClose
+    Wait-Until { !(Visible WebDavUrl) -and !(Visible SettingsClose) -and (Is-PeerTarget) } 'Closing local settings changed the peer selection'
+    $webAfter = Api '/webdav/config'
+    Check (($webBefore|ConvertTo-Json -Compress -Depth 9) -ceq ($webAfter|ConvertTo-Json -Compress -Depth 9)) 'Local WebDAV navigation wrote settings'
+    Pass 'Local WebDAV shortcut preserved the open registered selection and did not submit or save'
     Check-Effects $effects
     Assert-Target 0
     $after = Read-RegisteredEffects
     Check (($before|ConvertTo-Json -Depth 8 -Compress) -ceq ($after|ConvertTo-Json -Depth 8 -Compress)) 'Navigation changed a service or connection'
     Check (!$after.peerSessions -and !$after.localHeld.Count -and !$after.peerHeld.Count -and !$after.peerWrites.Count) 'The test peer unexpectedly had work'
     Write-Json 'b14-cross.json' @{ localPort=$right.Port; peerPort=$left.Port; selected='stage-worker'
-        service=$peerAlias; sameWindows=$true; before=$before; after=$after }
+        service=$peerAlias; sameWindows=$true; localWebDavUnchanged=$true; exitBlocked=$true; cancelled=$true; before=$before; after=$after }
     Pass 'Both daemon configurations and the registry were unchanged, with no SSH logins, PTYs, commands or connection writes'
     Close-Tool RegisteredKeysService
     Close-Tool RegisteredConnectionsService
