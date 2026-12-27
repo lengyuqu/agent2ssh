@@ -527,9 +527,20 @@ public sealed partial class MainWindow
             case "nav-containers": ShowContainers(); break;
             case "nav-snippets": ShowSnippets(); break;
             case "nav-recording": OpenManagementSection(RecordingPaneIndex); break;
+            case "nav-registered-settings": OpenRegisteredSettings(); break;
             case "nav-diagnostics": OpenManagementSection(DiagnosticsPaneIndex); break;
             case "nav-help": OpenManagementSection(HelpPaneIndex); break;
             case "nav-agent": OpenManagementSection(AgentPaneIndex); break;
+            case "open-execution-input":
+                if (client is not { } inputClient || inventory is not { } inputInventory)
+                    return "请等待本机服务与主机目录就绪。";
+                if (ExecutionWindow.Open is { } editor)
+                {
+                    // Do not preselect the sidebar host over an existing command or input file.
+                    editor.Activate();
+                    return editor.OpenInputFromPalette(inputClient);
+                }
+                return OpenPaletteInput(inputClient, inputInventory.Hosts);
             case "open-execution":
             case "open-execution-single":
             case "open-execution-batch":
@@ -553,6 +564,17 @@ public sealed partial class MainWindow
     {
         JobsSectionPicker.SelectedIndex = section;
         OpenSharedJobs();
+    }
+
+    private string? OpenPaletteInput(DaemonClient source, HostEntry[] hosts)
+    {
+        var selected = (HostList.SelectedItem as Item)?.Host ??
+            (currentPane is { } pane && pane.Source == source ? pane.Host : null);
+        if (selected != null && !hosts.Any(host => !host.ChangesConnection(selected)))
+            return "当前主机连接配置已变化，请重新选择。";
+        var window = ExecutionWindow.Show(source, hosts, selected?.Name);
+        window.OpenInputOptions();
+        return null;
     }
 
     private string? OpenPaletteExecution(string id)

@@ -121,6 +121,7 @@ public sealed partial class MainWindow : Window
             topologyWindow?.Close();
             approvalPolicyWindow?.ForceClose();
             localEnvironmentEditor?.ForceClose();
+            CloseRegisteredSettingsForExit();
             tunnelBatchWindow?.Close();
             SharedFileBatchWindow.ForceCloseForExit();
             SnippetRunWindow.ForceCloseForExit();

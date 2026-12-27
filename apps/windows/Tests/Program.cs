@@ -17,6 +17,7 @@ try
     LocalEnvironmentCaptureTests.Verify();
     RemoteEnvironmentTests.Verify();
     RemoteContainerTests.Verify();
+    ExecutionInputTests.Verify();
     TerminalTransferTests.Verify();
     FileBrowserTests.Verify();
     AdvancedSftpTests.Verify();

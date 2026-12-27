@@ -95,9 +95,11 @@ internal static class CommandPaletteModel
         new("nav-transfers", "文件传输", "活动 → 任务 → 文件传输", "页面", "transfer sftp jobs 文件 后台 传输 续传"),
         new("nav-playbook-runs", "剧本运行记录", "活动 → 任务 → 剧本运行", "页面", "playbook runs jobs 剧本 后台 任务 状态"),
         new("nav-file-batch", "远程文件批处理", "打开文件面板，选中远端文件后使用「共享…」菜单", "工具", "sftp batch 文件 批处理 远程 共享"),
+        new("nav-files", "SFTP 目录合并", "打开当前 SSH 文件面板，选择目录后预览合并上传或下载", "工具", "sftp directory merge 文件 同名目录 冲突 目录合并"),
         new("nav-containers", "容器", "查看本机或已登记服务的运行时和容器", "页面", "container containers remote 容器 远程容器 docker wslc k8s 运行时"),
         new("nav-snippets", "命令片段", "管理命令片段，选择单机或多主机预览", "页面", "snippet 片段 命令 多主机"),
         new("nav-recording", "终端录制", "管理 → 终端录制与回放", "页面", "recording 录制 回放"),
+        new("nav-registered-settings", "登记服务设置", "选择服务后管理配置快照和终端录制", "设置", "remote registered service settings snapshots recordings 远程快照 远端录制"),
         new("nav-diagnostics", "诊断", "管理 → 诊断日志与 daemon 信息", "页面", "diagnostics 诊断 日志 控制台 健康"),
         new("nav-help", "帮助", "管理 → 帮助与快捷键", "页面", "help 帮助 快捷 关于"),
         new("nav-agent", "Agent 集成", "管理 → Agent 集成（MCP、Skill、CLI 路径）", "页面", "agent mcp skill cli 集成 注册 recommended_command"),
@@ -108,6 +110,7 @@ internal static class CommandPaletteModel
         new("settings-highlight", "设置：终端高亮", "管理终端高亮规则（启用、编辑、恢复默认）", "设置", "settings highlight 高亮 终端 规则 颜色"),
         new("settings-webdav", "设置：WebDAV 备份", "配置 WebDAV 加密备份、测试连接、上传、下载校验与恢复", "设置", "settings webdav 备份 云 恢复 同步 上传 下载"),
         new("open-execution", "打开执行工作台", "单机 / 批量 / 对比 / Ping", "工具", "execution exec 执行 工作台 批量 对比 ping"),
+        new("open-execution-input", "文件标准输入", "打开单机执行高级选项，选择 UTF-8 文件并设置输出上限", "工具", "stdin file utf-8 bytes mib 标准输入 文件 输出上限 字节"),
         new("open-execution-batch", "打开批量执行", "执行工作台 → 批量", "工具", "execution exec multi batch 工作台 执行 批量 对比"),
         new("open-playbooks", "打开 Playbooks", "管理与运行 Playbook（预演绑定剧本定义）", "工具", "playbook 剧本 管理 运行 预演"),
         new("layout-standard", "切换标准布局", "显示完整面板与工具栏", "布局", "layout standard 标准 布局 模式"),
@@ -124,7 +127,8 @@ internal static class CommandPaletteModel
         "nav-sessions", "nav-containers", "nav-snippets", "nav-recording", "nav-diagnostics", "nav-help",
         "nav-agent", "open-execution", "open-playbooks", "layout-standard", "layout-compact", "layout-focus",
         "nav-occupancy", "nav-connections", "nav-jobs", "nav-transfers", "nav-playbook-runs", "nav-files",
-        "nav-file-batch", "open-execution-single", "open-execution-batch", "open-execution-ping", "open-execution-local"
+        "nav-file-batch", "nav-registered-settings", "open-execution-input", "open-execution-single",
+        "open-execution-batch", "open-execution-ping", "open-execution-local"
     ];
 
     private static readonly Lazy<PaletteEntry[]> staticWithTools = new(() =>

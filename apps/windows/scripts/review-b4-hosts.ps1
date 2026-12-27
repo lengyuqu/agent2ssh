@@ -5,7 +5,7 @@ Run on the interactive Windows desktop with pwsh -STA -File review-b4-hosts.ps1
 Starts two loopback-only Docker OpenSSH fixtures and one isolated daemon.
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$B5Cross, [switch]$B6Cross, [switch]$B7Cross, [switch]$B8Cross)
+param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$B5Cross, [switch]$B6Cross, [switch]$B7Cross, [switch]$B8Cross, [switch]$B9Cross)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -335,6 +335,10 @@ try {
     Start-App
     Ensure-Sidebar
     Wait-Until { (Host-Row 'prod-api') -and (Visible 'HostGroup-alpha') } 'Initial fixture inventory did not render'
+    if ($B9Cross) {
+        & "$PSScriptRoot/review-b9-cross.ps1"
+        return
+    }
     if ($B8Cross) {
         & "$PSScriptRoot/review-b8-cross.ps1"
         return

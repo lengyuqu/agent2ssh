@@ -796,6 +796,14 @@ internal static class FeatureTests
             CommandPaletteModel.RouteForTool("containers_start_service").Id);
 
         var builtIn = CommandPaletteModel.BuiltIn;
+        foreach (var (query, id) in new[] { ("目录合并", "nav-files"), ("sftp merge", "nav-files"),
+            ("文件标准输入", "open-execution-input"), ("stdin MiB", "open-execution-input"),
+            ("登记服务设置", "nav-registered-settings"), ("remote recordings", "nav-registered-settings"),
+            ("终端录制", "nav-recording"), ("配置与同步", "settings-config") })
+        {
+            var entries = CommandPaletteModel.Filter(builtIn, query);
+            Check(entries.Count > 0 && entries[0].Id == id, $"B9 palette route for {query}");
+        }
         foreach (var (query, id) in new[] { ("health 快照", "nav-health-snapshot"),
             ("doctor 本机", "nav-doctor"), ("environments 编辑", "nav-environments") })
         {

@@ -198,6 +198,10 @@ public sealed partial class MainWindow
                     environmentEditor.ExitSourceLabel, 1, ExitImpact.ResultUnknown, "请在原服务重新读取环境配置，核对写入结果。");
         }
 
+        if (RegisteredSettingsUnknown)
+            Add(ExitSubject.InflightOrUnknownOperation, "registered-settings-write", "登记服务设置", 1,
+                ExitImpact.ResultUnknown, "快照或录制操作结果未确认，请在原服务核对后再操作。");
+
         if (tunnelBatchWindow is { } tunnels)
         {
             if (tunnels.HasDraft)
@@ -258,7 +262,7 @@ public sealed partial class MainWindow
         if (exiting || closed) return;
         args.Cancel = true;
         if (closeFlowRunning) return;
-        if (TunnelBatchBlocksExit()) return;
+        if (ChildWriteBlocksExit()) return;
 
         closeFlowRunning = true;
         try
@@ -453,8 +457,14 @@ public sealed partial class MainWindow
         }
     }
 
-    private bool TunnelBatchBlocksExit()
+    private bool ChildWriteBlocksExit()
     {
+        if (RegisteredSettingsBusy)
+        {
+            SetExitStatusText("请先在登记服务设置中完成确认，或等待正在提交的请求返回。");
+            registeredSettingsWindow?.Activate();
+            return true;
+        }
         if (tunnelBatchWindow is not { IsSubmitting: true } batch) return false;
         SetExitStatusText("批量新建隧道正在提交。请等待当前规则返回结果，或先停止后续提交。");
         batch.Activate();
@@ -464,7 +474,7 @@ public sealed partial class MainWindow
     private async Task ReleaseMainWindowForExitAsync()
     {
         // A child window can start a submission while an exit confirmation is visible.
-        if (exiting || closed || TunnelBatchBlocksExit()) return;
+        if (exiting || closed || ChildWriteBlocksExit()) return;
         exiting = true;
         try { exitDialog?.Hide(); } catch { }
         exitDialog = null;
