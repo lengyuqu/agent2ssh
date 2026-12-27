@@ -14,7 +14,6 @@ struct RemoteManagedTransferForm: View {
     @State private var sourceDirectory = ""
     @State private var destinationDirectory = ""
     @State private var names = ""
-    @State private var replace = false
     @State private var error: String?
     @State private var preparing: Task<Void, Never>?
 
@@ -22,7 +21,7 @@ struct RemoteManagedTransferForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(L("跨主机复制")).font(.title2.bold())
+            Text(L("SSH 文件复制")).font(.title2.bold())
             if let service = workspace.remoteServiceName {
                 Text(L("远程服务 · \(service)")).foregroundStyle(.secondary)
             }
@@ -42,9 +41,10 @@ struct RemoteManagedTransferForm: View {
             TextEditor(text: $names).font(.body.monospaced()).frame(height: 96)
                 .disabled(source != nil || preparing != nil)
                 .accessibilityIdentifier("remote-managed-file-names")
-            if !supportsTree {
-                Toggle(L("允许覆盖目标文件"), isOn: $replace)
-                    .accessibilityIdentifier("remote-managed-replace")
+            if !workspace.supportsShared("sftp.managed_batch_preview") {
+                Text(L("此服务仅支持无覆盖复制。更新服务后可在预览中选择覆盖。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("remote-managed-compatibility")
             }
             if let error {
                 Text(error).font(.caption).foregroundStyle(.orange)
@@ -85,7 +85,7 @@ struct RemoteManagedTransferForm: View {
         let files = source?.entries.map(\.name) ?? names.split(whereSeparator: \.isNewline).map(String.init)
         let enabled = supportsTree
         let countLimit = enabled ? 10_000 : 32
-        guard let revision, revision == workspace.hostRevision, sourceHost != destinationHost,
+        guard let revision, revision == workspace.hostRevision,
               let origin = workspace.sharedHostRoute(sourceHost),
               let destination = workspace.sharedHostRoute(destinationHost),
               source?.endpoint.route.map(RemoteEditorRoutePayload.init) == nil ||
@@ -93,8 +93,8 @@ struct RemoteManagedTransferForm: View {
               validDirectory(sourceDirectory), validDirectory(destinationDirectory),
               (1...countLimit).contains(files.count), Set(files.map { Data($0.utf8) }).count == files.count,
               files.allSatisfy({ FilePath.validName($0) && FilePath.shellQuoted("/" + $0) != nil }) else {
-            error = enabled ? L("请选择不同的 SSH 主机、绝对目录和有效的文件或目录名。") :
-                L("请选择不同的 SSH 主机、绝对目录和最多 32 个普通文件名。")
+            error = enabled ? L("请选择 SSH 主机、绝对目录和有效的文件或目录名。") :
+                L("请选择 SSH 主机、绝对目录和最多 32 个普通文件名。")
             return
         }
         error = nil
@@ -102,11 +102,19 @@ struct RemoteManagedTransferForm: View {
             previewTree(names: files, origin: origin, destination: destination, revision: revision)
             return
         }
+        guard source?.entries.allSatisfy({ $0.kind == .regular }) != false else {
+            error = L("请选择 SSH 主机、绝对目录和最多 32 个普通文件名。")
+            return
+        }
+        guard sourceHost != destinationHost else {
+            error = L("请更新所选服务以支持同主机复制。")
+            return
+        }
         let routes = [origin, destination].map(RemoteEditorRoutePayload.init)
         let units = files.map { name in
             let request = ManagedTransferRequest(
                 host: origin.host.name, operation: "exchange", path: FilePath.join(sourceDirectory, name),
-                localPath: nil, transferId: UUID(), replace: replace,
+                localPath: nil, transferId: UUID(), replace: false,
                 destinationHost: destination.host.name, destinationPath: FilePath.join(destinationDirectory, name),
                 expectedRoutes: routes)
             return ManagedFileUnit(request: request, relativePath: name,

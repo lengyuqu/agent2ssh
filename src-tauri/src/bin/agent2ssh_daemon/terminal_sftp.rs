@@ -474,12 +474,11 @@ impl TransferRoutes {
                 Json(ErrorBody::coded("route_unavailable", error)),
             )
         })?;
-        validate_routes(
-            &config,
-            &[host.to_owned(), destination.to_owned()],
-            expected,
-        )
-        .map_err(|error| {
+        let mut targets = vec![host.to_owned()];
+        if destination != host {
+            targets.push(destination.to_owned());
+        }
+        validate_routes(&config, &targets, expected).map_err(|error| {
             (
                 StatusCode::CONFLICT,
                 Json(ErrorBody::coded("route_changed", error)),
@@ -1031,11 +1030,19 @@ async fn start_managed_on_route(
         .command()
         .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
     let host = body.host;
-    if operation.destination_host() == Some(host.as_str()) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "choose a different destination host for exchange",
-        ));
+    let same_host = operation.destination_host() == Some(host.as_str());
+    if let Operation::Exchange {
+        path,
+        destination_path,
+        ..
+    } = &operation
+    {
+        if same_host && path == destination_path {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "source and destination are the same file",
+            ));
+        }
     }
     if let Some(routes) = resume_routes {
         if TransferRoutes::resolve(&host, &operation)? != routes {
@@ -1045,7 +1052,7 @@ async fn start_managed_on_route(
             ));
         }
     }
-    let expected_routes = if remote {
+    let expected_routes = if remote || same_host {
         let destination = operation.destination_host().ok_or_else(|| {
             err(
                 StatusCode::BAD_REQUEST,
@@ -1061,7 +1068,7 @@ async fn start_managed_on_route(
             let expected = body
                 .expected_routes
                 .as_deref()
-                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Expected both SSH routes"))?;
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Expected the requested SSH routes"))?;
             TransferRoutes::bound(&host, destination, expected)?
         }
     } else {
@@ -1223,6 +1230,26 @@ async fn start_managed_on_route(
     Ok(Json(response))
 }
 
+fn verify_same_host_exchange_paths(sftp: &Sftp, source: &Path, destination: &Path) -> Result<()> {
+    let source = sftp.canonicalize(source)?;
+    let parent = destination
+        .parent()
+        .context("missing destination directory")?;
+    let canonical_parent = sftp.canonicalize(parent)?;
+    ensure!(
+        Path::new(&canonical_parent) == parent,
+        "exchange destination directory changed since preview"
+    );
+    let name = destination
+        .file_name()
+        .context("missing destination filename")?;
+    ensure!(
+        Path::new(&source) != Path::new(&canonical_parent).join(name),
+        "source and destination are the same file"
+    );
+    Ok(())
+}
+
 async fn run_exchange(
     record: &TransferRecord,
     operation: &Operation,
@@ -1246,13 +1273,18 @@ async fn run_exchange(
     let local = stage.path()?;
     transfer.managed_exchange.store(true, Ordering::Relaxed);
     let dest_route = record.destination_route.context("missing exchange route")?;
+    let same_host = record.host == *destination_host;
     if *replace && !stage.directory.join("destination.json").exists() {
         let (_, _session, sftp) =
             agent2ssh::core::open_bound_managed_sftp(destination_host, 10, dest_route).await?;
         let destination = destination_path.clone();
         let track = transfer.clone();
         let expected = expected_destination.clone();
+        let source = path.clone();
         let version = tokio::task::spawn_blocking(move || {
+            if same_host {
+                verify_same_host_exchange_paths(&sftp, Path::new(&source), Path::new(&destination))?;
+            }
             let actual = remote_destination_version(&sftp, Path::new(&destination), true, &track)?;
             if let Some(expected) = expected {
                 ensure!(
@@ -1359,6 +1391,7 @@ async fn run_exchange(
     );
     let track = transfer.clone();
     let destination_path = destination_path.clone();
+    let source_path = path.clone();
     let id = *transfer_id;
     let replace = *replace;
     tokio::task::spawn_blocking(move || {
@@ -1366,6 +1399,13 @@ async fn run_exchange(
             digest_reader(File::open(&local)?, &track)? == digest,
             "exchange staging changed"
         );
+        if same_host {
+            verify_same_host_exchange_paths(
+                &sftp,
+                Path::new(&source_path),
+                Path::new(&destination_path),
+            )?;
+        }
         let attachment = Attachment::new(profile, session, route);
         let result = run(
             &attachment,

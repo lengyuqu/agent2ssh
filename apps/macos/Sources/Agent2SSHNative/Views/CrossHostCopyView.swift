@@ -17,7 +17,7 @@ struct CrossHostCopyView: View {
             ManagedTransfersView(workspace: workspace, batchSubmission: plan)
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                Text(L("跨主机复制")).font(.title2.bold())
+                Text(L("SSH 文件复制")).font(.title2.bold())
                 Text(source.endpoint.title + " · " + source.directory)
                     .font(.caption.monospaced()).textSelection(.enabled)
                 Text(L("已选 \\(source.entries.count) 项")).font(.caption).foregroundStyle(.secondary)
@@ -42,7 +42,9 @@ struct CrossHostCopyView: View {
 
     private var targets: [Host] {
         let sourceHost = source.endpoint.route?.host.name
-        return workspace.hosts.filter { $0.name != sourceHost }
+        return workspace.hosts.filter {
+            $0.name != sourceHost || workspace.supportsShared(ManagedFileCopyLocation.sameHostCapability)
+        }
     }
 
     private var hostPicker: some View {
