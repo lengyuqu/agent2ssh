@@ -19,4 +19,5 @@
     <Compile Include="../../App/FileBrowserModel.cs" LinkBase="App" />
     <Compile Include="../../App/ManagedFileBatches.cs" LinkBase="App" />
   </ItemGroup>
+  <Import Project="../RegisteredOverview.props" />
 </Project>

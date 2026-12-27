@@ -12,4 +12,5 @@
     <Compile Include="../../App/RegisteredFilesPlanner.cs;../../App/RegisteredFilesTransfer.cs;../../App/RegisteredFilesQueue.cs" LinkBase="App" />
     <Compile Include="../../Tests/RegisteredFilesTests.cs" LinkBase="Tests" />
   </ItemGroup>
+  <Import Project="../RegisteredOverview.props" />
 </Project>

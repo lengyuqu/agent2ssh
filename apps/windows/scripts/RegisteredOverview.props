@@ -1,0 +1,10 @@
+<Project>
+  <!-- Companions of the registered activity client, also used by the
+       command-line live-test projects that compile Daemon/*.cs. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../App/OverviewModel.cs" LinkBase="App" />
+    <Compile Include="$(MSBuildThisFileDirectory)../App/TopologyModel.cs" LinkBase="App" />
+    <Compile Include="$(MSBuildThisFileDirectory)../App/TopologyNavigationModel.cs" LinkBase="App" />
+    <Compile Include="$(MSBuildThisFileDirectory)../App/TunnelFilterModel.cs" LinkBase="App" />
+  </ItemGroup>
+</Project>
