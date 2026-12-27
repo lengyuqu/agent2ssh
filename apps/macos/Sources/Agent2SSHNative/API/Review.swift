@@ -70,6 +70,7 @@ struct ApprovalRewritePlan: Identifiable, Equatable {
     let workspaceInstance: UUID
     let revision: UUID
     let daemonInstance: String
+    let serviceName: String?
 
     func replacement(_ draft: String) -> String? {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)

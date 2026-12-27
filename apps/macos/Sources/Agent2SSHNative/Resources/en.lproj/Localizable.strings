@@ -4989,3 +4989,4 @@
 "确认后打开终端并预填此命令。" = "Confirm to open the terminal with this command ready to insert.";
 "确认并预填" = "Confirm and Prefill";
 "服务或目标已变化，请重新选择。" = "The service or target changed. Choose the target again.";
+"改写结果待确认。请核对该服务的审批记录和审计。" = "The rewrite result is unknown. Check the service’s approval history and audit log.";
