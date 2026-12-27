@@ -51,15 +51,21 @@ Use an absolute executable path if the agent cannot find it on PATH. Set `AGENT2
 
 [Architecture diagram and request paths](docs/architecture.md#surfaces) · [Daemon API](docs/api.yaml)
 
+## Platform support
+
+The project maintains native clients for Apple Silicon Macs (arm64) and Windows 11 x86-64 (x64). macOS 0.7.0 marks the end of Tauri desktop support. The Tauri sources remain in the repository. No release is planned for this milestone.
+
+**Linux desktop** builds and maintenance are on hold. The project will reconsider Linux desktop support if users want a native Linux client and community members step forward to build and maintain it. SSH connections to Linux hosts are unaffected.
+
 ## Build and run
 
 | What to run | How to get it |
 | --- | --- |
-| **Native macOS** · Apple Silicon | Build the app bundle from the source tree with `apps/macos/scripts/build-app.sh release`. The macOS CI job also builds and verifies an arm64 artifact. [macOS build and launch guide](apps/macos/README.md) |
-| **Native Windows** · Windows 11 x64 | Build the test package from the source tree with `./apps/windows/scripts/build.ps1` in PowerShell. [Windows build and launch guide](apps/windows/README.md) |
-| **Tauri desktop and command-line binaries** | Download the platform packages from [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases). On Linux, you can use the CLI and MCP alongside the daemon's browser console. [Web console guide](docs/guides/web-console-guide.md) |
+| **Native macOS 0.7.0** · Apple Silicon | Build the app bundle from the source tree with `apps/macos/scripts/build-app.sh release`. CI verifies the arm64 ZIP and DMG. [macOS build and launch guide](apps/macos/README.md) |
+| **Native Windows** · Windows 11 x64 | CI builds the WinUI x64 ZIP. To build locally, run `./apps/windows/scripts/build.ps1` in PowerShell. [Windows build and launch guide](apps/windows/README.md) |
+| **Earlier releases** | Find previous Tauri and standalone tool packages in [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases). Existing installations can continue using the CLI, MCP server and browser console. [Web console guide](docs/guides/web-console-guide.md) |
 
-Both native builds include a matching CLI and daemon. The MCP server is available as a separate binary. To build all three command-line binaries from the same checkout, run the following commands from the repository root.
+Download native builds from the Artifacts section of the corresponding GitHub Actions run. Both packages include the CLI, daemon and MCP server from the same Rust source. To build all three command-line binaries from the same checkout, run the following commands from the repository root.
 
 ```sh
 cargo build --locked --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin agent2ssh --bin agent2ssh-mcp

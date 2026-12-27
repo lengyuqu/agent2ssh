@@ -75,4 +75,4 @@ SSH 主机指纹不再要求人工确认。首次连接时会自动信任并写�
 - [MCP Tools Reference](../skills.md) — 95 个 MCP 工具定义
 - [Skill 分发指南](../skill-distribution.md) — 安装、权限与更新
 - [已知问题](../KNOWN-ISSUES.md) — 当前限制与未验证范围（英文）
-- [发布与版本](../RELEASE.md) — 版本策略与发布清单
+- [原生构建与版本管理](../RELEASE.md) — 版本策略、CI 产物与验收清单

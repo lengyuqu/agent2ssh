@@ -51,15 +51,21 @@ agent2ssh exec my-host "hostname" --json
 
 [架构图和请求路径](docs/architecture.md#surfaces) · [Daemon API](docs/api.yaml)
 
+## 平台支持
+
+当前维护 macOS Apple Silicon（arm64）和 Windows 11 x86-64（x64）两个原生客户端。macOS 0.7.0 是定稿版号，本次不发版。此后停止支持 Tauri 桌面端，现有源码暂时保留。
+
+**Linux 桌面端**目前暂停构建和维护。如果用户认可 Linux 原生客户端方案，并有社区成员愿意接手开发、测试和长期维护，项目会再评估是否支持。通过 SSH 连接 Linux 主机不受影响。
+
 ## 构建和运行
 
 | 运行入口 | 获取方式 |
 | --- | --- |
-| **macOS 原生版** · Apple Silicon | 在源码目录运行 `apps/macos/scripts/build-app.sh release` 生成应用包。macOS CI 任务也会构建和验证 arm64 产物。 [macOS 构建与启动指南](apps/macos/README.md) |
-| **Windows 原生版** · Windows 11 x64 | 在 PowerShell 中从源码目录运行 `./apps/windows/scripts/build.ps1` 生成测试包。 [Windows 构建与启动指南](apps/windows/README.md) |
-| **Tauri 桌面版和命令行工具** | 从 [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases) 下载对应平台的包。Linux 上也可使用 CLI、MCP、daemon 和浏览器控制台。 [Web 控制台指南](docs/guides/web-console-guide.md) |
+| **macOS 原生版 0.7.0** · Apple Silicon | 在源码目录运行 `apps/macos/scripts/build-app.sh release` 生成应用包。CI 构建和验证 arm64 ZIP 与 DMG。 [macOS 构建与启动指南](apps/macos/README.md) |
+| **Windows 原生版** · Windows 11 x64 | CI 生成 WinUI x64 ZIP。在 PowerShell 中运行 `./apps/windows/scripts/build.ps1` 可在本机构建。 [Windows 构建与启动指南](apps/windows/README.md) |
+| **历史版本** | 从 [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases) 查找此前发布的 Tauri 与独立命令行工具包。已有部署可继续使用 CLI、MCP 和 daemon 的浏览器控制台。 [Web 控制台指南](docs/guides/web-console-guide.md) |
 
-两个原生构建包都附带匹配的 CLI 和 daemon，MCP 服务是单独的二进制。要用同一次检出的源码构建三个命令行程序，在仓库根目录运行以下命令。
+可从 GitHub Actions 的 Artifacts 下载对应平台的构建产物。两个包都附带同一份 Rust 源码构建的 CLI、daemon 和 MCP 服务。要用同一次检出的源码构建三个命令行程序，在仓库根目录运行以下命令。
 
 ```sh
 cargo build --locked --manifest-path src-tauri/Cargo.toml --release --no-default-features --bin agent2ssh --bin agent2ssh-mcp

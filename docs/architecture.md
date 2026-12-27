@@ -222,4 +222,4 @@ Master-password rotation holds the configuration lock and the credential lock in
 
 ## Desktop builds
 
-The native clients have separate build systems. The macOS build produces an Apple Silicon app bundle, and the Windows 11 build produces a test directory package. Each native build includes a matching CLI and daemon. Tauri remains the cross-platform desktop build. [macOS build and verification](../apps/macos/README.md) · [Windows build and verification](../apps/windows/README.md) · [Release procedure](RELEASE.md) · [Known issues](KNOWN-ISSUES.md)
+The native clients have separate build systems. The macOS build produces an Apple Silicon app bundle, and the Windows 11 build produces a test directory package. Each native build includes the CLI, daemon and MCP server. CI packages only macOS arm64 and Windows x64. Tauri support ends after the macOS 0.7.0 milestone. The existing desktop sources remain in the repository. [macOS build and verification](../apps/macos/README.md) · [Windows build and verification](../apps/windows/README.md) · [Release procedure](RELEASE.md) · [Known issues](KNOWN-ISSUES.md)

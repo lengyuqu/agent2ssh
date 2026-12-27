@@ -313,10 +313,11 @@ def release(args, public):
 
         fields = plist(app)
         version = fields["CFBundleShortVersionString"]
+        helper_version = fields["Agent2SSHHelperVersion"]
         for executable in ("agent2ssh", "agent2ssh-daemon"):
             actual = checked(f"{executable} version", app / f"Contents/Helpers/{executable}", "--version", capture=True)
-            if actual != f"{executable} {version}":
-                raise ReleaseError("The protocol helpers must match the app version.")
+            if actual != f"{executable} {helper_version}":
+                raise ReleaseError("The protocol helpers must match the bundled Rust version.")
         fields.update(CFBundleVersion=str(args.build), NativeUpdateFeed=args.feed_url, NativeUpdatePublicKey=public)
         with (app / "Contents/Info.plist").open("wb") as stream:
             plistlib.dump(fields, stream)

@@ -1,6 +1,6 @@
 # Agent2SSH Native for macOS
 
-原生控制台支持 daemon 0.6.0 的已有主机配置，通过本地 HTTP、SSE 和 WebSocket 连接同一个服务。SSH 由 daemon 执行，终端由 AppKit 和官方 Ghostty VT 1.1.0 渲染。
+macOS 原生应用 0.7.0 支持 daemon 0.6.0 的已有主机配置，通过本地 HTTP、SSE 和 WebSocket 连接同一个服务。SSH 由 daemon 执行，终端由 AppKit 和官方 Ghostty VT 1.1.0 渲染。
 
 ## 使用
 
@@ -198,7 +198,7 @@ apps/macos/scripts/smoke.py --app "$app" --ui
 
 Release 包提供匹配的 `agent2ssh` 和 `agent2ssh-daemon`，以及本地 ad hoc 签名。SwiftPM 使用 `Package.swift` 中固定下载地址与 SHA-256 验证官方 XCFramework。应用附带 [Ghostty MIT 许可](LICENSE-Ghostty.txt)。普通 Swift 测试会跳过真实进程套件。冒烟脚本使用系统 OpenSSH、高位回环端口、一次性密钥与配置目录。故障套件仅在回环中断 SSE 或丢弃真实 daemon 的回复，核对审批补拉、gate 和主机写入回查、实际请求次数、只允许人工操作的策略和热更新限流。主机专项脚本另外覆盖全字段、导入、加密私钥口令与 SSH 指纹轮换。密钥专项脚本用真实 SSH 验证生成、复制、引用、错误口令更正、逐台驱逐、全清与 daemon 重启。
 
-在干净检出上复演 GitHub Actions 的 macOS 原生任务。
+在干净检出上复演 GitHub Actions 的 macOS 原生验证步骤。CI 还会对通过验证的 ZIP 执行 [DMG 打包和回读](RELEASE.md)。
 
 ```sh
 output="$(mktemp -d)"

@@ -73,7 +73,7 @@ def verify(args, scratch):
     with smoke.reserve_port() as port:
         addr = f"127.0.0.1:{port.getsockname()[1]}"
     env = smoke.fixture_environment(scratch, scratch / "profile", addr)
-    version = info["CFBundleShortVersionString"]
+    version = info.get("Agent2SSHHelperVersion", info["CFBundleShortVersionString"])
     for helper in ("agent2ssh", "agent2ssh-daemon"):
         line = subprocess.run([app / "Contents/Helpers" / helper, "--version"],
                               env=env, check=True, capture_output=True, text=True, timeout=10)

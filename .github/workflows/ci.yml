@@ -1,51 +1,3 @@
-# =============================================================================
-# CI / Release Workflow
-# =============================================================================
-#
-# This workflow serves dual purposes:
-#
-# 1. **PR dry-run**: Every pull request triggers the full `build` job matrix,
-#    which compiles all binaries (CLI, MCP, daemon) across 3 target platforms
-#    (aarch64 macOS, x86_64 Linux, x86_64 Windows; Intel Macs are no longer
-#    supported). Linux and macOS run the portable integration suites and the
-#    frontend build. Windows is the wall clock, so that leg keeps the library
-#    tests, the daemon, and the suites whose Windows path has diverged
-#    (`host_secret_stdin`, `cli_contract`, `local_exec`, `resident_session`,
-#    `resident_close`). The explicit contract-consistency gate runs first. This acts as
-#    a release dry-run — if a PR passes all checks here, the code is ready to
-#    be merged and released.
-#    The `tauri-unit-tests` job covers the default (tauri) feature set, which
-#    every other cargo invocation here excludes; `real-ssh-e2e` covers the exec
-#    and transfer paths against a containerized OpenSSH server.
-#
-# 2. **Release**: When a GitHub release is published, the same build job produces
-#    release binaries and uploads them as assets. The `tauri-bundle` job then
-#    builds platform-native installers (DMG, AppImage, deb, MSI/NSIS).
-#
-# No separate dry-run job is needed: the PR build IS the dry-run.
-#
-# ⚠️ WHEN YOU BUMP AN ACTION VERSION BELOW, ALSO UPDATE THE REPOSITORY SETTING.
-# This repository restricts Actions to an explicit allow-list
-# (Settings → Actions → General → "Allow select actions"), and the patterns in
-# it are matched against `owner/repo@ref` — so they pin the *version* too.
-# `github_owned_allowed` covers `actions/*` at any version, but a third-party
-# action (here `softprops/action-gh-release`) is only permitted if the list
-# holds its exact ref. When the list and the workflow drift apart the run dies
-# in `startup_failure` with zero jobs and no log to read, which is hard to
-# diagnose from the UI. Sync them together:
-#
-#   gh api repos/lengyuqu/agent2ssh/actions/permissions/selected-actions
-#   gh api -X PUT repos/lengyuqu/agent2ssh/actions/permissions/selected-actions \
-#     -F github_owned_allowed=true -F verified_allowed=false \
-#     -f 'patterns_allowed[]=actions/checkout@v7' \
-#     -f 'patterns_allowed[]=actions/setup-node@v7' \
-#     -f 'patterns_allowed[]=actions/cache@v6' \
-#     -f 'patterns_allowed[]=dtolnay/rust-toolchain@stable' \
-#     -f 'patterns_allowed[]=softprops/action-gh-release@v3'
-#
-# (Use -F for the booleans; -f sends them as strings and the API rejects that.)
-# =============================================================================
-
 name: CI
 
 on:
@@ -53,750 +5,151 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  release:
-    types: [published]
-  # Lets a maintainer re-trigger the checks without pushing a commit. A run that
-  # dies in `startup_failure` — for example when the repository's allowed-actions
-  # list no longer matches the versions pinned below — cannot be re-run from the
-  # UI or the API, so this is the only way back without a new commit.
   workflow_dispatch:
+
+# Only the two native packages are built. Each includes its own Rust helpers.
+# Artifacts stay on the workflow run. No tags, release assets or updater feeds.
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
-
-permissions:
-  contents: write
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_PROFILE_DEV_INCREMENTAL: "false"
 
 jobs:
   macos-native:
     name: macOS native (arm64)
-    # The versioned macos-26 job repeatedly cancelled before receiving a
-    # runner while the macos-latest arm64 build obtained one. The package
-    # verifier checks the actual architecture and minimum Swift version.
     runs-on: macos-latest
-    timeout-minutes: 35
-    permissions:
-      contents: read
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
           fetch-depth: 0 # Native build numbers use the reachable commit count.
 
-      - name: Select native Xcode
+      - name: Select native Xcode and check the host
         run: |
+          test "$(uname -m)" = arm64
           if [[ -d /Applications/Xcode_26.6.app/Contents/Developer ]]; then
             echo "DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer" >> "$GITHUB_ENV"
           fi
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
 
-      - name: Test, build, and verify the native package
+      - name: Check documentation and native helper contracts
+        run: |
+          python3 -B scripts/check-docs.py
+          python3 -B apps/macos/scripts/test-official-release.py
+          cd src-tauri
+          cargo fmt --check
+          cargo clippy --locked --no-default-features --features daemon --bin agent2ssh --bin agent2ssh-mcp --bin agent2ssh-daemon
+          cargo test --locked --no-default-features --lib
+          cargo test --locked --no-default-features --features daemon --bin agent2ssh-daemon
+          cargo test --locked --no-default-features --features daemon \
+            --test daemon_integration --test native_p3_contract --test m1603_service_doctor \
+            --test daemon_identity_macos_client_e2e --test daemon_identity_macos_e2e \
+            --test daemon_macos_conservative_e2e --test daemon_macos_start_e2e \
+            --test daemon_local_exec_e2e --test daemon_resident_session_e2e \
+            --test daemon_sftp_approval_e2e --test daemon_stop_e2e -- --test-threads=1
+          cargo test --locked --no-default-features \
+            --test cli_smoke --test cli_contract --test host_secret_stdin --test store_retag \
+            --test store_retag_crash --test e2e_harness_safety --test connect_deadline \
+            --test local_exec --test resident_session --test ssh_operation_deadline \
+            --test mcp_local_deadlines --test approval_store_persistence \
+            --test desktop_backup_decrypt --test resident_close -- --test-threads=1
+
+      - name: Verify Swift, real SSH and the arm64 app
         run: apps/macos/scripts/verify-release.sh "$RUNNER_TEMP/macos-native" "$GITHUB_SHA"
 
-      - name: Archive the signed package and verification records
-        uses: actions/upload-artifact@v7
+      - name: Package the verified ZIP and DMG
+        run: |
+          source_dir="$RUNNER_TEMP/macos-native"
+          python3 -B apps/macos/scripts/package-local.py \
+            --zip "$source_dir/Agent2SSH-Native-arm64.zip" \
+            --sha256 "$(awk 'NR==1 {print $1}' "$source_dir/archive-sha256.txt")" \
+            --revision "$GITHUB_SHA" --output "$RUNNER_TEMP/mac-package"
+          cd "$RUNNER_TEMP/mac-package"
+          shasum -a 256 -c SHA256SUMS
+          mv SHA256SUMS SHA256SUMS-macos-arm64.txt
+          cp "$source_dir"/*.txt .
+
+      - uses: actions/upload-artifact@v7
         with:
           name: Agent2SSH-Native-arm64
-          path: ${{ runner.temp }}/macos-native/
+          path: ${{ runner.temp }}/mac-package/
           if-no-files-found: error
           compression-level: 0
 
-  # Every job carries an explicit `timeout-minutes`. GitHub's default is 360
-  # minutes, and the Windows legs have twice stalled with no output at all (the
-  # unit tests once, `cli_contract` once) — hours burned, and cancelling lost the
-  # logs. A bounded timeout turns a hang into an ordinary failure that still
-  # uploads its logs.
-  #
-  # The numbers are at least 2.5x the slowest observed run of each job, measured
-  # over the 0.4.3 release run (39983100417) and the 2026-10-27 and 2026-11-02
-  # pushes: contract-consistency 1m51s, tauri-unit-tests 7m11s, build 17m59s
-  # (Windows, release), tauri-bundle 14m41s (Windows NSIS), real-ssh-e2e 5m01s,
-  # release-updater-manifest 7s. They are deliberately not the default 360: the
-  # two stalls that motivated this were cancelled by hand at 30-50 minutes, so a
-  # bound above that would still let a hang outlast the human who notices it.
-  contract-consistency:
-    name: Contract consistency
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            src-tauri/target/
-          key: ${{ runner.os }}-contract-cargo-v2-${{ hashFiles('src-tauri/Cargo.lock') }}
-
-      # ── Lint checks ────────────────────────────────────────────────────────
-
-      - name: Rust format check
-        run: cargo fmt --check
-        working-directory: src-tauri
-
-      - name: Rust clippy (CLI + MCP)
-        run: cargo clippy --no-default-features --bin agent2ssh --bin agent2ssh-mcp -- -D warnings
-        working-directory: src-tauri
-
-      - name: Rust clippy (daemon)
-        run: cargo clippy --no-default-features --features daemon --bin agent2ssh-daemon -- -D warnings
-        working-directory: src-tauri
-
-      - name: Install Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
-      - name: Install npm deps
-        run: npm install
-
-      - name: Frontend lint (biome)
-        run: npm run lint
-
-      # ── Contract checks ────────────────────────────────────────────────────
-
-      - name: MCP tools match docs/skills.md
-        run: cargo test --no-default-features --test daemon_integration mcp_tools_match_skills_md_documentation
-        working-directory: src-tauri
-
-      - name: OpenAPI and daemon schema contracts
-        run: |
-          cargo test --no-default-features --test daemon_integration exec_request_schema_includes_reason_and_change_id
-          cargo test --no-default-features --test daemon_integration exec_multi_body_schema_matches_contract
-          cargo test --no-default-features --test daemon_integration exec_multi_batch_result_schema_matches_contract
-          cargo test --no-default-features --test daemon_integration playbook_run_body_schema_matches_contract
-          cargo test --no-default-features --test daemon_integration audit_export_response_contract
-        working-directory: src-tauri
-
-      - name: CLI help matches documented flags
-        run: |
-          cargo test --no-default-features --test cli_smoke cli_exec_help_shows_reason_and_change_id
-          cargo test --no-default-features --test cli_smoke cli_exec_multi_help_shows_reason_and_change_id
-          cargo test --no-default-features --test cli_smoke cli_playbook_run_help_shows_reason_and_change_id
-        working-directory: src-tauri
-
-  # Every cargo invocation in `contract-consistency` and `build` passes
-  # `--no-default-features`, which leaves `#[cfg(feature = "tauri")]` code
-  # (src/tauri_commands.rs) uncompiled, untested and unlinted: its unit tests
-  # could not fail a pull request, and a lint regression in the tray/command
-  # code could not either. This job covers the default feature set end to end.
-  tauri-unit-tests:
-    name: Tauri feature unit tests
-    needs: contract-consistency
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      # `tauri_build::build()` refuses to run unless every `bundle.externalBin`
-      # sidecar exists as src-tauri/binaries/<name>-<host-triple>. Those are
-      # gitignored build outputs that only the tauri-bundle job produces, so a
-      # bare runner has none and the build script aborts with
-      # `resource path binaries/agent2ssh-cli-x86_64-unknown-linux-gnu doesn't
-      # exist`. This job only compiles and unit-tests the tauri-gated library —
-      # it never packages or launches the app — so blank out externalBin.
-      # tauri-build merges TAURI_CONFIG over tauri.conf.json (JSON merge patch,
-      # which replaces arrays wholesale), and an empty list is a no-op there.
-      TAURI_CONFIG: '{"bundle":{"externalBin":[]}}'
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            src-tauri/target/
-          key: ${{ runner.os }}-tauri-test-cargo-v2-${{ hashFiles('src-tauri/Cargo.lock') }}
-
-      # Tauri's Linux prerequisites; same set the tauri-bundle job installs.
-      - name: Install Linux dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Install npm deps
-        run: npm install
-
-      # `tauri_build::build()` requires frontendDist ("../dist") to exist.
-      - name: Frontend build
-        run: npm run build
-
-      - name: Rust clippy (tauri feature)
-        run: cargo clippy --lib -- -D warnings
-        working-directory: src-tauri
-
-      - name: Rust unit tests (tauri feature)
-        run: cargo test --lib
-        working-directory: src-tauri
-
-      # `timeout` is the point, not decoration: libtest prints a failure's
-      # details only after the whole binary finishes, so one hanging case turned
-      # this step into 23 minutes of silence and then the job's own 30-minute
-      # cancellation — with no panic message anywhere in the log. A bounded
-      # command fails inside the job, keeps the run alive, and `--nocapture`
-      # writes each panic to the log the moment it happens.
-      - name: Desktop daemon lifecycle end-to-end tests
-        run: timeout 480 cargo test --features daemon --test daemon_stop_e2e -- --test-threads=1 --nocapture
-        working-directory: src-tauri
-
-  build:
-    needs: contract-consistency
-    # 90, not 45: the cache key is `hashFiles(src-tauri/Cargo.lock)`, so any
-    # version bump or dependency change makes every leg compile from scratch.
-    # Run 44535711205 was cancelled at 45 minutes inside the Windows
-    # `Rust CLI contract tests` step while macOS (7m19s) and Linux had already
-    # passed, and a cancelled job saves no cache — the next run would have
-    # started cold and cancelled at the same point. A warm Windows leg finishes
-    # in about 19 minutes. The bound still catches a hang; it just no longer
-    # sits below the cold-start cost.
-    timeout-minutes: 90
-    # Three Windows legs have died inside a cargo step with the annotation "The
-    # hosted runner lost communication with the server", which names CPU/memory
-    # starvation, and none of the three uploaded a log archive — while the macOS
-    # and Linux legs of the same runs passed and their logs are retrievable
-    # (44535711205, 45052551470, 45123017208). Two followed a Rust change, so the
-    # leg had to recompile and relink the top-level crate. With no `[profile.*]`
-    # override the dev profile carries full debuginfo and incremental
-    # compilation, and the no-default-features rlib is 143 MB with a 104 MB test
-    # binary behind it. Line tables keep file:line in a panic backtrace, which is
-    # what diagnosing the next failure needs, without the variable info that
-    # dominates the link; incremental artifacts are worthless across CI runs and
-    # are a large part of what `Post Cache cargo` has to save.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_PROFILE_DEV_INCREMENTAL: "false"
-      # Same annotation, other half of the cost: peak memory scales with how many
-      # rustc and link processes run at once, and this job links a dozen test
-      # binaries against the same rlib. Windows only — the macOS and Linux legs
-      # of those three runs passed. `default`, not an empty string: cargo rejects
-      # "" with "Number of parallel jobs should be `default` or a number", and an
-      # unset-to-empty expression would fail every non-Windows leg. Measured not
-      # to change artifact fingerprints (4 -> 2 recompiles nothing), so the v3
-      # cache key below stays valid.
-      CARGO_BUILD_JOBS: ${{ matrix.os == 'windows-latest' && '2' || 'default' }}
-    strategy:
-      # Preserve independent platform results when another leg fails.
-      fail-fast: false
-      matrix:
-        include:
-          # macOS ships Apple Silicon only. Intel Macs are no longer supported,
-          # so there is no x86_64-apple-darwin leg to build or publish.
-          - os: macos-latest
-            target: aarch64-apple-darwin
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - name: Add Rust cargo to PATH
-        if: contains(matrix.target, 'apple-darwin')
-        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      # Frontend tests and the Vite build are platform-independent. Windows is
-      # the slow leg (warm run 44927413832: this job 10m24s, Linux 6m22s), so
-      # it does not install Node.
-      - name: Install Node.js
-        if: runner.os != 'Windows'
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            src-tauri/target/
-          # v3, not v2: the dev-profile override above changed every artifact's
-          # fingerprint, and `actions/cache` skips the save on a primary-key hit
-          # ("Cache hit occurred on the primary key ... not saving cache", run
-          # 45151118354). Left at v2 the leg restores full-debuginfo artifacts,
-          # rebuilds all 384 crates on every run, and never replaces them. Only
-          # this job's key moves; the other four caches carry no profile override.
-          key: ${{ runner.os }}-cargo-v3-${{ hashFiles('src-tauri/Cargo.lock') }}
-
-      - name: Install npm deps
-        if: runner.os != 'Windows'
-        run: npm install
-
-      # ── Test suite (runs on every push/PR, not just releases) ────────────
-      #
-      # Steps guarded with `runner.os != 'Windows'` have no Windows-only
-      # assertion. Linux and macOS still run them. Kept here on every OS:
-      # `cargo test --lib` (the library's `cfg(windows)` tests), daemon unit
-      # tests, the real-daemon end-to-end tests, `cli_smoke` (the PowerShell
-      # completion path), `host_secret_stdin` (the PowerShell 5.1 BOM),
-      # `cli_contract` (the step a Windows runner has hung in), `local_exec`,
-      # `resident_session`, and `resident_close` (a real `local:pwsh`
-      # process tree).
-
-      - name: Frontend tests
-        if: runner.os != 'Windows'
-        run: npm test
-
-      - name: Rust unit tests
-        # 30, not the job's 90: run 45123017208 died here after 45m42s with the
-        # runner-lost-communication annotation and no log archive. A step bound
-        # below that fires while the runner is still alive, so the step fails and
-        # the log survives to say where it stopped. Warm this step is 1m25s.
-        timeout-minutes: 30
-        run: cargo test --no-default-features --lib
-        working-directory: src-tauri
-
-      # Synthetic ad-hoc fixtures exercise rejection and all Mach-O slices;
-      # real Developer ID fixtures are optional and not supplied by CI.
-      - name: macOS daemon signature policy tests
-        if: runner.os == 'macOS'
-        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v scripts/tests/test_macos_daemon_signature.py
-
-      - name: macOS daemon identity and conservative stop tests
-        if: runner.os == 'macOS'
-        run: cargo test --no-default-features --features daemon --test daemon_identity_macos_client_e2e --test daemon_identity_macos_e2e --test daemon_macos_conservative_e2e --test daemon_macos_start_e2e -- --test-threads=1
-        working-directory: src-tauri
-
-      - name: Rust integration tests (daemon)
-        if: runner.os != 'Windows'
-        run: cargo test --no-default-features --test daemon_integration
-        working-directory: src-tauri
-
-      # Kept on Windows: the completion test asks clap for `powershell` here and
-      # `bash` elsewhere, and this binary is what a Windows script invokes.
-      - name: Rust CLI smoke tests
-        run: cargo test --no-default-features --test cli_smoke
-        working-directory: src-tauri
-
-      - name: Host credential stdin tests
-        run: cargo test --no-default-features --test host_secret_stdin
-        working-directory: src-tauri
-
-      - name: Legacy credential retag tests
-        if: runner.os != 'Windows'
-        run: cargo test --no-default-features --test store_retag -- --test-threads=1
-        working-directory: src-tauri
-
-      - name: macOS retag crash recovery tests
-        if: runner.os == 'macOS'
-        run: cargo test --no-default-features --test store_retag_crash -- --test-threads=1
-        working-directory: src-tauri
-
-      - name: SSH E2E harness safety tests
-        if: runner.os != 'Windows'
-        run: cargo test --no-default-features --test e2e_harness_safety
-        working-directory: src-tauri
-
-      - name: Rust CLI contract tests
-        # Healthy this step is 7-10s on Windows (seven green runs, 11-17 to
-        # 11-21) and 6.64s on real Windows hardware, so 10 minutes is generous.
-        # Run 45052551470 spent 45m22s here and the runner died with it, leaving
-        # no log. Serial plus --nocapture is the shape the desktop daemon
-        # lifecycle step above uses for the same reason: the last test name
-        # printed is the one that hung, and a panic reaches the log when it
-        # happens rather than after the whole binary finishes.
-        timeout-minutes: 10
-        run: cargo test --no-default-features --test cli_contract -- --test-threads=1 --nocapture
-        working-directory: src-tauri
-
-      - name: Rust connect deadline tests
-        if: runner.os != 'Windows'
-        run: cargo test --no-default-features --test connect_deadline
-        working-directory: src-tauri
-      # The local target and resident sessions run against real shells on this
-      # machine, so they need no fixture — and they are the two suites that used
-      # to be run only by hand. Everything they caught was found late: a
-      # `local:wsl` argv shape that made every multi-word command fail, two
-      # assertions that could never pass on Windows, and a `cwd` validation
-      # probed with POSIX literals on a platform that does not accept them.
-      # They are `#[serial]` and isolate their config dir, so the runner needs
-      # nothing beyond the shell it already has.
-      - name: Rust local exec tests
-        run: cargo test --no-default-features --test local_exec
-        working-directory: src-tauri
-
-      - name: Rust resident session tests
-        run: cargo test --no-default-features --test resident_session
-        working-directory: src-tauri
-
-      # The daemon binary's own unit tests (auth gates, rate/session limits,
-      # audit). No job here ran this target, so the limits hot-reload change
-      # landed with eight failing tests that only a local `--bin agent2ssh-daemon`
-      # run could see — CI stayed green the whole time. They need no fixture:
-      # they isolate their config dir per test.
-      - name: Rust daemon unit tests
-        run: cargo test --no-default-features --features daemon --bin agent2ssh-daemon
-        working-directory: src-tauri
-
-      # Real daemon processes and fixture-free regression suites. These exercise
-      # handlers that the mirrored daemon_integration router cannot cover.
-      - name: Real daemon end-to-end tests
-        run: cargo test --no-default-features --features daemon --test daemon_local_exec_e2e --test daemon_resident_session_e2e --test daemon_sftp_approval_e2e --test daemon_stop_e2e -- --test-threads=1
-        working-directory: src-tauri
-
-      - name: Deadline and approval persistence tests
-        if: runner.os != 'Windows'
-        run: cargo test --no-default-features --test ssh_operation_deadline --test mcp_local_deadlines --test approval_store_persistence --test desktop_backup_decrypt --test resident_close
-        working-directory: src-tauri
-
-      # Split out of the step above. That group is portable; this one opens a
-      # real shell and reclaims a Windows process tree (`local:pwsh`, ping.exe).
-      - name: Resident close tests
-        if: runner.os == 'Windows'
-        run: cargo test --no-default-features --test resident_close
-        working-directory: src-tauri
-
-      # ── Compilation checks ────────────────────────────────────────────────
-
-      - name: Rust check (CLI + MCP)
-        run: cargo check --no-default-features --bin agent2ssh --bin agent2ssh-mcp --target ${{ matrix.target }}
-        working-directory: src-tauri
-
-      - name: Rust check (daemon)
-        run: cargo check --no-default-features --features daemon --bin agent2ssh-daemon --target ${{ matrix.target }}
-        working-directory: src-tauri
-
-      - name: Frontend build
-        if: runner.os != 'Windows'
-        run: npm run build
-
-      # ── PR dry-run: build release binaries to validate compilation ───────
-      # On PRs we build in release mode to catch optimization-level errors
-      # that only appear with -O2 / LTO, mirroring the release build.
-      - name: Build validation (PR dry-run)
-        if: github.event_name == 'pull_request'
-        run: |
-          cargo build --release --no-default-features --bin agent2ssh --bin agent2ssh-mcp --target ${{ matrix.target }}
-          cargo build --release --no-default-features --features daemon --bin agent2ssh-daemon --target ${{ matrix.target }}
-        working-directory: src-tauri
-
-      # ── Release: build and upload ─────────────────────────────────────────
-
-      - name: Build release binaries
-        if: github.event_name == 'release'
-        run: |
-          cargo build --release --no-default-features --bin agent2ssh --bin agent2ssh-mcp --target ${{ matrix.target }}
-          cargo build --release --no-default-features --features daemon --bin agent2ssh-daemon --target ${{ matrix.target }}
-        working-directory: src-tauri
-
-      - name: Generate checksums
-        if: github.event_name == 'release'
-        shell: bash
-        run: |
-          mkdir -p dist
-          EXT=""
-          if [[ "${{ matrix.os }}" == "windows-latest" ]]; then EXT=".exe"; fi
-          cp "src-tauri/target/${{ matrix.target }}/release/agent2ssh${EXT}" "dist/agent2ssh-${{ matrix.target }}${EXT}"
-          cp "src-tauri/target/${{ matrix.target }}/release/agent2ssh-mcp${EXT}" "dist/agent2ssh-mcp-${{ matrix.target }}${EXT}"
-          cp "src-tauri/target/${{ matrix.target }}/release/agent2ssh-daemon${EXT}" "dist/agent2ssh-daemon-${{ matrix.target }}${EXT}"
-          mkdir -p "dist/package-${{ matrix.target }}"
-          cp "src-tauri/target/${{ matrix.target }}/release/agent2ssh${EXT}" "dist/package-${{ matrix.target }}/agent2ssh${EXT}"
-          cp "src-tauri/target/${{ matrix.target }}/release/agent2ssh-mcp${EXT}" "dist/package-${{ matrix.target }}/agent2ssh-mcp${EXT}"
-          cp "src-tauri/target/${{ matrix.target }}/release/agent2ssh-daemon${EXT}" "dist/package-${{ matrix.target }}/agent2ssh-daemon${EXT}"
-          # Apache-2.0 requires the license text to travel with every copy that
-          # is redistributed, and the tarball is the copy a server operator unpacks.
-          cp LICENSE "dist/package-${{ matrix.target }}/LICENSE"
-          tar -czf "dist/agent2ssh-${{ matrix.target }}.tar.gz" -C "dist/package-${{ matrix.target }}" .
-          rm -rf "dist/package-${{ matrix.target }}"
-          bash scripts/generate-checksums.sh dist
-          mv dist/CHECKSUMS-SHA256.txt "dist/CHECKSUMS-SHA256-${{ matrix.target }}.txt"
-
-      - name: Upload release assets
-        if: github.event_name == 'release' && matrix.os != 'windows-latest'
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            dist/agent2ssh-${{ matrix.target }}
-            dist/agent2ssh-mcp-${{ matrix.target }}
-            dist/agent2ssh-daemon-${{ matrix.target }}
-            dist/agent2ssh-${{ matrix.target }}.tar.gz
-            dist/CHECKSUMS-SHA256-${{ matrix.target }}.txt
-
-      - name: Upload release assets (Windows)
-        if: github.event_name == 'release' && matrix.os == 'windows-latest'
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            dist/agent2ssh-${{ matrix.target }}.exe
-            dist/agent2ssh-mcp-${{ matrix.target }}.exe
-            dist/agent2ssh-daemon-${{ matrix.target }}.exe
-            dist/agent2ssh-${{ matrix.target }}.tar.gz
-            dist/CHECKSUMS-SHA256-${{ matrix.target }}.txt
-
-  tauri-bundle:
-    needs: contract-consistency
-    if: github.event_name == 'release'
+  windows-native:
+    name: Windows native (x64)
+    runs-on: windows-latest
     timeout-minutes: 60
-    strategy:
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bundles: app,dmg
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            bundles: appimage,deb
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bundles: nsis
-    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_BUILD_JOBS: "2"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          persist-credentials: false
 
-      - name: Add Rust cargo to PATH
-        if: contains(matrix.target, 'apple-darwin')
-        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Node.js
-        uses: actions/setup-node@v7
+      - uses: actions/setup-dotnet@v5
         with:
-          node-version: 22
+          # The WinUI project pins its SDK separately from the net10.0 test runtime.
+          global-json-file: apps/windows/global.json
+          dotnet-version: '10.0.x'
 
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            src-tauri/target/
-          key: ${{ runner.os }}-tauri-cargo-v2-${{ hashFiles('src-tauri/Cargo.lock') }}
-
-      - name: Install npm deps
-        run: npm install
-
-      - name: Install Linux dependencies
-        if: matrix.os == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Build sidecar binaries
-        run: |
-          cargo build --release --no-default-features --bin agent2ssh --bin agent2ssh-mcp --target ${{ matrix.target }}
-          cargo build --release --no-default-features --features daemon --bin agent2ssh-daemon --target ${{ matrix.target }}
+      - name: Test the x86-64 Rust helpers
         working-directory: src-tauri
-
-      - name: Prepare sidecars for Tauri
-        shell: bash
-        run: ./scripts/prepare-sidecars.sh ${{ matrix.target }}
-
-      - name: Frontend build
-        run: npm run build
-
-      # K3: import the Apple Developer ID certificate into a temporary keychain so
-      # macOS bundles can be Developer ID-signed (a prerequisite for notarization).
-      # No-op when the secret is unset (e.g. fork PRs) so the workflow still runs.
-      - name: Import Apple code-signing certificate
-        if: contains(matrix.target, 'apple-darwin')
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        shell: pwsh
         run: |
-          if [ -z "$APPLE_CERTIFICATE" ]; then
-            echo "APPLE_CERTIFICATE not set — skipping signing import (ad-hoc build)."
-            exit 0
-          fi
-          KEYCHAIN=build.keychain
-          KEYCHAIN_PASSWORD=$(openssl rand -base64 24)
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          echo "$APPLE_CERTIFICATE" | base64 --decode > certificate.p12
-          security import certificate.p12 -k "$KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" login.keychain
-          rm -f certificate.p12
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((rustc -vV) -notcontains 'host: x86_64-pc-windows-msvc') { throw 'Expected Windows x64 MSVC' }
+          cargo test --locked --no-default-features --lib
+          cargo test --locked --no-default-features --features daemon --bin agent2ssh-daemon
+          cargo test --locked --no-default-features --test cli_smoke --test cli_contract --test host_secret_stdin --test local_exec --test resident_session --test resident_close -- '--test-threads=1'
+          cargo test --locked --no-default-features --features daemon --test daemon_local_exec_e2e --test daemon_resident_session_e2e --test daemon_sftp_approval_e2e --test daemon_stop_e2e -- '--test-threads=1'
 
-      - name: Tauri bundle
-        shell: bash
+      - name: Build WinUI and test native models
+        working-directory: apps/windows
+        shell: pwsh
         run: |
-          if [ -z "$A2S_TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$A2S_TAURI_SIGNING_PUBLIC_KEY" ]; then
-            echo "Updater signing keys are required for release bundles."
-            exit 1
-          fi
-          # `TAURI_CONFIG` was tried first and did not take effect: the release
-          # bundles came out with no `.sig` beside them, so `createUpdaterArtifacts`
-          # stayed false and the manifest step then died on a missing signature.
-          # Writing the flag into the config file removes the question of how a
-          # JSON patch merges. The pubkey is already in the file (it is public).
-          node -e 'const fs=require("node:fs"),p="src-tauri/tauri.conf.json";const c=JSON.parse(fs.readFileSync(p,"utf8"));c.bundle={...c.bundle,createUpdaterArtifacts:true};fs.writeFileSync(p,JSON.stringify(c,null,2)+"\n");console.log("createUpdaterArtifacts="+c.bundle.createUpdaterArtifacts);'
-          if [ -n "$A2S_TAURI_SIGNING_PRIVATE_KEY" ]; then
-            export TAURI_SIGNING_PRIVATE_KEY="$A2S_TAURI_SIGNING_PRIVATE_KEY"
-          fi
-          if [ -n "$A2S_TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
-            export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$A2S_TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
-          fi
-          if [ -n "$A2S_APPLE_SIGNING_IDENTITY" ]; then
-            export APPLE_SIGNING_IDENTITY="$A2S_APPLE_SIGNING_IDENTITY"
-          elif [[ "${{ matrix.target }}" == *apple-darwin ]]; then
-            export APPLE_SIGNING_IDENTITY="-"
-          fi
-          if [ -n "$A2S_APPLE_ID" ] && [ -n "$A2S_APPLE_PASSWORD" ] && [ -n "$A2S_APPLE_TEAM_ID" ]; then
-            export APPLE_ID="$A2S_APPLE_ID"
-            export APPLE_PASSWORD="$A2S_APPLE_PASSWORD"
-            export APPLE_TEAM_ID="$A2S_APPLE_TEAM_ID"
-          fi
-          if [ -n "$A2S_WINDOWS_CERTIFICATE_THUMBPRINT" ]; then
-            export WINDOWS_CERTIFICATE_THUMBPRINT="$A2S_WINDOWS_CERTIFICATE_THUMBPRINT"
-          fi
-          npx @tauri-apps/cli build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
-          # Assert here rather than let the manifest step fail with a path: a
-          # missing signature is either a config regression or a key problem, and
-          # this message names neither bundle nor artifact to go hunting for.
-          signature="$(find "src-tauri/target/${{ matrix.target }}/release/bundle" -name '*.sig' -print -quit)"
-          if [ -z "$signature" ]; then
-            echo "No updater signature was produced under src-tauri/target/${{ matrix.target }}/release/bundle."
-            echo "Either createUpdaterArtifacts did not apply or the signing key was rejected."
-            exit 1
-          fi
-          echo "updater signature: $signature"
-        env:
-          # Updater signing (signs the artifacts the in-app updater verifies).
-          A2S_TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          A2S_TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          A2S_TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
-          # macOS Developer ID signing + notarization. When these are empty the
-          # config's ad-hoc identity ("-") is used and notarization is skipped.
-          A2S_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          A2S_APPLE_ID: ${{ secrets.APPLE_ID }}
-          A2S_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          A2S_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Windows Authenticode signing (set bundle.windows.certificateThumbprint
-          # in tauri.conf.json, or use Azure Trusted Signing via these vars).
-          A2S_WINDOWS_CERTIFICATE_THUMBPRINT: ${{ secrets.WINDOWS_CERTIFICATE_THUMBPRINT }}
+          $PSNativeCommandUseErrorActionPreference = $true
+          & './scripts/build.ps1' -OutputDirectory "$env:RUNNER_TEMP/win-x64"
+          dotnet run --project Tests/VtTests.csproj --configuration Release
 
-      # K3: publish one platform fragment. The final latest.json is merged only
-      # after every platform bundle has uploaded its signed artifact.
-      - name: Generate updater platform manifest
-        shell: bash
+      - name: Verify and archive the Windows x64 package
+        shell: pwsh
         run: |
-          mkdir -p dist
-          node scripts/generate-updater-manifest.mjs \
-            --target "${{ matrix.target }}" \
-            --output "dist/updater-${{ matrix.target }}.json"
+          $app = Join-Path $env:RUNNER_TEMP 'win-x64'
+          $manifest = Get-Content "$app/versions.json" -Raw | ConvertFrom-Json
+          if ($manifest.architecture -ne 'win-x64' -or $manifest.baseCommit -ne $env:GITHUB_SHA -or $manifest.workingTreeModified) {
+            throw 'Unexpected Windows build identity'
+          }
+          foreach ($name in 'Agent2SSHNative.exe','ghostty-vt.dll','tools/agent2ssh.exe','tools/agent2ssh-daemon.exe','tools/agent2ssh-mcp.exe') {
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead((Join-Path $app $name)))
+            try {
+              $reader.BaseStream.Position = 0x3c
+              $reader.BaseStream.Position = $reader.ReadUInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) { throw "Expected x64 PE: $name" }
+            } finally { $reader.Dispose() }
+          }
+          $out = Join-Path $env:RUNNER_TEMP 'windows-native'
+          New-Item -ItemType Directory -Path $out | Out-Null
+          $zip = Join-Path $out 'Agent2SSH-Native-win-x64.zip'
+          [IO.Compression.ZipFile]::CreateFromDirectory($app, $zip)
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          # Use LF so the checksum also works with macOS shasum.
+          $checksums = Join-Path $out 'SHA256SUMS-windows-x64.txt'
+          [IO.File]::WriteAllText($checksums, "$hash  Agent2SSH-Native-win-x64.zip`n", [Text.Encoding]::ASCII)
 
-      - name: Upload updater platform manifest
-        uses: softprops/action-gh-release@v3
+      - uses: actions/upload-artifact@v7
         with:
-          files: |
-            dist/updater-${{ matrix.target }}.json
-
-      - name: Upload macOS bundle
-        if: contains(matrix.target, 'apple-darwin')
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
-            src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz*
-
-      - name: Upload Linux bundle
-        if: matrix.os == 'ubuntu-latest'
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage*
-            src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
-
-      - name: Upload Windows bundle
-        if: matrix.os == 'windows-latest'
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe*
-
-  release-updater-manifest:
-    needs: tauri-bundle
-    if: github.event_name == 'release'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Download platform updater manifests
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p dist
-          gh release download "${{ github.event.release.tag_name }}" \
-            --repo "${{ github.repository }}" \
-            --pattern 'updater-*.json' \
-            --dir dist
-
-      - name: Merge updater manifest
-        run: node scripts/merge-updater-manifests.mjs --input-dir dist --output dist/latest.json
-
-      - name: Upload latest updater manifest
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "${{ github.event.release.tag_name }}" \
-            --repo "${{ github.repository }}" \
-            --clobber \
-            dist/latest.json
-
-  # K4: real-SSH end-to-end against a containerized OpenSSH server. Runs on every
-  # push/PR (Linux runners ship Docker) to close the "runtime-unverified" gaps in
-  # the native transport: real exec, SFTP round-trip, recursive transfer (J4),
-  # and resume (K6). The harness picks its runtime through
-  # `agent2ssh containers runtime`, so the same script also runs on a Windows
-  # host with wslc or an Apple-silicon Mac with Apple's container runtime.
-  real-ssh-e2e:
-    needs: contract-consistency
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            src-tauri/target/
-          key: ${{ runner.os }}-e2e-cargo-v2-${{ hashFiles('src-tauri/Cargo.lock') }}
-
-      - name: Build release CLI
-        run: cargo build --release --no-default-features --bin agent2ssh
-        working-directory: src-tauri
-
-      - name: Run containerized SSH E2E
-        run: scripts/e2e-container.sh
+          name: Agent2SSH-Native-win-x64
+          path: ${{ runner.temp }}/windows-native/
+          if-no-files-found: error
+          compression-level: 0

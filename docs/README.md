@@ -23,7 +23,7 @@ This tree keeps documents that describe the current product. Completed plans, de
 - [Skill distribution](skill-distribution.md) — install, update, and uninstall the bundled Agent Skill
 - [API contract](api.yaml) — daemon HTTP and WebSocket. A new daemon route and its `paths:` entry land together
 - [Known issues](KNOWN-ISSUES.md) — current limits and unverified ranges
-- [Release](RELEASE.md) — version policy and the release checklist
+- [Native builds](RELEASE.md) — client versions, CI artifacts and verification
 - [Branch protection](guides/branch-protection.md) — direct-to-`main` rules on GitHub
 
 ## 简体中文

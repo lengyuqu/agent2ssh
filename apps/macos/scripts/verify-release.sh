@@ -61,7 +61,8 @@ checksum="$(sed -nE 's/^[[:space:]]+checksum: "([0-9a-f]{64})"$/\1/p' "$project/
 # Exercise both SwiftPM bundle layouts before building the native package.
 "$project/scripts/test-localization-bundle.sh"
 # SwiftPM checks the manifest's SHA-256 when downloading the binary target.
-swift test --package-path "$project" --cache-path "$scratch/swift-cache" --disable-automatic-resolution
+# Keep the short wall-clock checks in the UI model suites off a saturated main actor.
+swift test --no-parallel --package-path "$project" --cache-path "$scratch/swift-cache" --disable-automatic-resolution
 app="$scratch/Agent2SSH Native.app"
 AGENT2SSH_NATIVE_APP_PATH="$app" AGENT2SSH_NATIVE_BUILD_NUMBER="$build_number" \
     "$project/scripts/build-app.sh" release
@@ -84,7 +85,9 @@ daemon_version="$("$app/Contents/Helpers/agent2ssh-daemon" --version)"
 mcp_present=0
 test -x "$app/Contents/Helpers/agent2ssh-mcp" && mcp_present=1
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
-[[ "$cli_version" == "agent2ssh $version" && "$daemon_version" == "agent2ssh-daemon $version" ]]
+[[ "$version" == "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$project/Info.plist")" ]]
+helper_version="$(/usr/libexec/PlistBuddy -c 'Print :Agent2SSHHelperVersion' "$plist")"
+[[ "$cli_version" == "agent2ssh $helper_version" && "$daemon_version" == "agent2ssh-daemon $helper_version" ]]
 {
     printf 'App version: %s\nApp build: %s\n' "$version" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
     printf 'App source revision: %s\nSource dirty: %s\n' "$built_revision" \
