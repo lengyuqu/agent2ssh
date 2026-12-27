@@ -6685,6 +6685,40 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /doctor:
+    get:
+      summary: Inspect the running daemon and its configuration
+      description: >
+        Requires unrestricted administration. Reads the current hosts file
+        without resolving credentials. Embedded SSH and key generation checks
+        describe compiled components. No external processes or probes are run.
+      responses:
+        "200":
+          description: Service version, uptime and checks containing stable diagnostic codes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, uptime_secs, overall_status, checks]
+                properties:
+                  version: { type: string }
+                  uptime_secs: { type: integer, minimum: 0 }
+                  overall_status: { type: string, enum: [ok, warning, error] }
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, status, detail]
+                      properties:
+                        id: { type: string }
+                        status: { type: string, enum: [ok, warning, error] }
+                        detail: { type: string }
+        "401":
+          description: Missing or invalid bearer.
+        "403":
+          description: Requires an unrestricted admin token.
+        "500":
+          description: The management worker could not complete the check.
   /events/stream:
     get:
       summary: Subscribe to daemon events

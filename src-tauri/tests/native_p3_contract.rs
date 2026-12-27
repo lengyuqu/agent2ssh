@@ -2717,3 +2717,146 @@ fn m15_live_activity_stays_on_the_bound_peer_and_closes_on_registry_change() {
         (403, Some("remote_workflow_scoped"))
     );
 }
+
+#[test]
+fn m16_registered_settings_reject_scoped_stale_and_unlisted_operations() {
+    let broker = IsolatedDaemon::start("m16-broker");
+    let peer = IsolatedDaemon::start("m16-peer");
+    let scoped = peer.seed_scoped_token();
+    let (broker, peer) = (&broker.daemon, &peer.daemon);
+    let restricted = register_connection_peer(broker, "scoped", peer, &scoped);
+    let instance = expect_ok(peer, "GET", "/health", None)["instance_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let original = format!("/remote-workflow/scoped/{restricted}/{instance}");
+    for (method, op) in [
+        ("GET", "config/export"),
+        ("GET", "ssh-sync/diff"),
+        ("GET", "doctor"),
+        ("GET", "prompts/pending"),
+        ("GET", "secrets/status"),
+        ("DELETE", "passphrase-cache"),
+    ] {
+        let (status, error) = admin(broker, method, &format!("{original}/{op}"), None);
+        assert_eq!(
+            (status, error["code"].as_str()),
+            (403, Some("remote_workflow_scoped")),
+            "{op}"
+        );
+    }
+    let registry = register_connection_peer(broker, "peer", peer, &peer.token);
+    let prefix = format!("/remote-workflow/peer/{registry}/{instance}");
+    assert_eq!(
+        admin(broker, "GET", &format!("{original}/doctor"), None).0,
+        409
+    );
+    let stale = format!("/remote-workflow/peer/{registry}/00000000-0000-0000-0000-000000000000");
+    assert_eq!(
+        admin(
+            broker,
+            "POST",
+            &format!("{stale}/config/import"),
+            Some(json!({"hosts":[]}))
+        )
+        .0,
+        409
+    );
+    for op in [
+        "secrets/unlock",
+        "secrets/change-password",
+        "doctor",
+        "config/export",
+        "passphrase-cache",
+    ] {
+        assert!(
+            admin(broker, "POST", &format!("{prefix}/{op}"), Some(json!({}))).0 >= 400,
+            "{op}"
+        );
+    }
+    assert_eq!(
+        admin(broker, "GET", &format!("{prefix}/doctor?alias=other"), None).0,
+        400
+    );
+    assert!(!peer.dir.join("policy.toml").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn m16_configuration_imports_and_sync_write_only_the_selected_profile() {
+    let broker = IsolatedDaemon::start("m16-config-broker");
+    let remote = IsolatedDaemon::start("m16-config-peer");
+    let (local, peer) = (&broker.daemon, &remote.daemon);
+    fs::create_dir_all(remote.home.join(".ssh")).unwrap();
+    let config = remote.home.join(".ssh/config");
+    fs::write(&config, "Host untouched\n    HostName 192.0.2.2\n").unwrap();
+    let registry = register_connection_peer(local, "peer", peer, &peer.token);
+    let binding = expect_ok(
+        local,
+        "POST",
+        "/remote-workflow/bind",
+        Some(json!({"alias":"peer","registry":registry})),
+    );
+    let instance = binding["health"]["instance_id"].as_str().unwrap();
+    let prefix = format!("/remote-workflow/peer/{registry}/{instance}");
+    let read = |path: &str| expect_ok(local, "GET", &format!("{prefix}/{path}"), None);
+    let write = |path: &str, body| expect_ok(local, "POST", &format!("{prefix}/{path}"), body);
+    let bundle = json!({"hosts":[{"name":"new-peer","host":"192.0.2.3","port":22}]});
+    let preview = write("config/import/preview", Some(bundle.clone()));
+    assert_eq!(preview["hosts_to_add"], json!(["new-peer"]));
+    assert_eq!(read("config/export")["hosts"], json!([]));
+    assert_eq!(write("config/import", Some(bundle))["hosts_added"], 1);
+    assert_eq!(read("config/export")["hosts"][0]["name"], "new-peer");
+    assert!(!read("config/templates").as_array().unwrap().is_empty());
+    let result = write(
+        "config/templates/apply",
+        Some(json!({"templateId":"development"})),
+    );
+    assert!(result["rollback_snapshot_id"].is_string());
+    assert!(peer.dir.join("policy.toml").exists());
+    assert!(!local.dir.join("policy.toml").exists());
+    assert!(read("ssh-sync/diff").to_string().contains("new-peer"));
+    let result = write("ssh-sync/export", None);
+    let saved = Path::new(result["path"].as_str().unwrap());
+    assert!(saved
+        .canonicalize()
+        .unwrap()
+        .starts_with(remote.home.canonicalize().unwrap()));
+    assert!(fs::read_to_string(saved).unwrap().contains("new-peer"));
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        "Host untouched\n    HostName 192.0.2.2\n"
+    );
+    assert_eq!(
+        expect_ok(local, "GET", "/config/export", None)["hosts"],
+        json!([])
+    );
+    assert_eq!(read("doctor")["checks"][1]["id"], "config_directory");
+    assert!(read("secrets/status")["unlocked"].is_boolean());
+    assert_eq!(read("prompts/pending")["count"], 0);
+    assert_eq!(
+        admin(
+            local,
+            "POST",
+            &format!("{prefix}/prompts/respond"),
+            Some(json!({"nonce":"expired","answer":"fixture"}))
+        )
+        .0,
+        404
+    );
+    let cache = format!("{prefix}/passphrase-cache/new-peer");
+    assert_eq!(
+        expect_ok(
+            local,
+            "PUT",
+            &cache,
+            Some(json!({"passphrase":"fixture-only"}))
+        )["ok"],
+        true
+    );
+    assert_eq!(expect_ok(local, "DELETE", &cache, None)["ok"], true);
+    assert_eq!(
+        expect_ok(local, "DELETE", &format!("{prefix}/passphrase-cache"), None)["ok"],
+        true
+    );
+}
