@@ -554,6 +554,36 @@ final class Workspace {
         daemon?.remoteWorkflow.map { RemoteTextEncoding.sha256Hex(Data($0.prefix.utf8)) }
     }
 
+    var remoteMetricsSupported: Bool {
+        remoteServiceName != nil && isPresentedService && available && remoteOperationsSupported
+    }
+
+    func paletteMonitorBinding(_ scope: RemotePaletteScope) -> ServiceMonitorBinding? {
+        guard scope.matches(self), remoteMetricsSupported, let health = daemonHealth,
+              let (daemon, revision) = try? executionService() else { return nil }
+        return ServiceMonitorBinding(daemon: daemon, health: health, revision: revision, localRevision: revision)
+    }
+
+    func paletteHealthCollectionOptions(_ scope: RemotePaletteScope, service: ServiceMonitorService) throws
+        -> HealthCollectionOptions {
+        guard let alias = remoteServiceName, service == .remote(alias), let binding = paletteMonitorBinding(scope),
+              let route = binding.daemon.remoteWorkflow else { throw HealthCollectionIssue.changed }
+        guard binding.health.supports(ServiceMonitorAPI.healthCollectionCapability) else {
+            throw HealthCollectionIssue.unsupported
+        }
+        let targets = hosts.compactMap { sharedHostRoute($0.name).map(HealthCollectionOptions.Target.init) }
+            .sorted { $0.id < $1.id }
+        return HealthCollectionOptions(service: service, binding: binding, registry: route.registry, targets: targets)
+    }
+
+    func verifyPaletteMonitorService(_ scope: RemotePaletteScope) async throws {
+        guard scope.matches(self), let (daemon, revision) = try? executionService() else {
+            throw ServiceMonitorIssue.changed
+        }
+        _ = try await daemon.verifyReviewBinding(revision: revision)
+        guard !Task.isCancelled, scope.matches(self) else { throw ServiceMonitorIssue.changed }
+    }
+
     func monitorLocalBinding() -> ServiceMonitorBinding? {
         guard remoteServiceName == nil, let health = daemonHealth,
               let (daemon, revision) = try? executionService() else { return nil }

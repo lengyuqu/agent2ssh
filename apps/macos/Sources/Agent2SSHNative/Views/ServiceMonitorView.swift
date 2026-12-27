@@ -6,6 +6,12 @@ import UniformTypeIdentifiers
 struct ServiceMonitorView: View {
     static let windowID = "service-monitor"
 
+    struct Registered {
+        let section: ServiceMonitorSection
+        let service: ServiceMonitorService
+        let scope: RemotePaletteScope
+    }
+
     private struct CollectionSheet: Identifiable {
         let service: ServiceMonitorService
         var id: ServiceMonitorService { service }
@@ -22,6 +28,7 @@ struct ServiceMonitorView: View {
 
     @Environment(\.openSettings) private var openSettings
     let workspace: Workspace
+    var registered: Registered?
     @State private var store = ServiceMonitorStore()
     @State private var visible = false
     @State private var refreshID = UUID()
@@ -33,7 +40,7 @@ struct ServiceMonitorView: View {
     var body: some View {
         @Bindable var store = store
         @Bindable var workspace = workspace
-        let refresh = RefreshKey(visible: visible, services: store.selected, period: store.period,
+        let refresh = RefreshKey(visible: visible, services: registered.map { [$0.service] } ?? store.selected, period: store.period,
                                  automatic: store.autoRefresh, localRevision: workspace.hostRevision,
                                  demand: refreshID)
         VStack(spacing: 0) {
@@ -53,10 +60,16 @@ struct ServiceMonitorView: View {
             .padding(14)
             Divider()
             HStack(spacing: 0) {
-                sidebar.frame(width: 190)
-                Divider()
+                if registered == nil {
+                    sidebar.frame(width: 190)
+                    Divider()
+                }
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
+                        if let registered {
+                            Text(registered.section.label)
+                                .accessibilityIdentifier("monitor-section")
+                        } else {
                         Picker(L("服务监控"), selection: $workspace.monitoringSection) {
                             ForEach(ServiceMonitorSection.allCases) { section in
                                 Text(section.label).tag(section)
@@ -65,6 +78,7 @@ struct ServiceMonitorView: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .accessibilityIdentifier("monitor-section")
+                        }
                         Spacer()
                         Button(L("复制监控数据"), systemImage: "doc.on.doc") { renderExport(copy: true) }
                             .labelStyle(.iconOnly)
@@ -78,7 +92,7 @@ struct ServiceMonitorView: View {
                     .padding(12)
                     .disabled(store.selected.isEmpty && workspace.monitoringSection != .diagnostics)
                     Divider()
-                    content(section: workspace.monitoringSection)
+                    content(section: registered?.section ?? workspace.monitoringSection)
                 }
             }
             if let exportNotice {
@@ -93,16 +107,33 @@ struct ServiceMonitorView: View {
         .onChange(of: workspace.hostRevision) { _, _ in store.resetCollection() }
         .sheet(item: $collectionSheet) { item in
             HealthCollectionSheet(service: item.service) {
-                try await store.collectionOptions(item.service, local: workspace.monitorLocalBinding())
+                if let registered {
+                    return try workspace.paletteHealthCollectionOptions(registered.scope, service: registered.service)
+                }
+                return try await store.collectionOptions(item.service, local: workspace.monitorLocalBinding())
             } submit: { plan in
-                Task { await store.collect(plan, local: workspace.monitorLocalBinding()) }
+                Task {
+                    if let registered {
+                        let current = try? workspace.paletteHealthCollectionOptions(registered.scope, service: registered.service)
+                        await store.collectRegistered(plan, current: current) { registered.scope.matches(workspace) }
+                    } else {
+                        await store.collect(plan, local: workspace.monitorLocalBinding())
+                    }
+                }
             }
         }
-        .task { await store.loadRegistry() }
+        .task { if registered == nil { await store.loadRegistry() } }
         .task(id: refresh) {
             guard refresh.visible, !refresh.services.isEmpty else { return }
             repeat {
-                await store.refresh(workspace.monitorLocalBinding())
+                if let registered {
+                    guard registered.scope.matches(workspace) else { return }
+                    await store.refreshRegistered(registered.service, binding: workspace.paletteMonitorBinding(registered.scope)) {
+                        registered.scope.matches(workspace)
+                    }
+                } else {
+                    await store.refresh(workspace.monitorLocalBinding())
+                }
                 guard refresh.automatic, !Task.isCancelled else { return }
                 do { try await Task.sleep(for: .seconds(15)) }
                 catch { return }
@@ -398,13 +429,14 @@ struct ServiceMonitorView: View {
     }
 
     @ViewBuilder private func collectionControls(_ service: ServiceMonitorService, now: Date) -> some View {
-        let local = workspace.monitorLocalBinding()
+        let binding = registered.map { workspace.paletteMonitorBinding($0.scope) }
+            ?? workspace.monitorLocalBinding()
         let suffix = service.accessibilitySuffix
         HStack {
             Button(L("采集 SSH 健康快照"), systemImage: "waveform.path") {
                 collectionSheet = CollectionSheet(service: service)
             }
-            .disabled(local?.health.supports(ServiceMonitorAPI.healthCollectionCapability) != true
+            .disabled(binding?.health.supports(ServiceMonitorAPI.healthCollectionCapability) != true
                       || store.collecting[service] != nil)
             .accessibilityIdentifier("monitor-collect-\(suffix)")
             if store.collecting[service] != nil {
@@ -413,7 +445,7 @@ struct ServiceMonitorView: View {
                     .accessibilityIdentifier("monitor-collect-progress-\(suffix)")
             }
         }
-        if let local, !local.health.supports(ServiceMonitorAPI.healthCollectionCapability) {
+        if let binding, !binding.health.supports(ServiceMonitorAPI.healthCollectionCapability) {
             warning(HealthCollectionIssue.unsupported.label)
         }
         switch store.collection[service] {
