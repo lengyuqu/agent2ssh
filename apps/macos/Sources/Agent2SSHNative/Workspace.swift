@@ -149,7 +149,8 @@ final class Workspace {
                 guard daemon != nil, revision != nil, hasSharedCapability("terminal.bound_route") else { return false }
             }
             tabs.displayed = true
-            self.openTerminal(for: alias, expectedRoute: expectedRoute)
+            // An older pane may have opened by alias without a route proof.
+            self.openTerminal(for: alias, newTab: expectedRoute != nil, expectedRoute: expectedRoute)
         }
         selected = alias
         hostReveal = HostReveal(alias: alias, openTerminal: openTerminal)
@@ -2503,8 +2504,7 @@ final class Workspace {
             return
         }
         guard remoteAllowsTerminal, let profile = hosts.first(where: { $0.name == host }) else { return }
-        if !newTab, reopening == nil, let existing = tabs.existing(for: profile),
-           expectedRoute == nil || existing.recoveryRouteDigest == expectedRoute.map(FileDraftRecord.routeSHA256) {
+        if !newTab, reopening == nil, let existing = tabs.existing(for: profile) {
             selectTerminal(existing)
             return
         }
