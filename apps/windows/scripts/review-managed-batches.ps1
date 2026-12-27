@@ -195,7 +195,7 @@ default_tag_max_sessions = 16
     $runOut = Join-Path $testRoot 'live.out'
     $runErr = Join-Path $testRoot 'live.err'
     $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
-    $liveArgs = @('run', '--project', ('"{0}"' -f $harnessProject), '-c', 'Release', '--', ('"{0}"' -f $pkg))
+    $liveArgs = @('run', '--project', ('"{0}"' -f $harnessProject), '-c', 'Release', '--artifacts-path', ('"{0}"' -f (Join-Path $testRoot 'build')), '--', ('"{0}"' -f $pkg))
     if ($B10) { $liveArgs += '--b10' }
     $live = Start-Process -FilePath $dotnet -ArgumentList $liveArgs `
         -WorkingDirectory $repo -RedirectStandardOutput $runOut -RedirectStandardError $runErr -PassThru -WindowStyle Hidden
