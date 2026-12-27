@@ -84,6 +84,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     /// pasteboard.
     var copyCenter: ClipboardCopyCenter?
     var copyReport: ((String, Bool) -> Void)?
+    var clipboardWindowLost: () -> Void = {}
     /// Identity of this terminal instance for clipboard request freezing.
     let instanceId = UUID()
     /// Terminal highlight rules (client-side rendering only). Never alters the
@@ -157,6 +158,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             name: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appearanceDidChange),
             name: .appearancePreferencesChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(clipboardWindowResigned),
+            name: NSApplication.didResignActiveNotification, object: nil)
         applyAppearance()
     }
 
@@ -193,8 +196,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         updateSize()
     }
 
-    func feed(_ data: Data) {
-        terminal.feed(data)
+    func feed(_ data: Data, offerClipboard: ((String) -> Void)? = nil) {
+        terminal.feed(data, offerClipboard: offerClipboard)
         flushReplies()
         commandJournalChanged()
         refresh()
@@ -387,6 +390,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        clipboardWindowResigned()
         updateMetrics()
         let center = NotificationCenter.default
         center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
@@ -394,7 +398,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         if let window {
             center.addObserver(self, selector: #selector(focusOrSourceChanged),
                                name: NSWindow.didBecomeKeyNotification, object: window)
-            center.addObserver(self, selector: #selector(focusOrSourceChanged),
+            center.addObserver(self, selector: #selector(windowDidResignKey),
                                name: NSWindow.didResignKeyNotification, object: window)
         }
         focusOrSourceChanged()
@@ -413,12 +417,23 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
+        terminal.discardClipboardOSC()
         if hasMarkedText() { inputContext?.discardMarkedText() }
         unmarkText()
         activatedSource = nil
         pressedKeys.removeAll()
         focusOrSourceChanged()
         return true
+    }
+
+    @objc private func clipboardWindowResigned() {
+        terminal.discardClipboardOSC()
+        clipboardWindowLost()
+    }
+
+    @objc private func windowDidResignKey() {
+        clipboardWindowResigned()
+        focusOrSourceChanged()
     }
 
     @objc private func focusOrSourceChanged() {

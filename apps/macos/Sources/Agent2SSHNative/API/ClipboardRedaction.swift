@@ -146,7 +146,8 @@ final class ClipboardCopyCenter {
     /// Requests whose response may still be committed (for tests/diagnostics).
     var hasPendingRequest: Bool { latestToken != nil || !sourceTokens.isEmpty }
 
-    func copy(text: String, sourceId: UUID, writer: ((String) -> Bool)? = nil) async -> ClipboardCopyResult {
+    func copy(text: String, sourceId: UUID, allowsEmpty: Bool = false,
+              writer: ((String) -> Bool)? = nil) async -> ClipboardCopyResult {
         let token = UUID()
         latestToken = token
         sourceTokens[sourceId] = token
@@ -155,7 +156,7 @@ final class ClipboardCopyCenter {
             if latestToken == token { latestToken = nil }
         }
 
-        guard !text.isEmpty else {
+        guard !text.isEmpty || allowsEmpty else {
             return .failed(L("没有可复制的终端选区，原有剪贴板内容保持不变。"))
         }
         let byteCount = text.utf8.count

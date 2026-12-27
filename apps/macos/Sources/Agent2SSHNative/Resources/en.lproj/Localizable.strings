@@ -4823,3 +4823,6 @@
 "传输检查点已过期。请核对原始位置。" = "The transfer checkpoint expired. Check the original locations.";
 "凭据库仍锁定。请重新检查并填写旧库主密码。" = "The credential store is locked. Review again and enter the legacy store password.";
 "旧库主密码（自动解锁时留空）" = "Legacy store password (leave blank for automatic unlock)";
+"终端请求写入剪贴板" = "Terminal requests clipboard access";
+"「%@」请求复制 %@ 字节。确认后将脱敏并替换剪贴板中的内容。" = "%@ requests to copy %@ bytes. Confirm to redact the text and replace the clipboard contents.";
+"脱敏并复制" = "Redact and Copy";
