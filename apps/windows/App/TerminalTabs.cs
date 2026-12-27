@@ -60,6 +60,7 @@ public sealed partial class MainWindow
     {
         redraw.Tick += (_, _) => PresentTabs();
         AppWindow.Closing += HandleMainWindowClosing;
+        BindTerminalTabReordering();
     }
 
     private TerminalPane? FindTerminalTab(HostEntry host) => Panes
@@ -211,7 +212,7 @@ public sealed partial class MainWindow
             var py = Math.Max(1u, cellHeightPx);
             vt.Resize(columns, rows, px, py);
             var session = new PtySession(profile.Name, vt, columns, rows);
-            var group = split?.Group ?? new TerminalTabGroup(new TabViewItem());
+            var group = split?.Group ?? new TerminalTabGroup(new ReorderableTerminalTab(this));
             int number = Panes.Where(tab => tab.Host.Name == profile.Name).Select(tab => tab.Number).DefaultIfEmpty().Max() + 1;
             var created = new TerminalPane(profile, number, ++nextPaneId, session, group, source)
             {
@@ -228,14 +229,8 @@ public sealed partial class MainWindow
                 group.Active = created;
                 AutomationProperties.SetAutomationId(group.Item, $"TerminalSessionTab{++nextTabId}");
                 group.Item.Tag = group;
-                // PW27: a tab's own context menu offers renaming that tab, so a background tab
-                // can be named without switching to it first.
-                var tabMenu = new MenuFlyout();
-                var rename = new MenuFlyoutItem { Text = "重命名标签…", Tag = group };
-                AutomationProperties.SetAutomationId(rename, "TabContextRename");
-                rename.Click += RenameTabFromMenu;
-                tabMenu.Items.Add(rename);
-                group.Item.ContextFlyout = tabMenu;
+                AddTerminalTabMenu(group);
+                CancelTerminalTabDrag();
                 tabs.Add(group);
                 SshTabs.TabItems.Add(group.Item);
             }
@@ -602,6 +597,7 @@ public sealed partial class MainWindow
     private async Task RemoveTab(TerminalTabGroup group)
     {
         if (!tabs.Remove(group)) return;
+        CancelTerminalTabDrag();
         bool wasCurrent = currentPane?.Group == group;
         var next = wasCurrent ? tabs.MaxBy(item => item.LastActive)?.Active : currentPane;
         if (wasCurrent) SelectTerminalTab(next, show: false);
@@ -624,9 +620,8 @@ public sealed partial class MainWindow
 
     private void CycleTerminalTabs(int direction)
     {
-        if (tabs.Count == 0) return;
-        int index = currentPane == null ? (direction > 0 ? -1 : 0) : tabs.IndexOf(currentPane.Group);
-        SelectTerminalTab(tabs[(index + direction + tabs.Count) % tabs.Count].Active);
+        if (TerminalTabOrder.Cycle(tabs, currentPane?.Group, direction) is { } next)
+            SelectTerminalTab(next.Active);
     }
 
 }

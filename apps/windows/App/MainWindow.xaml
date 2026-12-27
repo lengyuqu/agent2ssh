@@ -275,10 +275,11 @@
 
         <!-- tabs: always-visible session tabs with a prominent new-terminal menu immediately to their right. -->
         <TabView Grid.Row="1" Grid.Column="2" x:Name="SshTabs" Height="42" TabWidthMode="SizeToContent"
-                 CanDragTabs="False" CloseButtonOverlayMode="Always" IsAddTabButtonVisible="False"
+                 CanDragTabs="False" CanReorderTabs="False" CloseButtonOverlayMode="Always" IsAddTabButtonVisible="False"
                  TabCloseRequested="CloseTerminalTab" SelectionChanged="TerminalTabChanged"
-                 AutomationProperties.Name="终端标签">
-            <TabViewItem x:Name="DemoTab" Header="离线样例" IsClosable="False"/>
+                 AutomationProperties.Name="终端标签" AutomationProperties.AutomationId="TerminalTabStrip">
+            <TabViewItem x:Name="DemoTab" Header="离线样例" IsClosable="False"
+                         AutomationProperties.AutomationId="TerminalOfflineTab"/>
             <TabView.TabStripFooter>
                 <Button x:Name="NewTerminalButton" HorizontalAlignment="Left" VerticalAlignment="Center"
                         Margin="6,0,6,0" Padding="10,4" CornerRadius="6"

@@ -163,6 +163,7 @@ public sealed partial class MainWindow
 
     private async void OnKey(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key == VirtualKey.Escape && CancelTerminalTabDrag()) { e.Handled = true; return; }
         bool ctrl = Held(VirtualKey.Control), shift = Held(VirtualKey.Shift), alt = Held(VirtualKey.Menu);
         bool previewFocused = PreviewOwnsKeyboard();
         if (previewFocused && previewFindComposing) return;
