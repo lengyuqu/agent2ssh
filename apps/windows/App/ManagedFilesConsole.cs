@@ -734,10 +734,13 @@ public sealed partial class MainWindow
 
         var preview = plan.Preview ?? throw new IOException("缺少传输预览。");
         string title = plan.IsExchange ? plan.Title : $"{plan.Title} · {(plan.Destination.IsRemote ? "上传" : "下载")}";
+        string sourceDescription = plan.PickedGroups is { Length: > 1 } groups
+            ? $"{groups.Length} 个目录"
+            : plan.SourceDirectory;
         var summary = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 13,
-            Text = $"{title}\n源：{plan.Source.Title} · {plan.SourceDirectory}\n" +
+            Text = $"{title}\n源：{plan.Source.Title} · {sourceDescription}\n" +
                 $"目标：{plan.Destination.Title} · {plan.DestinationDirectory}\n" +
                 $"{preview.Steps.Count(step => step.Entry.Regular)} 个文件，" +
                 $"{preview.Steps.Count(step => step.Entry.Directory)} 个目录" +
@@ -754,6 +757,17 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(concurrency, "并发数");
         var fields = new StackPanel { Spacing = 8 };
         fields.Children.Add(summary);
+        if (plan.PickedGroups is { } picked)
+        {
+            var paths = new TextBlock
+            {
+                IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap,
+                Text = string.Join("\n\n", picked.Select(group =>
+                    group.Directory + "\n" + string.Join("\n", group.Entries.Select(entry => "    " + entry.Name))))
+            };
+            AutomationProperties.SetAutomationId(paths, "ManagedBatchPickedSources");
+            fields.Children.Add(new ScrollViewer { MaxHeight = 150, Content = paths });
+        }
         fields.Children.Add(concurrency);
         var choices = new Dictionary<int, ManagedConflictChoice>();
         if (preview.Conflicts.Length > 0) AddManagedConflictChoices(fields, preview.Conflicts, choices);
@@ -1117,7 +1131,9 @@ public sealed partial class MainWindow
             : run.Plan.Source.IsRemote ? "下载" : "上传";
         view.Title.Text = direction.Length == 0 ? run.Plan.Title : $"{run.Plan.Title} · {direction}";
         AutomationProperties.SetHelpText(view.Title, view.Title.Text);
-        view.Summary.Text = $"{plan.Source.Title} · {plan.SourceDirectory} → {plan.Destination.Title} · {plan.DestinationDirectory}\n" +
+        string sourceDirectory = plan.PickedGroups is { Length: > 1 } groups
+            ? $"{groups.Length} 个目录" : plan.SourceDirectory;
+        view.Summary.Text = $"{plan.Source.Title} · {sourceDirectory} → {plan.Destination.Title} · {plan.DestinationDirectory}\n" +
             $"完成 {run.Completed}/{plan.ItemCount}（{plan.Files.Length} 个文件，{plan.Directories.Length} 个目录）· " +
             $"并发 {run.ActiveCount}/{run.Concurrency} · {runState}";
         AutomationProperties.SetHelpText(view.Summary,

@@ -58,3 +58,58 @@ internal sealed record IndependentFileEdit(IndependentFileChange Change, Indepen
         return new(Guid.NewGuid(), items);
     }
 }
+
+internal enum IndependentFileType { All, Directory, File }
+
+internal static class IndependentFileCopy
+{
+    internal static bool MatchesType(TerminalFileEntry entry, IndependentFileType type) => type switch
+    {
+        IndependentFileType.Directory => entry.Directory,
+        IndependentFileType.File => entry.Regular,
+        _ => true
+    };
+
+    internal static string? Rejection(IndependentFileLocation origin, IndependentFileLocation target,
+        TerminalFileEntry[] entries)
+    {
+        if (!origin.Endpoint.IsRemote && !target.Endpoint.IsRemote) return "请选择 SSH 传输目标。";
+        if (entries.Any(entry => !entry.Transferable)) return "请选择普通文件或目录。链接与特殊文件无法复制。";
+        if (!ManagedFilePlanner.SameHost(origin.Endpoint, target.Endpoint)) return null;
+        if (origin.Directory == target.Directory) return "源和目标是同一个目录。";
+        foreach (var entry in entries.Where(entry => entry.Directory))
+        {
+            string root = origin.Join(entry.Name);
+            if (target.Directory == root || target.Directory.StartsWith(root + "/", StringComparison.Ordinal))
+                return "不能将目录复制到自身或其子目录。";
+        }
+        return null;
+    }
+
+    internal static ManagedFileSourceGroup[] PickSources(string[] paths)
+    {
+        var names = new System.Collections.Generic.Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var sources = paths.Select(path =>
+        {
+            string absolute = WindowsTerminalFiles.Absolute(path);
+            string parent = Path.GetDirectoryName(absolute) ?? throw new IOException("无效的本机文件。");
+            string name = Path.GetFileName(absolute);
+            if (!WindowsTerminalFiles.IsWindowsName(name)) throw new IOException($"无效的本机文件名：{name}");
+            if (!names.TryAdd(name, absolute))
+                throw new IOException($"选中的本机文件重名，请分开选择：{names[name]} · {absolute}");
+            return (Parent: parent, Name: name);
+        }).ToArray();
+
+        return sources.GroupBy(item => item.Parent, StringComparer.Ordinal).Select(group =>
+        {
+            string parent = ManagedFilePlanner.CheckedLocalDirectory(group.Key);
+            var listing = WindowsTerminalFiles.List(parent);
+            var entries = group.Select(item =>
+                listing.Entries.SingleOrDefault(entry => string.Equals(entry.Name, item.Name, StringComparison.Ordinal))
+                ?? throw new IOException($"找不到本机文件：{Path.Combine(parent, item.Name)}")).ToArray();
+            if (entries.FirstOrDefault(entry => !entry.Regular) is { } rejected)
+                throw new IOException($"只能加入本机普通文件：{Path.Combine(parent, rejected.Name)}");
+            return new ManagedFileSourceGroup(parent, entries);
+        }).ToArray();
+    }
+}

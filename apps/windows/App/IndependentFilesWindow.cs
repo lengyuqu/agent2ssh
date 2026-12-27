@@ -51,7 +51,7 @@ public sealed partial class MainWindow
     internal void CloseIndependentFiles() => independentFiles?.ForceClose();
 }
 
-internal sealed class IndependentFilesWindow : Window
+internal sealed partial class IndependentFilesWindow : Window
 {
     private readonly MainWindow owner;
     private readonly CancellationTokenSource stopping = new();
@@ -93,6 +93,7 @@ internal sealed class IndependentFilesWindow : Window
         AddRow(status, GridLength.Auto);
         AddRow(panes, new GridLength(1, GridUnitType.Star));
         Content = root;
+        BindFileDrag();
         root.Loaded += async (_, _) =>
         {
             await Task.WhenAll(left.Start(), right.Start(), RefreshHosts());
@@ -190,30 +191,38 @@ internal sealed class IndependentFilesWindow : Window
     internal void UpdateCopyButtons()
     {
         if (closed) return;
-        bool available = owner.IndependentTransfer != null && !reviewing && prompt == null;
-        copyRight.IsEnabled = available && CanCopy(left, right);
-        copyLeft.IsEnabled = available && CanCopy(right, left);
+        if (left == null || right == null) return;
+        bool available = CanStartCopy;
+        copyRight.IsEnabled = available && CaptureCopy(left, right, left.Selected) is { Rejection: null };
+        copyLeft.IsEnabled = available && CaptureCopy(right, left, right.Selected) is { Rejection: null };
+        left.UpdateFileChoiceButtons();
+        right.UpdateFileChoiceButtons();
     }
 
-    private bool CanCopy(IndependentFilesPane from, IndependentFilesPane to) =>
-        from.CurrentLocation is { } source && to.CurrentLocation is { } destination &&
-        CurrentDaemon is { } client && ReferenceEquals(source.Client, client) &&
-        ReferenceEquals(destination.Client, client) && !from.HasWork && !to.HasWork &&
-        (source.Endpoint.IsRemote || destination.Endpoint.IsRemote) &&
-        from.Selected is { Length: > 0 } entries && entries.All(item => item.Transferable);
+    private Task Copy(IndependentFilesPane from, IndependentFilesPane to) =>
+        CaptureCopy(from, to, from.Selected) is { } intent ? Copy(intent, from.SelectionVersion) : Task.CompletedTask;
 
-    private async Task Copy(IndependentFilesPane from, IndependentFilesPane to)
+    private async Task Copy(FileCopyIntent intent, long selectionVersion, ManagedFileSourceGroup[]? picked = null)
     {
-        if (reviewing || prompt != null || !CanCopy(from, to) || owner.IndependentTransfer is not { } transfer ||
-            from.CurrentLocation is not { Client: { } client } origin || to.CurrentLocation is not { } target) return;
+        if (!CanStartCopy || owner.IndependentTransfer is not { } transfer) return;
+        bool IsCurrent() => IsCopyCurrent(intent) && selectionVersion == intent.From.SelectionVersion;
+        if (!IsCurrent())
+        {
+            status.Text = "源、目标、选择或服务已变化，请重新选择。";
+            return;
+        }
 
-        var source = new ManagedFileBatchSource(origin.Endpoint, origin.Directory, from.Selected,
-            owner.HostRevision(), MainWindow.IndependentFilesBatchInstance(client));
-        long selection = from.SelectionVersion;
-        bool IsCurrent() => !closed && ReferenceEquals(CurrentDaemon, client) &&
-            owner.HostRevision() == source.Revision && origin == from.CurrentLocation && target == to.CurrentLocation &&
-            selection == from.SelectionVersion && source.Entries.SequenceEqual(from.Selected) &&
-            !from.HasWork && !to.HasWork;
+        if (intent.Rejection is { } rejection)
+        {
+            status.Text = rejection;
+            return;
+        }
+
+        var target = intent.Target;
+        var to = intent.To;
+        var source = new ManagedFileBatchSource(intent.Origin.Endpoint, intent.Origin.Directory,
+            picked == null ? intent.Entries : picked.SelectMany(group => group.Entries).ToArray(),
+            intent.HostRevision, intent.DaemonInstance, picked);
         void RefreshDestination()
         {
             _ = root.DispatcherQueue.TryEnqueue(async () =>
