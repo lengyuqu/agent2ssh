@@ -204,6 +204,10 @@ struct RemoteWorkflowView: View {
                   request.scope.workspace === workspace else { return }
             navigateModule(request, revealMainWindow: true)
         }
+        .onReceive(NotificationCenter.default.publisher(for: RemotePaletteRequest.notification)) { notice in
+            guard let request = notice.object as? RemotePaletteRequest else { return }
+            navigatePalette(request)
+        }
     }
 
     private var navigationSource: NavigationModule {
@@ -262,6 +266,53 @@ struct RemoteWorkflowView: View {
             workspace.sessions.navigate(to: .resident(id: nil))
             page = .sessions
         case .dashboard, .activity, .topology, .proxies, .recordings, .keys, .sync, .config, .containers:
+            break
+        }
+    }
+
+    private func navigatePalette(_ request: RemotePaletteRequest) {
+        guard workspace.isPresentedService, !navigationBlocked, !workspace.isCommandPaletteOpen,
+              operationDetails == nil, !workspace.broadcastPresented, !workspace.remoteSnippetsPresented,
+              workspace.pendingSnippet == nil, ModuleNavigationInput.allowsNavigation(),
+              request.availability(in: workspace).isEnabled else { return }
+
+        switch request.action {
+        case .module(.hosts):
+            page = .terminal
+            navigatingHosts = true
+            searching = true
+        case .module(let module):
+            navigateModule(ModuleNavigationRequest(module: module, scope: navigationScope))
+        case .host(.locate, let host):
+            guard let route = host.route else { return }
+            navigatingHosts = workspace.navigateToInspectedHost(host.alias, openTerminal: false, expectedRoute: route)
+        case .host(.execute, let host):
+            let target = SingleTarget.host(host.alias)
+            if let model = workspace.execution.model, model.mode == .single, model.singleTarget == target {
+                workspace.execution.showWindow()
+            } else {
+                workspace.execution.launch(target: target)
+            }
+        case .host(.files, let host):
+            let target = IndependentFileHostTarget(workspace: workspace, alias: host.alias)
+            workspace.fileBrowser.open(workspace, target: target)
+        case .terminal(let id, _):
+            guard let session = workspace.tabs.sessions.first(where: { $0.id == id }) else { return }
+            page = .terminal
+            workspace.tabs.displayed = true
+            workspace.selectTerminal(session)
+            session.focus()
+        case .approval(let approval, _):
+            page = .approvals
+            workspace.locateRequest = LocateRequest(target: .approval(approval.id), revision: request.scope.revision)
+        case .tasks(let id):
+            page = .tasks
+            workspace.mcpTaskLocation = id.map { McpTaskLocation(id: $0, revision: request.scope.revision) }
+        case .snippets:
+            workspace.remoteSnippetsPresented = true
+        case .snippet(let snippet, _):
+            operationDetails = .snippet(snippet)
+        case .unavailable:
             break
         }
     }
@@ -353,7 +404,7 @@ struct RemoteWorkflowView: View {
         switch page {
         case .terminal: EmptyView()
         case .tasks:
-            SharedTasksView(workspace: workspace)
+            SharedTasksView(workspace: workspace, locateFromMCP: true)
                 .accessibilityIdentifier("remote-workflow-task-list")
         case .sessions where workspace.remoteOperationsSupported:
             SessionsView(workspace: workspace, layout: layout)
