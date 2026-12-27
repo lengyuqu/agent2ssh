@@ -194,30 +194,70 @@ function Confirm([string]$prefix = 'RegisteredTeam', [switch]$Cancel, [string[]]
     $button = if ($Cancel) { 'CloseButton' } else { 'PrimaryButton' }
     Invoke-Control (Await { Find $dialog $button } "Confirmation $button unavailable.")
 }
-function Native-Picker([string]$destination, [switch]$Save) {
-    $entry = Await {
-        foreach ($candidate in @($teamWindow) + @(Windows)) {
-            foreach ($field in $candidate.FindAll([Windows.Automation.TreeScope]::Descendants, (By-Id '1001'))) {
-                if ($field.Current.ProcessId -ne $app.Id -or !$field.Current.IsEnabled) { continue }
-                $value = $null
-                if (!$field.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$value) -or $value.Current.IsReadOnly) { continue }
-                if ($Save -and $value.Current.Value -notmatch '^agent2ssh-team-\d{8}-\d{6}(\.json)?$') { continue }
-                $parent = $field
-                while ($parent -and $parent.Current.ClassName -ne '#32770') {
-                    $parent = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($parent)
-                }
-                if ($parent -and $parent.Current.ProcessId -eq $app.Id) { return @{ value = $value; dialog = $parent } }
-            }
+if (!$FixtureOnly) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class B17TeamPicker
+{
+    public delegate bool ChildProc(IntPtr child, IntPtr param);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, ChildProc cb, IntPtr param);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr child);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr child, System.Text.StringBuilder text, int size);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr child);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr child);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr child, int message, IntPtr param, string text);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr child, int message, IntPtr param, IntPtr value);
+    public static IntPtr Child(IntPtr owner, int id, string type) {
+        IntPtr result = IntPtr.Zero;
+        EnumChildWindows(owner, (h,p) => {
+            if (GetDlgCtrlID(h) != id || !IsWindowVisible(h) || !IsWindowEnabled(h)) return true;
+            var name = new System.Text.StringBuilder(128);
+            GetClassName(h, name, 128);
+            if (name.ToString() != type) return true;
+            result = h;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+    public static bool Choose(IntPtr dialog, IntPtr owner, int id, string selection) {
+        if (GetForegroundWindow() != dialog || GetWindow(dialog, 4) != owner || !IsWindowEnabled(dialog)) return false;
+        var button = Child(dialog, id, "Button");
+        if (button == IntPtr.Zero) return false;
+        if (id == 1) {
+            var edit = Child(dialog, 1152, "Edit");
+            if (edit == IntPtr.Zero) edit = Child(dialog, 1148, "Edit");
+            if (edit == IntPtr.Zero) edit = Child(dialog, 1001, "Edit");
+            if (edit == IntPtr.Zero || SendMessage(edit, 0x000c, IntPtr.Zero, selection) == IntPtr.Zero) return false;
         }
-    } "Native file picker unavailable for $destination"
-    $entry.value.SetValue($destination)
-    Check ($entry.value.Current.Value -ceq $destination) 'Native picker did not accept the intended Windows path.'
-    $type = Prop ([Windows.Automation.AutomationElement]::ControlTypeProperty) ([Windows.Automation.ControlType]::Button)
-    $button = $entry.dialog.FindFirst([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.AndCondition]::new($type, (By-Id '1')))
-    Check ($button -and $button.Current.IsEnabled) 'Native picker submit unavailable.'
-    Invoke-Control $button
+        return PostMessage(button, 0x00f5, IntPtr.Zero, IntPtr.Zero);
+    }
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+}
+'@
+}
+function Native-Picker([string]$destination, [switch]$Save) {
+    if (!$teamWindow -or $teamWindow.Current.ProcessId -ne $app.Id -or
+        [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($destination)) -ine $tmp) { throw 'Unexpected fixture target' }
+    if ($Save -and (Test-Path -LiteralPath $destination)) { throw 'Fixture export destination already exists' }
+    if (!$Save -and !(Test-Path -LiteralPath $destination -PathType Leaf)) { throw 'Missing fixture import file' }
+    $ownerHandle = [IntPtr]$teamWindow.Current.NativeWindowHandle
+    $dialog = Await {
+        $handle = [B17TeamPicker]::GetForegroundWindow()
+        if ($ownerHandle -ne [IntPtr]::Zero -and $handle -ne [IntPtr]::Zero -and
+            [B17TeamPicker]::GetWindow($handle,4) -eq $ownerHandle -and
+            [Windows.Automation.AutomationElement]::FromHandle($handle).Current.ClassName -eq '#32770' -and
+            [B17TeamPicker]::Child($handle,1,'Button') -ne [IntPtr]::Zero) { $handle }
+    } 'The registered team window did not display its native file picker.'
+    $null = Await { [B17TeamPicker]::Choose($dialog,$ownerHandle,1,$destination) } 'Could not submit the test file to the owned picker.'
+    $null = Await { [B17TeamPicker]::GetForegroundWindow() -eq $ownerHandle } 'Picker did not return to the team window.'
 }
 function Run-WinUI {
+    # The common dialog starts in the child profile's Desktop, not the caller's.
+    foreach ($folder in 'Desktop','Documents','Downloads') {
+        [void][IO.Directory]::CreateDirectory((Join-Path $broker.config $folder))
+    }
     $script:app = Launch $appPath @() $broker
     $null = Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start.'
     $main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
