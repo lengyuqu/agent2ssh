@@ -143,6 +143,43 @@ if phase != "tab-order" && phase != "peer-scope" { usePeer() }
 switch phase {
 case "tab-order", "peer-tab-order":
     reorderTabs(peer: phase.hasPrefix("peer-"))
+case "mcp-connect":
+    tool("ssh_connect poc-b")
+    _ = wait("remote-mcp-connection-form")
+    _ = wait("remote-mcp-connection-action")
+case "mcp-remove":
+    tool("ssh_remove_host poc-b")
+    _ = wait("remote-mcp-host-remove")
+    ensureAbsent("remote-mcp-host-remove-confirm")
+case "mcp-import":
+    tool("ssh_import_config")
+    _ = wait("remote-management-import-path")
+    tap("remote-management-import-cancel")
+    gone("remote-management-import-path")
+case "mcp-batch":
+    tool("ssh_exec_multi poc-b")
+    text("remote-workflow-execution-source", is: "远程服务 · qa-peer")
+    _ = wait("exec-batch-target-count")
+    _ = wait("exec-batch-run")
+case "mcp-write":
+    tool("ssh_sftp_write poc-b /fixtures/文件 A.txt")
+    text("binary-file-path", is: "/fixtures/文件 A.txt")
+    _ = wait("binary-file-write-mode")
+    ensureAbsent("binary-file-confirm")
+case "mcp-mkdir":
+    tool("ssh_sftp_mkdir poc-b /fixtures/Directory A")
+    text("sftp-ordered-batch-path-0", is: "/fixtures/Directory A")
+    ensureAbsent("sftp-ordered-batch-confirm")
+case "mcp-monitor":
+    tool("ssh_metrics")
+    _ = wait("remote-mcp-monitor-form")
+    _ = wait("monitor-current-comparison")
+case "mcp-rules":
+    tool("ssh_algo_prefs_get")
+    _ = wait("remote-service-settings-content-algorithms")
+case "mcp-audit":
+    tool("ssh_audit_export")
+    _ = wait("remote-mcp-audit-export-form")
 case "peer-filters":
     let prefix = "remote-workflow-host-"
     typeInto(prefix + "search", "worker secondary")

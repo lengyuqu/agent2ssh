@@ -84,6 +84,11 @@ def check(case, endpoints):
             yield
     else:
         yield
+    if case.startswith("mcp-"):
+        assert not M14["retained"](local) and not M14["retained"](peer)
+        for endpoint in (local, peer):
+            assert not endpoint.request("/forwards") and not endpoint.request("/playbooks/runs")["runs"]
+        print("PASS shortcuts launched no connections, forwards or playbooks", case, flush=True)
     if not case.startswith("peer-dav"):
         assert before == [(item.profile / "hosts.json").read_bytes() for item in (local, peer)]
     for item in endpoints:
