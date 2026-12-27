@@ -163,6 +163,7 @@ struct TerminalFilesView: View {
                 Divider()
                 managedBatchStrip(run)
             }
+            TerminalDirectoryRecoveryView(files: files)
             if let task = files.task, layout.shown(.queue) {
                 Divider()
                 queueBar(task)

@@ -589,6 +589,7 @@ struct ManagedTransfersView: View {
             if let readError { Text(readError).font(.caption).foregroundStyle(.orange) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
+                    ManagedDirectoryRecoveryView(workspace: workspace)
                     ForEach(workspace.managedFileBatches.runs, id: \.plan.id) { run in
                         ManagedFileBatchCard(workspace: workspace, run: run)
                         Divider()
@@ -950,7 +951,7 @@ private struct ManagedFileBatchCard: View {
                             .disabled(workspace.hostRevision != run.plan.revision || !workspace.available)
                             .accessibilityIdentifier("managed-batch-continue")
                     }
-                    Button(L("移除记录")) { workspace.managedFileBatches.remove(run) }
+                    Button(L("移除记录")) { workspace.managedFileBatches.remove(run, workspace: workspace) }
                         .disabled(run.reconciling)
                 }
             }

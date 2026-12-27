@@ -237,6 +237,16 @@ final class Workspace {
     /// collapsed drawers and main-window hiding never drop unsaved drafts.
     @ObservationIgnored let remoteEditors = RemoteEditorStore()
     @ObservationIgnored let managedFileBatches = ManagedFileBatches()
+    let directoryQueueRecovery = DirectoryQueueRecovery()
+
+    var directoryQueueInstance: String? { daemonHealth?.instanceId }
+
+    var matchesDirectoryQueueProfile: Bool {
+        if remoteServiceName != nil { return true }
+        guard let profile = directoryQueueRecovery.profile else { return true }
+        guard let path = daemonConfigDir else { return false }
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().path == profile.path
+    }
     /// The single Playbooks window (PM14). One coordinator, so the menu, a host's
     /// context menu and any future entry point all focus the same window instead
     /// of opening a second editor over the same playbook.
@@ -2100,6 +2110,7 @@ final class Workspace {
     }
 
     func configureWorkRecovery(profile: URL?, remoteKey: String? = nil) {
+        directoryQueueRecovery.configure(profile: profile, remoteKey: remoteKey)
         workRecovery.configure(profile: profile, remoteKey: remoteKey, approvalOrigin: remoteApprovalRecoveryOrigin)
         workRecovery.observe(.approvalPolicy) { [weak self] in
             guard let self, remoteServiceName == nil || remoteApprovalRecoveryOrigin != nil else { return nil }
@@ -2216,6 +2227,14 @@ final class Workspace {
     private func startTerminal(_ session: TerminalSession, on daemon: Daemon, revision: UUID,
                                restoredRoute: RemoteEditorRoutePayload? = nil) {
         session.recoveryRouteDigest = sharedHostRoute(session.host).map(FileDraftRecord.routeSHA256)
+        let recoveryHost = session.host
+        session.files.bindDirectoryRecovery(directoryQueueRecovery, host: recoveryHost,
+            routeDigest: session.recoveryRouteDigest, instance: directoryQueueInstance) { [weak self] in
+            guard let self, self.hostRevision == revision, self.matchesDirectoryQueueProfile,
+                  let route = self.sharedHostRoute(recoveryHost) else { throw DirectoryQueueIssue.stale }
+            try await self.verifySharedHostRoutes([route], revision: revision, strict: true)
+            return FileDraftRecord.routeSHA256(route)
+        }
         session.recoveryRemoteInstance = remoteServiceName == nil ? nil : daemonHealth?.instanceId
         session.view.activatePane = { [weak self, weak session] in
             guard let self, let session, tabs.focusFromView(session) else { return }

@@ -161,7 +161,7 @@ struct ManagedTransfer: Decodable, Sendable, Identifiable, Equatable {
 struct ManagedTransferList: Decodable, Sendable { let transfers: [ManagedTransfer] }
 
 struct ManagedTransferRequest: Encodable, Sendable, Equatable {
-    struct DestinationHint: Encodable, Sendable, Equatable {
+    struct DestinationHint: Codable, Sendable, Equatable {
         let size: UInt64?
         let modifiedUnix: UInt64?
 

@@ -4943,3 +4943,15 @@
 "所选目录及其内容将被永久删除。" = "The selected folders and their contents will be permanently deleted.";
 "请输入有效的文件名。" = "Enter a valid file name.";
 "升级服务后可覆盖普通文件。现在可跳过或保留两份。" = "Update the service to replace regular files. You can skip or keep both copies now.";
+"可恢复的目录队列" = "Recoverable directory queues";
+"核对目录队列" = "Check directory queue";
+"继续目录队列" = "Continue directory queue";
+"丢弃目录队列" = "Discard directory queue";
+"已完成 %lld/%lld 项 · %lld 项待核对" = "%lld/%lld items complete · %lld need verification";
+"传输来源、路由或目标已变化，请重新预览。" = "The transfer source, route, or destination changed. Preview the transfer again.";
+"无法核实上次创建的目录，请先检查目标。" = "The previous directory creation could not be verified. Check the destination.";
+"无法保存目录队列。请检查存储后重试。" = "Could not save the directory queue. Check storage and retry.";
+"部分目录队列无法读取。" = "Some directory queues could not be read.";
+"仍有传输需要核对，请稍后重试。" = "Some transfers are still awaiting verification. Check again later.";
+"没有可继续的项目，请核对待确认的文件。" = "No items can continue. Check the files awaiting verification.";
+"已取消未开始项" = "Undispatched items cancelled";
