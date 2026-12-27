@@ -18,6 +18,7 @@ internal sealed partial class RegisteredActivityWindow : Window
         internal DaemonClient Source { get; } = source;
         internal Guid Identity { get; } = Guid.NewGuid();
         internal CancellationTokenSource Stop { get; } = new();
+        internal SemaphoreSlim Refresh { get; } = new(0, 1);
         internal RegisteredActivityEvents Events { get; } = new();
     }
 
@@ -50,7 +51,7 @@ internal sealed partial class RegisteredActivityWindow : Window
     private RegisteredActivityEvent[] visibleEvents = [];
     private int eventRevision = -1;
     private int navigationRevision;
-    private bool listed, loadingRegistry, changingServices, paintingTopology, locating, closed;
+    private bool listed, loadingRegistry, changingServices, paintingTopology, locating, closed, manualRefresh;
 
     internal RegisteredActivityWindow(MainWindow owner,
         Func<DaemonClient, string, string, Guid, Guid, HostEntry, Func<bool>, Task<string?>> locate)
@@ -69,12 +70,14 @@ internal sealed partial class RegisteredActivityWindow : Window
         var close = Button("关闭", "Close");
         close.Click += (_, _) => ForceClose();
         AddRow(root, Bar(services, refreshServices, refresh, close));
+        AddRow(root, ViewBar());
         AddRow(root, status);
-        AddRow(root, summary);
-        AddRow(root, CredentialRow());
-        AddRow(root, usage);
+        AddRow(legacySummary, summary);
+        AddRow(legacySummary, CredentialRow());
+        AddRow(legacySummary, usage);
         usageList.MaxHeight = 102;
-        AddRow(root, usageList);
+        AddRow(legacySummary, usageList);
+        AddRow(root, legacySummary);
         AddRow(root, Body(), fill: true);
         AddRow(root, result);
         Content = root;
@@ -90,12 +93,9 @@ internal sealed partial class RegisteredActivityWindow : Window
             timer.Start();
             if (registry == null && !openingLinked) await ListServices();
         };
-        Activated += (_, _) => CheckOwner();
+        Activated += (_, _) => { CheckOwner(); PaintControls(); };
         refreshServices.Click += async (_, _) => await ListServices();
-        refresh.Click += (_, _) =>
-        {
-            if (services.SelectedItem is string alias) SelectService(alias);
-        };
+        refresh.Click += (_, _) => RequestActivityRefresh();
         services.SelectionChanged += (_, _) =>
         {
             if (!changingServices) SelectService(services.SelectedItem as string);
@@ -128,6 +128,7 @@ internal sealed partial class RegisteredActivityWindow : Window
         };
 
         status.Text = "请选择登记服务。";
+        ShowView(ActivityView.Activity);
         PaintControls();
     }
 
@@ -141,7 +142,6 @@ internal sealed partial class RegisteredActivityWindow : Window
         var body = new Grid { ColumnSpacing = 16 };
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var eventPanel = new Grid { RowSpacing = 7 };
         var notices = Button("通知中心", "Notifications");
         notices.Click += (_, _) => owner.OpenRegisteredNotifications();
         AddRow(eventPanel, Bar(new TextBlock { Text = "实时活动", FontSize = 18 }, notices));
@@ -149,14 +149,17 @@ internal sealed partial class RegisteredActivityWindow : Window
         AddRow(eventPanel, eventStatus);
         AddRow(eventPanel, events, fill: true);
         body.Children.Add(eventPanel);
-        var topologyPanel = new Grid { RowSpacing = 7 };
         AddRow(topologyPanel, new TextBlock { Text = "连接拓扑", FontSize = 18 });
-        AddRow(topologyPanel, new ScrollViewer { Content = topologyStatus, MaxHeight = 80 });
-        AddRow(topologyPanel, topology, fill: true);
-        AddRow(topologyPanel, new ScrollViewer { Content = topologyDetail, MaxHeight = 110 });
-        AddRow(topologyPanel, locateHost);
+        AddRow(topologyPanel, new ScrollViewer { Content = topologyStatus, MaxHeight = 66 });
+        AddRow(topologyPanel, TopologyToolbar());
+        AddRow(topologyPanel, TopologyDiagram(), fill: true);
+        AddRow(topologyPanel, new ScrollViewer { Content = topologyDetail, MaxHeight = 106 });
+        AddRow(topologyPanel, TopologyActions());
         Grid.SetColumn(topologyPanel, 1);
         body.Children.Add(topologyPanel);
+        var dashboard = OverviewPanel();
+        Grid.SetColumnSpan(dashboard, 2);
+        body.Children.Add(dashboard);
         return body;
     }
 
@@ -227,6 +230,7 @@ internal sealed partial class RegisteredActivityWindow : Window
         previous?.Stop.Cancel();
         navigationRevision++;
         locating = false;
+        manualRefresh = false;
         eventRevision = -1;
         visibleEvents = [];
     }
@@ -279,11 +283,24 @@ internal sealed partial class RegisteredActivityWindow : Window
             if (!Owns(current)) return;
             PaintSnapshot(initial);
             stream = WatchStream(current, initial.Binding, ct);
+            if (view == ActivityView.Overview) QueueActivityRefresh(current);
             while (true)
             {
-                await Task.Delay(TimeSpan.FromSeconds(10), ct);
+                bool requested = await current.Refresh.WaitAsync(TimeSpan.FromSeconds(10), ct);
                 var latest = await current.Source.RefreshRegisteredActivity(initial.Binding, ct);
                 if (!Owns(current)) return;
+                if (view == ActivityView.Overview)
+                {
+                    var overview = await current.Source.ReadRegisteredOverview(latest.Binding, snapshot?.Overview,
+                        requested, ct);
+                    if (!Owns(current)) return;
+                    latest = latest with { Overview = overview };
+                }
+                if (requested && manualRefresh)
+                {
+                    manualRefresh = current.Refresh.CurrentCount > 0;
+                    if (!manualRefresh) result.Text = "已刷新登记服务。";
+                }
                 PaintSnapshot(latest);
             }
         }
@@ -300,6 +317,7 @@ internal sealed partial class RegisteredActivityWindow : Window
             if (selection == current) CheckOwner();
             await current.Stop.CancelAsync();
             if (stream != null) await stream;
+            current.Refresh.Dispose();
             current.Stop.Dispose();
         }
     }
@@ -340,6 +358,7 @@ internal sealed partial class RegisteredActivityWindow : Window
 
     private void PaintSnapshot(RegisteredActivitySnapshot? value)
     {
+        var previous = snapshot;
         var selected = (topology.SelectedItem as TopologyNode)?.Id;
         snapshot = value;
         UpdateCredentialState(value);
@@ -349,8 +368,8 @@ internal sealed partial class RegisteredActivityWindow : Window
             summary.Text = usage.Text = topologyStatus.Text = "";
             usageList.ItemsSource = null;
             usageList.Visibility = Visibility.Collapsed;
-            SetTopologyRows([], null);
-            PaintTopologySelection();
+            PaintTopology(null);
+            PaintOverview();
             return;
         }
 
@@ -372,10 +391,14 @@ internal sealed partial class RegisteredActivityWindow : Window
         usageList.Visibility = sessions is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
         usageList.ItemsSource = sessions?.Select(session => $"{session.Kind} · {session.Host} · {session.Source} · " +
             $"{(session.Pending ? "待连接" : "已建立")} · {string.Join(", ", session.Tags)} · {session.Id:D}").ToArray();
-        topologyStatus.Text = (rows.Length == 0 ? "暂无可见 SSH 主机。\n" : "") +
-            string.Join("\n", value.TopologyNotices);
-        SetTopologyRows(graph.Nodes, selected);
-        PaintTopologySelection();
+        if (previous != null && selected is { } selectedNode && !SameTopologySelection(previous, value, selectedNode))
+        {
+            navigationRevision++;
+            result.Text = "选中节点、SSH 路径或关联规则已变化，请重新选择。";
+            selected = null;
+        }
+        PaintTopology(selected);
+        PaintOverview();
     }
 
     private static TopologyGraph BuildGraph(RegisteredActivitySnapshot value)
@@ -399,9 +422,10 @@ internal sealed partial class RegisteredActivityWindow : Window
     {
         if (topology.ItemsSource is TopologyNode[] previous && previous.Length == rows.Length &&
             previous.Zip(rows).All(pair => pair.First.Id == pair.Second.Id &&
-                pair.First.Display == pair.Second.Display && pair.First.Subtitle == pair.Second.Subtitle)) return;
+                pair.First.Display == pair.Second.Display && pair.First.Subtitle == pair.Second.Subtitle))
+            rows = previous;
         paintingTopology = true;
-        topology.ItemsSource = rows;
+        if (topology.ItemsSource != rows) topology.ItemsSource = rows;
         topology.SelectedItem = rows.FirstOrDefault(node => node.Id == selected);
         paintingTopology = false;
     }
@@ -409,8 +433,10 @@ internal sealed partial class RegisteredActivityWindow : Window
     private void PaintTopologySelection()
     {
         var node = topology.SelectedItem as TopologyNode;
-        topologyDetail.Text = snapshot != null && node != null
-            ? graph.Describe(graph.Nodes.First(item => item.Id == node.Id)) : "";
+        var selected = node == null ? null : graph.Nodes.FirstOrDefault(item => item.Id == node.Id);
+        topologyDetail.Text = snapshot != null && selected != null
+            ? graph.Describe(selected) + TopologyActionNotice(selected.Id) : "";
+        PaintGraphSelection(selected?.Id);
         PaintControls();
     }
 
@@ -434,6 +460,7 @@ internal sealed partial class RegisteredActivityWindow : Window
             _ => "正在连接事件流…"
         };
         PaintEventList();
+        PaintOverview();
     }
 
     private void PaintEventList()
@@ -445,57 +472,15 @@ internal sealed partial class RegisteredActivityWindow : Window
         AutomationProperties.SetHelpText(events, $"显示 {filtered.Length} / {visibleEvents.Length} 条事件，最多保留 {RegisteredActivityEvents.Limit} 条。");
     }
 
-    private async Task LocateSelected()
-    {
-        if (locating || owner.RegisteredSettingsSource is not { } source || selection is not { } current ||
-            !Owns(current) || current.Source != source || snapshot is not { } displayed ||
-            topology.SelectedItem is not TopologyNode { Id.Kind: TopologyKind.Host } node ||
-            displayed.Connections.Find(node.Id.Key) is not { Route: { } route }) return;
-        var marker = ++navigationRevision;
-        locating = true;
-        PaintControls();
-        result.Text = "正在核对登记服务和所选 SSH 路径…";
-        var binding = displayed.Binding.Target;
-        bool SameSelection() => Owns(current) && navigationRevision == marker;
-        bool Current() => SameSelection() && owner.RegisteredSettingsSource == source &&
-            snapshot?.Connections.Find(node.Id.Key)?.Route is { } latest && RegisteredConnectionOperation.SameRoute(route, latest);
-        try
-        {
-            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(current.Stop.Token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(25));
-            var host = await source.ConfirmRegisteredActivityHost(displayed, node.Id.Key, deadline.Token);
-            if (!SameSelection()) return;
-            if (!Current() || host == null)
-            {
-                result.Text = "主机或 SSH 路径已变化，请刷新后重新选择。";
-                return;
-            }
-            var failure = await locate(source, binding.Alias, binding.Registry.Revision, binding.Local.InstanceId!.Value,
-                binding.Peer.InstanceId!.Value, host, Current);
-            if (SameSelection()) result.Text = failure ?? (Current() ? $"已定位主机「{host.Name}」。" : "所选主机已变化。");
-        }
-        catch (Exception error)
-        {
-            if (SameSelection()) result.Text = DaemonClient.MonitorFailure(error).Message();
-        }
-        finally
-        {
-            if (Owns(current))
-            {
-                locating = false;
-                PaintControls();
-            }
-        }
-    }
+    private Task LocateSelected() => Navigate("locate", (topology.SelectedItem as TopologyNode)?.Id);
 
     private void PaintControls()
     {
         services.IsEnabled = !loadingRegistry && registry != null && registrySource == owner.RegisteredBroker;
         refreshServices.IsEnabled = !loadingRegistry;
-        refresh.IsEnabled = services.IsEnabled && services.SelectedItem is string;
-        locateHost.IsEnabled = !locating && owner.RegisteredSettingsSource == selection?.Source &&
-            topology.SelectedItem is TopologyNode { Id.Kind: TopologyKind.Host } node &&
-            snapshot?.Connections.Find(node.Id.Key)?.Route != null;
+        refresh.IsEnabled = !manualRefresh && services.IsEnabled && selection != null;
+        PaintViewControls();
+        PaintOverview();
     }
 
     private static void AddRow(Grid grid, FrameworkElement element, bool fill = false)
