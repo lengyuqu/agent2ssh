@@ -76,6 +76,8 @@ internal sealed class IndependentEditorWindow : Window
         UpdateControls();
     }
 
+    internal bool HasUnfinishedWork => reading || prompt != null;
+
     internal IndependentEditorExitState State
     {
         get

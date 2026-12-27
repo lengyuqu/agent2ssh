@@ -325,11 +325,13 @@ public sealed partial class MainWindow
         var below = new MenuFlyoutItem { Text = "向下分屏" };
         var tunnel = new MenuFlyoutItem { Text = "新建隧道…" };
         var execute = new MenuFlyoutItem { Text = "执行命令…" };
+        var files = new MenuFlyoutItem { Text = "查看文件" };
         AutomationProperties.SetAutomationId(newTab, "SidebarContextNewTab");
         AutomationProperties.SetAutomationId(right, "SidebarContextRight");
         AutomationProperties.SetAutomationId(below, "SidebarContextBelow");
         AutomationProperties.SetAutomationId(tunnel, "SidebarContextTunnel");
         AutomationProperties.SetAutomationId(execute, "SidebarContextExecute");
+        AutomationProperties.SetAutomationId(files, "SidebarContextFiles");
         menu.Items.Add(open);
         menu.Items.Add(newTab);
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -338,6 +340,7 @@ public sealed partial class MainWindow
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(tunnel);
         menu.Items.Add(execute);
+        menu.Items.Add(files);
         menu.Opening += (_, _) =>
         {
             bool existing = FindTerminalTab(item.Host) != null;
@@ -356,6 +359,7 @@ public sealed partial class MainWindow
         tunnel.Click += (_, _) => CreateTunnelForHost(tunnel, new RoutedEventArgs());
         execute.Tag = item.Host;
         execute.Click += (_, _) => ShowExecutionForHost(item.Host);
+        files.Click += (_, _) => OpenFilesForHost(item.Host);
         args.ItemContainer.ContextFlyout = menu;
     }
 }

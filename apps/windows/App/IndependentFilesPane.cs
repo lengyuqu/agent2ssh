@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -14,7 +15,10 @@ namespace Agent2SSHNative;
 
 internal sealed partial class IndependentFilesPane
 {
-    private sealed record HostChoice(string Label, ManagedFileEndpoint Endpoint, DaemonClient? Client);
+    private sealed record HostChoice(string Label, ManagedFileEndpoint Endpoint, DaemonClient? Client, bool Available = true)
+    {
+        public string DisplayLabel => Available ? Label : $"{Label}（原端点不可用）";
+    }
 
     private readonly IndependentFilesWindow window;
     private readonly string id;
@@ -37,12 +41,14 @@ internal sealed partial class IndependentFilesPane
     internal bool ActiveChange => activeChange;
     internal bool HasUnknown => pendingReceipt != null;
     internal bool HasWork => activeChange || HasUnknown;
+    internal bool BusyForHostRedirect => activeChange || readingPreview;
+    internal (long Navigation, long Draft) NavigationVersion => (navigation, draftVersion);
     internal long SelectionVersion { get; private set; }
     internal TerminalFileEntry[] Selected => rows.SelectedItems.OfType<ListViewItem>()
         .Select(item => item.Tag).OfType<TerminalFileEntry>().OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
     internal IndependentFileLocation? CurrentLocation => !window.ClosedWindow && browser.Settled &&
         ReferenceEquals(listedClient, window.CurrentDaemon) &&
-        (!active.Endpoint.IsRemote || ReferenceEquals(active.Client, listedClient))
+        active.Available && (!active.Endpoint.IsRemote || ReferenceEquals(active.Client, listedClient))
         ? new(listedClient, active.Endpoint, browser.Path, navigation, draftVersion)
         : null;
 
@@ -53,7 +59,7 @@ internal sealed partial class IndependentFilesPane
         Root = Id(new Grid { RowSpacing = 7 }, "");
         endpoint = Id(new ComboBox
         {
-            Header = "文件端点", DisplayMemberPath = nameof(HostChoice.Label),
+            Header = "文件端点", DisplayMemberPath = nameof(HostChoice.DisplayLabel),
             HorizontalAlignment = HorizontalAlignment.Stretch
         }, "Endpoint");
         address = Text("Address");
@@ -92,6 +98,13 @@ internal sealed partial class IndependentFilesPane
         endpoint.SelectionChanged += async (_, _) =>
         {
             if (painting || endpoint.SelectedItem is not HostChoice choice || choice == active) return;
+            if (!choice.Available)
+            {
+                painting = true;
+                endpoint.SelectedItem = active;
+                painting = false;
+                return;
+            }
             Switch(choice);
             await Load(browser.Draft);
         };
@@ -154,23 +167,46 @@ internal sealed partial class IndependentFilesPane
     {
         var choices = routes.Select(route => new HostChoice(route.Host.Name, ManagedFileEndpoint.Remote(route), client))
             .Prepend(new HostChoice("本机", ManagedFileEndpoint.Local, null)).ToList();
-        var forActive = choices.FirstOrDefault(choice => choice.Label == active.Label &&
-            choice.Endpoint.IsRemote == active.Endpoint.IsRemote);
-        bool same = forActive != null && (active.Endpoint.Route == null ||
-            (ReferenceEquals(active.Client, client) &&
-             active.Endpoint.Route.Matches(forActive.Endpoint.Route!.Profiles, forActive.Endpoint.Route.Proxies)));
-        if (same)
-            choices[choices.IndexOf(forActive!)] = active;
+        var matching = choices.FindIndex(choice => choice.Endpoint.Route is { } route
+            ? IsBoundTo(client, route)
+            : !active.Endpoint.IsRemote);
+        if (matching >= 0)
+        {
+            active = active with { Available = true };
+            choices[matching] = active;
+        }
         else
         {
-            if (forActive == null)
-            {
-                forActive = active with { Client = null };
-                choices.Add(forActive);
-            }
-            Switch(forActive);
-            status.Text = "主机路由已变化。请核对端点后刷新目录。";
+            // A refreshed catalog may include a different route for this same alias.
+            // Keep the pane and its directory bound to the original endpoint.
+            if (active.Available) { StopRead(); navigation++; listedClient = null; }
+            active = active with { Available = false };
+            choices.Add(active);
+            if (!HasWork) status.Text = "原主机或 daemon 实例已变化。请核对后重新选择端点。";
         }
+        ShowHostChoices(choices);
+    }
+
+    internal bool HasHost(DaemonClient source, SharedHostRoute route) => active.Available && IsBoundTo(source, route);
+
+    private bool IsBoundTo(DaemonClient source, SharedHostRoute route) =>
+        ReferenceEquals(active.Client, source) && active.Endpoint.Route is { } previous &&
+        IndependentFileHostTarget.SameRoute(previous, route);
+
+    internal void UseHost(DaemonClient source, SharedHostRoute route)
+    {
+        var choices = ((IEnumerable<HostChoice>)endpoint.ItemsSource)
+            .Where(choice => choice.Available && (!choice.Endpoint.IsRemote || choice.Label != route.Host.Name)).ToList();
+        var chosen = new HostChoice(route.Host.Name, ManagedFileEndpoint.Remote(route), source);
+        choices.Add(chosen);
+        Switch(chosen);
+        ShowHostChoices(choices);
+    }
+
+    internal void FocusPath() => path.Focus(FocusState.Programmatic);
+
+    private void ShowHostChoices(IEnumerable<HostChoice> choices)
+    {
         painting = true;
         endpoint.ItemsSource = choices;
         endpoint.SelectedItem = active;
@@ -218,7 +254,7 @@ internal sealed partial class IndependentFilesPane
     {
         if (choice.Endpoint.Route is not { } route)
             return await Task.Run(() => WindowsTerminalFiles.List(directory), ct);
-        if (client == null || !ReferenceEquals(choice.Client, client))
+        if (!choice.Available || client == null || !ReferenceEquals(choice.Client, client))
             throw new IOException("已配置的 SSH 路由不可用，请刷新主机。");
         return await client.ListIndependentSftp(route, directory, ct);
     }

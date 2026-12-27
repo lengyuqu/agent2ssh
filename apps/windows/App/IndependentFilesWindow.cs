@@ -36,16 +36,19 @@ public sealed partial class MainWindow
     internal void OpenIndependentFiles()
     {
         if (closed || exiting) return;
-        if (independentFiles == null)
+        (independentFiles ?? CreateIndependentFiles()).Activate();
+    }
+
+    private IndependentFilesWindow CreateIndependentFiles(DaemonClient? source = null, SharedHostRoute? host = null,
+        SharedHostRoute[]? routes = null)
+    {
+        var window = new IndependentFilesWindow(this, source, host, routes);
+        independentFiles = window;
+        window.Closed += (_, _) =>
         {
-            var window = new IndependentFilesWindow(this);
-            independentFiles = window;
-            window.Closed += (_, _) =>
-            {
-                if (ReferenceEquals(independentFiles, window)) independentFiles = null;
-            };
-        }
-        independentFiles.Activate();
+            if (ReferenceEquals(independentFiles, window)) independentFiles = null;
+        };
+        return window;
     }
 
     internal void CloseIndependentFiles() => independentFiles?.ForceClose();
@@ -64,15 +67,18 @@ internal sealed partial class IndependentFilesWindow : Window
     private readonly IndependentFilesPane left;
     private readonly IndependentFilesPane right;
     private ContentDialog? prompt;
-    private bool reviewing, checkingHosts, closed, forceClose;
+    private bool reviewing, checkingHosts, started, closed, forceClose;
+    private long hostSelectionVersion;
 
     internal DaemonClient? CurrentDaemon => owner.IndependentFilesDaemon;
     internal bool ClosedWindow => closed;
     internal bool HasWork => reviewing || prompt != null || left.ActiveChange || right.ActiveChange;
     internal bool HasUnknown => left.HasUnknown || right.HasUnknown;
     internal CancellationToken Lifetime => lifetime;
+    internal (long Navigation, long Draft) RightNavigationVersion => right.NavigationVersion;
 
-    internal IndependentFilesWindow(MainWindow owner)
+    internal IndependentFilesWindow(MainWindow owner, DaemonClient? source, SharedHostRoute? host,
+        SharedHostRoute[]? routes)
     {
         this.owner = owner;
         lifetime = stopping.Token;
@@ -94,9 +100,19 @@ internal sealed partial class IndependentFilesWindow : Window
         AddRow(panes, new GridLength(1, GridUnitType.Star));
         Content = root;
         BindFileDrag();
+        if (source != null && host != null && routes != null)
+        {
+            left.SetHosts(routes, source);
+            right.SetHosts(routes, source);
+            right.UseHost(source, host);
+            status.Text = $"查看文件 · 已打开右栏 · {host.Host.Name}";
+        }
         root.Loaded += async (_, _) =>
         {
-            await Task.WhenAll(left.Start(), right.Start(), RefreshHosts());
+            if (started) return;
+            started = true;
+            if (host != null) right.FocusPath();
+            await Task.WhenAll(left.Start(), right.Start(), routes == null ? RefreshHosts() : Task.CompletedTask);
             UpdateCopyButtons();
         };
         hosts.Click += async (_, _) => await RefreshHosts();
@@ -142,6 +158,49 @@ internal sealed partial class IndependentFilesWindow : Window
         UpdateCopyButtons();
     }
 
+    internal void ReportHostNavigation(string message)
+    {
+        if (closed) return;
+        status.Text = message;
+        if (!owner.IndependentHostTransferBusy) Activate();
+    }
+
+    internal string? RedirectHost(DaemonClient source, SharedHostRoute route, (long Navigation, long Draft) rightNavigation)
+    {
+        var pane = left.HasHost(source, route) ? left : right.HasHost(source, route) ? right : null;
+        if (pane != null)
+        {
+            status.Text = $"查看文件 · 已聚焦{(ReferenceEquals(pane, left) ? "左栏" : "右栏")} · {route.Host.Name}";
+            Activate();
+            pane.FocusPath();
+            return null;
+        }
+        var block = IndependentFileHostTarget.RedirectIssue(EditorState, editor?.HasUnfinishedWork == true,
+            reviewing || pickingFiles || pointerCopy is { Started: true } || owner.IndependentHostTransferBusy,
+            HasUnknown, prompt != null || left.BusyForHostRedirect || right.BusyForHostRedirect);
+        if (block != null) return block;
+        if (right.NavigationVersion != rightNavigation) return "核对期间右栏已变化，请重新选择主机。";
+        if (ReferenceEquals(editorPane, right)) editor?.ForceClose();
+        hostSelectionVersion++;
+        right.UseHost(source, route);
+        status.Text = $"查看文件 · 已切换右栏 · {route.Host.Name}";
+        Activate();
+        right.FocusPath();
+        _ = right.Start();
+        return null;
+    }
+
+    internal static async Task<(HostEntry[] Hosts, HostProxy[] Proxies)> ReadHostDirectory(DaemonClient source,
+        CancellationToken ct)
+    {
+        await source.Verify(ct);
+        var entries = await source.Hosts(ct);
+        var proxies = entries.Any(host => !string.IsNullOrWhiteSpace(host.ProxyId))
+            ? await source.Proxies(ct) : [];
+        await source.Verify(ct);
+        return (entries, proxies);
+    }
+
     internal void ForceClose()
     {
         if (closed) return;
@@ -171,26 +230,22 @@ internal sealed partial class IndependentFilesWindow : Window
         status.Text = "";
         checkingHosts = true;
         hosts.IsEnabled = false;
+        long selection = hostSelectionVersion;
         try
         {
             var client = CurrentDaemon ?? throw new IOException("本机 daemon 尚未连接。连接后可刷新主机。");
-            var inventory = await client.Hosts(Lifetime);
-            var proxies = inventory.Any(host => !string.IsNullOrWhiteSpace(host.ProxyId))
-                ? await client.Proxies(Lifetime) : [];
-            if (closed) return;
+            var (entries, proxies) = await ReadHostDirectory(client, Lifetime);
+            if (closed || selection != hostSelectionVersion) return;
             if (!ReferenceEquals(client, CurrentDaemon))
                 throw new IOException("本机 daemon 实例已变化，请刷新主机。");
-            var routes = inventory.GroupBy(host => host.Name, StringComparer.Ordinal)
-                .Where(group => group.Count() == 1)
-                .Select(group => SharedHostRoute.Create(group.Key, inventory, proxies))
-                .Where(route => route != null).Select(route => route!)
-                .OrderBy(route => route.Host.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+            var routes = IndependentFileHostTarget.Routes(entries, proxies);
             left.SetHosts(routes, client);
             right.SetHosts(routes, client);
         }
         catch (Exception ex)
         {
-            if (!closed) status.Text = $"读取主机失败 · {SharedCoreModel.ErrorText(ex)}";
+            if (!closed && selection == hostSelectionVersion)
+                status.Text = $"读取主机失败 · {SharedCoreModel.ErrorText(ex)}";
         }
         finally
         {
