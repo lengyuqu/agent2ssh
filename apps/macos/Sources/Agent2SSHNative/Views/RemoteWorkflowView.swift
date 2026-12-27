@@ -112,13 +112,15 @@ struct RemoteWorkflowView: View {
 
     private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals, management }
     @State private var hostQuery = ""
+    @AppStorage(HostSortOrder.remoteWorkflowDefaultsKey) private var hostSortOrder: HostSortOrder = .defaultOrder
     @FocusState private var searching: Bool
 
     private var shownHosts: [Host] {
         let query = hostQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty ? workspace.hosts : workspace.hosts.filter {
+        let matches = query.isEmpty ? workspace.hosts : workspace.hosts.filter {
             $0.name.localizedCaseInsensitiveContains(query) || $0.address.localizedCaseInsensitiveContains(query)
         }
+        return hostSortOrder.sorted(matches)
     }
 
     var body: some View {
@@ -407,10 +409,14 @@ struct RemoteWorkflowView: View {
 
     private var hosts: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField(L("搜索主机"), text: $hostQuery)
-                .focused($searching)
-                .padding(6)
-                .accessibilityIdentifier("remote-workflow-host-search")
+            HStack(spacing: 6) {
+                TextField(L("搜索主机"), text: $hostQuery)
+                    .focused($searching)
+                    .accessibilityIdentifier("remote-workflow-host-search")
+                HostSortMenu(order: $hostSortOrder, identifier: "remote-workflow-host-sort",
+                             showsConnectionStatus: false)
+            }
+            .padding(6)
             ScrollViewReader { reader in
                 List(shownHosts) { host in
                     let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)

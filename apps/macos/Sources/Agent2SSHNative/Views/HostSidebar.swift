@@ -23,6 +23,7 @@ struct HostSidebar: View {
     /// Which optional host attributes the rows show. Persisted under its own
     /// key in `HostDisplayPreferences`, separate from the temporary filter.
     @State private var displayPreferences = HostDisplayPreferences.load()
+    @AppStorage(HostSortOrder.sidebarDefaultsKey) private var sortOrder: HostSortOrder = .defaultOrder
     @FocusState private var searchFocused: Bool
 
     /// Batch selection mode. While it is on, a click toggles a host instead of
@@ -38,9 +39,13 @@ struct HostSidebar: View {
     /// planning and confirming can be detected instead of deleting blind.
     @State private var batchPlan: HostBatchPlan?
 
+    private var retainedHostsForSorting: Set<String>? {
+        workspace.connectionsLoaded ? workspace.retainedHosts : nil
+    }
+
     private var directory: HostDirectory {
         HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: search,
-                      attributeFilter: filter)
+                      attributeFilter: filter, sortOrder: sortOrder, retainedHosts: retainedHostsForSorting)
     }
 
     var body: some View {
@@ -261,6 +266,7 @@ struct HostSidebar: View {
                         .accessibilityIdentifier("host-filter-clear-all")
                 }
                 Spacer(minLength: 0)
+                HostSortMenu(order: $sortOrder, identifier: "host-sort")
                 displayFieldsMenu
             }
             if filterExpanded {
@@ -435,7 +441,8 @@ struct HostSidebar: View {
     private func clearSearchAndFilters() {
         search = ""
         filter.clearAll()
-        let all = HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: "")
+        let all = HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: "",
+                                sortOrder: sortOrder, retainedHosts: retainedHostsForSorting)
         if let selected = workspace.selected,
            all.matches.contains(where: { $0.name == selected }) { return }
         workspace.selected = all.matches.first?.name
@@ -764,10 +771,8 @@ struct HostSidebar: View {
     private func toggle(_ host: Host, in section: [Host]? = nil) {
         let shift = NSEvent.modifierFlags.contains(.shift)
         if shift, let anchor, let section,
-           let from = section.firstIndex(where: { $0.name == anchor }),
-           let to = section.firstIndex(where: { $0.name == host.name }) {
-            let range = from <= to ? from...to : to...from
-            selection.formUnion(section[range].map(\.name))
+           let names = HostDirectory.range(from: anchor, through: host.name, in: section) {
+            selection.formUnion(names)
         } else {
             if selection.contains(host.name) { selection.remove(host.name) } else { selection.insert(host.name) }
         }
