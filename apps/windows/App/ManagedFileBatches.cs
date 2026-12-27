@@ -60,20 +60,12 @@ internal sealed class ManagedFileBatchPlan
     internal ManagedFileUnit[] Files { get; }
     internal ManagedCopyPreview? Preview { get; }
     internal SharedHostRoute[] Routes => ManagedFilePlanner.Routes(Source, Destination);
-    internal ManagedFileUnit[] Replacements => Files.Where(file => file.Request.Replace).ToArray();
     internal bool IsExchange => Source.IsRemote && Destination.IsRemote;
     internal bool IsSameHost => ManagedFilePlanner.SameHost(Source, Destination);
     internal int ItemCount => Directories.Length + Files.Length;
     internal string Title => IsSameHost ? "同主机复制" : IsExchange ? "跨主机复制" : "并行传输";
 
-    internal ManagedFileBatchPlan WithReplacements(IReadOnlySet<Guid> approved)
-    {
-        var selected = Files.Where(file => !file.Request.Replace || approved.Contains(file.Id)).ToArray();
-        if (selected.Length == 0 && Directories.Length == 0)
-            throw new IOException("已跳过所有文件。请勾选要覆盖的文件，或取消批次。");
-        return selected.Length == Files.Length ? this : new ManagedFileBatchPlan(Source, SourceDirectory,
-            Destination, DestinationDirectory, Revision, DaemonInstance, Directories, selected);
-    }
+
 }
 
 /// <summary>One row of a managed batch. The vocabulary mirrors the macOS ManagedFileState so

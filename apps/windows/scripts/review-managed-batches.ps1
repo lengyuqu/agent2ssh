@@ -10,7 +10,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Package,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [switch]$B10
 )
 
 $ErrorActionPreference = 'Stop'
@@ -194,7 +195,9 @@ default_tag_max_sessions = 16
     $runOut = Join-Path $testRoot 'live.out'
     $runErr = Join-Path $testRoot 'live.err'
     $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
-    $live = Start-Process -FilePath $dotnet -ArgumentList @('run', '--project', $harnessProject, '-c', 'Release', '--', $pkg) `
+    $liveArgs = @('run', '--project', ('"{0}"' -f $harnessProject), '-c', 'Release', '--', ('"{0}"' -f $pkg))
+    if ($B10) { $liveArgs += '--b10' }
+    $live = Start-Process -FilePath $dotnet -ArgumentList $liveArgs `
         -WorkingDirectory $repo -RedirectStandardOutput $runOut -RedirectStandardError $runErr -PassThru -WindowStyle Hidden
     $finished = $live.WaitForExit(420000)
     if (!$finished) { try { $live.Kill() } catch { } ; throw 'managed-batch live harness timed out' }

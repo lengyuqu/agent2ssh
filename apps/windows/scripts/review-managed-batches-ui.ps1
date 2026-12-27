@@ -8,7 +8,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Package,
-    [string]$OutputDirectory
+    [string]$OutputDirectory,
+    [switch]$SameHostOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -160,6 +161,47 @@ function Set-FileField([string]$id, [string]$text) {
 }
 function FilePathValue([string]$id) {
     (Get-Control $id).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+}
+function Select-ComboOption([string]$id, [string]$name) {
+    $box = Get-Control $id
+    if (!$box) { throw "Missing combo box $id" }
+    $expand = $box.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Collapsed) {
+        $expand.Expand()
+    }
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    $tree = [System.Windows.Automation.AutomationElement]::RootElement
+    $script:chosenComboOption = $null
+    Wait-Review {
+        foreach ($node in $tree.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)) {
+            if ($node.Current.ProcessId -ne $app.Id) { continue }
+            $item = $null
+            if ($node.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$item)) {
+                $script:chosenComboOption = $item
+                return $true
+            }
+        }
+        return $false
+    } "Missing option $name in $id"
+    $script:chosenComboOption.Select()
+    $script:chosenComboOption = $null
+    if ($expand.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) {
+        $expand.Collapse()
+    }
+}
+function Open-CopyPreview([string]$alias, [string]$path) {
+    Invoke-Button FileCrossHostCopy
+    Wait-Review { $null -ne (Get-Control CrossHostHost) } 'SSH copy chooser did not open'
+    Select-ComboOption CrossHostHost $alias
+    Set-FileField CrossHostPath $path
+    Invoke-Button CrossHostGo
+    Wait-Review { (Get-Label CrossHostStatus) -like "$path*项*" } "target directory did not load: $alias $path"
+    Invoke-ButtonNamed '预览'
+}
+function Count-CopyWrites {
+    $requests = (Invoke-RestMethod "http://127.0.0.1:$proxyCtrlPort/stats" -NoProxy).requests
+    @($requests | Where-Object { $_.method -eq 'POST' -and $_.path -in @('/sftp/mkdir', '/transfers') }).Count
 }
 function Find-FileEntry([string]$listId, [string]$entryName) {
     $list = Get-Control $listId
@@ -360,6 +402,13 @@ default_host_max_sessions = 16
 default_tag_max_sessions = 16
 '@ | Set-Content -LiteralPath (Join-Path $cfg 'execution_limits.toml') -Encoding utf8
 
+    if ($SameHostOnly) {
+        & docker.exe exec -u fixture $containerA sh -c 'mkdir -p /tmp/ui-same/source/tree/empty /tmp/ui-same/target/tree && printf source > /tmp/ui-same/source/copy.txt && printf child > /tmp/ui-same/source/tree/child.txt && printf original > /tmp/ui-same/target/copy.txt'
+        if ($LASTEXITCODE -ne 0) { throw 'could not seed same-host fixture' }
+        & docker.exe exec -u fixture $containerB mkdir -p /tmp/ui-same/other
+        if ($LASTEXITCODE -ne 0) { throw 'could not seed cross-host destination' }
+        $originalSameHash = DockerSha $containerA '/tmp/ui-same/target/copy.txt'
+    }
     # Local source tree: Chinese, spaces, nested file. 1.5 MiB fits under the fixture's SFTP
     # request timeout during resume verify while still being large enough to pause mid-copy.
     $size = 1536 * 1024
@@ -434,6 +483,55 @@ default_tag_max_sessions = 16
     Ensure-FilePanel
     Wait-Ui 400
     Wait-FileRemoteDirectory '/tmp'
+    if ($SameHostOnly) {
+        Wait-FileRemoteDirectory '/tmp/ui-same/source'
+        Select-FileRows FileRemoteList @('copy.txt', 'tree')
+        $beforeCopy = Count-CopyWrites
+        Open-CopyPreview 'live-a' '/tmp/ui-same/source'
+        Wait-Review { (Get-Label FileStatus) -like '*同一个目录*' } 'same-directory copy was not refused'
+        Open-CopyPreview 'live-a' '/tmp/ui-same/source/tree/empty'
+        Wait-Review { (Get-Label FileStatus) -like '*自身或其子目录*' } 'descendant copy was not refused'
+        Open-CopyPreview 'live-a' '/tmp/ui-same/target'
+        Wait-Review { (Get-Label ManagedBatchSummary) -like '*同主机复制*' } 'same-host preview did not open'
+        Assert-View ((Get-Control ManagedConflict_0).Current.Name -eq 'copy.txt') 'missing same-host conflict row'
+        Invoke-ButtonNamed '取消'
+        Wait-Review { $null -eq (Get-Control ManagedBatchSummary) } 'same-host preview did not cancel'
+        Assert-View ((Count-CopyWrites) -eq $beforeCopy) 'preview or cancellation submitted a write'
+        Assert-View ((DockerSha $containerA '/tmp/ui-same/target/copy.txt') -eq $originalSameHash) 'cancelled copy changed the original'
+
+        Open-CopyPreview 'live-a' '/tmp/ui-same/target'
+        Wait-Review { (Get-Label ManagedBatchSummary) -like '*同主机复制*' } 'second same-host preview missing'
+        Select-ComboOption ManagedConflict_0 '保留两份'
+        Invoke-ButtonNamed '开始批次'
+        Wait-Review {
+            @((Api 'transfers' $null 'Get').transfers | Where-Object {
+                $_.operation.destination_path -like '/tmp/ui-same/target/*' -and $_.status -eq 'succeeded'
+            }).Count -eq 2
+        } 'two same-host receipts did not succeed' 60
+        Assert-View ((Count-CopyWrites) -eq ($beforeCopy + 3)) 'expected two transfer POSTs and one exclusive mkdir'
+        Assert-View ((DockerSha $containerA '/tmp/ui-same/target/copy.txt') -eq $originalSameHash) 'keep both replaced original'
+        Assert-View ((DockerSha $containerA '/tmp/ui-same/target/copy (1).txt') -eq
+            (DockerSha $containerA '/tmp/ui-same/source/copy.txt')) 'alternate target digest differs'
+        Assert-View ((DockerSha $containerA '/tmp/ui-same/target/tree/child.txt') -eq
+            (DockerSha $containerA '/tmp/ui-same/source/tree/child.txt')) 'nested target digest differs'
+        & docker.exe exec -u fixture $containerA test -d '/tmp/ui-same/target/tree/empty'
+        Assert-View ($LASTEXITCODE -eq 0) 'nested empty directory was omitted'
+        Write-Host 'PASS UI same-host copy: self and subtree refusals, cancellation, keep both, empty directory and request counts'
+
+        Wait-FileRemoteDirectory '/tmp/ui-same/source'
+        Select-FileRows FileRemoteList @('copy.txt')
+        Open-CopyPreview 'live-b' '/tmp/ui-same/other'
+        Wait-Review { (Get-Label ManagedBatchSummary) -like '*跨主机复制*live-b*' } 'cross-host preview missing'
+        Invoke-ButtonNamed '开始批次'
+        Wait-Review {
+            @((Api 'transfers' $null 'Get').transfers | Where-Object {
+                $_.operation.destination_path -eq '/tmp/ui-same/other/copy.txt' -and $_.status -eq 'succeeded'
+            }).Count -eq 1
+        } 'cross-host receipt did not succeed' 60
+        Assert-View ((DockerSha $containerB '/tmp/ui-same/other/copy.txt') -eq
+            (DockerSha $containerA '/tmp/ui-same/source/copy.txt')) 'cross-host copy digest differs'
+        Write-Host 'PASS UI cross-host copy receipt and target SHA-256'
+    } else {
     Wait-FileLocalDirectory $srcDir
     Clear-FileRows FileLocalList
     Clear-FileRows FileRemoteList
@@ -585,6 +683,7 @@ default_tag_max_sessions = 16
     Invoke-Button FileCrossHostCopy
     Wait-Review { $null -ne (Get-Control CrossHostHost) } 'cross-host chooser dialog missing' 15
     Assert-View ((Get-Control CrossHostHost).Current.IsEnabled) 'destination host picker disabled'
+    Select-ComboOption CrossHostHost 'live-b'
     Set-FileField CrossHostPath '/tmp/ui-target'
     Invoke-Button CrossHostGo
     Wait-Review {
@@ -596,9 +695,9 @@ default_tag_max_sessions = 16
     Wait-Review { $null -ne (Get-Control ManagedBatchSummary) } 'cross-host preview missing' 20
     $xSummary = Get-Label ManagedBatchSummary
     Assert-View ($xSummary -like '*跨主机复制*' -and $xSummary -like '*live-b*') "cross-host preview summary: [$xSummary]"
-    $replacements = Get-Label ManagedBatchReplacements
+    $replacements = Get-Label ManagedConflictSummary
     Assert-View ($replacements -like '*同名*' -or $replacements -like '*中文 数据.bin*') "cross-host replacements: [$replacements]"
-    Assert-View ((Find-ButtonNamed '确认覆盖并开始' 5) -ne $null) 'overwrite confirmation button missing'
+    Assert-View ((Find-ButtonNamed '开始批次' 5) -ne $null) 'overwrite confirmation button missing'
     Write-Host "PASS UI cross-host preview: $($xSummary -replace "`r?`n", ' / ') | replacements=[$($replacements -replace "`r?`n", ', ')]"
     Invoke-ButtonNamed '取消' 8
     Wait-Review { $null -eq (Get-Control ManagedBatchSummary) } 'preview dialog did not close on cancel' 15
@@ -612,17 +711,17 @@ default_tag_max_sessions = 16
     Wait-Review { (Get-Control FileCrossHostCopy).Current.IsEnabled } 'cross-host copy unavailable for second attempt' 10
     Invoke-Button FileCrossHostCopy
     Wait-Review { $null -ne (Get-Control CrossHostHost) } 'cross-host chooser missing (second)' 15
+    Select-ComboOption CrossHostHost 'live-b'
     Set-FileField CrossHostPath '/tmp/ui-target'
     Invoke-Button CrossHostGo
     Wait-Review { (Get-Label CrossHostStatus) -like '*/tmp/ui-target*' -and (Get-Label CrossHostStatus) -like '*项*' } 'dest dir did not reload' 25
     Invoke-ButtonNamed '预览' 10
     Wait-Review { (Get-Label ManagedBatchSummary) -like '*跨主机复制*' } 'cross-host preview missing (second)' 20
-    $skip = @((Get-Control ManagedReplace_0), (Get-Control ManagedReplace_1)) |
-        Where-Object { $_.Current.Name -eq 'space name.bin' } | Select-Object -First 1
-    Assert-View ($null -ne $skip) 'missing per-file overwrite choice'
-    $skip.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-    Wait-Review { (Get-Label ManagedBatchReplacements) -like '*覆盖 1 个*跳过 1 个*' } 'skip not reflected in summary'
-    Invoke-ButtonNamed '确认覆盖并开始' 10
+    $replace = @((Get-Control ManagedConflict_0), (Get-Control ManagedConflict_1)) |
+        Where-Object { $_.Current.Name -eq '中文 数据.bin' } | Select-Object -First 1
+    Assert-View ($null -ne $replace) 'missing per-file overwrite option'
+    Select-ComboOption $replace.Current.AutomationId '覆盖'
+    Invoke-ButtonNamed '开始批次' 10
     Wait-Review { $null -eq (Get-Control ManagedBatchSummary) } 'cross-host preview dialog did not close after confirm' 15
     Wait-Review {
         $strip = Get-Control FileBatchProgress
@@ -659,22 +758,19 @@ default_tag_max_sessions = 16
     Wait-FileLocalDirectory $choiceRoot
     Select-FileRows FileLocalList $choiceNames
     Invoke-Button FileUpload
-    Wait-Review { (Get-Label ManagedBatchReplacements) -like '*同名文件 11 个*' } 'missing conflict pages'
-    Invoke-Button ManagedSkipAll
-    Invoke-Button ManagedReplaceNext
-    (Get-Control ManagedReplace_10).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
-    Invoke-Button ManagedReplacePrevious
-    Wait-Review { (Get-Label ManagedBatchReplacements) -like '*覆盖 1 个*跳过 10 个*' } 'page lost choice'
-    Invoke-Button ManagedReplaceNext
-    Assert-View ((Get-Control ManagedReplace_10).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq
-        [System.Windows.Automation.ToggleState]::On) 'last row lost checkbox state'
-    Invoke-Button ManagedReplaceAll
-    Wait-Review { (Get-Label ManagedBatchReplacements) -like '*覆盖 11 个*跳过 0 个*' } 'select all missed hidden page'
+    Wait-Review { (Get-Label ManagedConflictSummary) -like '*同名项目*' } 'missing conflict pages'
+    Invoke-Button ManagedConflictNext
+    Select-ComboOption ManagedConflict_10 '覆盖'
+    Invoke-Button ManagedConflictPrevious
+    Invoke-Button ManagedConflictNext
+    $last = Get-Control ManagedConflict_10
+    $selected = $last.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).GetCurrentSelection()
+    Assert-View ($selected.Count -eq 1 -and $selected[0].Current.Name -eq '覆盖') 'last row lost its explicit decision after paging'
     Invoke-ButtonNamed '取消' 8
     Wait-Review { $null -eq (Get-Control ManagedBatchSummary) } 'paged preview did not cancel'
     Wait-FileRemoteDirectory '/tmp'
     Wait-FileLocalDirectory $srcDir
-    Write-Host 'PASS UI paged choices retained across navigation; select/skip all covered every page'
+    Write-Host 'PASS UI paged choices retained across navigation'
 
     # ── Old daemon capability: entries disabled with a reason ──────────────────
     $healthNow = Api 'health' $null 'Get'
@@ -696,6 +792,7 @@ default_tag_max_sessions = 16
     Write-Host 'PASS UI old capability disabled parallel/cross-host entries with reasons'
     Proxy-Call 'reset' @{ rules = $true } | Out-Null
 
+    }
     # ── Clean exit ──────────────────────────────────────────────────────────────
     $app.Refresh()
     [void]$app.CloseMainWindow()
