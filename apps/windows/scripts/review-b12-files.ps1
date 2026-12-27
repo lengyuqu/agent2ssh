@@ -1,6 +1,6 @@
 #requires -Version 7.3
 # Run through review-b4-hosts.ps1 -Package <Release package> -B12Files on the interactive desktop.
-if (!$B12Files -or !$app -or !$window -or !$left -or !$right) {
+if (!($B12Files -or $B18Trust) -or !$app -or !$window -or !$left -or !$right) {
     throw 'Run review-b4-hosts.ps1 -Package <directory> -B12Files'
 }
 . "$PSScriptRoot/review-navigation-helpers.ps1"
@@ -40,6 +40,10 @@ function Open-HostFilesContext([string]$alias, [switch]$menuOnly) {
     }
     Wait-Until { (Visible SidebarContextFiles) -and (Label SidebarContextFiles) -ceq '查看文件' } 'Host file context item not shown'
     if (!$menuOnly) { Invoke-Ui SidebarContextFiles }
+}
+if ($B18Trust) {
+    & "$PSScriptRoot/review-b18-trust.ps1"
+    return
 }
 function Open-HostFilesMenu([string]$alias) {
     Ensure-Sidebar
