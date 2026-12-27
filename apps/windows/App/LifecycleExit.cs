@@ -303,6 +303,7 @@ public sealed partial class MainWindow
                     return;
                 }
                 closeDialog = true;
+                registeredConnections?.RefreshOwnerState();
                 localEnvironmentEditor?.RefreshOwnerState();
                 if (!await PlaybooksWindow.ConfirmParentExitAsync() || exiting || closed) return;
                 await ReleaseMainWindowForExitAsync();
@@ -316,6 +317,7 @@ public sealed partial class MainWindow
             }
 
             closeDialog = true;
+            registeredConnections?.RefreshOwnerState();
             localEnvironmentEditor?.RefreshOwnerState();
             var confirmedSnapshot = initial;
             exitConfirmations = 0;
@@ -361,7 +363,11 @@ public sealed partial class MainWindow
         {
             closeDialog = exiting;
             closeFlowRunning = false;
-            if (!exiting) localEnvironmentEditor?.RefreshOwnerState();
+            if (!exiting)
+            {
+                registeredConnections?.RefreshOwnerState();
+                localEnvironmentEditor?.RefreshOwnerState();
+            }
         }
     }
 

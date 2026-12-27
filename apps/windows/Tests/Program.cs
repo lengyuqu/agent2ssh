@@ -19,6 +19,10 @@ try
     TopologyNavigationTests.Verify();
     PingNavigationTests.Verify();
     HostReferenceTests.Verify();
+    RegisteredConnectionTests.Verify();
+    RegisteredKeyTests.Verify();
+    WebDavQuickSyncTests.Verify();
+    Console.WriteLine("PASS B14 registered connection, key reference and WebDAV quick sync models");
     Console.WriteLine("PASS B13 key and proxy reference bindings");
     Console.WriteLine("PASS B13 topology and Ping navigation bindings");
     TunnelBatchTests.Verify();

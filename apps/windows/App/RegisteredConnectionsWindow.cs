@@ -93,12 +93,7 @@ internal sealed class RegisteredConnectionsWindow : Window
             if (hosts.SelectedItem is { } row) hosts.ScrollIntoView(row);
             if (services.ItemsSource == null && !loading) await ListServices();
         };
-        Activated += (_, _) =>
-        {
-            if (Ready || Busy || loading || snapshot == null || closed) return;
-            ClearSnapshot("本机 daemon 已变化。请重新读取登记服务。");
-            Paint();
-        };
+        Activated += (_, _) => RefreshOwnerState();
         AppWindow.Closing += async (_, args) =>
         {
             if (forced || (!Busy && !HasUnknown)) return;
@@ -113,6 +108,14 @@ internal sealed class RegisteredConnectionsWindow : Window
         };
 
         SetText(status, "请选择登记服务。");
+        Paint();
+    }
+
+    internal void RefreshOwnerState()
+    {
+        if (closed) return;
+        if (!Busy && !loading && snapshot != null && owner.RegisteredBroker != snapshotSource)
+            ClearSnapshot("本机 daemon 已变化。请重新读取登记服务。");
         Paint();
     }
 
@@ -174,7 +177,7 @@ internal sealed class RegisteredConnectionsWindow : Window
         {
             using var deadline = Deadline(15);
             var registry = await DaemonClient.ReadMonitorRegistry(deadline.Token);
-            RequireSource(source);
+            if (closed || owner.RegisteredBroker != source) throw new DaemonInstanceChangedException();
             if (!registry.Entries.Any(entry => entry.Alias == alias)) alias = null;
             SetServices(registry);
             if (alias == null)
@@ -212,7 +215,7 @@ internal sealed class RegisteredConnectionsWindow : Window
             using var deadline = Deadline(75);
             var contents = await source.ReadRegisteredConnections(selectedAlias, deadline.Token,
                 expected?.Registry.Revision, expected?.Local.InstanceId, expected?.Peer.InstanceId);
-            RequireSource(source);
+            if (closed || owner.RegisteredBroker != source) throw new DaemonInstanceChangedException();
             if (expected != null && !expected.SameTarget(contents.Binding))
                 throw new DaemonInstanceChangedException();
 

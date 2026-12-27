@@ -264,7 +264,10 @@ function Choice($scope, [string]$name, [switch]$exact) {
         if (($exact -and $name -cin $labels) -or (!$exact -and ($labels -like "$name*"))) { return $item }
     }
 }
-function Select-Choice($item) { $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+function Select-Choice($item) {
+    $selection = $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)
+    if (!$selection.Current.IsSelected) { $selection.Select() }
+}
 function Select-Combo([string]$id, [string]$name) {
     $combo = Await { if (Enabled $id) { Control $id } } "Unavailable $id."
     $expand = $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
@@ -275,9 +278,20 @@ function Select-Combo([string]$id, [string]$name) {
             if (!$node) { $node = App-Windows | ForEach-Object { Choice $_ $name -exact } | Select-Object -First 1 }
             $node
         } "Missing $name in $id."
-        Select-Choice $item
+        # Selection immediately disables this ComboBox while the peer is read.
+        # Its UIA item can vanish before Select returns. Never repeat the gesture.
+        try { Select-Choice $item }
+        catch [System.Management.Automation.MethodInvocationException] {
+            if ($id -ne 'Service') { throw }
+        }
     }
     finally { try { $expand.Collapse() } catch [InvalidOperationException], [Windows.Automation.ElementNotAvailableException] {} }
+    $null = Await {
+        $current = Control $id
+        if (!$current -or !$current.Current.IsEnabled) { return $false }
+        $selected = $current.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        $selected.Count -eq 1 -and $selected[0].Current.Name -ceq $name
+    } "Selection did not settle on $name in $id."
 }
 function Select-Host([string]$name = $hostAlias) {
     $item = Await { Choice (Control HostList) $name } "Missing SSH host $name."
@@ -293,8 +307,8 @@ function Show-Confirmation([string]$control, [string]$action, [string]$impact = 
 }
 function Dialog([string]$action) {
     $id = if ($action -ceq '取消') { 'CloseButton' } else { 'PrimaryButton' }
-    $condition = [Windows.Automation.AndCondition]::new((Property id $id), (Property name $action))
-    Invoke-Node (Await { Find $editor $condition } "Missing confirmation $action.")
+    $dialogAction = [Windows.Automation.AndCondition]::new((Property id $id), (Property name $action))
+    Invoke-Node (Await { Find $editor $dialogAction } "Missing confirmation $action.")
     $null = Await { !(Control ConfirmTarget) -or (Control ConfirmTarget).Current.IsOffscreen } 'Confirmation did not close.'
 }
 function Run-Action([string]$control, [string]$action, [string]$impact = '') {
@@ -308,7 +322,7 @@ function Refreshed {
 function Open-Desktop {
     $script:app = Spawn $appPath @() $local -relay
     $null = Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start.'
-    $main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+    $script:main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
     $null = Await { (Find $main (Property name "daemon $($local.health.pid)")) -or
         @((Requests $local) | Where-Object { $_.method -ceq 'GET' -and $_.path -ceq '/connections' }).Count -gt 0 } 'Main WinUI did not connect to the isolated daemon.'
     Invoke-Node (Await { Find $main (Property id 'PageMenu') } 'Main menu unavailable.')
@@ -396,6 +410,16 @@ try {
     } else {
         $null = Await { (Text Result) -like '*结果待确认*当前观察：未保持*未自动重发*' -and (Enabled Review) } 'Lost reply did not trigger same-target read-only recovery.'
         Check (!(Enabled Connect) -and !(Enabled Service)) 'Uncertain result allowed another write or another service.'
+        $main.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        $null = Await {
+            $summary = Find $main (Property id 'ExitSummaryText')
+            $summary -and $summary.Current.HelpText -like '*登记服务连接*' -and
+                $summary.Current.HelpText -like '*已发送但结果未知*'
+        } 'Main exit did not include the pending registered connection.'
+        Invoke-Node (Await { Find $main (Property id 'CloseButton') } 'Cannot cancel exit.')
+        $null = Await { !(Find $main (Property id 'ExitSummaryText')) -and (Enabled Review) } 'Exit cancellation lost read-back state.'
+        Check (!(Enabled Connect) -and !(Enabled Service)) 'Exit cancellation unlocked unconfirmed writes.'
+        Write-Host 'PASS exit retains the unconfirmed peer result'
         Click Review
         Dialog '确认已核对'
         $null = Await { Enabled Connect } 'Connection actions did not resume after review.'
@@ -472,7 +496,12 @@ requires_approval = true
     Check ($localAudit.Count -eq 0 -and @($peerAudit | Where-Object { $_.exit_code -eq 0 }).Count -eq 3) 'Real operations lacked three successful peer-only audit records.'
     Save-Evidence '09-peer-audit' @{ local = $localAudit; peer = $peerAudit }
 }
-catch { $failure = $_; throw }
+catch {
+    $failure = $_
+    Write-Host $_.ScriptStackTrace
+    if ($editor) { Write-Host "State: $(Text Status) / $(Text Detail) / $(Text Result)" }
+    throw
+}
 finally {
     Save-Evidence 'summary' @{ passed = !$failure; fixture_only = $FixtureOnly.IsPresent; stages = $stages
         error = if ($failure) { $failure.Exception.Message } else { $null } }

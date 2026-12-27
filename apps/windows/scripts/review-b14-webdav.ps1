@@ -173,14 +173,25 @@ function Menu-QuickSync {
 function Palette-QuickSync {
     [void][B14WebDav.Win32]::SetForegroundWindow($app.MainWindowHandle)
     [Windows.Forms.SendKeys]::SendWait('^+p')
-    Await { Visible PaletteInput } 'The palette did not open.'
-    (Ui PaletteInput).SetFocus()
-    (Field PaletteInput).SetValue('WebDAV 立即同步')
     Await {
-        $selection = (Ui PaletteResults).GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
-        $selection.Count -eq 1 -and $selection[0].Current.AutomationId -ceq 'PaletteEntry-open-webdav-sync'
+        $field = Ui PaletteInput
+        $edit = $null
+        if (!$field -or $field.Current.IsOffscreen -or !$field.Current.IsEnabled -or
+            !$field.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$edit) -or
+            $edit.Current.IsReadOnly) { return $false }
+        $field.SetFocus()
+        if ($edit.Current.Value -cne 'WebDAV 立即同步') { $edit.SetValue('WebDAV 立即同步') }
+        return $edit.Current.Value -ceq 'WebDAV 立即同步'
+    } 'The palette did not open for editing.'
+    Await {
+        $field = Ui PaletteInput
+        $list = Ui PaletteResults
+        if (!$field -or !$list -or $field.Current.IsOffscreen) { return $false }
+        $selection = $list.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+        if ($selection.Count -ne 1 -or $selection[0].Current.AutomationId -cne 'PaletteEntry-open-webdav-sync') { return $false }
+        $field.SetFocus()
+        return $field.Current.HasKeyboardFocus
     } 'The requested palette entry was not selected.'
-    (Ui PaletteInput).SetFocus()
     [Windows.Forms.SendKeys]::SendWait('{ENTER}')
     Await { !(Visible PaletteInput) } 'The palette stayed open.'
 }
@@ -288,6 +299,13 @@ function Test-Ui {
     Check ($laterReads.Count -gt 0) 'The client did not perform a later read-only lookup.'
     Export-Backup $secondPath 'reply-lost.backup'
     Pass 'lost-reply-read-only-and-no-retry'
+    $window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    Await { (Label ExitSummaryText) -like '*WebDAV 立即同步*' -and
+        (Label ExitSummaryText) -like '*已发送但结果未知*' } 'Main exit did not include the unknown WebDAV upload.'
+    Click CloseButton
+    Await { !(Visible ExitSummaryText) } 'Exit confirmation did not close.'
+    Check (@(Pushes).Count -eq 1 -and @(Uploads).Count -eq 2) 'Exit cancellation retried an upload.'
+    Pass 'exit-keeps-unconfirmed-upload'
 }
 
 try {

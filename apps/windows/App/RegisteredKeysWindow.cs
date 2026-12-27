@@ -128,7 +128,7 @@ internal sealed class RegisteredKeysWindow : Window
     private bool InvalidateChangedSource()
     {
         if (closed) return true;
-        if (inventorySource == null || inventorySource == owner.RegisteredSettingsSource) return false;
+        if (inventorySource == null || inventorySource == owner.RegisteredBroker) return false;
         ClearView(Changed);
         return true;
     }
@@ -198,7 +198,7 @@ internal sealed class RegisteredKeysWindow : Window
         {
             var received = await source.ReadRegisteredKeyInventory(alias, null, request.Token);
             if (!OwnsView()) return;
-            if (source != owner.RegisteredSettingsSource) throw new DaemonInstanceChangedException();
+            if (source != owner.RegisteredBroker) throw new DaemonInstanceChangedException();
             inventorySource = source;
             inventory = received;
             keys.ItemsSource = received.Keys;
@@ -314,7 +314,7 @@ internal sealed class RegisteredKeysWindow : Window
             string? problem = await locate(source, binding.Alias, binding.Revision,
                 binding.Local.InstanceId!.Value, binding.Peer.InstanceId!.Value, host, Current);
             if (!OwnsLocation()) return;
-            if (source != owner.RegisteredSettingsSource) throw new DaemonInstanceChangedException();
+            if (source != owner.RegisteredBroker) throw new DaemonInstanceChangedException();
             if (problem == null) request.Token.ThrowIfCancellationRequested();
             if (problem != null)
             {

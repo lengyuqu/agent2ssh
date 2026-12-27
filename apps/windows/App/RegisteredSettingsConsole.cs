@@ -8,8 +8,11 @@ public sealed partial class MainWindow
 
     internal bool RegisteredSettingsBusy => registeredSettingsWindow?.Busy == true;
     internal bool RegisteredSettingsUnknown => registeredSettingsWindow?.HasUnknown == true;
-    internal DaemonClient? RegisteredSettingsSource =>
-        !closed && !exiting && !closeDialog && client is { Endpoint.IsLoopback: true } local ? local : null;
+    // A pending owner exit disables actions, but does not replace the broker.
+    // Keep the identity available for existing read-only views and receipt checks.
+    internal DaemonClient? RegisteredBroker =>
+        !closed && !exiting && client is { Endpoint.IsLoopback: true } local ? local : null;
+    internal DaemonClient? RegisteredSettingsSource => closeDialog ? null : RegisteredBroker;
 
     internal void OpenRegisteredSettings()
     {
