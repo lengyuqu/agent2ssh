@@ -317,4 +317,3 @@ internal sealed partial class RegisteredPaletteOperation
         }
     }
 }
-

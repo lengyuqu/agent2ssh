@@ -392,5 +392,3 @@ internal sealed partial class RegisteredPaletteOperation
         throw new InvalidOperationException($"登记服务操作缺少表单：{tool.Name}");
     }
 }
-
-
