@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
@@ -29,6 +30,13 @@ internal sealed record ManagedKey(string Name, string PrivatePath, string Public
     internal bool SameInventoryEntry(ManagedKey current) =>
         Name == current.Name && PrivatePath == current.PrivatePath && PublicPath == current.PublicPath &&
         PublicKey == current.PublicKey && KeyType == current.KeyType && CreatedAt == current.CreatedAt;
+
+    // A repeated inventory read allocates a new array even when the references are unchanged.
+    public bool Equals(ManagedKey? other) => other != null && SameInventoryEntry(other) &&
+        (HostReferences == null ? other.HostReferences == null :
+            other.HostReferences != null && HostReferences.SequenceEqual(other.HostReferences));
+
+    public override int GetHashCode() => HashCode.Combine(Name, PrivatePath, PublicPath, PublicKey, KeyType, CreatedAt);
 
     public override string ToString() => $"{Name} · {KeyType}";
 }

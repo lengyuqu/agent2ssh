@@ -26,8 +26,10 @@ internal static class RegisteredKeyTests
         var host = new HostEntry("peer-a", "127.0.0.1", KeyPath: "~/.a2s/keys/id-fixture");
         var exact = host with { KeyPath = legacy.PrivatePath };
 
-        Check(legacy.HostReferences == null && empty.HostReferences is { Length: 0 },
+        Check(legacy.HostReferences == null && empty.HostReferences is { Length: 0 } && legacy != empty,
             "wire distinguishes missing host_references from an explicit empty array");
+        Check(reported == (reported with { HostReferences = [.. reported.HostReferences!] }),
+            "refreshing unchanged keys preserves local list and selection identity");
         Check(HostReferenceTarget.Matches(legacy, exact), "old local daemon can match confirmed path");
         Check(!HostReferenceTarget.Matches(empty, exact), "explicit local empty result never falls back");
         Check(!HostReferenceTarget.Matches(empty, exact, true), "explicit peer empty result never falls back");
