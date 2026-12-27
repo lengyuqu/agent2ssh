@@ -101,11 +101,24 @@ internal sealed class IndependentFilesWindow : Window
         hosts.Click += async (_, _) => await RefreshHosts();
         copyRight.Click += async (_, _) => await Copy(left, right);
         copyLeft.Click += async (_, _) => await Copy(right, left);
-        AppWindow.Closing += (_, args) =>
+        AppWindow.Closing += async (_, args) =>
         {
-            if (forceClose || (!reviewing && prompt == null && !left.ActiveChange && !right.ActiveChange)) return;
+            if (forceClose) return;
+            if (HasWork)
+            {
+                args.Cancel = true;
+                status.Text = "请先完成或取消当前文件操作。";
+                return;
+            }
+            if (!HasUnknown) return;
             args.Cancel = true;
-            status.Text = "请先完成或取消当前文件操作。";
+            if (await ShowPrompt(new ContentDialog
+            {
+                Title = "关闭独立文件管理？",
+                Content = "仍有文件操作结果待核对。可以取消关闭并使用「查询回执」。",
+                PrimaryButtonText = "确认关闭", CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            }) == ContentDialogResult.Primary) ForceClose();
         };
         Closed += (_, _) =>
         {
@@ -218,7 +231,7 @@ internal sealed class IndependentFilesWindow : Window
             if (!closed)
             {
                 status.Text = message;
-                Activate();
+                if (!message.StartsWith("已开始", StringComparison.Ordinal)) Activate();
             }
         }
         catch (Exception ex)
