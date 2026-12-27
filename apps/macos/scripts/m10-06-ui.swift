@@ -11,7 +11,11 @@ let stage = CommandLine.arguments[2]
 let recordID = CommandLine.arguments[3]
 let app = AXUIElementCreateApplication(pid)
 AXUIElementSetMessagingTimeout(app, 2)
-let running = NSRunningApplication(processIdentifier: pid)
+var running: NSRunningApplication? {
+    guard let app = NSRunningApplication(processIdentifier: pid),
+          app.bundleIdentifier?.hasPrefix("org.agent2ssh.native.m1006-") == true else { return nil }
+    return app
+}
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var result: CFTypeRef?

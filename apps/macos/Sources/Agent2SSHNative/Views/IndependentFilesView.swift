@@ -96,7 +96,6 @@ private struct IndependentFilePane: View {
     @Bindable var model: IndependentFilePaneModel
     let other: IndependentFilePaneModel
     let drag: IndependentFileDragSession
-    @State private var dropTargeted = false
     let id: String
     @State private var pending: IndependentFilePaneModel.PendingChange?
     @State private var name = ""
@@ -125,16 +124,6 @@ private struct IndependentFilePane: View {
                     }, close: model.preview.close)
             } else {
                 listing
-                    .independentFileDrop(drag, from: other, to: model, isTargeted: $dropTargeted)
-                    .overlay {
-                        if dropTargeted {
-                            RoundedRectangle(cornerRadius: 5)
-                                .strokeBorder(Color.accentColor, lineWidth: 2)
-                                .padding(2)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
-                    }
             }
         }
         .frame(minWidth: 310, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -235,63 +224,16 @@ private struct IndependentFilePane: View {
     }
 
     private var listing: some View {
-        @Bindable var browser = browser
-        return List(selection: $browser.selection) {
-            ForEach(browser.visible) { entry in
-                row(entry)
-                    .independentFileDrag(drag, entry: entry, from: model, to: other)
-                    .tag(entry.id)
+        IndependentFileTable(model: model, other: other, drag: drag, id: id,
+                             entries: browser.visible, selection: browser.selection,
+                             enabled: model.currentLocation != nil)
+            .overlay {
+                if browser.hasListing, !browser.loading, browser.visible.isEmpty {
+                    Text(browser.entries.isEmpty ? L("目录为空") : L("没有符合筛选条件的文件"))
+                        .foregroundStyle(.secondary)
+                        .allowsHitTesting(false)
+                }
             }
-        }
-        .listStyle(.inset(alternatesRowBackgrounds: true))
-        .contextMenu(forSelectionType: Data.self) { _ in
-            EmptyView()
-        } primaryAction: { ids in
-            guard ids.count == 1, let entry = browser.visible.first(where: { ids.contains($0.id) }) else { return }
-            if entry.isDirectory { model.open(entry) }
-            if entry.kind == .regular {
-                browser.selection = [entry.id]
-                model.openPreview()
-            }
-        }
-        .disabled(model.currentLocation == nil)
-        .overlay {
-            if browser.hasListing, !browser.loading, browser.visible.isEmpty {
-                Text(browser.entries.isEmpty ? L("目录为空") : L("没有符合筛选条件的文件"))
-                    .foregroundStyle(.secondary)
-                    .allowsHitTesting(false)
-            }
-        }
-        .accessibilityIdentifier(id + "-list")
-    }
-
-    private func row(_ entry: FileEntry) -> some View {
-        HStack {
-            Image(systemName: symbol(for: entry))
-                .foregroundStyle(entry.isDirectory ? Color.accentColor : .secondary)
-            Text(entry.name).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 8)
-            if let size = entry.size, !entry.isDirectory {
-                Text(ByteCountFormatter.string(fromByteCount: Int64(clamping: size), countStyle: .file))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            if let timestamp = entry.modifiedUnix {
-                Text(Date(timeIntervalSince1970: timestamp).formatted(date: .numeric, time: .shortened))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-        }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier(id + "-row-" + entry.id.map { String(format: "%02x", $0) }.joined())
-    }
-
-    private func symbol(for entry: FileEntry) -> String {
-        switch entry.kind {
-        case .directory: "folder"
-        case .regular: "doc"
-        case .symlink: "link"
-        case .other: "doc.questionmark"
-        }
     }
 
     private func prepare(_ kind: IndependentFilePaneModel.PendingChange.Kind) {
