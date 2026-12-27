@@ -5076,3 +5076,12 @@
 "%@ 条关联隧道已无法定位。" = "Related tunnels no longer located: %@.";
 "拓扑目标" = "Topology Destination";
 "当前远程服务不支持连通性检查。" = "This registered service does not support connectivity checks.";
+
+/* M13-01 Tunnel host filter */
+"显示 %@ 条规则" = "%@ rules shown";
+"按隧道所属主机筛选" = "Filter by tunnel host";
+"全选可见规则" = "Select All Visible Rules";
+"选择隧道 %@" = "Select tunnel %@";
+"已显示全部主机以定位关联隧道。" = "Showing all hosts to reveal the related tunnels.";
+"对所选的 %@ 条可见隧道执行操作？" = "Run this action on %@ selected visible tunnels?";
+"可见规则或服务已变化，请重新选择。" = "The visible rules or service changed. Select the tunnels again.";

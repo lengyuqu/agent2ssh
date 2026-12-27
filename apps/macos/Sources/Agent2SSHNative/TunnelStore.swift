@@ -16,7 +16,20 @@ import Observation
 ///    real state rather than an assumed outcome.
 @MainActor @Observable
 final class TunnelStore {
-    private(set) var rules: [ForwardRule] = []
+    private(set) var rules: [ForwardRule] = [] {
+        didSet {
+            if let hostFilter, !rules.contains(where: { $0.host == hostFilter }) {
+                self.hostFilter = nil
+            }
+        }
+    }
+    /// View preference for this Workspace. It survives navigating to a host and
+    /// returning to tunnels, and is discarded when this rule list loses the alias.
+    private(set) var hostFilter: String?
+
+    func filterHosts(to alias: String?) {
+        hostFilter = alias.flatMap { alias in rules.contains { $0.host == alias } ? alias : nil }
+    }
     private(set) var stats: [UUID: ForwardStats] = [:]
     private(set) var capability: TunnelCapability = .unsupported
     private(set) var loaded = false
@@ -61,9 +74,10 @@ final class TunnelStore {
             let lhs = rank(left), rhs = rank(right)
             if lhs != rhs { return lhs < rhs }
             if left.rule.host != right.rule.host {
-                return left.rule.host.localizedStandardCompare(right.rule.host) == .orderedAscending
+                return TunnelListScope.hostPrecedes(left.rule.host, right.rule.host)
             }
-            return left.rule.bindPort < right.rule.bindPort
+            if left.rule.bindPort != right.rule.bindPort { return left.rule.bindPort < right.rule.bindPort }
+            return left.id.uuidString < right.id.uuidString
         }
     }
 
