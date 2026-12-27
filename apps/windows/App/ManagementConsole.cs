@@ -222,6 +222,30 @@ public sealed partial class MainWindow
         if (selected != null) list.SelectedItem = items.FirstOrDefault(item => id(item) == selected);
     }
 
+    private (DaemonClient Source, HostEntry Host)? hostMenuTarget;
+
+    private void HostActionsOpening(object sender, object e)
+    {
+        hostMenuTarget = !batchMode && !managementBusy && client is { } source &&
+            HostList.SelectedItem is Item item ? (source, item.Host) : null;
+        HostFilesForSelection.IsEnabled = HostTunnelsForSelection.IsEnabled = hostMenuTarget.HasValue;
+    }
+
+    private void OpenSelectedHostView(object sender, RoutedEventArgs e)
+    {
+        if (closed || exiting || closeDialog) return;
+        if (batchMode || managementBusy || hostMenuTarget is not { } target ||
+            client != target.Source || HostList.SelectedItem is not Item item ||
+            target.Host.ChangesConnection(item.Host) ||
+            inventory?.Hosts.Any(row => !row.ChangesConnection(target.Host)) != true)
+        {
+            SetStatusMessage("主机、连接配置或服务已变化，请重新选择主机。");
+            return;
+        }
+        if (sender == HostFilesForSelection) OpenFilesForHost(target.Host);
+        else if (sender == HostTunnelsForSelection) OpenTunnelsForHost(target.Host);
+    }
+
     private void UpdateManagementActions()
     {
         if (ManagementTab == null || TrustForget == null) return;

@@ -5,7 +5,10 @@ Run on the interactive Windows desktop with pwsh -STA -File review-b4-hosts.ps1
 Starts two loopback-only Docker OpenSSH fixtures and one isolated daemon.
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$B5Cross, [switch]$B6Cross, [switch]$B7Cross, [switch]$B8Cross, [switch]$B9Cross, [switch]$B10Cross, [switch]$B11Cross)
+param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory,
+    [switch]$B5Cross, [switch]$B6Cross, [switch]$B7Cross, [switch]$B8Cross,
+    [switch]$B9Cross, [switch]$B10Cross, [switch]$B11Cross,
+    [switch]$B12Files, [switch]$B12Sort, [switch]$B12Cross)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -327,7 +330,7 @@ try {
     )
     @{ schema_version = 1; hosts = $fixtureHosts; groups = $groups } | ConvertTo-Json -Depth 9 |
         Set-Content -LiteralPath (Join-Path $config 'hosts.json') -Encoding utf8
-    if ($B10Cross) {
+    if ($B10Cross -or $B12Files -or $B12Sort -or $B12Cross) {
         @'
 enabled = true
 window_secs = 60
@@ -354,6 +357,18 @@ ttl_secs = 60
     Start-App
     Ensure-Sidebar
     Wait-Until { (Host-Row 'prod-api') -and (Visible 'HostGroup-alpha') } 'Initial fixture inventory did not render'
+    if ($B12Files) {
+        & "$PSScriptRoot/review-b12-files.ps1"
+        return
+    }
+    if ($B12Sort) {
+        . "$PSScriptRoot/review-b12-sort.ps1"
+        return
+    }
+    if ($B12Cross) {
+        & "$PSScriptRoot/review-b12-cross.ps1"
+        return
+    }
     if ($B11Cross) {
         & "$PSScriptRoot/review-b11-cross.ps1"
         return

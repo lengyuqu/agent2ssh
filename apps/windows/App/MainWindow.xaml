@@ -2025,7 +2025,12 @@
                               AutomationProperties.Name="多选主机" ToolTipService.ToolTip="多选主机以批量删除"/>
                 <Button Grid.Column="4" x:Name="HostActions" Content="···" Padding="6,4" AutomationProperties.Name="主机管理操作">
                     <Button.Flyout>
-                        <MenuFlyout>
+                        <MenuFlyout Opening="HostActionsOpening">
+                            <MenuFlyoutItem x:Name="HostFilesForSelection" Text="查看文件" Click="OpenSelectedHostView"
+                                            AutomationProperties.AutomationId="HostFilesForSelection"/>
+                            <MenuFlyoutItem x:Name="HostTunnelsForSelection" Text="查看隧道" Click="OpenSelectedHostView"
+                                            AutomationProperties.AutomationId="HostTunnelsForSelection"/>
+                            <MenuFlyoutSeparator/>
                             <MenuFlyoutItem x:Name="HostEdit" Text="编辑主机" Click="EditHost" IsEnabled="False"
                                             AutomationProperties.AutomationId="HostEdit"/>
                             <MenuFlyoutItem x:Name="HostFingerprint" Text="核对指纹" Click="ShowFingerprint" IsEnabled="False"

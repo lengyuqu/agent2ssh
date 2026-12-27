@@ -206,11 +206,9 @@ public sealed partial class MainWindow
         if (queryChanged) resetSelection = true;
         paletteQuery = query;
         bool preserveHost = true;
-        if (selectedId is { } key && (key.StartsWith("host:", StringComparison.Ordinal) ||
-            key.StartsWith("connect:", StringComparison.Ordinal)))
+        if (selectedId != null && CommandPaletteModel.HostTarget(selectedId) is { } target)
         {
-            string name = key[(key.IndexOf(':') + 1)..];
-            var oldHost = paletteHosts.FirstOrDefault(host => host.Name == name);
+            var oldHost = paletteHosts.FirstOrDefault(host => host.Name == target.Name);
             preserveHost = oldHost != null &&
                 inventory?.Hosts.Any(host => !host.ChangesConnection(oldHost)) == true;
         }
@@ -265,13 +263,7 @@ public sealed partial class MainWindow
             }
         }
         foreach (var host in paletteHosts.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
-        {
-            string keywords = $"{host.Name} {host.Address} {host.Group} {host.Env} {host.Role} {host.Owner} 主机 ssh";
-            list.Add(new PaletteEntry("host:" + host.Name, $"定位主机：{host.Name}",
-                $"在主机侧栏选中 · {host.Address}", "主机", $"{keywords} locate 定位"));
-            list.Add(new PaletteEntry("connect:" + host.Name, $"打开 SSH 终端：{host.Name}",
-                $"打开或切换到该主机的终端 · {host.Address}", "连接", $"{keywords} connect 连接 终端"));
-        }
+            list.AddRange(CommandPaletteModel.HostEntries(host));
         foreach (var group in tabs)
         {
             foreach (var pane in group.Layout.Panes.Where(pane => client == pane.Source))
@@ -343,10 +335,9 @@ public sealed partial class MainWindow
             if (Guid.TryParse(id["approval:".Length..], out var approvalId)) LocateApproval(approvalId);
             return;
         }
-        bool connect = id.StartsWith("connect:", StringComparison.Ordinal);
-        if (connect || id.StartsWith("host:", StringComparison.Ordinal))
+        if (CommandPaletteModel.HostTarget(id) is { } target)
         {
-            string name = id[(connect ? "connect:".Length : "host:".Length)..];
+            string name = target.Name;
             var prior = paletteHosts.FirstOrDefault(item => item.Name == name);
             var host = inventory?.Hosts.FirstOrDefault(item => item.Name == name);
             if (prior == null || host == null || prior.ChangesConnection(host))
@@ -356,17 +347,22 @@ public sealed partial class MainWindow
             }
             if (batchMode)
             {
-                ShowPaletteMessage("请先退出主机多选，再定位主机或打开终端。");
+                ShowPaletteMessage("请先退出主机多选，再打开单台主机。");
                 return;
             }
-            if (connect && FindTerminalTab(host) == null && !CanOpenNewTerminal())
+            if (target.Action == "connect" && FindTerminalTab(host) == null && !CanOpenNewTerminal())
             {
                 ShowPaletteMessage("执行已暂停，请恢复执行后打开 SSH 终端。");
                 return;
             }
             ClosePalette();
-            if (connect) OpenTerminal(host, alwaysNew: false);
-            else LocatePaletteHost(host);
+            switch (target.Action)
+            {
+                case "connect": OpenTerminal(host, alwaysNew: false); break;
+                case "host": LocatePaletteHost(host); break;
+                case "host-files": OpenFilesForHost(prior); break;
+                case "host-tunnels": OpenTunnelsForHost(prior); break;
+            }
             return;
         }
         if (id.StartsWith("pane:", StringComparison.Ordinal))

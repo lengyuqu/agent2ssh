@@ -10,6 +10,7 @@ try
     Interactions.Verify();
     LayoutTests.Verify();
     HostDirectoryTests.Verify();
+    HostNavigationTests.Verify();
     TopologyTests.Verify();
     TunnelBatchTests.Verify();
     WorkspaceTests.Verify();

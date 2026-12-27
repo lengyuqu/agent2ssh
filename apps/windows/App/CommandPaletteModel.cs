@@ -37,6 +37,28 @@ internal static class CommandPaletteModel
 {
     internal const string ToolsGroup = "MCP 工具";
 
+    internal static IEnumerable<PaletteEntry> HostEntries(HostEntry host)
+    {
+        string keywords = $"{host.Name} {host.Address} {host.Group} {host.Env} {host.Role} {host.Owner} 主机 ssh";
+        yield return new("host:" + host.Name, $"定位主机：{host.Name}",
+            $"在主机侧栏选中 · {host.Address}", "主机", $"{keywords} locate 定位");
+        yield return new("connect:" + host.Name, $"打开 SSH 终端：{host.Name}",
+            $"打开或切换到该主机的终端 · {host.Address}", "连接", $"{keywords} connect 连接 终端");
+        yield return new("host-files:" + host.Name, $"查看文件：{host.Name}",
+            $"在独立文件管理中浏览 · {host.Address}", "文件", $"{keywords} files sftp 双栏");
+        yield return new("host-tunnels:" + host.Name, $"查看隧道：{host.Name}",
+            $"只显示此主机的规则 · {host.Address}", "隧道", $"{keywords} tunnels forwards 端口转发");
+    }
+
+    internal static (string Action, string Name)? HostTarget(string id)
+    {
+        int colon = id.IndexOf(':');
+        if (colon < 1 || colon == id.Length - 1) return null;
+        var action = id[..colon];
+        return action is "host" or "connect" or "host-files" or "host-tunnels"
+            ? (action, id[(colon + 1)..]) : null;
+    }
+
     // Every action id the client dispatches; kept here so a test can prove none of them decides
     // an approval, deletes data or runs a command.
     internal const string SettingsPrefix = "settings-";
