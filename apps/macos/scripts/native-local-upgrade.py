@@ -4,6 +4,7 @@
 import argparse
 from contextlib import contextmanager
 import ctypes
+import errno
 import fcntl
 import hashlib
 import http.client
@@ -352,7 +353,7 @@ def check_profile_lock(path):
     require(path.is_file(), f"unexpected profile lock: {path}")
     with path.open("rb") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             return True
     return False
@@ -391,11 +392,16 @@ def probe_profile(profile, app, current, mappings, endpoint, *, offline):
     owned_listeners = listeners(endpoint[1])
     report.update(recorded_pid=pid, listeners=owned_listeners)
     if not pid and not owned_listeners:
+        if any(row["binary"] == DAEMON for row in live):
+            report["state"] = "unverified"
+            blockers.append("daemon executable is running without the selected PID record or listener")
         with socket.socket(socket.AF_INET6 if ":" in endpoint[0] else socket.AF_INET, socket.SOCK_STREAM) as client:
             client.settimeout(1)
-            if client.connect_ex(endpoint) == 0:
+            status = client.connect_ex(endpoint)
+            if status != errno.ECONNREFUSED:
                 report["state"] = "unverified"
-                blockers.append("daemon port accepts connections but lsof could not identify the listener")
+                detail = os.strerror(status) if status else "connection accepted without an observable listener"
+                blockers.append(f"could not establish listener absence: {detail}")
         return report
 
     report["state"] = "unverified"
@@ -435,11 +441,12 @@ def probe_profile(profile, app, current, mappings, endpoint, *, offline):
         # The matching OS process and endpoint have been checked before using the profile token.
         counts, errors = observe_activity(endpoint, token, legacy)
         report["activity"], report["activity_errors"] = counts, errors
+        activity_notes = blockers if offline else warnings
         for name, count in counts.items():
             if count is None:
-                blockers.append(f"unknown {name}: {errors[name]}")
+                activity_notes.append(f"unknown {name}: {errors[name]}")
             elif count:
-                blockers.append(f"active {name}: {count}")
+                activity_notes.append(f"active {name}: {count}")
         after = http_get(endpoint, "/health")
         require(isinstance(after, dict) and after.get("ok") is True
                 and all(after.get(key) == health.get(key) for key in ("pid", "config_dir", "instance_id"))
@@ -542,10 +549,15 @@ def switch_app(args, report, receipt, current, source, target, ensure_quiet):
     preserve = False
     try:
         copied = expected_copy(source, replacement, target)
-        require(bundle(app)["sha256"] == current["sha256"], "installed app changed before exchange")
+        before = bundle(app)
+        require(before["sha256"] == current["sha256"] and before["executables"] == current["executables"],
+                "installed app or executable identity changed before exchange")
         # Record the two actual inodes before exchange so later verify can identify old mappings.
         receipt["history"].extend((current, copied))
         write_receipt(args.backup_dir, receipt)
+        if args.operation == "swap":
+            require(tree_digest(args.config_dir)["sha256"] == receipt["profile"]["sha256"],
+                    "profile changed while staging the candidate")
         ensure_quiet(current, copied)
         atomic_rename(app, replacement, RENAME_SWAP)
         preserve = True
