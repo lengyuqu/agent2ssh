@@ -179,7 +179,7 @@ public sealed partial class MainWindow
                     ? "已合并配置变更，正在等待自动备份。" : "自动备份已启用。配置变更后合并上传，每十分钟检查一次。"),
                 _ => autoBackupNotice ?? "本机自动备份已关闭。"
             });
-        if (autoBackupStatus.Text != status) autoBackupStatus.Text = status;
+        if (autoBackupStatus.Text != status) ShowText(autoBackupStatus, status);
     }
 
     private async void AutoBackupTick(DispatcherQueueTimer sender, object args)
@@ -228,7 +228,15 @@ public sealed partial class MainWindow
                 return;
             }
             var binding = await ReadAutoBackupBinding(source, ct);
-            if (!AutoBackupCurrent(source, ct) || WebDavFormEdited()) return;
+            if (!AutoBackupCurrent(source, ct) || WebDavFormEdited())
+            {
+                if (source == autoBackupSource && !ct.IsCancellationRequested)
+                {
+                    autoBackupNotice = null;
+                    autoSchedule.Note(reason);
+                }
+                return;
+            }
             var view = binding.View;
             if (AutoBackupProfile.Fingerprint(view.Target) != current.Target)
             {
@@ -246,7 +254,7 @@ public sealed partial class MainWindow
             }
 
             // The expected instance and target are also enforced by the daemon at the write boundary.
-            using var write = new AutoBackupWrite(lease, view);
+            var write = new AutoBackupWrite(lease, view);
             int sent = 0;
             DesktopWebDavStatus? status = null;
             Exception? refusal = null;
@@ -373,6 +381,7 @@ public sealed partial class MainWindow
                 lease.Save(consent);
                 AdoptAutoBackupPreference(consent);
                 autoBackupReviewed = null;
+                WebDavQuickSyncUnknown = false;
                 enabled = true;
             }, ct, target: targetText);
             if (enabled) autoBackupNotice = "自动备份已启用。配置变更后合并上传，每十分钟检查一次。";
@@ -449,6 +458,7 @@ public sealed partial class MainWindow
                     lease.Save(AutoBackupPreference.Off);
                     AdoptAutoBackupPreference(AutoBackupPreference.Off);
                     autoBackupReviewed = null;
+                    WebDavQuickSyncUnknown = false;
                     autoBackupNotice = null;
                 }
                 else ReloadAutoBackupPreference();
