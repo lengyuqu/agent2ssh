@@ -197,8 +197,15 @@ function Login-Count($ssh) {
     Assert-Container $ssh
     [int](Docker @('exec',$ssh.name,'bash','/tmp/a2s-sftp-login-count'))
 }
+function Connection-Count($ssh) {
+    Assert-Container $ssh
+    [int](Docker @('exec',$ssh.name,'bash','-c',
+        'logs=("$HOME"/agent2ssh-w3.*/sftp-sshd.log); grep -c "^Connection from " "${logs[0]}" || :'))
+}
 function State {
     [ordered]@{
+        local_connections = Connection-Count $left
+        peer_connections = Connection-Count $right
         local_logins = Login-Count $left
         peer_logins = Login-Count $right
         peer_upgrades = @((Trace $peer) | Where-Object { $_.path -ceq '/terminal' -and $_.semantic -ceq 'websocket' }).Count
@@ -393,6 +400,7 @@ try {
                 $null = Await { (State).peer_sessions -ccontains $id } 'Peer does not own the opened PTY.'
                 $live = State
                 Check ($live.peer_logins -eq $before.peer_logins + 1 -and $live.local_logins -eq $before.local_logins -and
+                    $live.peer_connections -eq $before.peer_connections + 1 -and $live.local_connections -eq $before.local_connections -and
                     $live.peer_upgrades -eq $before.peer_upgrades + 1 -and !$live.broker_sessions.Count) 'One exact peer upgrade, PTY and SSH login expected.'
                 Pass 'The registered wire route opened one real PTY and returned shell output from the peer.'
                 Move-Host $peer $left
@@ -400,7 +408,8 @@ try {
                 Check ($staleStatus -like '*HTTP 409*') "The old route was not refused: $staleStatus"
                 $stale = State
                 Check ($stale.peer_sessions -ccontains $id -and $stale.peer_logins -eq $live.peer_logins -and
-                    $stale.local_logins -eq $live.local_logins -and $stale.peer_upgrades -eq $live.peer_upgrades + 1) 'Stale route changed live sessions or opened SSH.'
+                    $stale.local_logins -eq $live.local_logins -and $stale.peer_connections -eq $live.peer_connections -and
+                    $stale.local_connections -eq $live.local_connections -and $stale.peer_upgrades -eq $live.peer_upgrades + 1) 'Stale route changed live sessions or opened SSH.'
                 $fresh = Read-Binding $east
                 $updated = $fresh.routes | Where-Object { $_.profiles[0].name -ceq $hostAlias }
                 $other = New-Socket $fresh $updated $east
@@ -408,7 +417,8 @@ try {
                     $otherId = Invoke-WireRoundTrip $other a
                     $after = State
                     Check ($otherId -cne $id -and $after.local_logins -eq $stale.local_logins + 1 -and
-                        $after.peer_logins -eq $stale.peer_logins -and $after.peer_sessions -ccontains $otherId -and
+                        $after.peer_logins -eq $stale.peer_logins -and $after.local_connections -eq $stale.local_connections + 1 -and
+                        $after.peer_connections -eq $stale.peer_connections -and $after.peer_sessions -ccontains $otherId -and
                         !$after.broker_sessions.Count) 'Fresh route was not a distinct PTY on the moved SSH endpoint.'
                     Pass 'The stale route returned 409 without SSH, and an explicit fresh upgrade used the new endpoint.'
                     Evidence wire @{ initial_pty = $id; after_address_change_pty = $otherId; before = $before; active = $live; stale = $stale; after = $after }
@@ -443,6 +453,7 @@ public static class B18TerminalDesktop
         $one = State
         Check ($one.peer_sessions -ccontains $firstId -and !$one.broker_sessions.Count -and
             $one.peer_logins -eq $before.peer_logins + 1 -and $one.local_logins -eq $before.local_logins -and
+            $one.peer_connections -eq $before.peer_connections + 1 -and $one.local_connections -eq $before.local_connections -and
             $one.peer_upgrades -eq $before.peer_upgrades + 1) 'First explicit WinUI open did not create exactly one peer PTY and SSH login.'
         Pass 'Selecting the registered host made no SSH connection; explicit open sent real keyboard input to one peer PTY.'
         Show-ServiceWindow Palette
@@ -497,7 +508,9 @@ public static class B18TerminalDesktop
         $changedState = State
         Check ($changedId -cne $firstId -and $changedId -cne $westId -and
             $changedState.peer_sessions -ccontains $changedId -and !$changedState.broker_sessions.Count -and
-            $changedState.local_logins -eq $westState.local_logins + 1 -and $changedState.peer_logins -eq $westState.peer_logins) 'Fresh open did not use the changed SSH route through the peer daemon.'
+            $changedState.local_logins -eq $westState.local_logins + 1 -and $changedState.peer_logins -eq $westState.peer_logins -and
+            $changedState.local_connections -eq $westState.local_connections + 1 -and
+            $changedState.peer_connections -eq $westState.peer_connections) 'Fresh open did not use the changed SSH route through the peer daemon.'
         Pass 'Switching registration isolated PTYs; stale focus refused address changes and explicit fresh open reached the new OpenSSH endpoint.'
         Show-ServiceWindow Palette
         Select-Service RegisteredPalette $legacy
