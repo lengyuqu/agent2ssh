@@ -385,23 +385,31 @@ final class WebDavStore {
         }
     }
 
-    func beginPush() {
-        guard supportsWebDAV, bound, busy == nil, pendingConfirmation == nil, let config else { return }
-        guard checkRemoteCapability() else { return }
-        if formDirty {
-            actionError = L("有未保存的修改。请先保存配置，再上传备份。")
-            return
+    var pushUnavailableReason: String? {
+        guard canConfirmRemoteTarget else {
+            return L("当前服务无法校验 WebDAV 目标，请升级后再上传或恢复云端配置。")
         }
-        guard config.enabled else {
-            actionError = L("WebDAV 同步未启用，请先启用并保存配置。")
-            return
+        guard busy == nil else { return L("请等待当前 WebDAV 操作完成。") }
+        guard pendingConfirmation == nil else { return L("请先完成当前 WebDAV 确认。") }
+        guard !formDirty else { return L("有未保存的修改。请先保存配置，再上传备份。") }
+        guard let config, !loading else { return L("尚未读取到 WebDAV 配置。") }
+        guard config.enabled else { return L("WebDAV 同步未启用，请先启用并保存配置。") }
+        guard config.configured else { return L("WebDAV 配置不完整，请检查 URL 与远端路径。") }
+        return nil
+    }
+
+    @discardableResult
+    func beginPush() -> Bool {
+        guard supportsWebDAV, busy == nil, pendingConfirmation == nil, let config else { return false }
+        if let reason = pushUnavailableReason {
+            actionError = reason
+            return false
         }
-        guard config.configured else {
-            actionError = L("WebDAV 配置不完整，请检查 URL 与远端路径。")
-            return
-        }
+        actionNotice = nil
+        actionError = nil
         pendingConfirmation = WebDavConfirmation(
             id: UUID(), kind: .push, epoch: epoch, target: DesktopWebDavTarget(config))
+        return true
     }
 
     func pullBackup() async {
@@ -469,14 +477,15 @@ final class WebDavStore {
             id: UUID(), kind: .restoreDownload(download), epoch: epoch, target: target)
     }
 
-    func cancelConfirmation() {
+    func cancelConfirmation(id: UUID? = nil) {
+        guard id == nil || pendingConfirmation?.id == id else { return }
         pendingConfirmation = nil
     }
 
     @discardableResult
-    func confirmPending() async -> Bool {
+    func confirmPending(id: UUID? = nil) async -> Bool {
         guard busy == nil else { return false }
-        guard let plan = pendingConfirmation else { return false }
+        guard let plan = pendingConfirmation, id == nil || id == plan.id else { return false }
         pendingConfirmation = nil
         guard plan.epoch == epoch else {
             actionError = L("daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
@@ -526,9 +535,13 @@ final class WebDavStore {
             let result = try await service.push(expected: target)
             guard current == epoch else { return }
             status = result
-            let remote = result.lastRemotePath ?? config?.remotePath ?? ""
-            let size = result.lastUploadedBytes.map { P3Bytes.human(Int64($0)) } ?? L("大小未知")
-            actionNotice = L("已上传加密备份到 \(remote)（密文 \(size)）。")
+            if result.lastSuccess == true {
+                let remote = result.lastRemotePath ?? target.remotePath
+                let size = result.lastUploadedBytes.map { P3Bytes.human(Int64($0)) } ?? L("大小未知")
+                actionNotice = L("已上传加密备份到 \(remote)（密文 \(size)）。")
+            } else {
+                actionError = result.lastMessage ?? L("未能确认 WebDAV 上传结果。")
+            }
             await loadConfig(force: true)
         } catch {
             guard current == epoch else { return }

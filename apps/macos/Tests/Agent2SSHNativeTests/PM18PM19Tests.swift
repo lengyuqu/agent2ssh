@@ -173,6 +173,8 @@ private final class FakeWebDavService: WebDavService {
     var delayMs = 0
     var calls: [String] = []
     var updateRequests: [DesktopWebDavUpdateRequest] = []
+    var pushTargets: [DesktopWebDavTarget] = []
+    var pushStatus = davStatus(lastAction: "upload", lastSuccess: true, bytes: 4096)
     var restoreIds: [String?] = []
     var pullResult = DesktopWebDavPullResult(id: "download-1", path: "/tmp/profile/webdav-downloads/download-1.backup",
                                              bytes: 2048, fileCount: 3, remotePath: "agent2ssh/sync.json")
@@ -231,8 +233,9 @@ private final class FakeWebDavService: WebDavService {
     }
 
     func push(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
+        pushTargets.append(expected)
         try await record("push")
-        status = davStatus(lastAction: "upload", lastSuccess: true, bytes: 4096)
+        status = pushStatus
         return status
     }
 
@@ -647,6 +650,105 @@ private func waitUntil(_ timeout: Duration = .seconds(2),
         #expect(diff.onlyInAgent2Ssh.first?.addressLine == "u@h:22")
         #expect(diff.onlyInSshConfig.isEmpty)
         #expect(diff.conflicts.first?.field == "port")
+    }
+}
+
+@Suite @MainActor
+struct M14WebDavPaletteTests {
+    private let capabilities: Set<String> = ["webdav.sync", "webdav.expected_target"]
+    private let commandID = "tool:webdav-sync"
+
+    private func workspace(_ service: FakeWebDavService,
+                           capabilities: Set<String>? = nil) async -> Workspace {
+        let workspace = Workspace()
+        let supported = capabilities ?? self.capabilities
+        workspace.seedForTest(capabilities: supported)
+        workspace.webdav.bind(service, revision: workspace.hostRevision, capabilities: supported)
+        await workspace.webdav.loadIfNeeded()
+        return workspace
+    }
+
+    @Test func findsTheCommandAndRequiresTheExistingUploadConfirmation() async throws {
+        let service = FakeWebDavService()
+        let workspace = await workspace(service)
+        let commands = PaletteModel.commands(for: workspace)
+        for query in ["Sync now", "wEbDaV", "立即同步"] {
+            #expect(PaletteSearch.filter(commands, query: query).contains { $0.id == commandID && $0.isEnabled })
+        }
+        #expect(!RemotePaletteModel.commands(for: workspace, query: "WebDAV").contains { $0.id == commandID })
+        let command = try #require(commands.first { $0.id == commandID })
+        guard case let .webDavSync(request) = command.destination else {
+            throw ValidationError("Expected a WebDAV confirmation destination")
+        }
+        #expect(request.prepare(in: workspace))
+        #expect(workspace.settingsSection == .configSync)
+        let plan = try #require(workspace.webdav.pendingConfirmation)
+        #expect(plan.message.contains("https://dav.example/remote"))
+        #expect(plan.message.contains("alice"))
+        #expect(plan.message.contains("agent2ssh/sync.json"))
+        #expect(!request.prepare(in: workspace))
+        #expect(workspace.webdav.pendingConfirmation?.id == plan.id)
+        workspace.webdav.cancelConfirmation(id: plan.id)
+        #expect(service.pushTargets.isEmpty && service.updateRequests.isEmpty)
+        #expect(request.prepare(in: workspace))
+        let next = try #require(workspace.webdav.pendingConfirmation)
+        #expect(await workspace.webdav.confirmPending(id: plan.id) == false)
+        #expect(await workspace.webdav.confirmPending(id: next.id))
+        #expect(service.pushTargets == [DesktopWebDavTarget(service.current)])
+        #expect(workspace.webdav.actionNotice != nil)
+    }
+
+    @Test func checksDirtyDisabledUnavailableAndStaleWorkspaces() async throws {
+        let service = FakeWebDavService()
+        let workspace = await workspace(service)
+        let request = WebDavPaletteRequest(workspace)
+        workspace.webdav.setRemotePath("edited/backup.json")
+        #expect(!request.prepare(in: workspace))
+        #expect(workspace.webdav.draftRemotePath == "edited/backup.json" && workspace.webdav.formDirty)
+        #expect(workspace.webdav.pendingConfirmation == nil && service.updateRequests.isEmpty)
+
+        let unavailable = await self.workspace(FakeWebDavService(), capabilities: ["webdav.sync"])
+        #expect(!WebDavPaletteRequest(unavailable).prepare(in: unavailable))
+        let unbound = await self.workspace(FakeWebDavService(), capabilities: [])
+        #expect(!WebDavPaletteRequest(unbound).prepare(in: unbound))
+        let disabled = await self.workspace(FakeWebDavService(config: davConfig(enabled: false)))
+        #expect(!WebDavPaletteRequest(disabled).prepare(in: disabled))
+        let other = await self.workspace(FakeWebDavService())
+        #expect(!request.prepare(in: other))
+        let stale = WebDavPaletteRequest(other)
+        other.seedForTest(capabilities: capabilities)
+        #expect(!stale.prepare(in: other))
+    }
+
+    @Test func savingAndChangingTheTargetBlockTheCapturedAction() async throws {
+        let service = FakeWebDavService()
+        let workspace = await workspace(service)
+        let request = WebDavPaletteRequest(workspace)
+        service.delayMs = 80
+        let save = Task { await workspace.webdav.save() }
+        try await waitUntil { workspace.webdav.busy == .saving }
+        #expect(!request.prepare(in: workspace))
+        #expect(workspace.webdav.pendingConfirmation == nil)
+        #expect(await save.value)
+
+        service.current = davConfig(remotePath: "external/backup.json")
+        await workspace.webdav.loadConfig()
+        #expect(!request.prepare(in: workspace))
+        #expect(service.pushTargets.isEmpty)
+        #expect(WebDavPaletteRequest(workspace).prepare(in: workspace))
+        #expect(workspace.webdav.pendingConfirmation?.message.contains("external/backup.json") == true)
+    }
+
+    @Test func failedUploadStatusDoesNotShowSuccess() async throws {
+        let service = FakeWebDavService()
+        service.pushStatus = davStatus(lastAction: "upload", lastSuccess: false, lastMessage: "fixture error")
+        let workspace = await workspace(service)
+        #expect(WebDavPaletteRequest(workspace).prepare(in: workspace))
+        #expect(await workspace.webdav.confirmPending())
+        #expect(service.pushTargets.count == 1)
+        #expect(workspace.webdav.actionNotice == nil)
+        #expect(workspace.webdav.actionError == "fixture error")
+        #expect(workspace.webdav.status?.lastSuccess == false)
     }
 }
 

@@ -5130,3 +5130,9 @@
 "请先处理当前文件草稿，再使用命令面板导航。" = "Finish or clear the current file draft before navigating with the command palette.";
 "当前服务找不到该剧本。" = "The current service could not find this playbook.";
 "请先处理当前剧本草稿，再使用命令面板导航。" = "Finish or clear the current playbook draft before navigating with the command palette.";
+"WebDAV 立即同步…" = "Sync now with WebDAV…";
+"在 WebDAV 设置中核对目标并确认上传" = "Review the destination and confirm in WebDAV settings";
+"请先完成当前配置确认。" = "Finish the current configuration confirmation first.";
+"请等待当前 WebDAV 操作完成。" = "Wait for the current WebDAV operation to finish.";
+"请先完成当前 WebDAV 确认。" = "Finish the current WebDAV confirmation first.";
+"未能确认 WebDAV 上传结果。" = "The WebDAV upload result could not be confirmed.";
