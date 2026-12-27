@@ -15,8 +15,10 @@ internal static class RegisteredPaletteTests
             .Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal);
         Check(protocol.SetEquals(["ssh_load_tools", "ssh_events_subscribe"]), "the two negotiated protocol descriptions");
         Check(RegisteredPaletteModel.Tools.Count(tool => tool.Surface == RegisteredPaletteSurface.Connections) == 4 &&
-            RegisteredPaletteModel.Tools.Count(tool => tool.Surface == RegisteredPaletteSurface.Form) == 89,
-            "89 native forms and four bound connection operations");
+            RegisteredPaletteModel.Tools.Count(tool => tool.Surface == RegisteredPaletteSurface.Form) == 83 &&
+            RegisteredPaletteModel.Tools.Count(tool => tool.Surface == RegisteredPaletteSurface.Team) == 3 &&
+            RegisteredPaletteModel.Tools.Count(tool => tool.Surface == RegisteredPaletteSurface.Sync) == 3,
+            "83 native forms, four connection operations and six dedicated configuration destinations");
 
         const string alias = "stage host";
         const string command = "  > SSH_SFTP_WRITE   stage host /One/Two  Spaces.txt  ";

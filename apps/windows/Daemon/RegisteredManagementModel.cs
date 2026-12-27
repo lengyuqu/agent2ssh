@@ -19,6 +19,8 @@ internal sealed record RegisteredManagementBinding(RegisteredConnectionBinding C
         PeerSupports(capability);
     internal bool PeerSupports(string capability) => Connection.Peer.Capabilities?.Contains(capability) == true;
 
+    internal bool CanExtendSettings => Settings && Trusted && Both(SettingsCapability) &&
+        Both("remote.workflow.extended_settings");
     internal bool CanWebDav => Settings && Trusted && Both(SettingsCapability) &&
         Both("webdav.sync") && Both("webdav.expected_target");
     internal bool CanResident => NonFile && Both(NonFileCapability);
@@ -31,6 +33,8 @@ internal sealed record RegisteredManagementBinding(RegisteredConnectionBinding C
 
     internal string? RouteBlock(string tool) => tool switch
     {
+        "team" or "templates" or "sync" or "ssh_doctor" when !CanExtendSettings =>
+            "需要两端支持扩展设置、完整管理权限和可信连接。",
         "keys" when !PrivateManagement || !Trusted || !Both(RegisteredKeyBinding.Capability) => Unsupported,
         "connections" when !Connection.CanReadStatus => Unsupported,
         "recordings" when !Settings || !Trusted || !Both(SettingsCapability) => Unsupported,
@@ -66,7 +70,7 @@ internal static class RegisteredManagementModel
     internal const string MenuId = "MenuRegisteredManagement";
 
     internal static bool Delegated(string tool) => tool is "keys" or "connections" or "recordings" or
-        "snapshots" or "activity" or "containers" or "ssh_sftp_ls" or "palette";
+        "snapshots" or "activity" or "containers" or "ssh_sftp_ls" or "palette" or "team" or "templates" or "sync" or "ssh_doctor";
 
     internal static string? WebDavBlock(DesktopWebDavConfigView view, RegisteredWebDavAction action)
     {

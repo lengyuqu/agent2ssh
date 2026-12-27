@@ -32,6 +32,21 @@ internal static class RegisteredManagementTests
         Check(binding.RouteBlock("ssh_sftp_ls") == null && (binding with { Files = false }).RouteBlock("ssh_sftp_ls") != null,
             "selected peer file permission");
 
+        var upgraded = binding with { Connection = connection with
+        {
+            Local = local with { Capabilities = [.. capabilities, "remote.workflow.extended_settings"] },
+            Peer = peer with { Capabilities = [.. capabilities, "remote.workflow.extended_settings"] }
+        }};
+        foreach (var page in new[] { "team", "templates", "sync", "ssh_doctor" })
+        {
+            Check(RegisteredManagementModel.Delegated(page) && upgraded.RouteBlock(page) == null &&
+                binding.RouteBlock(page) != null && (upgraded with { Settings = false }).RouteBlock(page) != null &&
+                (upgraded with { Trusted = false }).RouteBlock(page) != null &&
+                (upgraded with { Connection = upgraded.Connection with { Peer = peer } }).RouteBlock(page) != null,
+                "B17 only bound, trusted and upgraded services can open " + page);
+        }
+        Console.WriteLine("PASS B17 extended settings routes and capability gates");
+
         var status = new DesktopWebDavStatus(true, true, null, null, null, null, null, null, null, null, null);
         var saved = new DesktopWebDavConfigView(true, true, "http://127.0.0.1:5432/vault", "test", "first.backup",
             true, true, status);

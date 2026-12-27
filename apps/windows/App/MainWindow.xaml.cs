@@ -76,6 +76,7 @@ public sealed partial class MainWindow : Window
         reviewClock.Tick += (_, _) => TickReview();
         // The stored mode decides the first layout, so it is read before the first terminal pass.
         LoadLayout();
+        InitializeAutoBackup();
         Root.Loaded += (_, _) =>
         {
             double scale = Root.XamlRoot.RasterizationScale;
@@ -111,6 +112,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closed = true;
+            StopAutoBackup();
             finding?.Cancel();
             redraw.Stop();
             // Child windows are independent top-level windows, so they have to be closed here or

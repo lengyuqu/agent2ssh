@@ -6,7 +6,7 @@ namespace Agent2SSHNative;
 
 internal enum RegisteredPaletteArgument { None, Host, File, Task, Id, Name, Environment, Service, Path }
 internal enum RegisteredPaletteAccess { Bound, Management, Connection, NonFile, Advanced, Settings, Service, Container, Protocol }
-internal enum RegisteredPaletteSurface { Form, Connections, Protocol }
+internal enum RegisteredPaletteSurface { Form, Connections, Team, Sync, Protocol }
 
 internal sealed record RegisteredPaletteTool(string Name, string Label, string Group,
     RegisteredPaletteAccess Access = RegisteredPaletteAccess.Bound,
@@ -92,11 +92,11 @@ internal static class RegisteredPaletteModel
         new("ssh_approval_policies_list", "查看及编辑审批策略", "admin", RegisteredPaletteAccess.Management, Capabilities: "approval.policy_editor"),
         new("ssh_approval_check", "匹配当前审批策略", "admin", RegisteredPaletteAccess.Management, RegisteredPaletteArgument.Host, "approval.policy_editor"),
         new("ssh_webhook_config", "配置 Webhook 通知", "admin", RegisteredPaletteAccess.Settings),
-        new("ssh_config_export", "导出团队配置", "admin", RegisteredPaletteAccess.Settings),
-        new("ssh_config_import", "预览并导入团队配置", "admin", RegisteredPaletteAccess.Settings),
-        new("ssh_config_import_preview", "预览团队配置差异", "admin", RegisteredPaletteAccess.Settings),
-        new("ssh_sync_diff", "查看 SSH 同步差异", "admin", RegisteredPaletteAccess.Settings),
-        new("ssh_sync_export", "导出 OpenSSH Include", "admin", RegisteredPaletteAccess.Settings),
+        new("ssh_config_export", "导出团队配置", "admin", RegisteredPaletteAccess.Settings, Surface: RegisteredPaletteSurface.Team),
+        new("ssh_config_import", "预览并导入团队配置", "admin", RegisteredPaletteAccess.Settings, Surface: RegisteredPaletteSurface.Team),
+        new("ssh_config_import_preview", "预览团队配置差异", "admin", RegisteredPaletteAccess.Settings, Surface: RegisteredPaletteSurface.Team),
+        new("ssh_sync_diff", "查看 SSH 同步差异", "admin", RegisteredPaletteAccess.Settings, Surface: RegisteredPaletteSurface.Sync),
+        new("ssh_sync_export", "导出 OpenSSH Include", "admin", RegisteredPaletteAccess.Settings, Surface: RegisteredPaletteSurface.Sync),
         new("ssh_redact_rule_list", "脱敏规则列表", "rules", RegisteredPaletteAccess.Settings, RegisteredPaletteArgument.Name),
         new("ssh_redact_rule_add", "新增脱敏规则", "rules", RegisteredPaletteAccess.Settings, RegisteredPaletteArgument.Name),
         new("ssh_redact_rule_update", "编辑脱敏规则", "rules", RegisteredPaletteAccess.Settings, RegisteredPaletteArgument.Name),
@@ -111,7 +111,7 @@ internal static class RegisteredPaletteModel
         new("ssh_algo_prefs_set", "保存 SSH 算法偏好", "rules", RegisteredPaletteAccess.Settings),
         new("ssh_algo_prefs_clear", "清除 SSH 算法偏好", "rules", RegisteredPaletteAccess.Settings),
         new("ssh_audit_export", "筛选并另存审计记录", "diagnostics", RegisteredPaletteAccess.NonFile),
-        new("ssh_doctor", "运行所选服务诊断", "diagnostics", RegisteredPaletteAccess.Settings, RegisteredPaletteArgument.Service),
+        new("ssh_doctor", "运行所选服务诊断", "diagnostics", RegisteredPaletteAccess.Settings, RegisteredPaletteArgument.Service, Surface: RegisteredPaletteSurface.Sync),
         new("ssh_metrics", "查看当前运行指标", "diagnostics", RegisteredPaletteAccess.NonFile, Capabilities: "remote.workflow.metrics"),
         new("ssh_metrics_trend", "查看指标趋势", "diagnostics", RegisteredPaletteAccess.NonFile, Capabilities: "remote.workflow.metrics"),
         new("ssh_health_snapshot", "查看或主动采集健康快照", "diagnostics", RegisteredPaletteAccess.NonFile),

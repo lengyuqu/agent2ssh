@@ -41,6 +41,10 @@ internal sealed partial class RegisteredManagementWindow : Window
         (Button("代理", "Proxies"), "proxies"),
         (Button("密钥", "Keys"), "keys"),
         (Button("终端录制", "Recordings"), "recordings"),
+        (Button("团队配置", "Team"), "team"),
+        (Button("内置模板", "Templates"), "templates"),
+        (Button("SSH 同步", "Sync"), "sync"),
+        (Button("远程 Doctor", "Doctor"), "ssh_doctor"),
         (Button("配置快照", "Snapshots"), "snapshots"),
         (Button("容器", "Containers"), "containers"),
         (Button("审批策略", "Policies"), "policies"),
@@ -137,8 +141,29 @@ internal sealed partial class RegisteredManagementWindow : Window
 
     private StackPanel BuildBody()
     {
-        tools.Children.Add(Bar(routes.Take(6).Select(route => route.Button).ToArray()));
-        tools.Children.Add(Bar(routes.Skip(6).Select(route => route.Button).ToArray()));
+        var shortcuts = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
+        foreach (var (button, _) in routes)
+        {
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            shortcuts.Children.Add(button);
+        }
+        void ArrangeShortcuts(double width)
+        {
+            int columns = Math.Clamp((int)(width / 126), 1, 6);
+            if (columns == shortcuts.ColumnDefinitions.Count) return;
+            shortcuts.ColumnDefinitions.Clear();
+            shortcuts.RowDefinitions.Clear();
+            for (int i = 0; i < columns; i++) shortcuts.ColumnDefinitions.Add(new ColumnDefinition());
+            for (int i = 0; i < routes.Length; i++)
+            {
+                if (i % columns == 0) shortcuts.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetColumn(routes[i].Button, i % columns);
+                Grid.SetRow(routes[i].Button, i / columns);
+            }
+        }
+        ArrangeShortcuts(800);
+        shortcuts.SizeChanged += (_, args) => ArrangeShortcuts(args.NewSize.Width);
+        tools.Children.Add(shortcuts);
         tools.Children.Add(Bar(hosts, filePath));
         tools.Children.Add(Bar(proxyForHost, files));
         tools.Children.Add(Bar(paletteQuery, palette));

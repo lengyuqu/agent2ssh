@@ -38,6 +38,22 @@ foreach ($tool in $tools) {
         if ($tool -in 'ssh_load_tools','ssh_events_subscribe') {
             $route = 'protocol'
             Wait-Until { (Element Status).Current.Name -like '*MCP*' } 'No protocol guidance' 3
+        } elseif ($tool -in 'ssh_config_export','ssh_config_import','ssh_config_import_preview') {
+            $route = 'team'
+            Wait-Until { (Label RegisteredTeamSource).Contains($peerAlias) -and (Visible RegisteredTeamExport) } "Missing team page for $tool"
+            Close-Tool RegisteredTeamService
+            [void][HostReviewWindow]::SetForegroundWindow([IntPtr]$surface.Current.NativeWindowHandle)
+        } elseif ($tool -in 'ssh_sync_diff','ssh_sync_export','ssh_doctor') {
+            $route = 'sync'
+            Wait-Until { (Label RegisteredSyncSource).Contains($peerAlias) } "Wrong sync target for $tool"
+            if ($tool -eq 'ssh_doctor') {
+                Wait-Until { Visible RegisteredSyncDoctorReport } 'Missing service doctor report'
+                $readTools.Add($tool)
+            } else {
+                Wait-Until { Visible RegisteredSyncExport } 'Missing SSH sync action'
+            }
+            Close-Tool RegisteredSyncService
+            [void][HostReviewWindow]::SetForegroundWindow([IntPtr]$surface.Current.NativeWindowHandle)
         } elseif ($tool -in 'ssh_list_hosts','ssh_connection_status','ssh_connect','ssh_disconnect') {
             $route = 'connections'
             Wait-Until { (Label RegisteredConnectionsStatus) -like "*$peerAlias*" } "Wrong connection target for $tool"
@@ -51,7 +67,7 @@ foreach ($tool in $tools) {
             $buttons = @($controls | ForEach-Object { $_.Current.AutomationId } |
                 Where-Object { $_ -like 'RegisteredPalette*' -and $_ -notin 'RegisteredPaletteBack','RegisteredPaletteAcknowledgeUnknown' })
             Check ($buttons.Count -gt 0) "No operation button for $tool"
-            if ($tool -in 'ssh_doctor','ssh_config_export','ssh_audit','ssh_metrics','ssh_metrics_trend',
+            if ($tool -in 'ssh_audit','ssh_metrics','ssh_metrics_trend',
                 'ssh_list_daemons','ssh_daemons_view','ssh_daemon_diagnose','ssh_daemon_version_check',
                 'ssh_algo_prefs_get','ssh_highlight_rule_list','ssh_redact_rule_list','ssh_approval_policies_list') {
                 Press-Palette Read

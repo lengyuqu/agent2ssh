@@ -8,10 +8,35 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
+    private RegisteredTeamWindow? registeredTeam;
+    private RegisteredSyncWindow? registeredSync;
     private RegisteredPaletteWindow? registeredPalette;
     private RegisteredFilesWindow? registeredFiles;
     private RegisteredManagementWindow? registeredManagement;
     private bool registeredNavigating;
+
+    private RegisteredTeamWindow TeamWorkspace()
+    {
+        if (registeredTeam is { } existing) return existing;
+        RegisteredTeamWindow? window = null;
+        window = new RegisteredTeamWindow(this, (target, tool, args) =>
+            NavigateRegistered(target, tool, args, () => window == registeredTeam && window?.NavigationCurrent(target) == true));
+        window.Closed += (_, _) => { if (window == registeredTeam) registeredTeam = null; };
+        return registeredTeam = window;
+    }
+
+    private RegisteredSyncWindow SyncWorkspace()
+    {
+        if (registeredSync is { } existing) return existing;
+        var window = new RegisteredSyncWindow(this);
+        window.Closed += (_, _) => { if (window == registeredSync) registeredSync = null; };
+        return registeredSync = window;
+    }
+
+    private void OpenRegisteredTeam() { if (MayOpenServiceTools) TeamWorkspace().Activate(); }
+    private void OpenRegisteredSync() { if (MayOpenServiceTools) SyncWorkspace().Activate(); }
+    private void OpenRegisteredTeamClick(object sender, RoutedEventArgs e) => OpenRegisteredTeam();
+    private void OpenRegisteredSyncClick(object sender, RoutedEventArgs e) => OpenRegisteredSync();
 
     private RegisteredPaletteWindow PaletteWorkspace()
     {
@@ -57,6 +82,8 @@ public sealed partial class MainWindow
 
     private void CloseServiceWorkspaces()
     {
+        registeredTeam?.ForceClose();
+        registeredSync?.ForceClose();
         registeredPalette?.ForceClose();
         registeredManagement?.ForceClose();
         if (registeredFiles != null) registeredFiles.ForceClose();
@@ -105,6 +132,19 @@ public sealed partial class MainWindow
                     return await ActivityWorkspace().ShowService(source, bound, Current, ct);
                 case "containers":
                     return await ShowRegisteredContainers(source, bound, Current, ct);
+                case "team":
+                case "templates":
+                case "ssh_config_import":
+                case "ssh_config_export":
+                case "ssh_config_import_preview":
+                    return await TeamWorkspace().OpenAsync(bound, tool, arguments);
+                case "sync":
+                case "ssh_sync_diff":
+                case "ssh_sync_export":
+                case "ssh_doctor":
+                    // Opening a palette entry should not read the account's SSH
+                    // files. The operator requests the actual diff from the page.
+                    return await SyncWorkspace().OpenAsync(bound, tool == "ssh_sync_diff" ? "sync" : tool, arguments);
                 case "palette":
                     return await PaletteWorkspace().OpenAsync(bound, arguments);
                 case "ssh_sftp_ls":

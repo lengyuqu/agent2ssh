@@ -216,11 +216,15 @@ public sealed partial class MainWindow
             Add(ExitSubject.InflightOrUnknownOperation, "registered-connection", "登记服务连接", 1,
                 ExitImpact.ResultUnknown, "连接操作未确认，请在原登记服务核对主机状态，不要重复提交。");
 
-        if (registeredPalette?.HasDraft == true || registeredManagement?.HasDraft == true)
+        if (registeredTeam?.HasDraft == true || registeredPalette?.HasDraft == true || registeredManagement?.HasDraft == true)
             Add(ExitSubject.RegisteredWorkspaceDraft, "registered-workspace-draft", "登记服务操作与管理", 1,
                 ExitImpact.UnsavedDraft, "退出会丢弃尚未提交的登记服务草稿。");
 
-        if (registeredPalette?.HasUnknown == true || registeredManagement?.HasUnknown == true ||
+        if (AutoBackupUnknown)
+            Add(ExitSubject.InflightOrUnknownOperation, "webdav-auto", "本机自动备份", 1,
+                ExitImpact.ResultUnknown, "自动备份结果待核对，请在原账户确认。");
+        if (registeredTeam?.HasUnknown == true || registeredSync?.HasUnknown == true ||
+            registeredPalette?.HasUnknown == true || registeredManagement?.HasUnknown == true ||
             registeredFiles?.HasUnknown == true || RegisteredFilesWindow.HasUnknownQueue(this))
             Add(ExitSubject.InflightOrUnknownOperation, "registered-workspace-write", "登记服务操作与传输", 1,
                 ExitImpact.ResultUnknown, "登记服务操作或传输结果未确认，请在原服务核对，不要重发。");
@@ -512,6 +516,18 @@ public sealed partial class MainWindow
         {
             SetExitStatusText("请先在登记服务连接窗口完成确认，或等待本次请求返回。");
             connections.Activate();
+            return true;
+        }
+        if (AutoBackupBusy)
+        {
+            SetExitStatusText("本机自动备份正在运行，请等待操作完成。");
+            return true;
+        }
+        if (registeredTeam?.Busy == true || registeredSync?.Busy == true)
+        {
+            SetExitStatusText("登记服务配置或同步操作正在进行，请先处理当前请求。");
+            if (registeredTeam?.Busy == true) registeredTeam.Activate();
+            else registeredSync?.Activate();
             return true;
         }
         if (registeredNavigating || registeredPalette?.Busy == true || registeredManagement?.Busy == true ||

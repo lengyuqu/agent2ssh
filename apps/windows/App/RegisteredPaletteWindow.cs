@@ -251,7 +251,7 @@ internal sealed class RegisteredPaletteWindow : Window
             using var timeout = Deadline(55);
             var current = await broker.BindRegisteredPalette(selected.Binding.Alias, timeout.Token, selected.Binding);
             Recheck(current, selected, tool, target.Host, broker);
-            if (tool.Surface == RegisteredPaletteSurface.Connections)
+            if (tool.Surface is RegisteredPaletteSurface.Connections or RegisteredPaletteSurface.Team or RegisteredPaletteSurface.Sync)
                 return await navigate(selected.Binding, tool.Name, raw);
 
             var candidate = new RegisteredPaletteOperation(this, broker, selected, tool, target, lifetime.Token);

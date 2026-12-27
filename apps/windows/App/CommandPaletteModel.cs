@@ -130,6 +130,8 @@ internal static class CommandPaletteModel
         new("nav-registered-palette", "登记服务命令面板", "MCP 工具、操作表单与所选服务", "工具", "registered palette remote mcp tools 登记服务命令面板"),
         new("nav-registered-files", "登记服务文件", "所选服务的 SSH 文件、批处理与后台队列", "工具", "registered files remote sftp files 登记服务文件"),
         new("nav-registered-management", "登记服务管理", "选择服务，管理代理、策略、常驻会话和 WebDAV", "工具", "registered management remote management webdav 登记服务管理"),
+        new("nav-registered-team", "登记服务团队配置", "导入、导出、比较配置及应用内置模板", "工具", "registered team team config import export templates 模板 登记服务团队配置"),
+        new("nav-registered-sync", "登记服务 SSH 同步与诊断", "核对对端 SSH 差异、导出 Include、运行只读 Doctor", "工具", "registered sync ssh sync doctor 远程诊断 远程体检 登记服务 SSH 同步与诊断"),
         new("nav-registered-activity", "登记服务活动", "选择服务，查看概览、实时事件、会话占用与连接拓扑", "工具", "registered activity remote overview events topology 远程活动 登记服务概览 远程事件 登记服务拓扑"),
         new("nav-registered-connections", "登记服务连接", "选择已登记服务，查看 SSH 保持状态或管理连接", "工具", "registered connections remote ssh 远程连接 保持 断开 重连"),
         new("nav-registered-keys", "登记服务密钥", "查看对端受管密钥和引用主机", "工具", "registered keys remote key references 远程密钥 受管密钥引用"),
@@ -167,6 +169,7 @@ internal static class CommandPaletteModel
         "nav-occupancy", "nav-connections", "nav-jobs", "nav-transfers", "nav-playbook-runs", "nav-files",
         "nav-file-batch", "nav-independent-files", "nav-approval-review", "nav-registered-activity", "nav-registered-connections",
         "nav-registered-palette", "nav-registered-files", "nav-registered-management",
+        "nav-registered-team", "nav-registered-sync",
         "nav-registered-keys", "open-registered-webdav", "open-webdav-sync", "nav-registered-settings", "open-execution-input", "open-execution-single",
         "open-execution-batch", "open-execution-ping", "open-execution-local"
     ];

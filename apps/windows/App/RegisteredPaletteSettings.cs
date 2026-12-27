@@ -30,13 +30,6 @@ internal sealed partial class RegisteredPaletteOperation
             case "ssh_webhook_config":
                 WebhookForm();
                 return true;
-            case "ssh_config_export":
-            case "ssh_config_import":
-            case "ssh_config_import_preview":
-            case "ssh_sync_diff":
-            case "ssh_sync_export":
-                ConfigurationForm();
-                return true;
             case "ssh_algo_prefs_get":
             case "ssh_algo_prefs_set":
             case "ssh_algo_prefs_clear":
@@ -45,9 +38,6 @@ internal sealed partial class RegisteredPaletteOperation
             case "ssh_audit":
             case "ssh_audit_export":
                 AuditForm();
-                return true;
-            case "ssh_doctor":
-                ReadAction("doctor", "检查所选服务");
                 return true;
             case "ssh_metrics":
                 ReadAction("metrics", "查看实时指标");
@@ -219,81 +209,6 @@ internal sealed partial class RegisteredPaletteOperation
             status.Text = $"已保存到 {file.Path}";
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
-    }
-
-    private void ConfigurationForm()
-    {
-        if (tool.Name == "ssh_config_export")
-        {
-            ReadAction("config/export", "查看团队配置");
-            ActionButton("保存为 JSON…", "Export", async ct =>
-            {
-                await Recheck(ct);
-                var bundle = await Read("config/export", ct);
-                await SaveText("agent2ssh-team", ".json", JsonSerializer.Serialize(bundle, Pretty), ct);
-            });
-            return;
-        }
-        bool sync = tool.Name.StartsWith("ssh_sync_", StringComparison.Ordinal);
-        TextBox? editor = null;
-        if (!sync)
-        {
-            editor = Text("Bundle", "团队配置（JSON）", multiline: true);
-            ActionButton("打开 JSON…", "Browse", async ct =>
-            {
-                var picker = new FileOpenPicker(window.AppWindow.Id);
-                picker.FileTypeFilter.Add(".json");
-                var file = await picker.PickSingleFileAsync();
-                if (file == null) return;
-                var text = await File.ReadAllTextAsync(file.Path, ct);
-                Json(text, JsonValueKind.Object);
-                await Recheck(ct);
-                editor.Text = text;
-                dirty = true;
-            });
-        }
-        JsonElement? preview = null;
-        string? frozen = null;
-        async Task<JsonElement> Review(CancellationToken ct)
-        {
-            await Recheck(ct);
-            return sync ? await Read("ssh-sync/diff", ct) :
-                await Request(RegisteredPaletteCall.Post("config/import/preview", Json(Required("Bundle"), JsonValueKind.Object)), ct);
-        }
-        ActionButton("预览差异", "Preview", async ct =>
-        {
-            preview = null;
-            var input = editor?.Text;
-            var data = await Review(ct);
-            if (editor?.Text != input) throw new InvalidDataException("内容已变化，请重新预览。");
-            frozen = input;
-            preview = data;
-            Show(data);
-            status.Text = "仅预览差异。请核对所选服务和配置内容。";
-        });
-        if (tool.Name is "ssh_sync_diff" or "ssh_config_import_preview") return;
-        ActionButton(sync ? "导出到服务设备…" : "导入团队配置…", "Submit", async ct =>
-        {
-            if (preview is not { } plan || editor?.Text != frozen) throw new InvalidDataException("请先重新预览。");
-            var summary = sync ? "写入所选服务账户的 SSH Include 文件。" : Field(plan, "summary");
-            if (!await Confirm(tool.Label + "？", summary + "\n" + JsonSerializer.Serialize(plan, Pretty))) return;
-            var current = await Review(ct);
-            if (!JsonElement.DeepEquals(plan, current) || editor?.Text != frozen)
-            {
-                preview = null;
-                throw new InvalidDataException("预览已过期，请重新核对。");
-            }
-            var call = sync ? RegisteredPaletteCall.Post("ssh-sync/export", new { }, true) :
-                RegisteredPaletteCall.Post("config/import", Json(frozen!, JsonValueKind.Object), true);
-            preview = null;
-            var reply = await Request(call, ct);
-            if (sync ? Field(reply, "path").Length == 0 : !reply.TryGetProperty("hosts_added", out _))
-                throw new ManagementResultUnknownException(new InvalidDataException("服务回执不完整。"));
-            window.RequireBroker(source);
-            Show(reply);
-            dirty = false;
-            status.Text = "已收到原登记服务回执。";
-        }, true);
     }
 
     private void WebhookForm()
