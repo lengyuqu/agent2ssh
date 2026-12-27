@@ -247,6 +247,19 @@ def active_shutdown(endpoint, ssh, http, evidence):
         evidence("active_shutdown", terminal_closed=True, event_stream_closed=True, shell_gone=True)
 
 
+def exercise_native_workspace(endpoint, out, evidence):
+    env = endpoint.env | {"AGENT2SSH_M11_04_ROOT": str(endpoint.root.parent)}
+    command = ["swift", "test", "--package-path", SCRIPTS.parent, "--jobs", "3",
+               "--disable-automatic-resolution", "--filter", "M11SystemConnectionLiveTests"]
+    log = out / "swift-live.log"
+    with log.open("xb") as output:
+        subprocess.run(command, env=env, stdout=output, stderr=subprocess.STDOUT, timeout=900, check=True)
+    messages = log.read_text(errors="replace")
+    assert "SIMULATED wake plus real loopback loss" in messages and "SIMULATED network change" in messages, log
+    evidence("native_workspace", simulated_wake=True, simulated_network_event=True,
+             registered_service=True, physical_wake=False, system_network_change=False)
+
+
 def run(args, helpers, evidence):
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="a11-04-") as directory:
         root = Path(directory)
@@ -257,6 +270,14 @@ def run(args, helpers, evidence):
                 ssh = {host: start_relay(stack, endpoint.ssh_port) for host in ("poc", "poc-alt")}
                 http = {host: start_relay(stack, int(endpoint.addr.rsplit(":", 1)[1])) for host in ssh}
                 configure_paths(endpoint, ssh)
+                if args.swift_live:
+                    peer = Endpoint(stack, helpers, root, "peer")
+                    peer.start()
+                    pids.extend([peer.process.pid, peer.ssh.pid])
+                    peer_http = start_relay(stack, int(peer.addr.rsplit(":", 1)[1]),
+                                            silence_file=root / "peer-http-silent")
+                    peer.url = f"http://127.0.0.1:{peer_http.server_address[1]}"
+                    endpoint.register(peer)
                 endpoint.start()
                 pids.extend([endpoint.process.pid, endpoint.ssh.pid])
                 evidence("fixture", daemon_pid=endpoint.process.pid, sshd_pid=endpoint.ssh.pid,
@@ -264,6 +285,10 @@ def run(args, helpers, evidence):
                          ssh_listener_ports={name: relay.server_address[1] for name, relay in ssh.items()},
                          sse_listener_ports={name: relay.server_address[1] for name, relay in http.items()})
                 exercise(endpoint, ssh, http, args, evidence)
+                if args.swift_live:
+                    exercise_native_workspace(endpoint, args.out, evidence)
+                    assert peer_http.counters()["discarded_bytes"] > 0, peer_http.counters()
+                    evidence("registered_peer_relay", **peer_http.counters())
                 active_shutdown(endpoint, ssh, http, evidence)
         finally:
             for label in ("local", "peer"):
@@ -283,6 +308,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new evidence directory")
     parser.add_argument("--seconds", type=int, default=300, help="uninterrupted terminal idle time")
     parser.add_argument("--cycles", type=int, default=20, help="path switches with terminal and SFTP round trips")
+    parser.add_argument("--swift-live", action="store_true",
+                        help="also test source Workspace recovery against the candidate daemons without a window")
     parser.add_argument("--fault-seconds", type=int, default=28, help="terminal close detection deadline")
     args = parser.parse_args()
     if not __debug__:
@@ -302,6 +329,7 @@ def main():
         "candidate_daemon_sha256": digest((helpers / "agent2ssh-daemon").read_bytes()),
         "cycles_requested": args.cycles,
         "idle_seconds_requested": args.seconds,
+        "swift_live_requested": args.swift_live,
         "physical_wake": "unverified",
         "system_network_interface_change": "unverified",
         "network_fixture": "two independent TCP loopback paths, explicit socket cuts and dropped relay bytes",
