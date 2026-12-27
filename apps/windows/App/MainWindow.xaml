@@ -1014,6 +1014,17 @@
                                     <Button x:Name="TunnelLocateHost" Content="定位主机" Click="LocateTunnelHost"
                                             AutomationProperties.AutomationId="TunnelLocateHost"/>
                                 </StackPanel>
+                                <Grid x:Name="TunnelTopologyScopePanel" ColumnSpacing="8" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="TunnelTopologyScope" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
+                                               AutomationProperties.AutomationId="TunnelTopologyScope"/>
+                                    <Button Grid.Column="1" x:Name="TunnelClearTopologyScope" Content="清除端点筛选"
+                                            Click="ClearTunnelTopologyScope" AutomationProperties.AutomationId="TunnelClearTopologyScope"/>
+                                </Grid>
                                 <TextBlock x:Name="TunnelNotice" Foreground="#B9C7D9" TextWrapping="Wrap"
                                            AutomationProperties.LiveSetting="Polite"
                                            AutomationProperties.AutomationId="TunnelNotice"/>

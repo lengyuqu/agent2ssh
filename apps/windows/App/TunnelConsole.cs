@@ -22,6 +22,7 @@ public sealed partial class MainWindow
     private const int TunnelPaneIndex = 2;
 
     private TunnelPageSnapshot? tunnelSnapshot;
+    private TopologyEndpointScope? tunnelTopologyScope;
     private ForwardRule[] tunnels => tunnelSnapshot?.Rules ?? [];
     private ForwardStatus[] tunnelStatuses => tunnelSnapshot?.Statuses ?? [];
     private bool tunnelBusy, tunnelsUnavailable, tunnelSnapshotUnknown = true, paintingTunnels;
@@ -38,6 +39,7 @@ public sealed partial class MainWindow
     private void ResetTunnels()
     {
         tunnelSnapshot = null;
+        tunnelTopologyScope = null;
         tunnelBusy = false;
         tunnelsUnavailable = false;
         tunnelSnapshotUnknown = true;
@@ -58,14 +60,14 @@ public sealed partial class MainWindow
 
     private void ShowTunnels(object sender, RoutedEventArgs e) => ShowTunnelPage();
 
-    private void ShowTunnelPage()
+    private void ShowTunnelPage(bool refresh = true)
     {
         ReviewTabs.SelectedIndex = TunnelPaneIndex;
         Page(ActivityPage);
         UpdateActivity();
         if (review is { } connection) RenderEvents(connection);
         OpenReview();
-        if (client is { } source) _ = LoadTunnels(source);
+        if (refresh && client is { } source) _ = LoadTunnels(source);
     }
 
     /// <summary>Opens the local tunnel list scoped to an exact configured alias.</summary>
@@ -169,6 +171,7 @@ public sealed partial class MainWindow
 
     private void ApplyTunnelHostFilter(string? alias, bool verified = true)
     {
+        ResetTopologyTunnelScope();
         tunnelHostRequest++;
         tunnelHostFilter = alias;
         tunnelHostFilterVerified = verified;
@@ -177,7 +180,51 @@ public sealed partial class MainWindow
         PaintTunnels();
     }
 
-    private ForwardRule[] VisibleTunnels() => TunnelFilterModel.Visible(tunnels, tunnelHostFilter);
+    private void OpenTopologyTunnelScope(TopologyEndpointScope scope, TunnelPageSnapshot page)
+    {
+        tunnelRead++;
+        tunnelHostRequest++;
+        tunnelTopologyScope = scope;
+        tunnelSnapshot = page;
+        tunnelSnapshotUnknown = tunnelsUnavailable = false;
+        tunnelNotice = tunnelHostNotice = tunnelBatchNotice = null;
+        ClearTunnelSelection(this, new RoutedEventArgs());
+        ShowTunnelPage(refresh: false);
+    }
+
+    private void ResetTopologyTunnelScope()
+    {
+        if (tunnelTopologyScope == null) return;
+        tunnelTopologyScope = null;
+        tunnelHostRequest++;
+        paintingTunnels = true;
+        try { TunnelList.SelectedItems.Clear(); }
+        finally { paintingTunnels = false; }
+    }
+
+    private void ClearTunnelTopologyScope(object sender, RoutedEventArgs e)
+    {
+        if (tunnelBusy || tunnelTopologyScope == null) return;
+        ResetTopologyTunnelScope();
+        tunnelHostNotice = tunnelHostFilterVerified ? null : "原主机筛选尚未核对，请重新选择主机。";
+        tunnelBatchNotice = null;
+        PaintTunnels();
+        if (tunnelSnapshotUnknown && client is { } source) _ = LoadTunnels(source);
+    }
+
+    private bool TunnelScopeVerified => tunnelTopologyScope is { } scope
+        ? !tunnelSnapshotUnknown && scope.Matches(tunnelSnapshot?.Instance, tunnels)
+        : tunnelHostFilterVerified;
+
+    private ForwardRule[] VisibleTunnels(TunnelPageSnapshot? page)
+    {
+        var rules = page?.Rules ?? [];
+        return tunnelTopologyScope is { } scope ? scope.Visible(page?.Instance, rules)
+            : TunnelFilterModel.Visible(rules, tunnelHostFilter);
+    }
+
+    private ForwardRule[] VisibleTunnels() => tunnelTopologyScope != null && tunnelSnapshotUnknown
+        ? [] : VisibleTunnels(tunnelSnapshot);
 
     private ForwardRule[] SelectedTunnels() => TunnelList.SelectedItems.OfType<ForwardRule>().ToArray();
 
@@ -192,8 +239,9 @@ public sealed partial class MainWindow
             existing.Activate();
             return;
         }
-        if (client is not { } source || tunnelBusy || !tunnelHostFilterVerified || closeDialog || editDialogOpen || gateDialog != null) return;
-        var editor = new TunnelBatchWindow(source, tunnelHostFilter ?? (HostList.SelectedItem as Item)?.Host?.Name,
+        if (client is not { } source || tunnelBusy || !TunnelScopeVerified || closeDialog || editDialogOpen || gateDialog != null) return;
+        var editor = new TunnelBatchWindow(source,
+            (tunnelTopologyScope == null ? tunnelHostFilter : null) ?? (HostList.SelectedItem as Item)?.Host?.Name,
             () => !closed && !exiting && client == source, () =>
             {
                 ShowApprovals(this, new RoutedEventArgs());
@@ -242,7 +290,7 @@ public sealed partial class MainWindow
     private async Task<bool> ReloadTunnelData(DaemonClient source, int? revision = null)
     {
         int request = revision ?? ++tunnelRead;
-        var snapshot = await source.ReadTunnelPage(CancellationToken.None);
+        var snapshot = await source.ReadTunnelPage(CancellationToken.None, tunnelTopologyScope?.Instance);
         if (closed || client != source || request != tunnelRead) return false;
         if (tunnelSnapshot?.Instance != snapshot.Instance)
         {
@@ -280,16 +328,23 @@ public sealed partial class MainWindow
             }
         }
         finally { paintingTunnels = false; }
-        bool ready = client != null && !tunnelBusy && tunnelHostFilterVerified && tunnelBatchWindow == null && !tunnelsUnavailable;
+        bool ready = client != null && !tunnelBusy && TunnelScopeVerified && tunnelBatchWindow == null && !tunnelsUnavailable;
         bool canAct = ready && !tunnelSnapshotUnknown && tunnelSnapshot?.Instance != null;
         var selected = SelectedTunnels();
         var chosen = selected.Length == 1 ? selected[0] : null;
         int visibleCount = TunnelList.Items.Count;
-        TunnelHostFilter.IsEnabled = !tunnelBusy;
-        TunnelClearHostFilter.IsEnabled = !tunnelBusy && tunnelHostFilter != null;
+        var scope = tunnelTopologyScope;
+        TunnelHostFilter.IsEnabled = !tunnelBusy && scope == null;
+        TunnelClearHostFilter.IsEnabled = !tunnelBusy && scope == null && tunnelHostFilter != null;
+        TunnelTopologyScopePanel.Visibility = scope == null ? Visibility.Collapsed : Visibility.Visible;
+        TunnelClearTopologyScope.IsEnabled = !tunnelBusy && scope != null;
+        TunnelTopologyScope.Text = scope == null ? "" : TunnelScopeVerified
+            ? $"目标端点 {scope.Node.Key} · 匹配 {visibleCount} 条规则"
+            : $"目标端点 {scope.Node.Key} · 关联规则或服务实例已失效，请从拓扑重新选择或清除端点筛选。";
+        AutomationProperties.SetHelpText(TunnelTopologyScope, TunnelTopologyScope.Text);
         TunnelFilterCount.Text = $"可见 {visibleCount} / 共 {tunnels.Length} 条";
         TunnelList.IsEnabled = !tunnelBusy;
-        TunnelLocateHost.IsEnabled = !tunnelBusy && tunnelHostFilterVerified && chosen != null;
+        TunnelLocateHost.IsEnabled = !tunnelBusy && TunnelScopeVerified && chosen != null;
         TunnelNotice.Text = tunnelHostNotice ?? (ready && !canAct && visibleCount > 0
             ? "隧道快照或本机服务实例未知，请刷新后再操作。" : "");
         AutomationProperties.SetHelpText(TunnelNotice, TunnelNotice.Text);
@@ -379,7 +434,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Creates a rule for one host, pre-selecting the host the sidebar is showing.</summary>
-    private async void CreateTunnel(object sender, RoutedEventArgs e) => await TunnelForm(null, tunnelHostFilter);
+    private async void CreateTunnel(object sender, RoutedEventArgs e) =>
+        await TunnelForm(null, tunnelTopologyScope == null ? tunnelHostFilter : null);
 
     private async void CreateTunnelForHost(object sender, RoutedEventArgs e)
     {
@@ -481,7 +537,7 @@ public sealed partial class MainWindow
 
     private Guid? SelectedTunnelInstance(DaemonClient source, ForwardRule[] selected)
     {
-        if (!closed && client == source && tunnelHostFilterVerified && !tunnelSnapshotUnknown && tunnelSnapshot?.Instance is { } instance &&
+        if (!closed && client == source && TunnelScopeVerified && !tunnelSnapshotUnknown && tunnelSnapshot?.Instance is { } instance &&
             TunnelFilterModel.ContainsDefinitions(VisibleTunnels(), selected)) return instance;
         tunnelNotice = "可见规则或本机服务已变化，请刷新后重新选择。";
         PaintTunnels();
@@ -493,14 +549,14 @@ public sealed partial class MainWindow
 
     private async Task VerifyTunnelSelection(DaemonClient source, Guid instance, ForwardRule[] expected)
     {
-        bool SelectionMatches() => !closed && !exiting && client == source && tunnelHostFilterVerified && !tunnelSnapshotUnknown &&
+        bool SelectionMatches() => !closed && !exiting && client == source && TunnelScopeVerified && !tunnelSnapshotUnknown &&
             tunnelSnapshot?.Instance == instance && TunnelFilterModel.MatchesSelection(expected, SelectedTunnels()) &&
             TunnelFilterModel.ContainsDefinitions(VisibleTunnels(), expected);
         if (!SelectionMatches()) throw TunnelSelectionChangedError();
         var ct = DaemonClient.DialogCancellation.Value;
         var current = await source.ReadTunnelPage(ct, instance, includeContext: false);
         if (!SelectionMatches() ||
-            !TunnelFilterModel.ContainsDefinitions(TunnelFilterModel.Visible(current.Rules, tunnelHostFilter), expected))
+            !TunnelFilterModel.ContainsDefinitions(VisibleTunnels(current), expected))
             throw TunnelSelectionChangedError();
     }
 

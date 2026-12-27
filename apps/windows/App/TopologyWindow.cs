@@ -25,6 +25,7 @@ internal sealed class TopologyWindow : Window
     private readonly DispatcherTimer clock = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource? refresh;
+    private CancellationTokenSource? relatedNavigation;
     private DaemonClient? readingSource;
     private TopologySnapshot? snapshot;
     private TopologyGraph graph => snapshot?.Graph ?? TopologyGraph.Empty;
@@ -60,6 +61,9 @@ internal sealed class TopologyWindow : Window
     private readonly Button locate = MakeButton("定位主机", "TopologyLocateHost");
     private readonly Button prefill = MakeButton("预填执行", "TopologyPrefillExecution");
     private readonly Button terminal = MakeButton("打开终端", "TopologyOpenTerminal");
+    private readonly Button activity = MakeButton("打开活动", "TopologyOpenActivity");
+    private readonly Button proxyManagement = MakeButton("打开代理管理", "TopologyOpenProxyManagement");
+    private readonly Button relatedTunnels = MakeButton("查看相关隧道", "TopologyOpenRelatedTunnels");
     private readonly Button refreshButton = MakeButton("刷新", "TopologyRefresh");
     private readonly Grid graphArea = new() { RowSpacing = 4, ColumnSpacing = 8 };
     private readonly TextBlock zoomLabel = Identified(new TextBlock
@@ -113,7 +117,7 @@ internal sealed class TopologyWindow : Window
         {
             Content = details, MaxHeight = 112, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
         });
-        AddRow(root, 6, Horizontal(locate, prefill, terminal));
+        AddRow(root, 6, Horizontal(locate, prefill, terminal, activity, proxyManagement, relatedTunnels));
         AddRow(root, 7, actionStatus);
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(actionStatus, AutomationLiveSetting.Polite);
@@ -141,7 +145,7 @@ internal sealed class TopologyWindow : Window
         {
             if (!updatingNodes) Select((nodes.SelectedItem as TopologyNode)?.Id);
         };
-        refreshButton.Click += async (_, _) => await Refresh();
+        refreshButton.Click += async (_, _) => await Refresh(supersedeNavigation: true);
         zoomIn.Click += (_, _) => ZoomBy(1.25f);
         zoomOut.Click += (_, _) => ZoomBy(0.8f);
         fit.Click += (_, _) => { followFit = true; Fit(); };
@@ -157,6 +161,9 @@ internal sealed class TopologyWindow : Window
         locate.Click += async (_, _) => await Act(TopologyAction.Locate);
         prefill.Click += async (_, _) => await Act(TopologyAction.Prefill);
         terminal.Click += async (_, _) => await Act(TopologyAction.Terminal);
+        activity.Click += async (_, _) => await Navigate(TopologyKind.Daemon);
+        proxyManagement.Click += async (_, _) => await Navigate(TopologyKind.Proxy);
+        relatedTunnels.Click += async (_, _) => await Navigate(TopologyKind.Endpoint);
         clock.Tick += async (_, _) => await Refresh();
         clock.Start();
         Closed += (_, _) =>
@@ -205,13 +212,14 @@ internal sealed class TopologyWindow : Window
         Grid.SetColumn(viewport, 1);
     }
 
-    internal async Task Refresh()
+    internal async Task Refresh(bool supersedeNavigation = false)
     {
         if (closed) return;
+        if (supersedeNavigation) CancelRelatedNavigation("正在刷新拓扑，请核对节点后重试。");
         var source = owner.TopologySource;
         if (refresh != null)
         {
-            if (readingSource == source) return;
+            if (!supersedeNavigation && readingSource == source) return;
             refresh.Cancel();
         }
         if (source == null)
@@ -234,16 +242,21 @@ internal sealed class TopologyWindow : Window
         {
             var next = await TopologySnapshot.Read(source, read.Token);
             if (!Current()) return;
-            bool edited = selected is { Kind: TopologyKind.Host } id && binding != null &&
+            bool hostEdited = selected is { Kind: TopologyKind.Host } id && binding != null &&
                 !binding.Matches(TopologyHostBinding.Capture(id.Key, next.Hosts, next.Proxies));
+            bool instanceChanged = snapshot is { } previous && previous.Instance != next.Instance;
+            bool relatedEdited = selected is { } node && CaptureRelated(node) is { } related &&
+                !related.Matches(next.Instance, next.Proxies, next.Rules);
             snapshot = next;
             online = true;
             status.Text = $"实时快照 · {Timestamp(next.ReadAt)}" + (next.RuntimeNotes.Length == 0
                 ? "" : $" · {string.Join(" · ", next.RuntimeNotes)}");
-            if (edited)
+            if (instanceChanged || hostEdited || relatedEdited)
             {
                 Select(null);
-                actionStatus.Text = "选中主机的配置已变化，请重新选择。";
+                actionStatus.Text = instanceChanged ? "本机 daemon 实例已变化，请重新选择节点。" :
+                    hostEdited ? "选中主机的配置已变化，请重新选择。" :
+                    "选中的节点或关联规则已变化，请重新选择。";
             }
             RenderGraph();
         }
@@ -272,6 +285,7 @@ internal sealed class TopologyWindow : Window
     private void MarkOffline(string reason)
     {
         online = false;
+        CancelRelatedNavigation($"拓扑已离线 · {reason}");
         status.Text = snapshot is { } last
             ? $"离线快照 · {Timestamp(last.ReadAt)} · {reason}"
             : $"拓扑暂不可用 · {reason}";
@@ -318,10 +332,11 @@ internal sealed class TopologyWindow : Window
     {
         if (selected != id)
         {
+            actionStatus.Text = "";
+            CancelRelatedNavigation("拓扑选择已变化，请在当前节点重新发起导航。");
             selected = id;
             binding = id is { Kind: TopologyKind.Host } host && snapshot is { } last
                 ? TopologyHostBinding.Capture(host.Key, last.Hosts, last.Proxies) : null;
-            actionStatus.Text = "";
         }
         updatingNodes = true;
         nodes.SelectedItem = drawn.FirstOrDefault(node => node.Id == id);
@@ -346,13 +361,71 @@ internal sealed class TopologyWindow : Window
 
     private void UpdateActionButtons()
     {
-        locate.IsEnabled = online && !pending && binding != null && snapshot?.Source == owner.TopologySource;
+        bool readyToAct = online && !pending && relatedNavigation == null && snapshot?.Source == owner.TopologySource;
+        locate.IsEnabled = readyToAct && binding != null;
         prefill.IsEnabled = terminal.IsEnabled = locate.IsEnabled && binding?.Routable == true;
+        activity.Visibility = selected is { Kind: TopologyKind.Daemon } ? Visibility.Visible : Visibility.Collapsed;
+        proxyManagement.Visibility = selected is { Kind: TopologyKind.Proxy } ? Visibility.Visible : Visibility.Collapsed;
+        relatedTunnels.Visibility = selected is { Kind: TopologyKind.Endpoint } ? Visibility.Visible : Visibility.Collapsed;
+        activity.IsEnabled = proxyManagement.IsEnabled = relatedTunnels.IsEnabled = readyToAct;
+    }
+
+    private TopologyNavigationBinding? CaptureRelated(TopologyId node) => snapshot is { } current
+        ? TopologyNavigationBinding.Capture(current.Instance, node, current.Proxies, current.Rules)
+        : null;
+
+    private void CancelRelatedNavigation(string reason)
+    {
+        if (relatedNavigation is not { } previous) return;
+        relatedNavigation = null;
+        previous.Cancel();
+        actionStatus.Text = reason;
+        UpdateActionButtons();
+    }
+
+    private async Task Navigate(TopologyKind kind)
+    {
+        if (closed || pending || relatedNavigation != null || !online ||
+            selected is not { } node || node.Kind != kind || snapshot is not { } last) return;
+        if (CaptureRelated(node) is not { } target)
+        {
+            actionStatus.Text = last.Instance == null ? "当前 daemon 未提供实例绑定，请更新 daemon 后重试。" :
+                "节点的 ID 或关联规则无法唯一定位，请刷新拓扑后重新选择。";
+            return;
+        }
+
+        using var navigation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        relatedNavigation = navigation;
+        actionStatus.Text = "正在核对节点及本机 daemon 实例…";
+        UpdateActionButtons();
+        bool SelectionCurrent() => !closed && online && relatedNavigation == navigation && selected == node &&
+            snapshot?.Source == last.Source;
+        try
+        {
+            string message = await owner.ApplyTopologyNavigation(last.Source, target, SelectionCurrent, navigation.Token);
+            if (SelectionCurrent()) actionStatus.Text = message;
+        }
+        catch (Exception error)
+        {
+            if (!SelectionCurrent()) return;
+            if (MainWindow.TopologyIdentityFailure(error))
+            {
+                MarkOffline("原 daemon 实例或认证已失效");
+                Select(null);
+            }
+            actionStatus.Text = $"无法核对节点 · {SharedCoreModel.ErrorText(error)}";
+        }
+        finally
+        {
+            if (relatedNavigation == navigation) relatedNavigation = null;
+            if (!closed) UpdateActionButtons();
+        }
     }
 
     private async Task Act(TopologyAction action)
     {
-        if (closed || pending || !online || binding is not { } target || snapshot is not { } last) return;
+        if (closed || pending || relatedNavigation != null || !online ||
+            binding is not { } target || snapshot is not { } last) return;
         pending = true;
         actionStatus.Text = "正在核对主机与 daemon 实例…";
         UpdateActionButtons();
