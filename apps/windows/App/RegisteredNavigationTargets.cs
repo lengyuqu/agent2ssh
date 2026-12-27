@@ -128,12 +128,17 @@ internal sealed partial class RegisteredSettingsWindow
 
 internal sealed partial class RegisteredActivityWindow
 {
+    private bool openingLinked;
+
     internal async Task<string?> ShowService(DaemonClient source, RegisteredConnectionBinding target,
         Func<bool> current, CancellationToken ct)
     {
         if (closed || loadingRegistry || locating) return "活动窗口正在读取或定位。";
         var revision = navigationRevision;
-        var initial = await source.OpenRegisteredActivity(target.Alias, target.Registry, ct);
+        RegisteredActivitySnapshot initial;
+        openingLinked = true;
+        try { initial = await source.OpenRegisteredActivity(target.Alias, target.Registry, ct); }
+        finally { openingLinked = false; }
         if (closed || locating || loadingRegistry || revision != navigationRevision ||
             !current() || !target.SameTarget(initial.Binding.Target))
             return "登记服务或活动选择已变化。";

@@ -86,7 +86,7 @@ internal sealed partial class RegisteredActivityWindow : Window
             if (listed || closed) return;
             listed = true;
             timer.Start();
-            if (registry == null) await ListServices();
+            if (registry == null && !openingLinked) await ListServices();
         };
         Activated += (_, _) => CheckOwner();
         refreshServices.Click += async (_, _) => await ListServices();

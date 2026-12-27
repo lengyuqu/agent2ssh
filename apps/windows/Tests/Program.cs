@@ -23,6 +23,7 @@ try
     TerminalTabOrderTests.Verify();
     RegisteredDirectoryTests.Verify();
     RegisteredActivityTests.Verify();
+    RegisteredFilesTests.Verify();
     RegisteredPaletteTests.Verify();
     RegisteredManagementTests.Verify();
     Console.WriteLine("PASS B16 registered tool catalog, management and settings");

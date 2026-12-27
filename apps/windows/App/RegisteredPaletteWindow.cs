@@ -153,7 +153,7 @@ internal sealed class RegisteredPaletteWindow : Window
         {
             using var timeout = Deadline(15);
             var registry = await DaemonClient.ReadMonitorRegistry(timeout.Token);
-            RequireBroker(broker);
+            if (closed || owner.RegisteredSettingsSource != broker) throw new DaemonInstanceChangedException();
             PresentRegistry(registry, null);
             scope = null;
             source = broker;
