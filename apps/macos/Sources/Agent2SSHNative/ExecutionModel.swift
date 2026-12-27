@@ -1411,7 +1411,11 @@ final class ExecutionModel {
 
     @discardableResult
     func runPing(hosts requested: [String]? = nil) -> Bool {
-        guard allowsPing, !pingBusy else { return false }
+        guard !pingBusy else { return false }
+        guard allowsPing else {
+            pingFormError = L("当前远程服务不支持连通性检查。")
+            return false
+        }
         let workspace = pingWorkspace
         if let workspace, !workspace.isPresentedService {
             pingFormError = L("请切回发起检查的服务。")
@@ -1482,8 +1486,13 @@ final class ExecutionModel {
         guard inspection.routesBound else { return L("此检查结果没有已核对的 SSH 路由。") }
         if let reason = pingTargetChange(host, inspection: inspection, workspace: workspace) { return reason }
         guard workspace.available else { return L("daemon 未连接。") }
-        if openTerminal, !workspace.remoteAllowsTerminal || !workspace.hasSharedCapability("terminal.bound_route") {
-            return L("当前服务不支持打开已核对路由的 SSH 终端。")
+        if openTerminal {
+            guard workspace.remoteAllowsTerminal else {
+                return L("此服务的命令范围允许受控执行。交互终端需要允许交互的登记及令牌。")
+            }
+            guard workspace.hasSharedCapability("terminal.bound_route") else {
+                return L("当前服务不支持打开已核对路由的 SSH 终端。")
+            }
         }
         return nil
     }
