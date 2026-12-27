@@ -488,7 +488,8 @@ try {
 
     $remoteInstance = (Api $peer health).instance_id
     $readPath = "/remote-workflow/$alias/$newRevision/$remoteInstance/containers"
-    [void](Relay $local set @{ rules = @{ $readPath = @{ method = 'GET'; mode = 'delay'; seconds = 3; times = 1 } } })
+    # Match only the listing. A prefix also matches the earlier /containers/runtimes read.
+    [void](Relay $local set @{ rules = @{ $readPath = @{ method = 'GET'; mode = 'delay'; seconds = 3; times = 1; exact = $true } } })
     Click $main ContainerRefresh
     Until {
         @((Relay $local stats).requests | Where-Object { $_.path.StartsWith($readPath + '?') -and $_.mode -eq 'delay' }).Count -eq 1
