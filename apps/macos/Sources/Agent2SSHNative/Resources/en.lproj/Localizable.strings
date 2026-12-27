@@ -4843,3 +4843,22 @@
 "标准输入文件超过 2 MiB。请选择更小的文件。" = "The stdin file exceeds 2 MiB. Choose a smaller file.";
 "标准输入文件与命令构成的请求超过 2 MiB。请选择更小的文件。" = "The request with this stdin file and command exceeds 2 MiB. Choose a smaller file.";
 "标准输入文件已变化或不可读取。请重新载入文件或清除。" = "The stdin file changed or is unreadable. Reload the file or clear stdin.";
+
+// M9-05 remote version diagnostics
+"版本兼容" = "Version compatible";
+"版本不兼容" = "Version incompatible";
+"远程版本未知" = "Remote version unknown";
+"主版本和次版本一致。" = "Major and minor versions match.";
+"次版本不同，部分功能可能有差异。" = "Minor versions differ. Some features may behave differently.";
+"主版本不同，协议不兼容。" = "Major versions differ. The protocols are incompatible.";
+"远程服务返回的版本格式无效。" = "The remote service returned an invalid version.";
+"健康端点没有返回版本。" = "The health endpoint returned no version.";
+"当前 CLI 未提供版本差异详情。" = "This CLI returned no version difference details.";
+"可以继续使用该服务。" = "You can continue using this service.";
+"如需使用某项功能，请检查服务能力或统一次版本。" = "Check the service capabilities for the feature you need, or align the minor versions.";
+"请将远程服务和本机 CLI 更新到相同主版本。" = "Update the remote service and local CLI to the same major version.";
+"请检查远程服务的健康端点并重试。" = "Check the remote health endpoint and try again.";
+"请更新本机应用及随附 CLI 后重新检查。" = "Update the app and its bundled CLI, then check again.";
+"找不到远程服务「%@」。请从服务列表选择。" = "Remote service “%@” was not found. Choose one from the service list.";
+"选择远程服务后检查版本。" = "Select a remote service to check its version.";
+"定位远程服务的版本诊断" = "Open version diagnostics for a remote service";

@@ -1288,6 +1288,13 @@ enum DaemonCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Check the protocol version of a registered daemon
+    VersionCheck {
+        #[arg(long)]
+        alias: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show unified view of all daemons with health and metrics
     View {
         #[arg(long)]
@@ -4164,14 +4171,7 @@ async fn async_main() -> Result<()> {
                         let mut augmented = Vec::new();
                         for d in &daemons {
                             let compat = if d.connected && d.alias != "localhost" {
-                                check_daemon_version(&d.alias).await.ok().map(|c| {
-                                    serde_json::json!({
-                                        "local_version": c.local_version,
-                                        "remote_version": c.remote_version,
-                                        "compatible": c.compatible,
-                                        "message": c.message,
-                                    })
-                                })
+                                check_daemon_version(&d.alias).await.ok()
                             } else {
                                 None
                             };
@@ -4244,6 +4244,14 @@ async fn async_main() -> Result<()> {
                             }
                             println!("{}", line);
                         }
+                    }
+                }
+                DaemonCommands::VersionCheck { alias, json } => {
+                    let version = check_daemon_version(&alias).await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&version)?);
+                    } else {
+                        println!("{}", version.message);
                     }
                 }
                 DaemonCommands::View { json } => {

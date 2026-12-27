@@ -40,6 +40,7 @@ enum PaletteDestination: Equatable {
     case settings(SettingsSection)
     case approvalReview(ApprovalReviewTab)
     case remoteServices
+    case remoteVersionCheck(alias: String?)
     case monitor(ServiceMonitorSection)
     case hostConnect(String)
     case hostLocate(String)
@@ -293,6 +294,7 @@ enum McpPaletteDestination: Equatable, Sendable {
     case settings(SettingsSection)
     case approvalReview(ApprovalReviewTab)
     case remoteServices
+    case remoteVersionCheck
     case monitor(ServiceMonitorSection)
     case topology
     case openExecution
@@ -502,7 +504,7 @@ enum McpPaletteDirectory {
             host("ssh_metrics_trend", L("指标趋势"), L("查看指标趋势"), .monitor(.trend), "", ["metrics"]),
             host("ssh_health_snapshot", L("健康快照"), L("查看已保存的主机健康快照"), .monitor(.snapshot), "", ["health"]),
             host("ssh_daemon_diagnose", L("daemon 诊断"), L("诊断指定的远程 daemon"), .remoteServices, "", ["daemon", "remote"]),
-            host("ssh_daemon_version_check", L("daemon 版本检查"), L("检查 CLI 与远程服务的版本兼容性"), .remoteServices, "", ["version", "remote"]),
+            host("ssh_daemon_version_check", L("daemon 版本检查"), L("检查 CLI 与远程服务的版本兼容性"), .remoteVersionCheck, "", ["version", "remote"]),
             host("ssh_daemons_view", L("远程服务"), L("查看本地与远程服务的健康摘要"),
                  .remoteServices, L("打开远程服务面板，随后可手动刷新。"), ["daemon", "remote"]),
             host("ssh_events_subscribe", L("活动事件流"), L("查看实时活动事件"), .activity(.events), L("原生界面自动订阅事件流，无需手动调用。"), ["events"]),
@@ -815,6 +817,11 @@ enum PaletteModel {
             systemImage: "server.rack", keywords: ["daemon", "remote", L("远程服务")],
             availability: .enabled, destination: .remoteServices))
         items.append(PaletteCommand(
+            id: "tool:remote-version-check", group: .tools, title: L("检查 daemon 版本兼容性"),
+            detail: L("定位远程服务的版本诊断"), shortcut: nil,
+            systemImage: "checkmark.shield", keywords: ["daemon", "version", "remote", L("版本兼容性")],
+            availability: .enabled, destination: .remoteVersionCheck(alias: nil)))
+        items.append(PaletteCommand(
             id: "tool:broadcast", group: .tools, title: L("广播到已连接终端…"),
             detail: L("向多个已连接终端广播输入（需确认且经过审批）"), shortcut: nil,
             systemImage: "antenna.radiowaves.left.and.right",
@@ -995,6 +1002,7 @@ enum PaletteModel {
         case .settings(let section): return .settings(section)
         case .approvalReview(let tab): return .approvalReview(tab)
         case .remoteServices: return .remoteServices
+        case .remoteVersionCheck: return .remoteVersionCheck(alias: argument)
         case .monitor(let section): return .monitor(section)
         case .topology: return .openTopology
         case .openExecution: return .openExecution(host: nil)
@@ -1071,7 +1079,7 @@ private struct McpDestinationRequest {
         let argument = fields[separator...].drop(while: \.isWhitespace)
         guard !argument.isEmpty else { return nil }
         switch entry.destination {
-        case .binaryFile, .fileOperations, .fileProperties, .riskCheck, .retainedHost, .removeHost,
+        case .binaryFile, .fileOperations, .fileProperties, .riskCheck, .retainedHost, .removeHost, .remoteVersionCheck,
              .approvalRequest, .snippetRun, .jobs(.exec), .session(.persistent), .session(.resident),
              .session(.createPersistent), .session(.createResident):
             break

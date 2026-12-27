@@ -458,6 +458,14 @@ struct PM25PaletteTests {
         }
     }
 
+    @Test func remoteVersionCheckMapsToTheRequestedService() {
+        let commands = PaletteModel.mcpCommands(query: ">ssh_daemon_version_check qa-peer")
+        #expect(commands.count == 1)
+        #expect(commands.first?.destination == .remoteVersionCheck(alias: "qa-peer"))
+        let generic = PaletteModel.mcpCommands(query: ">ssh_daemon_version_check")
+        #expect(generic.first?.destination == .remoteVersionCheck(alias: nil))
+    }
+
     @Test func dedicatedMcpDirectoryKeepsModeWhileTypingAndClearing() throws {
         let query = try #require(PaletteSearch.mcpQuery("ssh_sftp_write", directory: true))
         #expect(PaletteModel.mcpCommands(query: query).first?.id == "mcp:ssh_sftp_write")

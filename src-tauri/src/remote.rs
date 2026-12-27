@@ -1238,6 +1238,20 @@ pub struct VersionCompatibility {
     pub remote_version: Option<String>,
     pub compatible: bool,
     pub message: String,
+    #[serde(default)]
+    pub status: VersionCompatibilityStatus,
+}
+
+/// Structured outcome shared by CLI, MCP and the daemon API.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionCompatibilityStatus {
+    MatchingProtocol,
+    MinorDifference,
+    MajorMismatch,
+    InvalidRemoteVersion,
+    #[default]
+    UnknownRemoteVersion,
 }
 
 /// Check version compatibility with a remote daemon.
@@ -1249,6 +1263,7 @@ pub fn check_version_compatibility(remote_version: Option<&str>) -> VersionCompa
             local_version: local,
             remote_version: None,
             compatible: true,
+            status: VersionCompatibilityStatus::UnknownRemoteVersion,
             message: "Unable to determine remote version".to_string(),
         },
         Some(rv) => {
@@ -1272,6 +1287,7 @@ pub fn check_version_compatibility(remote_version: Option<&str>) -> VersionCompa
                     local_version: local,
                     remote_version: Some(rv.to_string()),
                     compatible: false,
+                    status: VersionCompatibilityStatus::InvalidRemoteVersion,
                     message: format!("Invalid remote version: {rv}"),
                 };
             };
@@ -1286,6 +1302,7 @@ pub fn check_version_compatibility(remote_version: Option<&str>) -> VersionCompa
                     local_version: local.clone(),
                     remote_version: Some(rv.to_string()),
                     compatible: false,
+                    status: VersionCompatibilityStatus::MajorMismatch,
                     message: format!(
                         "Major version mismatch: local {} vs remote {}. Protocol incompatible.",
                         local, rv
@@ -1296,6 +1313,7 @@ pub fn check_version_compatibility(remote_version: Option<&str>) -> VersionCompa
                     local_version: local.clone(),
                     remote_version: Some(rv.to_string()),
                     compatible: true,
+                    status: VersionCompatibilityStatus::MinorDifference,
                     message: format!(
                         "Minor version difference: local {} vs remote {}. May have minor incompatibilities.",
                         local, rv
@@ -1306,6 +1324,7 @@ pub fn check_version_compatibility(remote_version: Option<&str>) -> VersionCompa
                     local_version: local.clone(),
                     remote_version: Some(rv.to_string()),
                     compatible: true,
+                    status: VersionCompatibilityStatus::MatchingProtocol,
                     message: format!("Versions match: local {} vs remote {}", local, rv),
                 }
             }
@@ -1587,6 +1606,7 @@ mod tests {
         let compat = check_version_compatibility(Some(&diff_minor));
         assert!(compat.compatible);
         assert!(compat.message.contains("Minor version difference"));
+        assert_eq!(compat.status, VersionCompatibilityStatus::MinorDifference);
     }
 
     #[test]
@@ -1601,6 +1621,7 @@ mod tests {
         let compat = check_version_compatibility(Some(&diff_major));
         assert!(!compat.compatible);
         assert!(compat.message.contains("Major version mismatch"));
+        assert_eq!(compat.status, VersionCompatibilityStatus::MajorMismatch);
     }
 
     #[test]
@@ -1609,6 +1630,10 @@ mod tests {
         assert!(compat.compatible);
         assert_eq!(compat.remote_version, None);
         assert!(compat.message.contains("Unable to determine"));
+        assert_eq!(
+            compat.status,
+            VersionCompatibilityStatus::UnknownRemoteVersion
+        );
     }
 
     #[test]
@@ -1616,6 +1641,10 @@ mod tests {
         let compat = check_version_compatibility(Some("not-a-version"));
         assert!(!compat.compatible);
         assert!(compat.message.contains("Invalid remote version"));
+        assert_eq!(
+            compat.status,
+            VersionCompatibilityStatus::InvalidRemoteVersion
+        );
     }
 
     #[test]
@@ -1632,6 +1661,7 @@ mod tests {
         assert!(compat.compatible);
         // Patch-only difference still results in "match" since major and minor are same
         assert!(compat.message.contains("Versions match"));
+        assert_eq!(compat.status, VersionCompatibilityStatus::MatchingProtocol);
     }
 
     // ── F5-4: Unified view tests ────────────────────────────────────────────
