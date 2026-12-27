@@ -25,6 +25,18 @@ internal sealed partial class RegisteredPaletteOperation
             return true;
         }
         Text("Path", "远端绝对路径", target.Path ?? "", readOnly: target.Path != null);
+        if (tool.Name is "ssh_sftp_upload" or "ssh_sftp_download")
+        {
+            if (scope.Has("sftp.browser.attach") && scope.Has("sftp.terminal.client_stream"))
+                ActionButton("打开分块传输窗口…", "TransferWindow", async ct =>
+                {
+                    string host = Required("Host"), path = FilePath();
+                    await Recheck(ct, [host]);
+                    var failure = await window.NavigateTransfer(scope.Binding, tool.Name, host, path);
+                    if (failure != null) throw new InvalidDataException(failure);
+                    status.Text = "已带入登记服务、SSH 主机和远端路径，请在传输窗口继续选择。";
+                });
+        }
         switch (tool.Name)
         {
             case "ssh_sftp_read": BinaryReadForm(); break;

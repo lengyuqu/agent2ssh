@@ -1,5 +1,7 @@
 using System;
+using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Windowing;
@@ -41,6 +43,20 @@ internal sealed class RegisteredPaletteWindow : Window
         !closed && source != null && source == owner.RegisteredSettingsSource &&
         scope?.Binding.SameTarget(binding) == true &&
         string.Equals(services.SelectedItem as string, binding.Alias, StringComparison.Ordinal);
+
+    internal bool NavigationRouteCurrent(RegisteredConnectionBinding binding, string host, ExpectedExecRoute route)
+    {
+        if (!NavigationCurrent(binding) || scope is not { } selected) return false;
+        try { return RegisteredConnectionOperation.SameRoute(selected.Route(host), route); }
+        catch (InvalidDataException) { return false; }
+    }
+
+    internal Task<string?> NavigateTransfer(RegisteredConnectionBinding binding, string tool, string host, string path)
+    {
+        if (tool is not ("ssh_sftp_upload" or "ssh_sftp_download") || !NavigationCurrent(binding))
+            return Task.FromResult<string?>("登记服务或传输来源已变化，请重新定位。");
+        return navigate(binding, tool, JsonSerializer.Serialize(new { host, path }));
+    }
 
     internal RegisteredPaletteWindow(MainWindow owner,
         Func<RegisteredConnectionBinding, string, string, Task<string?>> navigate)
