@@ -35,7 +35,8 @@ foreach ($mode in @('normal','history','transient','unavailable','normal','norma
     Wait-Review { (Get-Label GateLabel) -like '执行已暂停*' -and (Get-Control GateAction).Current.IsEnabled } 'confirmed paused after recovery'
     Open-GatePrompt
     Invoke-Button PrimaryButton
-    Wait-Review { (Get-Label GateLabel) -like '允许执行*' -and (Get-Label GateNotice) -like '*已重新读取*' -and (Get-Control GateAction).Current.IsEnabled } 'resume verified' 18
+    Wait-Review { (Get-Label GateLabel) -like '允许执行*' -and (Get-Label GateNotice) -like '*已重新读取*' -and
+        (Get-Control GateAction).Current.IsEnabled -and !(Get-Control GatePromptExplanation) } 'resume verified' 18
     $after = Control-Relay 'readback'
     if ([int]$after.posts.'/gate/resume' -ne ($oldResume+1) -or [int]$after.client_posts.'/gate/resume' -ne ($oldClientResume+1) -or
         [int]$after.posts.'/gate/pause' -ne ($oldPause+1) -or [int]$after.client_posts.'/gate/pause' -ne ($oldClient+1)) { throw 'Repeated Gate write' }

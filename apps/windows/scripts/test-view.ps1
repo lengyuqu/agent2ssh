@@ -675,8 +675,16 @@ function Test-Review {
         if ($ReviewFaultsOnly) {
             # Runs the Gate/relay fault matrix without SendKeys PTY input, which requires an
             # unlocked input desktop. Also re-verifies idle main window closes directly.
-            [void]$app.CloseMainWindow()
-            if (!$app.WaitForExit(8000)) { throw 'Idle console did not close directly' }
+            # The Gate result is rendered before ContentDialog.Hide completes. The
+            # normal close handler refuses to exit while a confirmation is present.
+            Wait-Review {
+                !(Get-Control GatePromptExplanation) -and (Get-Control GateAction).Current.IsEnabled -and
+                    (Get-Label GateNotice) -like '*已重新读取*' -and $window.Current.IsEnabled
+            } 'Gate resume confirmed and dialog dismissed'
+            $app.Refresh()
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(8000) -or $app.ExitCode -ne 0) {
+                throw 'Idle console did not close directly'
+            }
             if (!(Review-Get 'health').ok) { throw 'Closing the idle console closed the shared daemon' }
             Test-ReviewFaults
             if ($env:AGENT2SSH_TEST_GATE_READBACK -ne '1') {
