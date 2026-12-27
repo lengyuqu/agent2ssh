@@ -45,7 +45,10 @@ final class RemoteWorkflowStore {
         }
         busy = true
         selectionError = nil
-        defer { busy = false }
+        defer {
+            busy = false
+            if let active, active !== leaving { active.refreshRemoteConnections() }
+        }
         do {
             let workspace = try await local.remoteWorkspace(alias: entry.alias, registry: registry.revision)
             guard current.fileBrowser.prepareToLeave(current) else {
@@ -79,7 +82,9 @@ final class RemoteWorkflowStore {
             guard !Task.isCancelled, self.active === active else { return }
             do {
                 try await active.refreshRemoteWorkflow()
-                if !Task.isCancelled, self.active === active { connectionError = nil }
+                guard !Task.isCancelled, self.active === active else { return }
+                connectionError = nil
+                active.refreshRemoteConnections()
                 return
             } catch {
                 guard !Task.isCancelled, self.active === active else { return }

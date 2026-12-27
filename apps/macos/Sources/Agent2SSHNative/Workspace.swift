@@ -168,6 +168,57 @@ final class Workspace {
     var pendingSnippet: SnippetPlan?
     var connections: [Connection] = []
     private(set) var connectionsLoaded = false
+    private var remoteConnectionSnapshot = RemoteConnectionSnapshot()
+    private var remoteConnectionAccessIssue: RemoteConnectionSnapshot.State? = .unsupported
+    private var remoteConnectionProxySupported = false
+    @ObservationIgnored private var remoteConnectionTask: Task<Void, Never>?
+
+    var remoteConnectionState: RemoteConnectionSnapshot.State {
+        guard available else { return .offline }
+        guard isPresentedService else { return .unknown }
+        return remoteConnectionAccessIssue ?? remoteConnectionSnapshot.state
+    }
+
+    private var remoteConnectionScope: RemoteConnectionSnapshot.Scope? {
+        guard isPresentedService, available, remoteConnectionAccessIssue == nil,
+              let service = remoteServiceName, let hostRevision else { return nil }
+        let routes = hosts.reduce(into: [String: RemoteEditorRoutePayload]()) { routes, host in
+            guard let route = sharedHostRoute(host.name), !host.changesConnection(from: route.host) else { return }
+            routes[host.name] = RemoteEditorRoutePayload(route: route)
+        }
+        return .init(service: service, instance: instanceToken, revision: hostRevision, routes: routes)
+    }
+
+    func refreshRemoteConnections() {
+        guard let scope = remoteConnectionScope, let daemon, daemon.remoteWorkflow?.alias == scope.service,
+              let read = remoteConnectionSnapshot.begin(scope) else { return }
+        remoteConnectionTask = Task { [weak self] in
+            let result: Result<[Connection], any Error>
+            do {
+                result = .success(try await daemon.get([Connection].self, "/connections", revision: scope.revision,
+                                                       timeout: 4))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, !Task.isCancelled else { return }
+            let current = remoteConnectionScope
+            guard remoteConnectionSnapshot.finish(read, current: current, result: result) else { return }
+            remoteConnectionTask = nil
+            if case .success(let rows) = result {
+                connections = rows
+                connectionsLoaded = true
+            } else {
+                connectionsLoaded = false
+            }
+        }
+    }
+
+    private func invalidateRemoteConnections() {
+        remoteConnectionTask?.cancel()
+        remoteConnectionTask = nil
+        remoteConnectionSnapshot.invalidate()
+        connectionsLoaded = false
+    }
     /// Cached proxy list for the read-only overview and topology views.
     /// Read with the other snapshots; an old daemon without `/proxies` leaves
     /// it empty rather than failing the refresh.
@@ -449,6 +500,7 @@ final class Workspace {
         workspace.remoteContainerPTY = binding.containerTerminal == true
         workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
         workspace.remoteApprovalRewriteProxy = hostCapabilities.contains("remote.workflow.approval_rewrite")
+        workspace.remoteConnectionProxySupported = hostCapabilities.contains("remote.workflow.management")
         try workspace.adoptRemote(binding)
         let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
         let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
@@ -484,7 +536,7 @@ final class Workspace {
         remoteOperationsUpgradeRequired = binding.nonFile == nil ||
             binding.health.capabilities?.contains("remote.workflow.non_file") != true
         configureRemoteOperations(binding.nonFile == true)
-        configureRemoteManagement(binding.management == true, sensitive: binding.privateManagement == true, health: binding.health)
+        configureRemoteManagement(binding.management, sensitive: binding.privateManagement == true, health: binding.health)
         remoteExchangeTreeAllowed = binding.managedExchangeTree == true
         remoteBatchPreviewAllowed = binding.managedBatchPreview == true
         configureAdvancedWorkflow(binding.advanced == true)
@@ -602,7 +654,7 @@ final class Workspace {
         return L("远程管理需要完整登记和管理员令牌，并要求两端 daemon 支持远程管理。")
     }
 
-    private func configureRemoteManagement(_ allowed: Bool, sensitive: Bool, health: Health) {
+    private func configureRemoteManagement(_ allowed: Bool?, sensitive: Bool, health: Health) {
         let capabilities: Set<String> = [
             "remote.workflow.management", "hosts.write", "hosts.remove_by_name", "hosts.import_path",
             "hosts.fingerprint", "host-groups.write", "proxies.write", "known-hosts.import",
@@ -611,15 +663,22 @@ final class Workspace {
         let privateCapabilities: Set<String> = ["remote.workflow.private_management", "keys.manage", "keys.delete"]
         let advertised = Set(health.capabilities ?? [])
         var next = hostCapabilities.subtracting(capabilities.union(privateCapabilities))
-        if allowed {
+        if allowed == true {
             next.formUnion(advertised.intersection(capabilities))
             if sensitive && advertised.contains("remote.workflow.private_management") {
                 next.formUnion(advertised.intersection(privateCapabilities))
             }
         }
         if next != hostCapabilities { hostCapabilities = next }
-        guard allowed else { return }
-        refresh([.groups, .proxies, .connections])
+        let connectionIssue = RemoteConnectionSnapshot.State.accessIssue(
+            proxySupported: remoteConnectionProxySupported,
+            peerSupported: advertised.contains("remote.workflow.management"), permitted: allowed)
+        if connectionIssue != remoteConnectionAccessIssue {
+            invalidateRemoteConnections()
+            remoteConnectionAccessIssue = connectionIssue
+        }
+        guard allowed == true else { return }
+        refresh([.groups, .proxies])
     }
 
     var remoteOperationsSupported: Bool { hostCapabilities.contains("remote.workflow.non_file") }
@@ -672,7 +731,7 @@ final class Workspace {
         available = true
         configureRemoteOperations(inventory.nonFile == true)
         configureAdvancedWorkflow(inventory.advanced == true)
-        configureRemoteManagement(inventory.management == true, sensitive: inventory.privateManagement == true, health: current)
+        configureRemoteManagement(inventory.management, sensitive: inventory.privateManagement == true, health: current)
         configureRemoteServiceManagement(inventory.serviceManagement == true,
                                          trusted: inventory.trustedServiceManagement == true, health: current)
         configureRemoteServiceSettings(inventory.serviceSettings == true,
@@ -692,6 +751,9 @@ final class Workspace {
                 noteError(L("「\(session.host)」的远程 SSH 路由或访问范围已变化，请重新连接。"))
             }
         }
+        if remoteRoutes.mapValues(RemoteEditorRoutePayload.init) != latestRoutes.mapValues(RemoteEditorRoutePayload.init) {
+            invalidateRemoteConnections()
+        }
         remoteRoutes = latestRoutes
         hosts = inventory.hosts.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         if let selected, !hosts.contains(where: { $0.name == selected }) { self.selected = nil }
@@ -701,6 +763,8 @@ final class Workspace {
     func markRemoteOffline(preserveTerminals: Bool) {
         guard remoteServiceName != nil else { return }
         available = false
+        invalidateRemoteConnections()
+        connections.removeAll()
         if !preserveTerminals {
             quickTerminal.session?.close()
             tabs.endAll()
@@ -903,6 +967,8 @@ final class Workspace {
             available = false
             revision = nil
             hostRevision = nil
+            invalidateRemoteConnections()
+            connections.removeAll()
         }
         lifecycle?.cancel()
         lifecycle = nil
@@ -1278,6 +1344,15 @@ final class Workspace {
 
     private func refresh(_ sections: Set<Section>) {
         guard available, let daemon, let revision else { return }
+        var sections = sections
+        if remoteServiceName != nil, sections.remove(.connections) != nil {
+            if sections.contains(.hosts) {
+                invalidateRemoteConnections()
+            } else {
+                refreshRemoteConnections()
+            }
+        }
+        guard !sections.isEmpty else { return }
         pendingRefresh.formUnion(sections)
         guard refreshTask == nil else { return }
         refreshTask = Task { [weak self, generation] in
@@ -2798,6 +2873,7 @@ final class Workspace {
             let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
             guard revision == self.revision else { throw DaemonError(message: L("服务已变化，请刷新。")) }
             try adoptRemoteInventory(inventory)
+            refreshRemoteConnections()
             return hosts
         }
         let result = try await daemon.get([Host].self, "/hosts", revision: revision)
