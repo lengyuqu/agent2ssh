@@ -23,6 +23,8 @@ try
     TerminalTabOrderTests.Verify();
     RegisteredDirectoryTests.Verify();
     RegisteredActivityTests.Verify();
+    RegisteredTerminalTests.Verify();
+    Console.WriteLine("PASS B18 registered PTY route and reuse checks");
     AutoBackupTests.Verify();
     Console.WriteLine("PASS B17 auto backup scheduling and preference isolation");
     RegisteredTeamTests.Verify();
