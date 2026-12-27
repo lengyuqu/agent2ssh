@@ -144,7 +144,8 @@ internal sealed record ManagedTransfer
     };
     [JsonIgnore]
     public string Summary => Operation.Operation == "exchange"
-        ? $"{Host} → {Operation.DestinationHost} · 跨主机复制 · {StatusTitle}"
+        ? (Host == Operation.DestinationHost ? $"{Host} · 同主机复制 · {StatusTitle}"
+            : $"{Host} → {Operation.DestinationHost} · 跨主机复制 · {StatusTitle}")
         : $"{Host} · {Operation.Operation} · {StatusTitle}";
     [JsonIgnore]
     public string Detail
@@ -174,7 +175,15 @@ internal sealed record ManagedTransferRequest(string Host, string Operation, str
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LocalPath,
     Guid TransferId, bool Replace = false, string Source = "native",
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DestinationHost = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DestinationPath = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DestinationPath = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExpectedExecRoute[]? ExpectedRoutes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagedDirectoryCopy? DirectoryCopy = null);
+
+internal sealed record ManagedFileVersion(ulong? Size, double? ModifiedUnix);
+
+internal sealed record ManagedDirectoryCopy(ManagedFileVersion Source,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? OverwriteHash = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagedFileVersion? Destination = null);
 
 internal sealed record SftpBatchItem(string Operation, string Host, string Path,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Action = null,
