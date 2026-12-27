@@ -232,8 +232,7 @@ internal sealed partial class DaemonClient
             var result = bytes.Length == 0 && typeof(T) == typeof(JsonElement)
                 ? (T)(object)default(JsonElement)
                 : JsonSerializer.Deserialize<T>(bytes, ReviewJson) ?? throw new InvalidDataException("daemon 返回空结果");
-            if (Endpoint.IsLoopback && !readOnly && result is not HostEntry[] { Length: 0 } &&
-                BackupMutationKind(method, path) is { } reason)
+            if (Endpoint.IsLoopback && !readOnly && BackupMutationKind(method, path, body, result) is { } reason)
                 BackupConfigurationChanged?.Invoke(this, reason);
             return result;
         }
@@ -244,19 +243,29 @@ internal sealed partial class DaemonClient
         }
     }
 
-    internal static string? BackupMutationKind(HttpMethod method, string path)
+    internal static string? BackupMutationKind(HttpMethod method, string path, object? body = null, object? result = null)
     {
         // Registered operations use a remote-workflow prefix. Only local, confirmed
         // configuration writes can queue an upload. Runtime start/stop is excluded.
         var route = path.Split('?', 2)[0].Split('/');
+        bool removed = result is JsonElement { ValueKind: JsonValueKind.Object } receipt &&
+            receipt.TryGetProperty("removed", out var marker) && marker.ValueKind == JsonValueKind.True;
         return (method.Method, route) switch
         {
-            ("PUT", ["hosts"]) or ("DELETE", ["hosts", _]) or
-                ("POST", ["hosts", "import" or "import-netcatty"]) or
-                ("POST", ["host-groups"]) or ("DELETE", ["host-groups", _]) => "主机配置变更",
-            ("POST", ["proxies"]) or ("DELETE", ["proxies", _]) => "代理配置变更",
-            ("POST", ["keys", "generate" or "import"]) or ("DELETE", ["keys", "by-name", _]) => "密钥变更",
+            ("PUT", ["hosts"]) or ("DELETE", ["hosts", _]) or ("POST", ["host-groups"]) => "主机配置变更",
+            ("DELETE", ["host-groups", _]) when removed => "主机配置变更",
+            ("POST", ["hosts", "import"]) when result is HostEntry[] { Length: > 0 } => "主机配置变更",
+            ("POST", ["hosts", "import-netcatty"]) when result is NetcattyReport { DryRun: false } import &&
+                (import.HostsImported is { Length: > 0 } || import.GroupsCreated is { Length: > 0 } ||
+                    import.KeysWritten is { Length: > 0 } || import.PasswordsSealed > 0) => "导入配置变更",
+            ("POST", ["proxies"]) => "代理配置变更",
+            ("DELETE", ["proxies", _]) when removed => "代理配置变更",
+            ("POST", ["keys", "generate" or "import"]) => "密钥变更",
+            ("DELETE", ["keys", "by-name", _]) when removed => "密钥变更",
             ("POST", ["forwards"]) or ("DELETE", ["forwards", _]) => "隧道规则变更",
+            ("POST", ["forwards", "control"]) when body is ForwardControlRequest { Action: "save_current" } request &&
+                result is ForwardSaveResult saved && saved.Rule == request.Rule && saved.AutoStart == request.AutoStart =>
+                "隧道规则变更",
             _ => null
         };
     }

@@ -121,6 +121,7 @@ public sealed partial class MainWindow
     private async Task LoadWebDav(DaemonClient source, bool replaceDraft = false)
     {
         if (client != source || WebDavOperationBusy) return;
+        if (source == autoBackupSource) ReloadAutoBackupPreference();
         if (!source.Supports("webdav.sync"))
         {
             webDavView = null;
@@ -217,7 +218,11 @@ public sealed partial class MainWindow
         try
         {
             var view = await source.WebDavConfig(CancellationToken.None);
-            if (!closed && client == source) webDavView = view;
+            if (!closed && client == source)
+            {
+                webDavView = view;
+                ObserveAutoBackupTarget(source, view);
+            }
         }
         catch { /* the action message already reports the outcome; status refresh is best effort */ }
     }
