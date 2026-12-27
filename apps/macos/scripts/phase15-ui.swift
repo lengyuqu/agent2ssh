@@ -61,16 +61,28 @@ func selectRows(_ ids: [String]) {
     settleUI()
 }
 
+func typeInto(_ id: String, _ value: String) {
+    let field = wait(id)
+    click(field)
+    settleUI()
+    guard attribute(field, kAXFocusedAttribute) as? Bool == true else { fail("Cannot focus " + id) }
+    key(0, [.maskCommand])
+    key(0, text: value)
+    text(id, is: value)
+}
+
 func files() {
     let base = bundle.deletingLastPathComponent()
     let upload = phase == "peer-upload"
     tap("remote-workflow-host-poc-b")
     shell("remote-beta")
     if byID("file-local-path") == nil { tap("toggle-terminal-files") }
-    let paths = ["local": base.appendingPathComponent("local/home/exchange").path,
-                 "remote": base.appendingPathComponent("remote-beta/files/exchange").path]
+    guard let physical = realpath(base.path, nil) else { fail("Fixture root") }
+    defer { free(physical) }
+    let path = String(cString: physical)
+    let paths = ["local": path + "/local/home/exchange", "remote": path + "/remote-beta/files/exchange"]
     for side in ["local", "remote"] {
-        setText("file-" + side + "-path", paths[side]!)
+        typeInto("file-" + side + "-path", paths[side]!)
         tap("file-" + side + "-go")
     }
     let names = ["first.bin", "second.bin"]
@@ -88,7 +100,8 @@ func files() {
         return
     }
     tap("file-parallel-toggle")
-    tap("file-shared-operations")
+    settleUI(0.7)
+    if byID("file-background-upload") == nil { tap("file-shared-operations") }
     tap(upload ? "file-background-upload" : "file-background-download")
     _ = wait("file-background-queue")
     _ = wait("file-directory-preview")
@@ -130,6 +143,25 @@ if phase != "tab-order" && phase != "peer-scope" { usePeer() }
 switch phase {
 case "tab-order", "peer-tab-order":
     reorderTabs(peer: phase.hasPrefix("peer-"))
+case "peer-filters":
+    let prefix = "remote-workflow-host-"
+    typeInto(prefix + "search", "worker secondary")
+    _ = wait(prefix + "poc-b")
+    ensureAbsent(prefix + "poc")
+    tap(prefix + "clear")
+    _ = wait(prefix + "poc")
+    tap(prefix + "filter-toggle")
+    tap(prefix + "filter-env")
+    tap(prefix + "filter-env-value-lab")
+    _ = wait(prefix + "poc-b")
+    ensureAbsent(prefix + "poc")
+    tap(prefix + "clear")
+    _ = wait(prefix + "poc")
+    tap(prefix + "group-default")
+    gone(prefix + "poc-b")
+    tap(prefix + "group-default")
+    _ = wait(prefix + "poc-b")
+    ensureAbsent("terminal")
 case "peer-upload", "peer-download", "peer-batch":
     files()
 case "peer-dav", "peer-dav-changed":
@@ -138,7 +170,7 @@ case "peer-oneshot":
     tool("resident_session_exec")
     tap("remote-resident-one-shot")
     text("remote-workflow-execution-source", is: "远程服务 · qa-peer")
-    _ = wait("exec-single-target")
+    text("exec-single-target", is: "登记服务（local）")
 case "peer-topology", "peer-topology-tunnel", "peer-topology-proxy":
     tap("remote-workflow-topology")
     _ = wait("topology-list-daemon")
@@ -160,16 +192,17 @@ case "peer-overview":
     key(19, [.maskCommand, .maskControl])
     _ = wait("overview-value-hosts")
     tap("overview-refresh")
-    _ = wait("overview")
+    _ = wait("remote-workflow-dashboard-page")
+    text("overview-connection", is: "登记服务 qa-peer 在线")
 case "peer-events":
     key(25, [.maskCommand, .maskControl])
     _ = wait("remote-activity-stream-online")
     checkpoint("listening")
     _ = wait("activity-gate_changed")
     tap("activity-filter-toggle")
-    setText("activity-search", "broker-only")
+    typeInto("activity-search", "broker-only")
     _ = wait("activity-no-match")
-    setText("activity-search", "selected-only")
+    typeInto("activity-search", "selected-only")
     _ = wait("activity-gate_changed")
 case "peer-scope":
     tap("remote-workflow-picker")
@@ -177,6 +210,7 @@ case "peer-scope":
     _ = wait("remote-workflow-host-poc")
     ensureAbsent("remote-workflow-host-poc-b")
     key(25, [.maskCommand, .maskControl])
+    _ = wait("remote-activity-unavailable")
     ensureAbsent("activity-gate_changed")
 default:
     fail("Unknown phase")

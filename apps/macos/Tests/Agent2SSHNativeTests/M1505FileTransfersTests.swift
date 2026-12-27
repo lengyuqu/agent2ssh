@@ -22,6 +22,7 @@ struct M1505FileTransfersTests {
         let files = fixture.files(api: api, concurrency: 3)
         files.previewBrowserTransfer(fixture.plan, host: "fixture")
         await files.waitForWorkForTest()
+        try #require(files.directoryPreview != nil, "Preview failed: \(files.status)")
         #expect(await api.requests().isEmpty)
         #expect(files.directoryPreview?.count == 5)
         files.confirmDirectoryTransfer([:])
@@ -52,6 +53,7 @@ struct M1505FileTransfersTests {
         let files = fixture.files(api: api, concurrency: 1)
         files.previewBrowserTransfer(fixture.plan, host: "fixture")
         await files.waitForWorkForTest()
+        try #require(files.directoryPreview != nil, "Preview failed: \(files.status)")
         files.confirmDirectoryTransfer([:])
         let started = await api.waitFor(count: 1)
         #expect(started)
@@ -69,6 +71,7 @@ struct M1505FileTransfersTests {
         let files = fixture.files(api: api, concurrency: 3)
         files.previewBrowserTransfer(fixture.plan, host: "fixture")
         await files.waitForWorkForTest()
+        try #require(files.directoryPreview != nil, "Preview failed: \(files.status)")
         files.confirmDirectoryTransfer([:])
         let started = await api.waitFor(count: 3)
         #expect(started)
@@ -100,6 +103,7 @@ struct M1505FileTransfersTests {
         let files = fixture.files(api: api, concurrency: 3)
         files.previewBrowserTransfer(fixture.plan, host: "fixture")
         await files.waitForWorkForTest()
+        try #require(files.directoryPreview != nil, "Preview failed: \(files.status)")
         files.confirmDirectoryTransfer([:])
         await api.unhold()
         await files.waitForWorkForTest()
@@ -121,6 +125,7 @@ struct M1505FileTransfersTests {
         let files = fixture.files(api: api, concurrency: 3)
         files.previewBrowserTransfer(fixture.plan, host: "fixture")
         await files.waitForWorkForTest()
+        try #require(files.directoryPreview != nil, "Preview failed: \(files.status)")
         #expect(await api.requests().isEmpty)
         files.confirmDirectoryTransfer([:])
         let started = await api.waitFor(count: 3)
@@ -142,7 +147,7 @@ struct M1505FileTransfersTests {
         let files = fixture.files(api: api, concurrency: 3, isCurrent: { state.current })
         files.previewBrowserTransfer(fixture.plan, host: "fixture")
         await files.waitForWorkForTest()
-        #expect(files.directoryPreview != nil)
+        try #require(files.directoryPreview != nil, "Preview failed: \(files.status)")
         state.current = false
         files.confirmDirectoryTransfer([:])
         #expect(files.directoryPreview == nil)
@@ -167,7 +172,7 @@ private struct FileFixture {
         root = FileManager.default.temporaryDirectory.appending(path: "m1505-" + UUID().uuidString)
         let localFolder = root.appending(path: "files")
         try FileManager.default.createDirectory(at: localFolder, withIntermediateDirectories: true)
-        local = localFolder.resolvingSymlinksInPath().path
+        local = try LocalFiles.list(localFolder.path).path
         let entries: [FileEntry]
         if direction == .local {
             let source = nested ? localFolder.appending(path: "nested") : localFolder
