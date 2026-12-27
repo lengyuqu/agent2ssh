@@ -28,6 +28,7 @@ public sealed partial class MainWindow
     private string? tunnelNotice, tunnelBatchNotice, tunnelHostNotice, tunnelHostFilter;
     private string[]? tunnelAliases;
     private int tunnelHostRequest;
+    private bool tunnelHostFilterVerified = true;
     private readonly Dictionary<Guid, string> tunnelBatchResults = new();
     private int tunnelRead;
     private TunnelBatchWindow? tunnelBatchWindow;
@@ -46,6 +47,7 @@ public sealed partial class MainWindow
         tunnelBatchResults.Clear();
         tunnelHostNotice = null;
         tunnelHostFilter = null;
+        tunnelHostFilterVerified = true;
         tunnelAliases = null;
         tunnelHostRequest++;
         tunnelRead++;
@@ -69,19 +71,23 @@ public sealed partial class MainWindow
     /// <summary>Opens the local tunnel list scoped to an exact configured alias.</summary>
     internal async void OpenTunnelsForHost(HostEntry host)
     {
-        if (closed || exiting) return;
+        if (closed || exiting || tunnelBusy) return;
+        ApplyTunnelHostFilter(host.Name, verified: false);
+        tunnelHostNotice = "正在核对主机快照…";
         ShowTunnelPage();
-        if (client is not { } source || tunnelBusy)
+        PaintTunnels();
+        if (client is not { } source)
         {
-            tunnelHostNotice = "本机隧道服务正在刷新或处理操作，请稍后重试。";
+            tunnelHostNotice = "主机快照未知，请刷新后重试。";
             PaintTunnels();
             return;
         }
-        int request = ++tunnelHostRequest;
+        int request = tunnelHostRequest;
+        bool IsCurrent() => !closed && !exiting && client == source && request == tunnelHostRequest;
         try
         {
             var current = await source.ReadTunnelPage(CancellationToken.None);
-            if (!TunnelNavigationCurrent(source, request)) return;
+            if (!IsCurrent()) return;
             var matched = current.Hosts?.FirstOrDefault(item => item.Name == host.Name);
             if (current.Hosts == null)
                 tunnelHostNotice = "主机快照未知，请刷新后重试。";
@@ -91,13 +97,13 @@ public sealed partial class MainWindow
                 tunnelHostNotice = $"主机「{host.Name}」的定义已变化，请刷新后重新选择。";
             else
             {
-                ApplyTunnelHostFilter(host.Name);
+                tunnelHostFilterVerified = true;
                 tunnelHostNotice = null;
             }
         }
         catch (Exception error)
         {
-            if (!TunnelNavigationCurrent(source, request)) return;
+            if (!IsCurrent()) return;
             tunnelHostNotice = $"无法核对主机快照 · {SharedCoreModel.ErrorText(error)}";
         }
         PaintTunnels();
@@ -161,10 +167,11 @@ public sealed partial class MainWindow
         if (!tunnelBusy) ApplyTunnelHostFilter(null);
     }
 
-    private void ApplyTunnelHostFilter(string? alias)
+    private void ApplyTunnelHostFilter(string? alias, bool verified = true)
     {
         tunnelHostRequest++;
         tunnelHostFilter = alias;
+        tunnelHostFilterVerified = verified;
         tunnelHostNotice = null;
         tunnelBatchNotice = null;
         PaintTunnels();
@@ -185,7 +192,7 @@ public sealed partial class MainWindow
             existing.Activate();
             return;
         }
-        if (client is not { } source || tunnelBusy || closeDialog || editDialogOpen || gateDialog != null) return;
+        if (client is not { } source || tunnelBusy || !tunnelHostFilterVerified || closeDialog || editDialogOpen || gateDialog != null) return;
         var editor = new TunnelBatchWindow(source, tunnelHostFilter ?? (HostList.SelectedItem as Item)?.Host?.Name,
             () => !closed && !exiting && client == source, () =>
             {
@@ -266,7 +273,7 @@ public sealed partial class MainWindow
             }
         }
         finally { paintingTunnels = false; }
-        bool ready = client != null && !tunnelBusy && tunnelBatchWindow == null && !tunnelsUnavailable;
+        bool ready = client != null && !tunnelBusy && tunnelHostFilterVerified && tunnelBatchWindow == null && !tunnelsUnavailable;
         bool canAct = ready && !tunnelSnapshotUnknown && tunnelSnapshot?.Instance != null;
         var selected = SelectedTunnels();
         var chosen = selected.Length == 1 ? selected[0] : null;
@@ -275,7 +282,7 @@ public sealed partial class MainWindow
         TunnelClearHostFilter.IsEnabled = !tunnelBusy && tunnelHostFilter != null;
         TunnelFilterCount.Text = $"可见 {visibleCount} / 共 {tunnels.Length} 条";
         TunnelList.IsEnabled = !tunnelBusy;
-        TunnelLocateHost.IsEnabled = !tunnelBusy && chosen != null;
+        TunnelLocateHost.IsEnabled = !tunnelBusy && tunnelHostFilterVerified && chosen != null;
         TunnelNotice.Text = tunnelHostNotice ?? (ready && !canAct && visibleCount > 0
             ? "隧道快照或本机服务实例未知，请刷新后再操作。" : "");
         AutomationProperties.SetHelpText(TunnelNotice, TunnelNotice.Text);
@@ -467,7 +474,7 @@ public sealed partial class MainWindow
 
     private Guid? SelectedTunnelInstance(DaemonClient source, ForwardRule[] selected)
     {
-        if (!closed && client == source && !tunnelSnapshotUnknown && tunnelSnapshot?.Instance is { } instance &&
+        if (!closed && client == source && tunnelHostFilterVerified && !tunnelSnapshotUnknown && tunnelSnapshot?.Instance is { } instance &&
             TunnelFilterModel.ContainsDefinitions(VisibleTunnels(), selected)) return instance;
         tunnelNotice = "可见规则或本机服务已变化，请刷新后重新选择。";
         PaintTunnels();
@@ -479,7 +486,7 @@ public sealed partial class MainWindow
 
     private async Task VerifyTunnelSelection(DaemonClient source, Guid instance, ForwardRule[] expected)
     {
-        bool SelectionMatches() => !closed && !exiting && client == source && !tunnelSnapshotUnknown &&
+        bool SelectionMatches() => !closed && !exiting && client == source && tunnelHostFilterVerified && !tunnelSnapshotUnknown &&
             tunnelSnapshot?.Instance == instance && TunnelFilterModel.MatchesSelection(expected, SelectedTunnels()) &&
             TunnelFilterModel.ContainsDefinitions(VisibleTunnels(), expected);
         if (!SelectionMatches()) throw TunnelSelectionChangedError();
