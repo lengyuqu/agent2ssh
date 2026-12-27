@@ -2258,6 +2258,7 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Spacing="2">
                             <TextBlock Text="设置与规则" FontSize="18" FontWeight="SemiBold"/>
@@ -2265,7 +2266,9 @@
                                        TextWrapping="Wrap" AutomationProperties.AutomationId="SettingsStatus"
                                        AutomationProperties.LiveSetting="Polite"/>
                         </StackPanel>
-                        <Button Grid.Column="1" x:Name="SettingsClose" Content="关闭" Click="CloseSettingsClick"
+                        <Button Grid.Column="1" Content="登记服务设置…" Click="OpenRegisteredSettingsClick"
+                                VerticalAlignment="Center" AutomationProperties.AutomationId="OpenRegisteredSettingsButton"/>
+                        <Button Grid.Column="2" x:Name="SettingsClose" Content="关闭" Click="CloseSettingsClick"
                                 VerticalAlignment="Center" AutomationProperties.AutomationId="SettingsClose"/>
                     </Grid>
                     <Grid Grid.Row="1">
