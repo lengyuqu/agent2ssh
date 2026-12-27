@@ -96,6 +96,7 @@ internal static class CommandPaletteModel
         new("nav-playbook-runs", "剧本运行记录", "活动 → 任务 → 剧本运行", "页面", "playbook runs jobs 剧本 后台 任务 状态"),
         new("nav-file-batch", "远程文件批处理", "打开文件面板，选中远端文件后使用「共享…」菜单", "工具", "sftp batch 文件 批处理 远程 共享"),
         new("nav-files", "SFTP 目录合并", "打开当前 SSH 文件面板，选择目录后预览合并上传或下载", "工具", "sftp directory merge 文件 同名目录 冲突 目录合并"),
+        new("nav-independent-files", "独立文件管理", "双栏浏览本机与 SSH 目录，预览后再复制", "工具", "sftp files two panes 双栏文件管理 同机复制 跨主机 免终端"),
         new("nav-containers", "容器", "查看本机或已登记服务的运行时和容器", "页面", "container containers remote 容器 远程容器 docker wslc k8s 运行时"),
         new("nav-snippets", "命令片段", "管理命令片段，选择单机或多主机预览", "页面", "snippet 片段 命令 多主机"),
         new("nav-recording", "终端录制", "管理 → 终端录制与回放", "页面", "recording 录制 回放"),
@@ -127,7 +128,7 @@ internal static class CommandPaletteModel
         "nav-sessions", "nav-containers", "nav-snippets", "nav-recording", "nav-diagnostics", "nav-help",
         "nav-agent", "open-execution", "open-playbooks", "layout-standard", "layout-compact", "layout-focus",
         "nav-occupancy", "nav-connections", "nav-jobs", "nav-transfers", "nav-playbook-runs", "nav-files",
-        "nav-file-batch", "nav-registered-settings", "open-execution-input", "open-execution-single",
+        "nav-file-batch", "nav-independent-files", "nav-registered-settings", "open-execution-input", "open-execution-single",
         "open-execution-batch", "open-execution-ping", "open-execution-local"
     ];
 

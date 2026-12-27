@@ -1467,9 +1467,14 @@
                         <ComboBoxItem Content="帮助"/>
                         <ComboBoxItem Content="Agent 集成"/>
                     </ComboBox>
-                    <Button Grid.Column="2" x:Name="OpenSettingsButton" Content="设置与规则…" Click="OpenSettingsClick"
-                            AutomationProperties.AutomationId="OpenSettingsButton"
-                            ToolTipService.ToolTip="配置与同步、SSH 算法、脱敏规则、Webhook 通知、终端高亮、WebDAV（任意布局可按 Ctrl+,）"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                        <Button Content="文件管理…" Click="OpenIndependentFilesClick"
+                                AutomationProperties.AutomationId="OpenIndependentFilesButton"
+                                ToolTipService.ToolTip="在独立窗口浏览本机与 SSH 文件，无需打开终端"/>
+                        <Button x:Name="OpenSettingsButton" Content="设置与规则…" Click="OpenSettingsClick"
+                                AutomationProperties.AutomationId="OpenSettingsButton"
+                                ToolTipService.ToolTip="配置与同步、SSH 算法、脱敏规则、Webhook 通知、终端高亮、WebDAV（任意布局可按 Ctrl+,）"/>
+                    </StackPanel>
                     <Button Grid.Column="3" x:Name="ManagementRefresh" Content="刷新" Click="RefreshManagement"/>
                 </Grid>
                 <!-- Ten sections scroll inside the Pivot header when the content column is narrow;

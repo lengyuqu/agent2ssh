@@ -796,6 +796,14 @@ internal static class FeatureTests
             CommandPaletteModel.RouteForTool("containers_start_service").Id);
 
         var builtIn = CommandPaletteModel.BuiltIn;
+        foreach (var (query, id) in new[] { ("独立文件管理", "nav-independent-files"),
+            ("双栏 SFTP", "nav-independent-files"), ("同机复制", "nav-independent-files"),
+            ("SFTP 目录合并", "nav-files"), ("远程文件批处理", "nav-file-batch") })
+        {
+            var matches = CommandPaletteModel.Filter(builtIn, query);
+            Check(matches.Count > 0 && matches[0].Id == id && CommandPaletteModel.NavigableIds.Contains(id),
+                $"B10 file routing for {query}");
+        }
         foreach (var (query, id) in new[] { ("目录合并", "nav-files"), ("sftp merge", "nav-files"),
             ("文件标准输入", "open-execution-input"), ("stdin MiB", "open-execution-input"),
             ("登记服务设置", "nav-registered-settings"), ("remote recordings", "nav-registered-settings"),

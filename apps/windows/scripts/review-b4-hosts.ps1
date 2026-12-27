@@ -5,7 +5,7 @@ Run on the interactive Windows desktop with pwsh -STA -File review-b4-hosts.ps1
 Starts two loopback-only Docker OpenSSH fixtures and one isolated daemon.
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$B5Cross, [switch]$B6Cross, [switch]$B7Cross, [switch]$B8Cross, [switch]$B9Cross)
+param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$B5Cross, [switch]$B6Cross, [switch]$B7Cross, [switch]$B8Cross, [switch]$B9Cross, [switch]$B10Cross)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -327,6 +327,15 @@ try {
     )
     @{ schema_version = 1; hosts = $fixtureHosts; groups = $groups } | ConvertTo-Json -Depth 9 |
         Set-Content -LiteralPath (Join-Path $config 'hosts.json') -Encoding utf8
+    if ($B10Cross) {
+        @'
+enabled = true
+window_secs = 60
+default_source_per_minute = 1000
+default_host_per_minute = 1000
+default_tag_per_minute = 1000
+'@ | Set-Content -LiteralPath (Join-Path $config 'execution_limits.toml') -Encoding utf8
+    }
     $daemonStarted = $true
     Invoke-Cli @('daemon', 'start')
     Wait-Until { (Invoke-RestMethod "$daemonUrl/health" -NoProxy -TimeoutSec 2).ok } 'Isolated daemon did not become healthy'
@@ -335,6 +344,10 @@ try {
     Start-App
     Ensure-Sidebar
     Wait-Until { (Host-Row 'prod-api') -and (Visible 'HostGroup-alpha') } 'Initial fixture inventory did not render'
+    if ($B10Cross) {
+        & "$PSScriptRoot/review-b10-cross.ps1"
+        return
+    }
     if ($B9Cross) {
         & "$PSScriptRoot/review-b9-cross.ps1"
         return

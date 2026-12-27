@@ -44,6 +44,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        IndependentTransfer = PreviewIndependentTransferAsync;
         Active = this;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
@@ -122,6 +123,7 @@ public sealed partial class MainWindow : Window
             approvalPolicyWindow?.ForceClose();
             localEnvironmentEditor?.ForceClose();
             CloseRegisteredSettingsForExit();
+            CloseIndependentFiles();
             tunnelBatchWindow?.Close();
             SharedFileBatchWindow.ForceCloseForExit();
             SnippetRunWindow.ForceCloseForExit();

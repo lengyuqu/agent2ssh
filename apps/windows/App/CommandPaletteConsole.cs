@@ -513,6 +513,7 @@ public sealed partial class MainWindow
             case "nav-jobs": OpenPaletteJobs(0); break;
             case "nav-transfers": OpenPaletteJobs(1); break;
             case "nav-playbook-runs": OpenPaletteJobs(2); break;
+            case "nav-independent-files": OpenIndependentFiles(); break;
             case "nav-files":
             case "nav-file-batch":
                 if (currentPane is not { } pane || FileApi(pane) == null)

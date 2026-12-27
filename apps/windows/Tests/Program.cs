@@ -19,6 +19,7 @@ try
     RemoteContainerTests.Verify();
     ExecutionInputTests.Verify();
     RegisteredSettingsTests.Verify();
+    ApprovalRewriteTests.Verify();
     DirectoryMergeTests.Verify();
     Console.WriteLine("PASS terminal directory merge plans and wire conditions");
     TerminalTransferTests.Verify();

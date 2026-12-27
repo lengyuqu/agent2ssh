@@ -198,6 +198,10 @@ public sealed partial class MainWindow
                     environmentEditor.ExitSourceLabel, 1, ExitImpact.ResultUnknown, "请在原服务重新读取环境配置，核对写入结果。");
         }
 
+        if (HasIndependentFilesUnknown)
+            Add(ExitSubject.InflightOrUnknownOperation, "independent-file-write", "独立文件管理", 1,
+                ExitImpact.ResultUnknown, "文件操作的回执尚未确认，请先在原主机核对结果。");
+
         if (RegisteredSettingsUnknown)
             Add(ExitSubject.InflightOrUnknownOperation, "registered-settings-write", "登记服务设置", 1,
                 ExitImpact.ResultUnknown, "快照或录制操作结果未确认，请在原服务核对后再操作。");
@@ -459,6 +463,12 @@ public sealed partial class MainWindow
 
     private bool ChildWriteBlocksExit()
     {
+        if (HasIndependentFilesWork)
+        {
+            SetExitStatusText("独立文件窗口仍有操作，请完成确认或等当前请求返回后再退出。");
+            if (!editDialogOpen) OpenIndependentFiles();
+            return true;
+        }
         if (RegisteredSettingsBusy)
         {
             SetExitStatusText("请先在登记服务设置中完成确认，或等待正在提交的请求返回。");
