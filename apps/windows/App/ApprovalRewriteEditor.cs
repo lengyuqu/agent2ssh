@@ -41,12 +41,26 @@ public sealed partial class MainWindow
         var original = Label(item.Command, command: true);
         var diff = Label(plan.Difference(draft.Text), command: true);
         var status = Label("");
+        var actionStatus = Label("");
+        var copy = ApprovalAction("复制命令", "ApprovalRewriteCopy");
+        var prefill = ApprovalAction("预填执行", "ApprovalRewritePrefill");
+        var copyPrefill = ApprovalAction("复制并预填", "ApprovalRewriteCopyPrefill");
+        var confirmPrefill = ApprovalAction("替换草稿", "ApprovalRewritePrefillConfirm");
+        var cancelPrefill = ApprovalAction("保留现有草稿", "ApprovalRewritePrefillCancel");
+        var prefillMessage = Label("");
+        AutomationProperties.SetAutomationId(prefillMessage, "ApprovalRewritePrefillSummary");
+        var prefillPrompt = Form(prefillMessage, new StackPanel { Spacing = 6, Orientation = Orientation.Horizontal,
+            Children = { confirmPrefill, cancelPrefill } });
+        prefillPrompt.Visibility = Visibility.Collapsed;
+        var actions = new StackPanel { Spacing = 6, Orientation = Orientation.Horizontal, Children = { copy, prefill } };
         var recheck = new Button { Content = "重新核对", Visibility = Visibility.Collapsed };
         AutomationProperties.SetAutomationId(target, "ApprovalRewriteTarget");
         AutomationProperties.SetAutomationId(original, "ApprovalRewriteOriginal");
         AutomationProperties.SetAutomationId(diff, "ApprovalRewriteDiff");
         AutomationProperties.SetAutomationId(status, "ApprovalRewriteStatus");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        AutomationProperties.SetAutomationId(actionStatus, "ApprovalRewriteActionStatus");
+        AutomationProperties.SetLiveSetting(actionStatus, AutomationLiveSetting.Polite);
         AutomationProperties.SetAutomationId(recheck, "ApprovalRewriteRecheck");
 
         var dialog = new ContentDialog
@@ -54,12 +68,16 @@ public sealed partial class MainWindow
             XamlRoot = Root.XamlRoot, Title = "改写审批", PrimaryButtonText = "批准改写命令",
             CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
             Content = new ScrollViewer { MaxHeight = 430, Content = Form(target, Label("请求原文"), original,
-                draft, Label("差异"), diff, status, recheck) }
+                draft, Label("差异"), diff, actions, copyPrefill, actionStatus, prefillPrompt, status, recheck) }
         };
         AutomationProperties.SetAutomationId(dialog, "ApprovalRewriteEditor");
         var lifetime = connection.Token;
-        bool busy = false, invalidated = false;
+        bool busy = false, invalidated = false, draftActionBusy = false, editorOpen = true;
         string? failure = null, unknownCommand = null, refusedCommand = null;
+        TaskCompletionSource<bool>? pendingPrefill = null;
+
+        bool DraftActionCurrent() => editorOpen && !closed && !exiting && !closeDialog && !invalidated &&
+            unknownCommand == null && ApprovalPrefillStillPending(connection, item, instance);
 
         string? Refusal()
         {
@@ -78,14 +96,69 @@ public sealed partial class MainWindow
             string? replacement = plan.Replacement(draft.Text);
             string? refusal = Refusal();
             bool unknown = unknownCommand != null;
-            draft.IsReadOnly = busy || unknown;
+            draft.IsReadOnly = busy || unknown || draftActionBusy;
             recheck.Visibility = unknown ? Visibility.Visible : Visibility.Collapsed;
             recheck.IsEnabled = unknown && !busy && IsCurrentReview(connection) && !lifetime.IsCancellationRequested;
-            dialog.IsPrimaryButtonEnabled = !busy && !unknown && refusal == null &&
+            dialog.IsPrimaryButtonEnabled = !busy && !draftActionBusy && !unknown && refusal == null &&
                 replacement != null && replacement != refusedCommand;
+            copy.IsEnabled = !busy && !draftActionBusy && DraftActionCurrent();
+            prefill.IsEnabled = copyPrefill.IsEnabled = copy.IsEnabled && inventory is { } hosts &&
+                ApprovalPrefillTarget.Resolve(item, hosts.Hosts) != null;
+            confirmPrefill.IsEnabled = pendingPrefill is { Task.IsCompleted: false } && DraftActionCurrent();
             dialog.CloseButtonText = unknown ? "关闭" : "取消";
             status.Text = busy ? "正在核对 daemon…" : failure ?? refusal ?? "";
             AutomationProperties.SetName(status, status.Text);
+        }
+
+        async Task ConfirmPrefill(string message, Func<CancellationToken, Task> apply)
+        {
+            var choice = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pendingPrefill = choice;
+            prefillMessage.Text = "替换执行草稿？\n" + message;
+            prefillPrompt.Visibility = Visibility.Visible;
+            prefillPrompt.StartBringIntoView();
+            cancelPrefill.Focus(FocusState.Programmatic);
+            Paint();
+            try
+            {
+                if (await choice.Task.WaitAsync(lifetime))
+                {
+                    Paint();
+                    await apply(lifetime);
+                }
+            }
+            finally
+            {
+                pendingPrefill = null;
+                prefillPrompt.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        async Task RunDraftAction(bool shouldCopy, bool shouldPrefill)
+        {
+            if (busy || draftActionBusy || !DraftActionCurrent()) return;
+            string text = draft.Text;
+            string command = ApprovalInteraction.Command(item, text);
+            bool OwnerCurrent() => DraftActionCurrent() && draft.Text == text;
+            void Feedback(string message)
+            {
+                if (editorOpen) ShowApprovalActionStatus(actionStatus, message);
+            }
+
+            draftActionBusy = true;
+            Paint();
+            try
+            {
+                if (shouldCopy && !await CopyApprovalCommand(connection, item, instance, command, Feedback, OwnerCurrent))
+                    return;
+                if (shouldPrefill)
+                    await PrefillApprovalExecution(item, command, connection, instance, Feedback, OwnerCurrent, ConfirmPrefill);
+            }
+            finally
+            {
+                draftActionBusy = false;
+                if (editorOpen) Paint();
+            }
         }
 
         async Task CheckReceipt()
@@ -125,8 +198,14 @@ public sealed partial class MainWindow
         {
             diff.Text = plan.Difference(draft.Text);
             if (!busy && unknownCommand == null && !invalidated) failure = null;
+            if (!draftActionBusy) ShowApprovalActionStatus(actionStatus, "");
             Paint();
         };
+        copy.Click += async (_, _) => await RunDraftAction(shouldCopy: true, shouldPrefill: false);
+        prefill.Click += async (_, _) => await RunDraftAction(shouldCopy: false, shouldPrefill: true);
+        copyPrefill.Click += async (_, _) => await RunDraftAction(shouldCopy: true, shouldPrefill: true);
+        confirmPrefill.Click += (_, _) => pendingPrefill?.TrySetResult(true);
+        cancelPrefill.Click += (_, _) => pendingPrefill?.TrySetResult(false);
         recheck.Click += async (_, _) =>
         {
             if (busy || unknownCommand == null || !IsCurrentReview(connection)) return;
@@ -135,12 +214,17 @@ public sealed partial class MainWindow
             try { await CheckReceipt(); }
             finally { busy = false; Paint(); }
         };
-        dialog.Closing += (_, args) => args.Cancel = busy;
+        dialog.Closing += (_, args) =>
+        {
+            args.Cancel = busy || draftActionBusy;
+            if (args.Cancel && pendingPrefill is { Task.IsCompleted: false } choice)
+                choice.TrySetResult(false);
+        };
         dialog.PrimaryButtonClick += async (sender, args) =>
         {
             args.Cancel = true;
             string? replacement = plan.Replacement(draft.Text);
-            if (busy || unknownCommand != null || replacement == null || replacement == refusedCommand ||
+            if (busy || draftActionBusy || unknownCommand != null || replacement == null || replacement == refusedCommand ||
                 Refusal() != null || !connection.Decisions.TryAdd(item.Id, WriteStage.Sending)) return;
             var deferral = args.GetDeferral();
             bool sending = false;
@@ -215,6 +299,7 @@ public sealed partial class MainWindow
         catch (Exception ex) { ApprovalLocateStatus.Text = $"无法打开审批改写 · {ex.Message}"; }
         finally
         {
+            editorOpen = false;
             refreshApprovalRewrite = null;
             editDialogOpen = false;
             if (!closed) UpdateCardActions(review);

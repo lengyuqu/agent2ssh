@@ -1961,6 +1961,16 @@
                                    AutomationProperties.LiveSetting="Polite"/>
                         <TextBlock x:Name="ApprovalHeading" Text="待审批" FontSize="16" FontWeight="SemiBold"
                                    AutomationProperties.LiveSetting="Polite"/>
+                        <Button x:Name="ApprovalKeyboardList" Click="ApprovalKeyboardClick"
+                                GotFocus="ApprovalKeyboardFocused" PreviewKeyDown="ApprovalKeyboardKeyDown"
+                                HorizontalAlignment="Stretch"
+                                AutomationProperties.AutomationId="ApprovalKeyboardList">
+                            <TextBlock Text="↑↓ 选择 · Enter 复核&#x0a;Ctrl+Enter 批准 · 退格拒绝"
+                                       TextWrapping="Wrap" FontSize="12"/>
+                        </Button>
+                        <TextBlock x:Name="ApprovalKeyboardSelected" TextWrapping="Wrap" Visibility="Collapsed"
+                                   AutomationProperties.AutomationId="ApprovalKeyboardSelected"
+                                   AutomationProperties.LiveSetting="Polite"/>
                         <StackPanel x:Name="PendingCards" Spacing="8"/>
                         <Button x:Name="ApprovalRelated" Content="查看关联事件" Click="OpenApprovalEvents" IsEnabled="False"
                                 AutomationProperties.AutomationId="ApprovalRelated"/>
