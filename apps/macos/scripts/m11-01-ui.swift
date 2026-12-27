@@ -21,7 +21,14 @@ func until<T>(_ label: String, timeout: Double = 8, _ read: () -> T?) -> T {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
         if let result = read() { return result }
-        Thread.sleep(forTimeInterval: 0.06)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+    }
+    _ = find { node in
+        if let value = attribute(node, kAXIdentifierAttribute) as? String,
+           ["approval", "exec-", "remote-workflow", "toggle-approvals"].contains(where: value.hasPrefix) {
+            print("AX", value, attribute(node, kAXRoleAttribute) as? String ?? "")
+        }
+        return false
     }
     fail("Timed out waiting for \(label)")
 }
@@ -179,6 +186,14 @@ func decision(_ code: CGKeyCode, _ flags: CGEventFlags, confirm: Bool) {
     gone("approval-notification-review")
 }
 
+if phase == "navigation" || phase == "baseline" {
+    // Width and the saved layout determine whether approvals open inline.
+    _ = wait("host-row-poc")
+    RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+    if byID("approval-count") == nil { tap("toggle-approvals") }
+    _ = wait("approval-count")
+}
+
 switch phase {
 case "baseline":
     _ = card("approval-prefill-execution")
@@ -186,10 +201,15 @@ case "baseline":
     ensureAbsent("approval-copy-command")
 case "navigation":
     guard args.count == 8 else { fail("Navigation needs another request ID and command") }
-    let other = args[6]
-    let otherCommand = args[7]
-    tap("approval-select-" + id)
-    _ = wait("approval-keyboard-selected-" + id)
+    let first = until("first visible approval") {
+        find { (attribute($0, kAXIdentifierAttribute) as? String)?.hasPrefix("approval-card-") == true }
+    }
+    let fixedFirst = attribute(first, kAXIdentifierAttribute) as? String == "approval-card-" + args[6]
+    let primary = fixedFirst ? args[6] : id
+    let other = fixedFirst ? id : args[6]
+    let otherCommand = fixedFirst ? original : args[7]
+    tap("approval-select-" + primary)
+    _ = wait("approval-keyboard-selected-" + primary)
     key(125) // Down
     _ = wait("approval-keyboard-selected-" + other)
     key(36)
@@ -201,7 +221,7 @@ case "navigation":
     _ = wait("approval-keyboard-selected-" + other)
     tap("approval-select-" + other)
     key(126)
-    _ = wait("approval-keyboard-selected-" + id)
+    _ = wait("approval-keyboard-selected-" + primary)
     tap("approval-filter-toggle")
     let search = wait("approval-search")
     click(search)

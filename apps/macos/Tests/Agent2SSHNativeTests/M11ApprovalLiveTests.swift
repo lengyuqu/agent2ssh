@@ -20,7 +20,7 @@ import Testing
         let settings = try DaemonSettings()
         let profile = root.appending(path: "local/profile").resolvingSymlinksInPath()
         try #require(root.lastPathComponent.hasPrefix("a11-01-"))
-        try #require(root.deletingLastPathComponent().path == "/private/tmp")
+        try #require(root.deletingLastPathComponent().path == URL(fileURLWithPath: "/private/tmp").resolvingSymlinksInPath().path)
         try #require(profile.path == settings.directory.resolvingSymlinksInPath().path)
         try #require(settings.baseURL.host == "127.0.0.1" && settings.baseURL.port != 7722)
         let health = try await Daemon(settings: settings).prepare()
