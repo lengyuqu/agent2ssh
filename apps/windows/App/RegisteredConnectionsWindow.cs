@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,8 +19,12 @@ internal sealed class RegisteredConnectionsWindow : Window
     private readonly Grid root = Id(new Grid { Padding = new Thickness(16), RowSpacing = 10 }, "Root");
     private readonly ComboBox services = Id(new ComboBox { Header = "登记服务", PlaceholderText = "选择登记服务", MinWidth = 218 }, "Service");
     private readonly Button refreshServices = Button("刷新服务", "RefreshServices");
-    private readonly TextBox search = Id(new TextBox { Header = "搜索", PlaceholderText = "主机别名或地址", MinWidth = 218 }, "Search");
+    private readonly TextBox search = Id(new TextBox { Header = "搜索", PlaceholderText = "主机、地址、分组或属性（空格分隔）", MinWidth = 120 }, "Search");
     private readonly ComboBox sort = Id(new ComboBox { Header = "排序", MinWidth = 110 }, "Sort");
+    private readonly Button filter = Button("筛选", "Filter");
+    private readonly Button display = Button("显示字段", "Display");
+    private readonly Button clearFilters = Button("清除筛选", "ClearFilters");
+    private readonly TextBlock matchCount = Text("MatchCount");
     private readonly Button refresh = Button("刷新连接状态", "Refresh");
     private readonly ListView hosts = Id(new ListView { SelectionMode = ListViewSelectionMode.Single }, "HostList");
     private readonly TextBlock status = Text("Status");
@@ -31,12 +36,23 @@ internal sealed class RegisteredConnectionsWindow : Window
     private readonly Button review = Button("已核对结果…", "Review");
     private readonly Button close = Button("关闭", "Close");
 
+    private readonly RegisteredDirectoryPreferencesStore directoryStore = new();
+    private readonly Dictionary<string, RegisteredDirectoryState> directories = new(StringComparer.Ordinal);
+    private RegisteredDirectoryState? directory;
     private RegisteredConnectionSnapshot? snapshot;
     private DaemonClient? snapshotSource;
     private RegisteredConnectionOperation? inDoubt;
     private ContentDialog? prompt;
     private string? alias;
-    private bool changingServices, loaded, loading, writing, reviewed, closed, forced;
+    private bool changingServices, changingDirectory, rebuildingHosts, preferencesUnsaved;
+    private bool loaded, loading, writing, reviewed, closed, forced;
+
+    private sealed class HostItem(RegisteredConnectionRow row) : ListViewItem
+    {
+        internal RegisteredConnectionRow Row { get; } = row;
+    }
+
+    private RegisteredConnectionRow? SelectedRow => (hosts.SelectedItem as HostItem)?.Row;
 
     internal bool Busy => writing || prompt != null;
     internal bool HasUnknown => inDoubt != null;
@@ -49,18 +65,27 @@ internal sealed class RegisteredConnectionsWindow : Window
         AppWindow.ResizeClient(new SizeInt32(Math.Min(area.Width, 880), Math.Min(area.Height, 650)));
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
-            presenter.PreferredMinimumWidth = 645;
+            presenter.PreferredMinimumWidth = 555;
             presenter.PreferredMinimumHeight = 420;
         }
 
         AutomationProperties.SetName(hosts, "登记服务主机列表");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
+        AutomationProperties.SetLiveSetting(matchCount, AutomationLiveSetting.Polite);
         sort.ItemsSource = new[] { "按别名", "按保持状态" };
         sort.SelectedIndex = 0;
 
         AddRow(Bar(services, refreshServices));
-        AddRow(Bar(search, sort, refresh));
+        var searchRow = new Grid { ColumnSpacing = 8 };
+        searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        searchRow.Children.Add(search);
+        Grid.SetColumn(sort, 1);
+        searchRow.Children.Add(sort);
+        AddRow(searchRow);
+        AddRow(Bar(filter, display, clearFilters, refresh));
+        AddRow(matchCount);
         AddRow(status);
         AddRow(result);
         AddRow(hosts, fill: true);
@@ -72,15 +97,30 @@ internal sealed class RegisteredConnectionsWindow : Window
         {
             var selected = services.SelectedItem as string;
             if (changingServices || loading || Busy || HasUnknown || alias == selected) return;
-            alias = selected;
+            SetAlias(selected);
             SetText(result, "");
-            await RefreshView(preserveSelection: false);
+            await RefreshView();
         };
         refreshServices.Click += async (_, _) => await ListServices();
         refresh.Click += async (_, _) => await RefreshView();
-        search.TextChanged += (_, _) => ShowRows((hosts.SelectedItem as RegisteredConnectionRow)?.Host.Name);
-        sort.SelectionChanged += (_, _) => ShowRows((hosts.SelectedItem as RegisteredConnectionRow)?.Host.Name);
-        hosts.SelectionChanged += (_, _) => Paint();
+        search.TextChanged += (_, _) =>
+        {
+            if (changingDirectory || directory is not { } state || Busy || loading) return;
+            state.Query = search.Text;
+            state.EndReveal();
+            ShowRows();
+        };
+        sort.SelectionChanged += (_, _) =>
+        {
+            if (changingDirectory || directory is not { } state || Busy || loading) return;
+            state.Preferences.SortByState = sort.SelectedIndex == 1;
+            SaveDirectory();
+            ShowRows();
+        };
+        filter.Click += (_, _) => ShowFilters();
+        display.Click += (_, _) => ShowDisplayFields();
+        clearFilters.Click += (_, _) => ClearDirectoryFilters();
+        hosts.SelectionChanged += (_, _) => SelectionChanged();
         connect.Click += async (_, _) => await Change(RegisteredConnectionAction.Connect);
         disconnect.Click += async (_, _) => await Change(RegisteredConnectionAction.Disconnect);
         reconnect.Click += async (_, _) => await Change(RegisteredConnectionAction.Reconnect);
@@ -140,11 +180,11 @@ internal sealed class RegisteredConnectionsWindow : Window
         try
         {
             using var deadline = Deadline(75);
-            var contents = await source.ReadRegisteredConnections(alias, deadline.Token, revision, localId, peerId);
+            var contents = await source.ReadRegisteredConnections(alias, deadline.Token, revision, localId, peerId, includeDirectory: true);
             if (!Current() || contents.Find(host.Name) is not { } row || row.Host.ChangesConnection(host))
                 return "登记服务或所选主机已变化。请刷新引用后重试。";
 
-            ApplySnapshot(source, contents, host.Name, clearSearch: true);
+            ApplySnapshot(source, contents, row);
             if (loaded && hosts.SelectedItem is { } selected) hosts.ScrollIntoView(selected);
             SetText(result, $"已定位主机「{host.Name}」。");
             return null;
@@ -178,7 +218,7 @@ internal sealed class RegisteredConnectionsWindow : Window
             using var deadline = Deadline(15);
             var registry = await DaemonClient.ReadMonitorRegistry(deadline.Token);
             if (closed || owner.RegisteredBroker != source) throw new DaemonInstanceChangedException();
-            if (!registry.Entries.Any(entry => entry.Alias == alias)) alias = null;
+            if (!registry.Entries.Any(entry => entry.Alias == alias)) SetAlias(null);
             SetServices(registry);
             if (alias == null)
                 SetText(status, registry.Entries.Length == 0 ? "本机没有登记服务。" : "请选择登记服务。");
@@ -194,17 +234,14 @@ internal sealed class RegisteredConnectionsWindow : Window
             Paint();
         }
 
-        if (alias != null) await RefreshView(preserveSelection: false);
+        if (alias != null) await RefreshView();
     }
 
-    private async Task RefreshView(bool preserveSelection = true, string? selectHost = null,
-        RegisteredConnectionBinding? expected = null)
+    private async Task RefreshView(RegisteredConnectionBinding? expected = null)
     {
         if (closed || Busy || loading || alias is not { } selectedAlias) return;
         var pending = inDoubt;
         expected ??= pending?.Binding;
-        var preferred = selectHost ?? pending?.Host.Name ??
-            (preserveSelection ? (hosts.SelectedItem as RegisteredConnectionRow)?.Host.Name : null);
         loading = true;
         reviewed = false;
         ClearSnapshot("正在读取登记服务与连接状态…");
@@ -214,12 +251,12 @@ internal sealed class RegisteredConnectionsWindow : Window
             var source = owner.RegisteredSettingsSource ?? throw new DaemonInstanceChangedException();
             using var deadline = Deadline(75);
             var contents = await source.ReadRegisteredConnections(selectedAlias, deadline.Token,
-                expected?.Registry.Revision, expected?.Local.InstanceId, expected?.Peer.InstanceId);
+                expected?.Registry.Revision, expected?.Local.InstanceId, expected?.Peer.InstanceId, includeDirectory: true);
             if (closed || owner.RegisteredBroker != source) throw new DaemonInstanceChangedException();
             if (expected != null && !expected.SameTarget(contents.Binding))
                 throw new DaemonInstanceChangedException();
 
-            ApplySnapshot(source, contents, preferred);
+            ApplySnapshot(source, contents);
             if (pending != null)
             {
                 var observed = pending.Observe(contents);
@@ -243,7 +280,7 @@ internal sealed class RegisteredConnectionsWindow : Window
     private async Task Change(RegisteredConnectionAction action)
     {
         if (!Ready || Busy || loading || HasUnknown ||
-            hosts.SelectedItem is not RegisteredConnectionRow { Route: { } route } selected ||
+            SelectedRow is not { Route: { } route } selected ||
             !selected.Allows(action) || snapshot is not { Binding.CanControl: true } before ||
             snapshotSource is not { } source) return;
 
@@ -302,7 +339,7 @@ internal sealed class RegisteredConnectionsWindow : Window
             writing = false;
             if (!closed)
             {
-                if (readAfter) await RefreshView(selectHost: operation.Host.Name, expected: operation.Binding);
+                if (readAfter) await RefreshView(expected: operation.Binding);
                 else Paint();
             }
         }
@@ -310,7 +347,7 @@ internal sealed class RegisteredConnectionsWindow : Window
         void RequireSelection()
         {
             RequireSource(source);
-            if (alias != operation.Binding.Alias || snapshot != before || !ReferenceEquals(hosts.SelectedItem, selected))
+            if (alias != operation.Binding.Alias || snapshot != before || !ReferenceEquals(SelectedRow, selected))
                 throw new MonitorReadException(MonitorIssue.Changed);
         }
     }
@@ -343,16 +380,37 @@ internal sealed class RegisteredConnectionsWindow : Window
             throw new DaemonInstanceChangedException();
     }
 
-    private void ApplySnapshot(DaemonClient source, RegisteredConnectionSnapshot contents, string? selectHost, bool clearSearch = false)
+    private void SetAlias(string? value)
     {
-        alias = contents.Binding.Alias;
+        if (alias == value) return;
+        alias = value;
+        directory = null;
+        if (value != null)
+        {
+            if (!directories.TryGetValue(value, out var state))
+                directories.Add(value, state = new(directoryStore.ForService(value)));
+            directory = state;
+        }
+        changingDirectory = true;
+        try
+        {
+            search.Text = directory?.Query ?? "";
+            sort.SelectedIndex = directory?.Preferences.SortByState == true ? 1 : 0;
+        }
+        finally { changingDirectory = false; }
+    }
+
+    private void ApplySnapshot(DaemonClient source, RegisteredConnectionSnapshot contents, RegisteredConnectionRow? locate = null)
+    {
+        SetAlias(contents.Binding.Alias);
         SetServices(contents.Binding.Registry);
-        if (clearSearch) search.Text = "";
         snapshotSource = source;
         snapshot = contents;
-        var notice = contents.Notice == null ? "" : $" · {contents.Notice}";
-        SetText(status, $"{contents.Binding.Label} · {contents.Rows.Length} 台可读主机{notice}");
-        ShowRows(selectHost);
+        directory!.ValidateSelection(contents);
+        if (locate != null) directory.Select(contents, locate, reveal: true);
+        var notices = new[] { contents.Notice, contents.GroupNotice }.Where(notice => notice != null);
+        SetText(status, string.Join(" · ", new[] { $"{contents.Binding.Label} · {contents.Rows.Length} 台可读主机" }.Concat(notices)));
+        ShowRows();
     }
 
     private void SetServices(MonitorRegistry registry)
@@ -367,35 +425,209 @@ internal sealed class RegisteredConnectionsWindow : Window
     {
         snapshotSource = null;
         snapshot = null;
-        hosts.ItemsSource = null;
         SetText(status, message);
+        ShowRows();
     }
 
-    private void ShowRows(string? selectHost)
+    private void ShowRows()
     {
-        var rows = snapshot?.Filter(search.Text, sort.SelectedIndex == 1).ToArray();
-        hosts.ItemsSource = rows;
-        hosts.SelectedItem = rows?.FirstOrDefault(row => row.Host.Name == selectHost);
+        rebuildingHosts = true;
+        try
+        {
+            hosts.Items.Clear();
+            SetText(matchCount, "");
+            if (snapshot is { } contents && directory is { } state)
+            {
+                var view = state.Build(contents);
+                var fields = HostAttributes.All.Where(state.Preferences.DisplayFields.Contains).ToArray();
+                foreach (var group in view.Groups)
+                {
+                    hosts.Items.Add(GroupHeader(state, group));
+                    if (!group.Expanded) continue;
+                    foreach (var row in group.Rows)
+                    {
+                        var item = HostRow(row, fields);
+                        hosts.Items.Add(item);
+                        if (row.Host.Name == state.SelectedHost) hosts.SelectedItem = item;
+                    }
+                }
+                var count = $"匹配 {view.MatchCount} / {contents.Rows.Length} 台";
+                if (view.RevealsNonMatch) count += $" · 已临时显示「{state.RevealedHost}」";
+                if (preferencesUnsaved) count += " · 目录偏好未能保存";
+                SetText(matchCount, count);
+            }
+        }
+        finally { rebuildingHosts = false; }
         Paint();
     }
+
+    private void SelectionChanged()
+    {
+        if (rebuildingHosts) return;
+        if (snapshot is { } contents && directory is { } state)
+        {
+            if (SelectedRow is { } row && Ready && !Busy && !loading && !HasUnknown)
+            {
+                if (state.SelectedHost != row.Host.Name)
+                {
+                    bool hadReveal = state.RevealedHost != null;
+                    state.Select(contents, row);
+                    if (hadReveal) ShowRows();
+                }
+            }
+            else
+            {
+                // A group heading is a control, not a connection target.
+                rebuildingHosts = true;
+                try
+                {
+                    hosts.SelectedItem = hosts.Items.OfType<HostItem>()
+                        .FirstOrDefault(item => item.Row.Host.Name == state.SelectedHost);
+                }
+                finally { rebuildingHosts = false; }
+            }
+        }
+        Paint();
+    }
+
+    private HostItem HostRow(RegisteredConnectionRow row, HostAttribute[] fields)
+    {
+        var line = row.ToString();
+        var attributes = HostAttributes.Display(row.Host, fields);
+        var item = Id(new HostItem(row)
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = new TextBlock
+            {
+                Text = attributes.Length == 0 ? line : $"{line}\n{attributes}",
+                TextWrapping = TextWrapping.Wrap
+            }
+        }, "Host-" + row.Host.Name);
+        AutomationProperties.SetName(item, attributes.Length == 0 ? line : $"{line} · {attributes}");
+        return item;
+    }
+
+    private ListViewItem GroupHeader(RegisteredDirectoryState state, RegisteredDirectoryGroup group)
+    {
+        var toggle = Button($"{(group.Expanded ? "▾" : "▸")}  {group.Title}（{group.Rows.Length}）", "Group-" + group.Id);
+        toggle.Tag = group.Id;
+        toggle.HorizontalAlignment = HorizontalAlignment.Stretch;
+        toggle.HorizontalContentAlignment = HorizontalAlignment.Left;
+        toggle.IsEnabled = !state.IsFiltering;
+        var action = state.IsFiltering ? "筛选期间已展开" : group.Expanded ? "收起分组" : "展开分组";
+        AutomationProperties.SetName(toggle, $"{action} · {group.Title} · {group.Rows.Length} 台");
+        toggle.Click += (_, _) =>
+        {
+            if (!CanEditDirectory(state) || state.IsFiltering) return;
+            bool changed = group.Expanded ? state.Preferences.FoldedGroups.Add(group.Id) :
+                state.Preferences.FoldedGroups.Remove(group.Id);
+            if (group.Rows.Any(row => row.Host.Name == state.RevealedHost)) state.EndReveal();
+            if (changed) SaveDirectory();
+            ShowRows();
+            hosts.Items.OfType<ListViewItem>().Select(item => item.Content).OfType<Button>()
+                .FirstOrDefault(button => Equals(button.Tag, group.Id))?.Focus(FocusState.Programmatic);
+        };
+        return new ListViewItem
+        {
+            Content = toggle,
+            IsTabStop = false,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
+    }
+
+    private bool CanEditDirectory(RegisteredDirectoryState state) =>
+        Ready && !Busy && !loading && directory == state;
+
+    private void ClearDirectoryFilters()
+    {
+        if (directory is not { } state || !CanEditDirectory(state)) return;
+        state.ClearFilters();
+        changingDirectory = true;
+        try { search.Text = state.Query; }
+        finally { changingDirectory = false; }
+        ShowRows();
+        search.Focus(FocusState.Programmatic);
+    }
+
+    private void ShowFilters()
+    {
+        if (directory is not { } state || !CanEditDirectory(state) || snapshot is not { } contents) return;
+        var fields = new StackPanel { Spacing = 4 };
+        var visibleHosts = contents.Rows.Select(row => row.Host).ToArray();
+        foreach (var field in HostAttributes.All)
+        {
+            string id = "Filter-" + FieldId(field);
+            var choices = new StackPanel { Spacing = 1 };
+            foreach (var value in state.Filter.Options(field, visibleHosts))
+            {
+                var choice = Id(new CheckBox { Content = value ?? "未设置", IsChecked = state.Filter.Contains(field, value) },
+                    id + "-" + (value == null ? "unset" : "value-" + value));
+                void ApplyChoice(object sender, RoutedEventArgs args)
+                {
+                    bool enabled = choice.IsChecked == true;
+                    if (!CanEditDirectory(state) || state.Filter.Contains(field, value) == enabled) return;
+                    state.Filter.Set(field, value, enabled);
+                    state.EndReveal();
+                    ShowRows();
+                }
+                choice.Checked += ApplyChoice;
+                choice.Unchecked += ApplyChoice;
+                choices.Children.Add(choice);
+            }
+            if (choices.Children.Count == 0) choices.Children.Add(new TextBlock { Text = "没有可选值" });
+            fields.Children.Add(Id(new Expander { Header = field.Title(), Content = choices,
+                HorizontalAlignment = HorizontalAlignment.Stretch }, id));
+        }
+        new Flyout { Content = new ScrollViewer { Width = 260, MaxHeight = 335, Content = fields } }.ShowAt(filter);
+    }
+
+    private void ShowDisplayFields()
+    {
+        if (directory is not { } state || !CanEditDirectory(state)) return;
+        var menu = new MenuFlyout();
+        foreach (var field in HostAttributes.All)
+        {
+            var option = Id(new ToggleMenuFlyoutItem { Text = field.Title(),
+                IsChecked = state.Preferences.DisplayFields.Contains(field) }, "Display-" + FieldId(field));
+            option.Click += (_, _) =>
+            {
+                if (!CanEditDirectory(state)) return;
+                if (option.IsChecked) state.Preferences.DisplayFields.Add(field);
+                else state.Preferences.DisplayFields.Remove(field);
+                SaveDirectory();
+                ShowRows();
+            };
+            menu.Items.Add(option);
+        }
+        menu.ShowAt(display);
+    }
+
+    private static string FieldId(HostAttribute field) => field.ToString().ToLowerInvariant();
+    private void SaveDirectory() => preferencesUnsaved = !directoryStore.Save();
 
     private void Paint()
     {
         if (closed) return;
         bool idle = !Busy && !loading;
         bool canWrite = idle && !HasUnknown && Ready && snapshot!.Binding.CanControl;
-        var row = hosts.SelectedItem as RegisteredConnectionRow;
+        var row = SelectedRow;
         services.IsEnabled = idle && !HasUnknown && services.Items.Count > 0;
         refreshServices.IsEnabled = idle && !HasUnknown;
         refresh.IsEnabled = idle && alias != null;
-        hosts.IsEnabled = search.IsEnabled = sort.IsEnabled = idle;
+        hosts.IsEnabled = search.IsEnabled = sort.IsEnabled = filter.IsEnabled = display.IsEnabled =
+            clearFilters.IsEnabled = idle && Ready;
+        int active = directory?.Filter.ActiveCount ?? 0, fields = directory?.Preferences.DisplayFields.Count ?? 0;
+        filter.Content = active == 0 ? "筛选" : $"筛选（{active}）";
+        display.Content = fields == 0 ? "显示字段" : $"显示字段（{fields}）";
+        clearFilters.Visibility = Ready && directory?.IsFiltering == true ? Visibility.Visible : Visibility.Collapsed;
         connect.IsEnabled = canWrite && row?.Allows(RegisteredConnectionAction.Connect) == true;
         disconnect.IsEnabled = canWrite && row?.Allows(RegisteredConnectionAction.Disconnect) == true;
         reconnect.IsEnabled = canWrite && row?.Allows(RegisteredConnectionAction.Reconnect) == true;
         review.Visibility = HasUnknown ? Visibility.Visible : Visibility.Collapsed;
         review.IsEnabled = idle && Ready && reviewed;
         close.IsEnabled = !Busy;
-        SetText(detail, Ready ? row?.Detail ?? "" : "");
+        SetText(detail, Ready ? (row?.Detail ?? (directory?.SelectedHost is { } selected
+            ? $"所选主机「{selected}」已隐藏。" : "")) : "");
     }
 
     private async Task<bool> Confirm(string title, string message, string primary)
