@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -27,6 +27,7 @@ public sealed partial class MainWindow
     private string? tunnelNotice, tunnelBatchNotice;
     private readonly Dictionary<Guid, string> tunnelBatchResults = new();
     private int tunnelRead;
+    private TunnelBatchWindow? tunnelBatchWindow;
 
     private bool TunnelCapable => client != null && !tunnelsUnavailable;
 
@@ -47,7 +48,9 @@ public sealed partial class MainWindow
         PaintTunnels();
     }
 
-    private void ShowTunnels(object sender, RoutedEventArgs e)
+    private void ShowTunnels(object sender, RoutedEventArgs e) => ShowTunnelPage();
+
+    private void ShowTunnelPage()
     {
         ReviewTabs.SelectedIndex = TunnelPaneIndex;
         Page(ActivityPage);
@@ -57,14 +60,41 @@ public sealed partial class MainWindow
         if (client is { } source) _ = LoadTunnels(source);
     }
 
+    private void CreateTunnelBatch(object sender, RoutedEventArgs e) => OpenTunnelBatchEditor();
+
+    internal void OpenTunnelBatchEditor()
+    {
+        if (closed || exiting) return;
+        ShowTunnelPage();
+        if (tunnelBatchWindow is { } existing)
+        {
+            existing.Activate();
+            return;
+        }
+        if (client is not { } source || tunnelBusy || closeDialog || editDialogOpen || gateDialog != null) return;
+        var editor = new TunnelBatchWindow(source, (HostList.SelectedItem as Item)?.Host?.Name,
+            () => !closed && !exiting && client == source, () =>
+            {
+                ShowApprovals(this, new RoutedEventArgs());
+                Activate();
+            }, () => _ = LoadTunnels(source));
+        tunnelBatchWindow = editor;
+        editor.Closed += (_, _) =>
+        {
+            tunnelBatchWindow = null;
+            if (!closed) PaintTunnels();
+        };
+        PaintTunnels();
+        editor.Activate();
+    }
+
     /// <summary>Reads the rule list and, when declared, the separate live statistics view.</summary>
     private async Task LoadTunnels(DaemonClient source)
     {
         int request = ++tunnelRead;
         try
         {
-            await ReloadTunnelData(source);
-            if (closed || client != source || request != tunnelRead) return;
+            if (!await ReloadTunnelData(source, request)) return;
             tunnelsUnavailable = false;
             tunnelNotice = null;
         }
@@ -87,27 +117,22 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ReloadTunnelData(DaemonClient source)
+    private async Task<bool> ReloadTunnelData(DaemonClient source, int? revision = null)
     {
-        tunnels = await source.Forwards(CancellationToken.None);
-        if (source.Supports("forwards.stats"))
+        int request = revision ?? ++tunnelRead;
+        var rules = await source.Forwards(CancellationToken.None);
+        ForwardStatus[] statuses = [];
+        bool unavailable = !source.Supports("forwards.stats");
+        if (!unavailable)
         {
-            try
-            {
-                tunnelStatuses = await source.ForwardStats(CancellationToken.None);
-                tunnelStatsUnavailable = false;
-            }
-            catch (Exception) when (!closed && client == source)
-            {
-                tunnelStatuses = [];
-                tunnelStatsUnavailable = true;
-            }
+            try { statuses = await source.ForwardStats(CancellationToken.None); }
+            catch (Exception) { unavailable = true; }
         }
-        else
-        {
-            tunnelStatuses = [];
-            tunnelStatsUnavailable = true;
-        }
+        if (closed || client != source || request != tunnelRead) return false;
+        tunnels = rules;
+        tunnelStatuses = statuses;
+        tunnelStatsUnavailable = unavailable;
+        return true;
     }
 
     private void PaintTunnels()
@@ -126,10 +151,11 @@ public sealed partial class MainWindow
             }
         }
         finally { paintingTunnels = false; }
-        bool ready = client != null && !tunnelBusy && !tunnelsUnavailable;
+        bool ready = client != null && !tunnelBusy && tunnelBatchWindow == null && !tunnelsUnavailable;
         var selected = TunnelList.SelectedItems.OfType<ForwardRule>().ToArray();
         var chosen = selected.Length == 1 ? selected[0] : null;
         TunnelCreate.IsEnabled = ready;
+        TunnelCreateBatch.IsEnabled = ready || tunnelBatchWindow != null;
         TunnelStart.IsEnabled = ready && chosen != null;
         TunnelStop.IsEnabled = ready && chosen != null;
         TunnelEdit.IsEnabled = ready && chosen != null;
@@ -148,7 +174,7 @@ public sealed partial class MainWindow
         TunnelSaveCurrent.IsEnabled = canSave && ready && chosen != null && stopped;
         TunnelSaveAutoStart.IsEnabled = canSave && ready && chosen != null && stopped;
         TunnelStatus.Text = tunnelNotice ?? (tunnelsUnavailable ? "当前 daemon 没有隧道接口" :
-            tunnels.Length == 0 ? "暂无隧道。在主机行右键「新建隧道…」创建一条。" :
+            tunnels.Length == 0 ? "暂无隧道。可以新建单条或批量创建。" :
             selected.Length > 1 ? $"{tunnels.Length} 条隧道规则 · 已选 {selected.Length} 条" : $"{tunnels.Length} 条隧道规则");
         TunnelBatchNotice.Text = tunnelBatchNotice ?? "";
         AutomationProperties.SetHelpText(TunnelBatchNotice, TunnelBatchNotice.Text);
@@ -207,7 +233,7 @@ public sealed partial class MainWindow
 
     private async Task TunnelForm(ForwardRule? original, string? hostName)
     {
-        if (client is not { } source || tunnelBusy || closeDialog) return;
+        if (client is not { } source || tunnelBusy || closeDialog || tunnelBatchWindow != null) return;
         var hosts = inventory?.Hosts.Select(item => item.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray() ?? [];
         if (hosts.Length == 0)
         {

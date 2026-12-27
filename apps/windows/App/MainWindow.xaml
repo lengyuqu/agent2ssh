@@ -952,9 +952,12 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <Button x:Name="TunnelBatchButton" Content="批量操作"
+                                <Button Grid.Column="0" x:Name="TunnelCreateBatch" Content="批量新建…" Click="CreateTunnelBatch"
+                                        IsEnabled="False" AutomationProperties.AutomationId="TunnelCreateBatch"/>
+                                <Button Grid.Column="1" x:Name="TunnelBatchButton" Content="批量操作"
                                         IsEnabled="False" AutomationProperties.AutomationId="TunnelBatch">
                                     <Button.Flyout>
                                         <MenuFlyout>
@@ -974,15 +977,15 @@
                                         </MenuFlyout>
                                     </Button.Flyout>
                                 </Button>
-                                <Button Grid.Column="1" x:Name="TunnelSaveCurrent" Content="保存规则"
+                                <Button Grid.Column="2" x:Name="TunnelSaveCurrent" Content="保存规则"
                                         Click="SaveCurrentTunnel" IsEnabled="False" Visibility="Collapsed"
                                         AutomationProperties.AutomationId="TunnelSaveCurrent"
                                         ToolTipService.ToolTip="保存当前显示的已停止规则；其他客户端在此期间改动或删除该规则会被拒绝"/>
-                                <Button Grid.Column="2" x:Name="TunnelSaveAutoStart" Content="保存并随重启恢复"
+                                <Button Grid.Column="3" x:Name="TunnelSaveAutoStart" Content="保存并随重启恢复"
                                         Click="SaveTunnelAutoStart" IsEnabled="False" Visibility="Collapsed"
                                         AutomationProperties.AutomationId="TunnelSaveAutoStart"
                                         ToolTipService.ToolTip="保存并标记为重启后恢复；只在保存前确实曾运行时恢复"/>
-                                <TextBlock Grid.Column="3" x:Name="TunnelBatchNotice" FontSize="11" Foreground="#F0B67F"
+                                <TextBlock Grid.Column="4" x:Name="TunnelBatchNotice" FontSize="11" Foreground="#F0B67F"
                                            TextWrapping="Wrap" VerticalAlignment="Center"
                                            AutomationProperties.AutomationId="TunnelBatchNotice"/>
                             </Grid>
