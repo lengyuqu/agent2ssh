@@ -321,7 +321,8 @@ components:
       description: |
         Registered-service control requires the public route selected by the user.
         The first profile must identify the host in the path. Direct clients can
-        still use the original bodyless operation.
+        still use the original bodyless operation. The peer reads this route
+        only for requests bound to a registered-service instance by the broker.
       required: [expected_route]
       properties:
         expected_route: { $ref: "#/components/schemas/ExpectedExecRoute" }
@@ -9289,6 +9290,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The request exceeds the default body limit for `axum::body::Bytes`.
+          content:
+            text/plain:
+              schema: { type: string }
         "423":
           description: Execution gate paused
           content:
@@ -9355,6 +9361,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The request exceeds the default body limit for `axum::body::Bytes`.
+          content:
+            text/plain:
+              schema: { type: string }
         "423":
           description: Execution gate paused.
           content:
@@ -13210,6 +13221,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The request exceeds the default body limit for `axum::body::Bytes`.
+          content:
+            text/plain:
+              schema: { type: string }
         "423":
           description: Execution gate paused
           content:
