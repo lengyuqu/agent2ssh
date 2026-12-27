@@ -290,6 +290,11 @@ ttl_secs = 100
             $null -ne $mainRef.window
         } 'WinUI did not start.'
         $main = $mainRef.window
+        # The initial view can finish navigation after the menu has become visible.
+        Await {
+            $paths = @((Requests).path)
+            $paths -contains '/hosts' -and $paths -contains '/approval/mode' -and $paths -contains '/gate'
+        } 'Initial daemon and inventory reads did not finish.'
         Open-TunnelPage
 
         $null = Relay reset

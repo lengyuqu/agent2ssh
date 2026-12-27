@@ -471,7 +471,7 @@ try {
     Daemon $peer start
     Check ((Api $peer health).instance_id -cne $instanceBefore) 'Peer fixture did not change instance'
     Run-Container 'echo B8_INSTANCE_CHANGED' $target
-    Until { (Label $exec ResultStatus) -like '*实例已变化*未执行命令*' } 'Peer instance change did not prevent dispatch'
+    Until { (Label $exec ResultStatus) -match '实例(或登记)?已变化.*未执行命令' } 'Peer instance change did not prevent dispatch'
     Verify-Count 3
     Pass 'Registration change, offline peer and daemon restart failed preflight before dispatch'
 
