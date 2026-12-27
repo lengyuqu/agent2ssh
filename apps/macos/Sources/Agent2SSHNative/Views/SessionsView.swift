@@ -50,7 +50,7 @@ struct SessionsView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
-            Picker("", selection: Binding(get: { kind }, set: changeKind)) {
+            Picker("", selection: Binding(get: { kind }, set: { changeKind($0) })) {
                 Text(L("持久终端")).tag(SessionKind.persistent)
                 Text(L("常驻 Shell")).tag(SessionKind.resident)
                 if workspace.hasSharedCapability("sessions.usage") {
