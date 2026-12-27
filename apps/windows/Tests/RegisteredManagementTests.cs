@@ -59,7 +59,7 @@ internal static class RegisteredManagementTests
             "exact restore id and destination");
 
         var proxy = new HostProxy("proxy-peer", "Peer proxy", "socks5", "127.0.0.1", 1080, null);
-        var host = new HostEntry("same-alias", "127.0.0.1", 2201, "fixture", ProxyId: proxy.Id);
+        var host = new HostEntry("same-alias", "127.0.0.1", "fixture", 2201, ProxyId: proxy.Id);
         Check(RegisteredManagementModel.FindProxy([proxy], [host], proxy.Id, host.Name) == proxy, "same peer proxy reference");
         Reject<InvalidOperationException>(() => RegisteredManagementModel.FindProxy([proxy], [host], "local-proxy", host.Name));
         Reject<InvalidOperationException>(() => RegisteredManagementModel.FindProxy([proxy], [], proxy.Id, host.Name));
@@ -69,7 +69,10 @@ internal static class RegisteredManagementTests
 
         var stale = new DaemonApiException("stale", HttpStatusCode.PreconditionFailed, "webdav_target_changed");
         var lost = new DaemonApiException("unknown", HttpStatusCode.BadGateway, "remote_service_receipt_unknown");
+        using var timeout = JsonDocument.Parse("{\"outcome_unknown\":true}");
+        var execTimeout = new DaemonApiException("timeout", HttpStatusCode.BadRequest, details: timeout.RootElement);
         Check(RegisteredManagementModel.DefinitiveRefusal(stale) && !RegisteredManagementModel.DefinitiveRefusal(lost) &&
+            !RegisteredManagementModel.DefinitiveRefusal(execTimeout) &&
             !RegisteredManagementModel.DefinitiveRefusal(new HttpRequestException()), "classify definitive refusal and uncertainty");
         Console.WriteLine("RegisteredManagementTests PASS");
     }

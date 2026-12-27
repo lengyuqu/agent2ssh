@@ -133,8 +133,12 @@ internal static class RegisteredManagementModel
         if (error is not HttpRequestException { StatusCode: >= HttpStatusCode.BadRequest and < HttpStatusCode.InternalServerError })
             return false;
         if (error is not DaemonApiException api) return true;
-        if (api.Details is { ValueKind: JsonValueKind.Object } info &&
-            info.TryGetProperty("dispatched", out var dispatched)) return dispatched.ValueKind == JsonValueKind.False;
+        if (api.Details is { ValueKind: JsonValueKind.Object } info)
+        {
+            if (info.TryGetProperty("outcome_unknown", out var outcome) && outcome.ValueKind == JsonValueKind.True)
+                return false;
+            if (info.TryGetProperty("dispatched", out var dispatched)) return dispatched.ValueKind == JsonValueKind.False;
+        }
         return api.Code is not ("exec_outcome_unknown" or "exec_timeout" or "process_stopped");
     }
 }
