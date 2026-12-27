@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
+import time
 import json
 from pathlib import Path
 import runpy
@@ -16,6 +17,10 @@ APPROVAL = runpy.run_path(str(Path(__file__).with_name("m11-01-live.py")))
 
 def setup(case, endpoints):
     local, beta, peer, remote_beta = endpoints
+    if case == "tabs":
+        for item in endpoints:
+            script = item.root / "fixture-shell"
+            script.write_text(script.read_text().replace("touch shell-opened", "echo launch >> shell-opened"))
     if case == "approval":
         APPROVAL["setup"](peer)
     for owner, other in [(local, beta), (peer, remote_beta)]:
@@ -57,7 +62,7 @@ def check(case, endpoints):
         task = peer.request("/tasks", {"host": "poc", "command": "echo PHASE13-PEER",
                                       "request_id": str(uuid4())})
         (root / "task-id").write_text(task["task_id"])
-    if case == "state":
+    if case in ("state", "transition"):
         local.request("/connections/poc/connect", {})
         peer.request("/connections/poc-b/connect", {})
         assert {row["host"] for row in peer.request("/connections") if row["connected"]} == {"poc-b"}
@@ -66,7 +71,20 @@ def check(case, endpoints):
         peer.request("/snippets", {"name": "fetch-demo", "command": "echo SHOULD_NOT_RUN >> events"})
     before = [service.request("/forwards") for service in (local, peer)]
     configs = [(endpoint.profile / "hosts.json").read_bytes() for endpoint in (local, peer)]
-    if case == "approval":
+    if case == "transition":
+        def change():
+            deadline = time.monotonic() + 26
+            while not (root / "read-status").exists():
+                if time.monotonic() > deadline:
+                    raise RuntimeError("GUI did not read the initial connection state")
+                time.sleep(0.1)
+            peer.request("/connections/poc-b/disconnect", {})
+            peer.request("/connections/poc/connect", {})
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            update = pool.submit(change)
+            yield
+            update.result()
+    elif case == "approval":
         with ThreadPoolExecutor(max_workers=1) as pool:
             row, future, read = APPROVAL["queue"](pool, peer, "M11_UNTOUCHED")
             (root / "approval-id").write_text(row["id"])
@@ -78,6 +96,9 @@ def check(case, endpoints):
                     APPROVAL["post"](peer, "/approvals/" + row["id"] + "/reject", {})
     else:
         yield
+    if case == "tabs":
+        assert [(item.files / "shell-opened").read_text() for item in (peer, endpoints[3])] == ["launch\n"] * 2
+        print("PASS each of the two remote shells launched once")
     if case == "task":
         assert len(peer.request("/tasks")["tasks"]) == 1
         assert not local.request("/tasks")["tasks"]

@@ -72,7 +72,9 @@ def drive(args, driver, case, setup=None, check=None):
         subprocess.run([driver, str(gui.pid), app, case], check=True, timeout=125)
         assert gui.poll() is None
         shells = [item.label for item in endpoints if (item.files / "shell-opened").exists()]
-        if case in ("ping", "peer-ping"):
+        if case == "tabs" and check is not None:
+            assert shells == ["peer", "remote-beta"], shells
+        elif case in ("ping", "peer-ping"):
             assert shells == ["beta" if case == "ping" else "remote-beta"], shells
         else:
             assert not shells, shells

@@ -405,6 +405,7 @@ struct RemoteWorkflowView: View {
         case .terminal: EmptyView()
         case .tasks:
             SharedTasksView(workspace: workspace, locateFromMCP: true)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("remote-workflow-task-list")
         case .sessions where workspace.remoteOperationsSupported:
             SessionsView(workspace: workspace, layout: layout)

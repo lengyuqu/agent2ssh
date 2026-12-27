@@ -153,7 +153,7 @@ struct HostReferenceList: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 114), alignment: .leading)], alignment: .leading) {
                     ForEach(names.prefix(expanded ? names.count : 5), id: \.self) { name in
                         HostReferenceLink(workspace: workspace, alias: name, source: source,
-                                          identifier: identifier + "-" + name, onLocated: onLocated)
+                                          identifier: identifier + "-item-" + name, onLocated: onLocated)
                     }
                 }
                 if names.count > 5 {

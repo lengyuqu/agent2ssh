@@ -15,7 +15,15 @@ func chooseSetting(_ name: String) {
 func palette(_ query: String, _ id: String) {
     key(35, [.maskCommand, .maskShift])
     setText("palette-search", query)
-    tap("palette-row-" + id)
+    _ = wait("palette-row-" + id)
+    settleUI(0.45)
+    print("Choose palette row", id)
+    let target = wait("palette-row-" + id)
+    if id.hasPrefix("mcp:") {
+        key(36)
+    } else {
+        click(target)
+    }
     gone("palette-search")
 }
 
@@ -90,7 +98,7 @@ setbuf(stdout, nil)
 AXUIElementSetMessagingTimeout(app, 1.5)
 _ = wait("host-row-poc")
 settleUI(0.6)
-let remote = phase.hasPrefix("remote-") || ["state", "palette", "snippet", "mcp-files", "approval", "task", "mcp-exec"].contains(phase)
+let remote = phase.hasPrefix("remote-") || ["state", "tabs", "transition", "palette", "snippet", "mcp-files", "approval", "task", "mcp-exec"].contains(phase)
 if remote { usePeer() }
 
 switch phase {
@@ -127,10 +135,42 @@ case "mcp-exec":
     bringMainForward()
     key(35, [.maskCommand, .maskShift])
     setText("palette-search", "poc exec")
-    _ = wait("palette-row-host-execution:poc")
+    let other = wait("palette-row-host-execution:poc")
+    settleUI()
+    click(other)
+    _ = wait("palette-notice")
     key(53)
+    key(53)
+    gone("palette-search")
     text("exec-command", is: "echo UNSENT >> events")
     text("exec-single-target", is: "poc-b")
+case "transition":
+    text("remote-workflow-host-status-poc-b", is: "已保持连接")
+    text("remote-workflow-host-status-poc", is: "未建立保持连接")
+    try Data().write(to: bundle.deletingLastPathComponent().appending(path: "read-status"))
+    text("remote-workflow-host-status-poc", is: "已保持连接")
+    text("remote-workflow-host-status-poc-b", is: "未建立保持连接")
+    print("PASS service refresh observed the real disconnect and connect")
+case "tabs":
+    func shell(_ label: String) {
+        _ = until(label, timeout: 15) {
+            byID("terminal").map(readText)?.contains(label) == true ? true : nil
+        }
+    }
+    tap("remote-workflow-host-poc-b")
+    shell("PTY-remote-beta")
+    tap("remote-workflow-host-poc")
+    shell("PTY-peer")
+    key(35, [.maskCommand, .maskShift])
+    setText("palette-search", "terminal poc-b")
+    let tab = until("existing tab") {
+        find { item in
+            (attribute(item, kAXIdentifierAttribute) as? String)?.hasPrefix("palette-row-tab:") == true
+        }
+    }
+    press(tab)
+    gone("palette-search")
+    shell("PTY-remote-beta")
 case "state":
     text("remote-workflow-host-status-poc-b", is: "已保持连接")
     text("remote-workflow-host-status-poc", is: "未建立保持连接")
@@ -165,14 +205,14 @@ case "proxy", "remote-proxy":
     } else { chooseSetting("proxies") }
     _ = wait("proxy-edit-fixture-proxy")
     let group = "proxy-locate-host-fixture-proxy-"
-    _ = wait("proxy-locate-host-different-poc")
-    ensureAbsent(group + "poc")
-    ensureAbsent(group + "z6")
+    _ = wait("proxy-locate-host-different-item-poc")
+    ensureAbsent(group + "item-poc")
+    ensureAbsent(group + "item-z6")
     tap(group + "expand")
-    _ = wait(group + "z6")
+    _ = wait(group + "item-z6")
     tap(group + "expand")
-    gone(group + "z6")
-    tap(group + "poc-b")
+    gone(group + "item-z6")
+    tap(group + "item-poc-b")
     checkedHost("poc-b", remote: remote)
 case "key", "remote-key":
     if remote {
@@ -180,8 +220,8 @@ case "key", "remote-key":
         tap("remote-management-keys")
     } else { chooseSetting("keys") }
     _ = wait("key-details-fixture-key")
-    ensureAbsent("key-locate-host-fixture-key-poc")
-    tap("key-locate-host-fixture-key-poc-b")
+    ensureAbsent("key-locate-host-fixture-key-item-poc")
+    tap("key-locate-host-fixture-key-item-poc-b")
     checkedHost("poc-b", remote: remote)
 default:
     fail("Unknown case")
