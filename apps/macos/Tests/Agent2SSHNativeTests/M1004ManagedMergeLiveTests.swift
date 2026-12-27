@@ -124,10 +124,11 @@ struct M1004ManagedMergeLiveTests {
         defer { workspace.stop() }
         #expect(workspace.supportsShared(ManagedFilePlanner.previewCapability))
         let route = try #require(workspace.sharedHostRoute("poc"))
-        for (label, sourceEndpoint, targetEndpoint) in [
-            ("upload", ManagedFileEndpoint.local, .remote(route)),
-            ("download", ManagedFileEndpoint.remote(route), .local)
-        ] {
+        let directions: [(String, ManagedFileEndpoint, ManagedFileEndpoint)] = [
+            ("upload", .local, .remote(route)),
+            ("download", .remote(route), .local)
+        ]
+        for (label, sourceEndpoint, targetEndpoint) in directions {
             let source = roots.destination.appending(path: label + "-source")
             let destination = roots.destination.appending(path: label + "-destination")
             try mkdir(source.appending(path: "same/empty"))
