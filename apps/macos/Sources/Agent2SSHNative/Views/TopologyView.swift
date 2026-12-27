@@ -384,6 +384,11 @@ struct TopologyView: View {
         }
     }
 
+    private func kindTitle(_ kind: TopologyNode.Kind) -> String {
+        if kind == .daemon, workspace.remoteServiceName != nil { return L("登记服务") }
+        return kind.title
+    }
+
     private var searchFilters: some View {
         HStack(spacing: 8) {
             TextField(L("搜索拓扑节点"), text: $query)
@@ -395,7 +400,7 @@ struct TopologyView: View {
             Picker("", selection: $kindFilter) {
                 Text(L("全部类型")).tag(TopologyNode.Kind?.none)
                 ForEach(TopologyNode.Kind.allCases) { kind in
-                    Text(kind.title).tag(Optional(kind))
+                    Text(kindTitle(kind)).tag(Optional(kind))
                 }
             }
             .labelsHidden().frame(width: 104)
@@ -512,7 +517,9 @@ struct TopologyView: View {
                 }
 
                 if graph.nodes.count == 1, graph.online, workspace.hostsLoaded {
-                    Text(L("当前仅有本地 daemon。配置主机、代理或隧道后会显示在拓扑中。"))
+                    Text(workspace.remoteServiceName == nil
+                         ? L("当前仅有本地 daemon。配置主机、代理或隧道后会显示在拓扑中。")
+                         : L("此登记服务暂无可见的主机、代理或隧道。"))
                         .font(.caption).padding(8)
                         .background(NativeAppColors.chrome, in: RoundedRectangle(cornerRadius: 6))
                         .padding(12)
@@ -616,7 +623,7 @@ struct TopologyView: View {
                     .foregroundStyle(runtimeColor(node.runtime))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(node.label).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
-                    Text("\(node.kind.title) · \(node.runtime.title)")
+                    Text("\(kindTitle(node.kind)) · \(node.runtime.title)")
                         .font(.system(size: 9.5)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -640,7 +647,7 @@ struct TopologyView: View {
     }
 
     private func accessibilityLabel(_ node: TopologyNode) -> String {
-        var parts = [L("\(node.kind.title)：\(node.label)"), node.runtime.title]
+        var parts = [L("\(kindTitle(node.kind))：\(node.label)"), node.runtime.title]
         if !node.missingReferences.isEmpty { parts.append(L("有缺失引用")) }
         if node.inCycle { parts.append(L("处于跳板循环")) }
         return parts.joined(separator: L("，"))
@@ -662,7 +669,7 @@ struct TopologyView: View {
                     }
                     HStack(spacing: 6) {
                         Circle().fill(runtimeColor(node.runtime)).frame(width: 8, height: 8)
-                        Text(L("\(node.kind.title) · 实际状态：\(node.runtime.title)"))
+                        Text(L("\(kindTitle(node.kind)) · 实际状态：\(node.runtime.title)"))
                             .font(.caption).foregroundStyle(.secondary)
                             .accessibilityIdentifier("topology-node-runtime")
                     }
@@ -727,7 +734,7 @@ struct TopologyView: View {
                                 Image(systemName: node.kind.systemImage).font(.caption2)
                                 VStack(alignment: .leading, spacing: 0) {
                                     Text(node.label).font(.caption).lineLimit(1)
-                                    Text("\(node.kind.title) · \(node.runtime.title)")
+                                    Text("\(kindTitle(node.kind)) · \(node.runtime.title)")
                                         .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Spacer(minLength: 0)

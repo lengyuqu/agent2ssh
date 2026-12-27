@@ -5149,3 +5149,5 @@
 "登记服务 %@ 离线" = "Registered service %@ is offline";
 "当前无法读取所选登记服务。" = "The selected registered service is currently unavailable.";
 "请先处理当前会话草稿，再切换观测页面。" = "Finish or clear the current session draft before switching views.";
+"登记服务" = "Registered service";
+"此登记服务暂无可见的主机、代理或隧道。" = "This registered service has no visible hosts, proxies, or tunnels.";
