@@ -242,8 +242,8 @@ public sealed partial class MainWindow
             SetStatusMessage("主机、连接配置或服务已变化，请重新选择主机。");
             return;
         }
-        if (sender == HostFilesForSelection) OpenFilesForHost(target.Host);
-        else if (sender == HostTunnelsForSelection) OpenTunnelsForHost(target.Host);
+        if (ReferenceEquals(sender, HostFilesForSelection)) OpenFilesForHost(target.Host);
+        else if (ReferenceEquals(sender, HostTunnelsForSelection)) OpenTunnelsForHost(target.Host);
     }
 
     private void UpdateManagementActions()
