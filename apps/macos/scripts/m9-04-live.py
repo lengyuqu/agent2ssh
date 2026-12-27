@@ -27,7 +27,6 @@ HERE = Path(__file__).resolve().parent
 FIXTURES = runpy.run_path(str(HERE / "pm18-pm23-fixture.py"))
 OPENER = build_opener(ProxyHandler({}))
 CAPABILITY = "remote.workflow.service_settings"
-OLD_APP = Path("/Users/yuqu/Vbercodeing/agent2ssh-mac8-handoff/INT/rc4/unpack/Agent2SSH Native.app")
 LABEL = "m904-ui-snapshot"
 
 
@@ -286,7 +285,7 @@ def native_ui(options, gateway, first, second, fixture, recording):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
-    parser.add_argument("--old-app", type=Path, default=OLD_APP)
+    parser.add_argument("--old-app", type=Path, required=True, help="Earlier native build without remote service settings")
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--lock-root", type=Path, default=HERE.parents[2].parent / "agent2ssh-mac9-handoff")
     parser.add_argument("--wait-lock", type=float, default=0)

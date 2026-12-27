@@ -5224,6 +5224,15 @@ paths:
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for health, metrics, metrics/trend, GET health-snapshot, access (hosts and SSH route snapshots), hosts, host policy, task list, task metadata, batch lookup, results and transfer progress.
+        With remote.workflow.service_settings and service_settings on the selected
+        binding, the same methods as on the peer apply to config/snapshots, algo/prefs,
+        webdav/config and test/push/pull/restore, recordings/config and recordings,
+        webhook config/status/test, redact/rules and highlight/rules. Both scopes
+        must be unrestricted. Except for snapshots and algorithms, use HTTPS or
+        loopback. WebDAV actions require expected_target. Remote Webhook responses
+        indicate secret_configured without returning the signing value. Recordings
+        play on the Mac. DELETE still needs confirm=delete. All writes target only
+        the selected instance. Check current state if a receipt is missing.
         With remote.workflow.service_management an unrestricted registration may also read
         containers, containers/runtimes and local-environments/editor. A private_management
         binding on HTTPS or a literal loopback address allows keys and keys/default-algorithm.
