@@ -65,10 +65,9 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
               workspace.sharedHostRoute(route.host.name).map(RemoteEditorRoutePayload.init) == RemoteEditorRoutePayload(route: route),
               workspace.supportsShared("sftp.browser.attach"),
               workspace.supportsShared("sftp.terminal.client_directory"),
-              let scope = workspace.browserRecoveryScope else {
+              workspace.browserRecoveryScope != nil else {
             throw DaemonError(message: L("此服务未就绪或不支持独立文件传输，请核对服务和主机后重试。"))
         }
-        let (daemon, _) = try workspace.managementService(true, revision: revision)
         let item = BrowserStreamTransfer(host: route.host.name, plan: plan, refresh: refresh)
         let name = route.host.name
         item.files.bindDirectoryRecovery(workspace.directoryQueueRecovery, host: name,
@@ -79,8 +78,7 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
                 return FileDraftRecord.routeSHA256(refreshed)
             }
         transfer = item
-        item.connect(daemon, revision: revision, route: RemoteEditorRoutePayload(route: route),
-                     capabilities: workspace.hostCapabilities, scope: scope)
+        item.connect(workspace: workspace, revision: revision, route: route)
     }
 
     func dismiss() {
@@ -128,8 +126,7 @@ final class BrowserStreamTransfer: Identifiable {
     private(set) var problem: String?
     @ObservationIgnored private let refresh: () -> Void
     @ObservationIgnored private var listener: Task<Void, Never>?
-    @ObservationIgnored private var network: URLSession?
-    @ObservationIgnored private var socket: URLSessionWebSocketTask?
+    private let link = BrowserFileLink()
 
     init(host: String, plan: FileTransferPlan?, refresh: @escaping () -> Void) {
         self.host = host
@@ -137,42 +134,27 @@ final class BrowserStreamTransfer: Identifiable {
         self.refresh = refresh
     }
 
-    func connect(_ daemon: Daemon, revision: UUID, route: RemoteEditorRoutePayload,
-                 capabilities: Set<String>, scope: StreamRecoveryScope) {
+    func connect(workspace: Workspace, revision: UUID, route: SharedHostRoute) {
         guard listener == nil else { return }
-        struct Reply: Decodable {
-            let type: String
-            let id: UUID?
-            let host: String?
-            let hostKey: String?
+        link.onDisconnect = { [weak self] in
+            self?.problem = L("独立文件连接已中断，请重新核对服务和目录。")
+            self?.files.disconnect()
         }
-        listener = Task { [weak self] in
-            guard let self else { return }
+        listener = Task { [weak self, weak workspace] in
+            guard let self, let workspace else { return }
             do {
-                let request = try await daemon.fileAttachmentRequest(host: host, revision: revision, route: route)
+                let api = try await link.open(workspace: workspace, route: route, revision: revision)
+                guard api.supportsDirectoryCopy, let key = link.hostKey else {
+                    throw FileDraftRecoveryError.unavailable
+                }
                 try Task.checkCancellation()
-                let session = Daemon.session(requestTimeout: 30)
-                network = session
-                let ws = session.webSocketTask(with: request)
-                socket = ws
-                ws.resume()
-                guard case let .string(text) = try await ws.receive() else { throw RemoteClientFile.invalidReply }
-                let reply = try Daemon.decode(Reply.self, from: Data(text.utf8))
-                guard reply.type == "files", let id = reply.id, reply.host == host, let key = reply.hostKey,
-                      !key.isEmpty else { throw RemoteClientFile.invalidReply }
-                try Task.checkCancellation()
-                let api = TerminalFileAPI(daemon: daemon, revision: revision, terminal: id,
-                    capabilities: capabilities, remoteHost: host, expectedRoute: route, recoveryScope: scope)
-                guard api.supportsDirectoryCopy else { throw FileDraftRecoveryError.unavailable }
                 files.bind(api, hostKey: key)
                 if let plan { files.previewBrowserTransfer(plan, host: host) }
-                _ = try await ws.receive()
-                throw RemoteClientFile.invalidReply
             } catch {
                 if !Task.isCancelled {
                     problem = L("独立文件连接已中断，请重新核对服务和目录。") + " " + error.localizedDescription
                     files.disconnect()
-                    network?.invalidateAndCancel()
+                    link.close()
                 }
             }
         }
@@ -181,8 +163,7 @@ final class BrowserStreamTransfer: Identifiable {
     func stop() {
         listener?.cancel()
         listener = nil
-        socket?.cancel(with: .goingAway, reason: nil)
-        network?.invalidateAndCancel()
+        link.close()
         files.disconnect()
         refresh()
     }
