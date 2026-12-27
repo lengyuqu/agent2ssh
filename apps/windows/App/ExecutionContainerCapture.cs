@@ -10,7 +10,7 @@ namespace Agent2SSHNative;
 
 public sealed partial class ExecutionWindow
 {
-    private ContainerDiscoveryTarget? captureTarget;
+    private ContainerSelection? captureSelection;
     private bool choosingCapture;
     private string captureNotice = "";
 
@@ -22,7 +22,8 @@ public sealed partial class ExecutionWindow
         if (!closed && source == client) _ = LoadLocalEnvironments();
     }
 
-    internal static string? PrefillContainer(DaemonClient source, HostEntry[] hosts, ContainerDiscoveryTarget target)
+    internal static string? PrefillContainer(DaemonClient source, HostEntry[] hosts, ContainerDiscoveryTarget target,
+        RemoteContainerService? service = null)
     {
         if (Open is { } existing)
         {
@@ -31,26 +32,28 @@ public sealed partial class ExecutionWindow
             if (existing.client != source) existing.Close();
         }
         if (ContainerModel.CaptureProblem(target) is { } error) return error;
+        if (service is { CanExecute: false }) return "选定服务缺少绑定执行能力或权限。";
         var window = Show(source, hosts, null);
-        window.SetCapture(target);
+        window.SetCapture(new(target, service));
         return null;
     }
 
-    private void SetCapture(ContainerDiscoveryTarget target)
+    private void SetCapture(ContainerSelection selection)
     {
         if (closed || running != null) return;
         ModeTabs.SelectedIndex = 0;
         LocalMode.IsChecked = true;
         LocalTarget.SelectedItem = null;
-        captureTarget = target;
+        captureSelection = selection;
         captureNotice = "";
-        ResultStatus.Text = "已选择容器。填写命令后可预览风险或确认运行。";
+        ClearCaptureOutput();
+        ResultStatus.Text = $"已选择 {selection.Description}。填写命令后可预览风险或确认运行。";
         InvalidatePreview();
     }
 
     private void ClearCaptureTargetClick(object sender, RoutedEventArgs e)
     {
-        captureTarget = null;
+        captureSelection = null;
         captureNotice = "";
         InvalidatePreview();
     }
@@ -59,13 +62,16 @@ public sealed partial class ExecutionWindow
     {
         bool idle = running == null && !choosingCapture;
         bool supported = client.Supports(ContainerModel.CaptureCapability);
-        ChooseCaptureTarget.IsEnabled = idle && supported && client.Supports("containers.discover");
-        ManageLocalEnvironments.IsEnabled = idle && client.Supports("local-environments.list");
-        ClearCaptureTarget.Visibility = local && captureTarget != null ? Visibility.Visible : Visibility.Collapsed;
+        bool remote = local && captureSelection?.Service != null;
+        ChooseCaptureTarget.IsEnabled = idle && supported && client.Supports(RemoteContainerService.Discovery);
+        ManageLocalEnvironments.IsEnabled = idle && !remote && client.Supports("local-environments.list");
+        ClearCaptureTarget.Visibility = local && captureSelection != null ? Visibility.Visible : Visibility.Collapsed;
         ClearCaptureTarget.IsEnabled = idle;
-        string text = !supported ? "当前 daemon 无法核对容器身份，容器命令捕获不可用。"
-            : local && captureTarget is { } selected ? $"{selected.ContainerName} · {selected.Platform} · {selected.Context} · {selected.ContainerId}"
-            : captureNotice;
+        LocalMode.Content = remote ? "服务容器执行" : "本机执行";
+        AutomationProperties.SetName(LocalMode, (string)LocalMode.Content);
+        ForceToggle.IsEnabled = !remote;
+        string text = local && captureSelection is { } selected ? selected.Description
+            : !supported ? "当前 daemon 无法核对容器身份，容器命令捕获不可用。" : captureNotice;
         SetCaptureLabel(ContainerCaptureNote, text);
     }
 
@@ -149,16 +155,18 @@ public sealed partial class ExecutionWindow
             done = true;
             dialogLifetime.Cancel();
             if (result == ContentDialogResult.Primary && targets.SelectedItem is ContainerDiscoveryTarget selected &&
-                ContainerModel.CaptureProblem(selected) == null) SetCapture(selected);
+                ContainerModel.CaptureProblem(selected) == null) SetCapture(new(selected, null));
         }
         catch (Exception ex) { if (!closed) captureNotice = $"打开容器列表失败 · {SharedCoreModel.ErrorText(ex)}"; }
         finally { choosingCapture = false; if (!closed) UpdateMode(); }
     }
 
-    private async Task<bool> ConfirmCapture(ContainerDiscoveryTarget target, string command)
+    private async Task<bool> ConfirmCapture(ContainerSelection selection, string command)
     {
-        var summary = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
-            Text = $"{target.ContainerName}\n{target.Platform} · {target.Context}\n{target.ContainerId}\n\n{command}" };
+        string detail = selection.Confirmation(command);
+        if (selection.Service != null)
+            detail += "\n\n如果需要审批，请在选定服务的审批界面处理。";
+        var summary = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Text = detail };
         AutomationProperties.SetAutomationId(summary, "ExecContainerConfirmSummary");
         var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "在此容器中运行？",
             Content = new ScrollViewer { MaxHeight = 360, Content = summary }, PrimaryButtonText = "确认运行",
@@ -166,20 +174,54 @@ public sealed partial class ExecutionWindow
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
-    private async Task<string?> CheckCapture(ContainerDiscoveryTarget target, CancellationToken ct)
+    private async Task<string?> CheckCapture(ContainerSelection selection, CancellationToken ct)
     {
-        await client.Verify(ct);
-        if (!client.Supports(ContainerModel.CaptureCapability)) return "当前 daemon 不支持容器身份核对。";
-        var current = await client.Containers(true, target.Platform, ct);
+        var target = selection.Target;
+        ContainersResponse current;
+        if (selection.Service is { } service)
+        {
+            var binding = await client.BindContainerService(service.Alias, service.Revision, ct, service);
+            if (!binding.CanExecute) return "选定服务缺少绑定执行能力或权限。";
+            current = await client.RemoteContainers(binding, true, target.Platform, ct);
+        }
+        else
+        {
+            await client.Verify(ct);
+            if (!client.Supports(ContainerModel.CaptureCapability)) return "当前 daemon 不支持容器身份核对。";
+            current = await client.Containers(true, target.Platform, ct);
+        }
         if (!string.IsNullOrWhiteSpace(current.Reason)) return current.Reason;
         return ContainerModel.CaptureChange(target, current.Containers);
     }
 
+    private static string CaptureError(Exception error) => error switch
+    {
+        DaemonApiException { Code: "remote_registry_changed" } => "服务登记已变化。",
+        DaemonApiException { Code: "remote_instance_changed" } => "服务或当前 daemon 实例已变化。",
+        DaemonApiException { Code: "remote_unavailable" } => "已登记服务离线或无响应。",
+        _ => SharedCoreModel.ErrorText(error)
+    };
+
+    private void ClearCaptureOutput()
+    {
+        OutputBox.Text = ErrorBox.Text = "";
+        AutomationProperties.SetHelpText(OutputBox, "");
+        AutomationProperties.SetHelpText(ErrorBox, "");
+    }
+
     private void RefuseCapture(string reason)
     {
-        captureTarget = null;
+        captureSelection = null;
         captureNotice = $"{reason} 请刷新并重新选择容器。";
         ResultStatus.Text = $"{captureNotice} 未执行命令。";
+        InvalidatePreview();
+    }
+
+    private void ReportUnknownRemoteCapture(ContainerSelection selection)
+    {
+        captureSelection = null;
+        captureNotice = $"{selection.Description} 的执行结果未知。请在选定服务核对容器与审计记录。";
+        ResultStatus.Text = $"{captureNotice} 请求可能已经生效。";
         InvalidatePreview();
     }
 }

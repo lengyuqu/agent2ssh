@@ -105,7 +105,7 @@ internal static class ContainerModel
     }
 
     internal static string DescribeListState(ContainersResponse? response, ContainerRuntimesResponse? runtimes,
-        int shown, int total, string runtimeFilter, bool includeStopped, bool failed, string? error)
+        int shown, int total, string runtimeFilter, bool includeStopped, bool failed, string? error, bool remote = false)
     {
         if (failed) return $"探测失败 · {error ?? "容器发现请求失败"}";
         if (response == null) return "尚未读取容器列表";
@@ -119,7 +119,8 @@ internal static class ContainerModel
                 : "未安装可用的容器运行时。";
         }
         if (total == 0 && stopped.Length > 0)
-            return $"服务未运行：{string.Join("、", stopped.Select(info => info.DisplayName))}。查询不会自动启动服务，确认后可使用「启动运行时服务」。";
+            return $"服务未运行：{string.Join("、", stopped.Select(info => info.DisplayName))}。" +
+                (remote ? "请在选定服务所在设备启动运行时。" : "查询不会自动启动服务，确认后可使用「启动运行时服务」。");
         if (total == 0)
             return includeStopped ? "当前没有容器" : "当前没有运行中的容器（可勾选「包含已停止」查看全部）";
         string filterNote = string.IsNullOrWhiteSpace(runtimeFilter) ? "全部运行时" : $"运行时筛选：{runtimeFilter}";

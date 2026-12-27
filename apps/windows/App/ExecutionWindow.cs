@@ -75,7 +75,7 @@ public sealed partial class ExecutionWindow : Window
         window.RefreshHosts(hosts, proxies);
         window.routeProxiesLoaded = true;
         window.ModeTabs.SelectedIndex = 0;
-        window.captureTarget = null;
+        window.captureSelection = null;
         window.LocalMode.IsChecked = false;
         window.SingleTarget.SelectedItem = alias;
         window.UpdateMode();
@@ -253,7 +253,7 @@ public sealed partial class ExecutionWindow : Window
         if (ready) UpdateMode();
     }
 
-    private string? LocalId() => captureTarget is { } container
+    private string? LocalId() => captureSelection is { Target: var container }
         ? $"local:{container.Platform}:{container.ContainerId}" : LocalEnvironmentId();
 
     private string? LocalEnvironmentId() => LocalTarget.SelectedItem switch
@@ -270,7 +270,7 @@ public sealed partial class ExecutionWindow : Window
         ModeTabs.SelectedIndex = 0;
         pendingPrefillText = command;
         CommandInput.Text = command;
-        captureTarget = null;
+        captureSelection = null;
         SingleTarget.SelectedItem = null;
         LocalTarget.SelectedItem = null;
         string id = target?.Trim() ?? "";
@@ -308,7 +308,7 @@ public sealed partial class ExecutionWindow : Window
     {
         if (host != null && hosts.Any(item => item.Name == host))
         {
-            captureTarget = null;
+            captureSelection = null;
             LocalMode.IsChecked = false;
             SingleTarget.SelectedItem = host;
             BatchGroup.SelectedIndex = 0;
@@ -340,7 +340,7 @@ public sealed partial class ExecutionWindow : Window
         {
             case "open-execution-single":
                 ModeTabs.SelectedIndex = 0;
-                captureTarget = null;
+                captureSelection = null;
                 LocalMode.IsChecked = false;
                 break;
             case "open-execution-local":
@@ -369,7 +369,7 @@ public sealed partial class ExecutionWindow : Window
         if (refreshingHosts) return;
         if (ReferenceEquals(sender, LocalTarget) && !loadingCatalog && LocalTarget.SelectedItem != null)
         {
-            captureTarget = null;
+            captureSelection = null;
             captureNotice = "";
             if (LocalTarget.SelectedItem is LocalEnvironment { Valid: false } invalid)
                 LocalEnvironmentNote.Text = $"环境 {invalid.Id} 无效：{invalid.Unusable}。请重新选择。";
@@ -455,7 +455,7 @@ public sealed partial class ExecutionWindow : Window
         if (closed || checkingTargets || running != null || ModeTabs.SelectedIndex == 2) return;
         bool batch = ModeTabs.SelectedIndex == 1;
         bool local = !batch && LocalMode.IsChecked == true;
-        if (local && captureTarget != null) return; // Capture validates fresh discovery immediately before submission.
+        if (local && captureSelection != null) return; // Capture validates fresh discovery immediately before submission.
         string[] selected = batch ? SelectedBatchHosts()
             : local ? (LocalId() is { } id ? [id] : [])
             : SingleTarget.SelectedItem is string host ? [host] : [];
@@ -525,7 +525,7 @@ public sealed partial class ExecutionWindow : Window
     }
     private void ToggleLocal(object sender, RoutedEventArgs e)
     {
-        if (ReferenceEquals(sender, LocalMode) && LocalMode.IsChecked != true) captureTarget = null;
+        if (ReferenceEquals(sender, LocalMode) && LocalMode.IsChecked != true) captureSelection = null;
         InvalidatePreview();
     }
     private void ModeChanged(object sender, SelectionChangedEventArgs e)
@@ -547,10 +547,13 @@ public sealed partial class ExecutionWindow : Window
         bool batch = ModeTabs.SelectedIndex == 1;
         bool ping = ModeTabs.SelectedIndex == 2;
         SingleTarget.IsEnabled = !local && !batch && !ping;
-        LocalTarget.IsEnabled = local && !batch && !ping;
+        bool remoteCaptureRunning = running != null && captureSelection?.Service != null;
+        LocalMode.IsEnabled = !remoteCaptureRunning;
+        LocalTarget.IsEnabled = local && !batch && !ping && !remoteCaptureRunning;
         SinglePane.IsEnabled = !batch && !ping;
+        ModeTabs.IsLocked = remoteCaptureRunning;
         PaintCaptureControls(local);
-        CommandInput.IsEnabled = !ping;
+        CommandInput.IsEnabled = !ping && !remoteCaptureRunning;
         bool targetValid = local ? LocalId() != null :
             SingleTarget.SelectedItem is string selectedHost && SelectedRoute(selectedHost) != null;
         bool commandValid = CommandInput.Text.Trim().Length > 0;
@@ -562,7 +565,7 @@ public sealed partial class ExecutionWindow : Window
             ResultStatus.Text = "主机的跳板或代理配置无法解析，请刷新后重新选择；未执行命令。";
         if (running == null && !ping && !boundRoutes && (batch || !local))
             ResultStatus.Text = "当前 daemon 不支持绑定 SSH 目标，请升级 daemon；本地执行仍可用。";
-        PreviewButton.IsEnabled = !ping && commandValid && (batch ? batchRoutesValid : targetValid);
+        PreviewButton.IsEnabled = !ping && !remoteCaptureRunning && commandValid && (batch ? batchRoutesValid : targetValid);
         SingleResults.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
         BatchResultsPanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
         int hidden = batchSelection.Count - BatchTargets.SelectedItems.Count;
@@ -628,11 +631,13 @@ public sealed partial class ExecutionWindow : Window
                     ? LocalId() ?? ""
                     : (SingleTarget.SelectedItem as string ?? "");
                 if (host.Length == 0) { RiskBadge.Text = "未选择目标"; return; }
-                var check = await client.CheckRisk(command, host == "local" ? null : host,
-                    CancellationToken.None);
+                var service = LocalMode.IsChecked == true ? captureSelection?.Service : null;
+                var check = service == null
+                    ? await client.CheckRisk(command, host == "local" ? null : host, CancellationToken.None)
+                    : await client.CheckRemoteContainerRisk(service, command, host, CancellationToken.None);
                 if (closed || generation != previewGeneration) return;
                 RiskBadge.Text = ExecutionModel.RiskLabel(check.RiskLevel);
-                var (_, reason) = ExecutionModel.CanRun(check.RiskLevel, ForceToggle.IsChecked == true);
+                var (_, reason) = ExecutionModel.CanRun(check.RiskLevel, service == null && ForceToggle.IsChecked == true);
                 RiskNotice.Text = reason ?? "";
             }
         }
@@ -644,7 +649,9 @@ public sealed partial class ExecutionWindow : Window
     {
         if (LocalMode.IsChecked == true)
         {
-            PolicyText.Text = "本机执行没有主机策略；命令仍受 daemon 的全局风险与审批规则约束。";
+            PolicyText.Text = captureSelection?.Service is { } service
+                ? $"使用 {service.Alias} 的全局风险与审批规则。"
+                : "本机执行没有主机策略；命令仍受 daemon 的全局风险与审批规则约束。";
             return;
         }
         if (SingleTarget.SelectedItem is not string host) { PolicyText.Text = "请先选择主机"; return; }
@@ -672,7 +679,8 @@ public sealed partial class ExecutionWindow : Window
         string host = local ? LocalId() ?? ""
             : (SingleTarget.SelectedItem as string ?? "");
         if (host.Length == 0) { ResultStatus.Text = "请选择目标"; return; }
-        var capture = local ? captureTarget : null;
+        var capture = local ? captureSelection : null;
+        var remote = capture?.Service;
         if (capture != null && StdinBox.Text.Length != 0)
         {
             ResultStatus.Text = "容器命令捕获不支持标准输入。请清空高级选项中的标准输入。";
@@ -684,7 +692,7 @@ public sealed partial class ExecutionWindow : Window
         using var cancel = running = new CancellationTokenSource();
         bool dispatched = false;
         activeRunKind = "single";
-        ResultStatus.Text = local ? "正在本机执行…" : "正在执行…";
+        ResultStatus.Text = capture != null ? "等待确认容器目标…" : local ? "正在本机执行…" : "正在执行…";
         UpdateMode();
         try
         {
@@ -701,11 +709,11 @@ public sealed partial class ExecutionWindow : Window
                 string? refusal;
                 try { refusal = await CheckCapture(capture, cancel.Token); }
                 catch (Exception ex) when (ex is not OperationCanceledException)
-                { refusal = $"无法核对容器 · {SharedCoreModel.ErrorText(ex)}"; }
+                { refusal = $"无法核对容器 · {CaptureError(ex)}"; }
                 if (!IsCurrentSingle(generation, local, host)) { ReportStalePreflight(); return; }
                 if (refusal != null) { RefuseCapture(refusal); return; }
-                request = request with { ContainerTarget = ContainerCaptureTarget.From(capture) };
-                OutputBox.Text = ErrorBox.Text = "";
+                request = capture.BindRequest(request);
+                ClearCaptureOutput();
             }
             else if (local && client.Supports("local-environments.list"))
             {
@@ -755,12 +763,26 @@ public sealed partial class ExecutionWindow : Window
             }
             if (!IsCurrentSingle(generation, local, host))
             { ResultStatus.Text = "目标已变化，未执行命令"; return; }
-            ExecutionModel.RecordExecution();
-            dispatched = true;
-            var result = local ? await client.LocalExec(request, cancel.Token)
-                : await client.Exec(request, cancel.Token);
-            if (closed) return;
-            RenderResult(result);
+            if (remote != null)
+            {
+                ResultStatus.Text = $"正在 {remote.Alias} 执行；若需要审批，请在该服务处理。";
+                var result = await client.ExecRemoteContainer(remote, request, cancel.Token, () =>
+                {
+                    ExecutionModel.RecordExecution();
+                    dispatched = true;
+                });
+                if (closed) return;
+                RenderResult(result);
+                ResultStatus.Text = $"{remote.Alias} · {ResultStatus.Text}";
+            }
+            else
+            {
+                ExecutionModel.RecordExecution();
+                dispatched = true;
+                var result = local ? await client.LocalExec(request, cancel.Token)
+                    : await client.Exec(request, cancel.Token);
+                if (!closed) RenderResult(result);
+            }
         }
         catch (DaemonApiException ex) when (capture != null && ContainerModel.CaptureRefusal(ex.Code) != null)
         {
@@ -770,6 +792,14 @@ public sealed partial class ExecutionWindow : Window
                 if (IsCurrentSingle(generation, local, host)) RefuseCapture(reason);
                 else ResultStatus.Text = $"{reason} daemon 未执行命令。";
             }
+        }
+        catch (DaemonApiException ex) when (remote != null && ex.Code is "remote_registry_changed" or "remote_instance_changed")
+        {
+            if (!closed) RefuseCapture(CaptureError(ex));
+        }
+        catch (ManagementResultUnknownException) when (remote != null)
+        {
+            if (!closed) ReportUnknownRemoteCapture(capture!);
         }
         catch (ManagementResultUnknownException ex) when (capture != null)
         {
@@ -787,9 +817,16 @@ public sealed partial class ExecutionWindow : Window
         }
         catch (OperationCanceledException)
         {
-            if (!closed) ResultStatus.Text = !dispatched && capture != null ? "已取消容器请求，未执行命令。" : "已取消请求；结果未确认";
+            if (closed) return;
+            if (remote != null && dispatched) ReportUnknownRemoteCapture(capture!);
+            else ResultStatus.Text = !dispatched && capture != null ? "已取消容器请求，未执行命令。" : "已取消请求；结果未确认";
         }
-        catch (Exception ex) { if (!closed) ResultStatus.Text = $"执行失败 · {SharedCoreModel.ErrorText(ex)}"; }
+        catch (Exception ex)
+        {
+            if (!closed)
+                ResultStatus.Text = remote == null ? $"执行失败 · {SharedCoreModel.ErrorText(ex)}"
+                    : $"{remote.Alias} · {(dispatched ? "执行失败" : "未执行命令")} · {CaptureError(ex)}";
+        }
         finally
         {
             running = null;

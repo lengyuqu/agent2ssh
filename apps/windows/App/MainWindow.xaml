@@ -1157,11 +1157,26 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
-                            <TextBlock x:Name="ContainerMissingNote" Visibility="Collapsed" Foreground="#F0B67F"
+                            <StackPanel Margin="0,0,0,8" Spacing="6">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="服务" VerticalAlignment="Center"/>
+                                    <ComboBox x:Name="ContainerServiceTarget" MinWidth="180" DisplayMemberPath="Label"
+                                              SelectionChanged="ContainerServiceChanged"
+                                              AutomationProperties.Name="容器所在服务"
+                                              AutomationProperties.AutomationId="ContainerServiceTarget"/>
+                                    <Button x:Name="ContainerServiceRefresh" Content="刷新已登记服务"
+                                            Click="RefreshContainerServicesClick"
+                                            AutomationProperties.AutomationId="ContainerServiceRefresh"/>
+                                </StackPanel>
+                                <TextBlock x:Name="ContainerServiceStatus" TextWrapping="Wrap" FontSize="12"
+                                           AutomationProperties.AutomationId="ContainerServiceStatus"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                            <TextBlock Grid.Row="1" x:Name="ContainerMissingNote" Visibility="Collapsed" Foreground="#F0B67F"
                                        FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8"
                                        AutomationProperties.AutomationId="ContainerMissingNote"
                                        Text="当前 daemon 未提供容器发现接口（containers.discover）。"/>
-                            <Grid x:Name="ContainerBody" Grid.Row="0" RowSpacing="8" AutomationProperties.AutomationId="ContainerBody">
+                            <Grid x:Name="ContainerBody" Grid.Row="1" RowSpacing="8" AutomationProperties.AutomationId="ContainerBody">
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
@@ -1202,7 +1217,7 @@
                                          BorderThickness="0" Background="Transparent" Foreground="#A4B4CD"
                                          AutomationProperties.AutomationId="ContainerRuntimesText"
                                          AutomationProperties.Name="容器运行时状态"/>
-                                <StackPanel Grid.Row="2" Spacing="4">
+                                <StackPanel x:Name="ContainerLocalActions" Grid.Row="2" Spacing="4">
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <TextBlock Text="启动运行时服务" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
                                         <ComboBox x:Name="ContainerStartRuntime" MinWidth="200" IsEnabled="False"

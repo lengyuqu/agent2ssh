@@ -3,7 +3,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
 
@@ -27,6 +26,19 @@ public sealed partial class MainWindow
     private string? containerNotice, containerCopyNotice, containerError;
     private int containerRead;
 
+    private sealed record ContainerServiceChoice(string? Alias)
+    {
+        public string Label => Alias ?? "本机";
+    }
+
+    private static readonly ContainerServiceChoice LocalContainerService = new(null);
+    private MonitorRegistry? containerRegistry;
+    private bool containerRegistryLoading, containerStarting;
+    private string? containerRegistryNotice;
+    private int containerRegistryRead;
+    private RemoteContainerService? remoteContainerService;
+    private string? SelectedContainerAlias => (ContainerServiceTarget?.SelectedItem as ContainerServiceChoice)?.Alias;
+
     private void ResetContainers()
     {
         containers = [];
@@ -39,14 +51,38 @@ public sealed partial class MainWindow
         containerCopyNotice = null;
         containerError = null;
         containerRead++;
+        containerRegistryRead++;
+        containerRegistry = null;
+        containerRegistryLoading = containerStarting = false;
+        containerRegistryNotice = null;
+        remoteContainerService = null;
         if (closed || ContainerList == null) return;
         containerUiLoading = true;
-        try { ContainerList.ItemsSource = null; } finally { containerUiLoading = false; }
+        try
+        {
+            ContainerList.ItemsSource = null;
+            if (ContainerServiceTarget != null)
+            {
+                ContainerServiceTarget.ItemsSource = new[] { LocalContainerService };
+                ContainerServiceTarget.SelectedIndex = 0;
+            }
+        }
+        finally { containerUiLoading = false; }
         PaintContainers();
     }
 
     private void ContainerPaneLoaded(object sender, RoutedEventArgs e)
     {
+        if (ContainerServiceTarget.ItemsSource == null)
+        {
+            containerUiLoading = true;
+            try
+            {
+                ContainerServiceTarget.ItemsSource = new[] { LocalContainerService };
+                ContainerServiceTarget.SelectedIndex = 0;
+            }
+            finally { containerUiLoading = false; }
+        }
         PaintContainers();
         if (client is { } source && ReviewTabs.SelectedIndex == ContainerPaneIndex) _ = LoadContainers(source);
     }
@@ -68,60 +104,157 @@ public sealed partial class MainWindow
         return "";
     }
 
-    private async Task LoadContainers(DaemonClient source)
+    private async Task LoadContainerServices(DaemonClient source)
     {
-        if (client != source) return;
-        if (!source.Supports("containers.discover"))
-        {
-            containersUnavailable = true;
-            containers = [];
-            containerRuntimeInfo = null;
-            containerReason = null;
-            containerNotice = "当前 daemon 未声明 containers.discover 能力（旧版本），容器发现不可用。";
-            PaintContainers();
-            return;
-        }
-        int request = ++containerRead;
-        containerBusy = true;
-        containersFailed = false;
-        containerError = null;
-        containerNotice = "正在读取容器运行时与列表…";
+        if (containerRegistryLoading || !source.Supports(RemoteContainerService.Workflow)) return;
+        int request = ++containerRegistryRead;
+        containerRegistryLoading = true;
+        containerRegistryNotice = "正在读取已登记服务…";
         PaintContainers();
         try
         {
-            var runtimes = await source.ContainerRuntimes(CancellationToken.None);
-            if (closed || client != source || request != containerRead) return;
-            containerRuntimeInfo = runtimes;
-            string runtimeFilter = SelectedRuntimeFilter();
-            var response = await source.Containers(ContainerIncludeStopped.IsChecked == true, runtimeFilter, CancellationToken.None);
-            if (closed || client != source || request != containerRead) return;
-            containers = response.Containers;
-            containerReason = response.Reason;
-            containersUnavailable = false;
-            containersFailed = false;
-            containerNotice = null;
-            containerError = null;
+            var registry = await DaemonClient.ReadMonitorRegistry(CancellationToken.None);
+            if (closed || client != source || request != containerRegistryRead) return;
+            containerRegistry = registry;
+            var selected = SelectedContainerAlias;
+            var aliases = registry.Entries.Select(item => item.Alias).Order(StringComparer.Ordinal);
+            var choices = aliases.Select(alias => new ContainerServiceChoice(alias)).Prepend(LocalContainerService).ToList();
+            // Keep a removed selection visible until the operator explicitly chooses another service.
+            if (selected != null && !choices.Any(item => item.Alias == selected))
+                choices.Add(new(selected));
+            containerUiLoading = true;
+            try
+            {
+                ContainerServiceTarget.ItemsSource = choices;
+                ContainerServiceTarget.SelectedItem = choices.First(item => item.Alias == selected);
+            }
+            finally { containerUiLoading = false; }
+            containerRegistryNotice = registry.Entries.Length == 0 ? "暂无已登记服务。" : null;
         }
         catch (Exception error)
         {
-            if (!closed && client == source && request == containerRead)
-            {
-                containers = [];
-                containerReason = null;
-                containersFailed = true;
-                containerError = error.Message;
-                containerNotice = $"探测失败 · {error.Message}";
-            }
+            if (!closed && client == source && request == containerRegistryRead)
+                containerRegistryNotice = $"读取登记失败 · {SharedCoreModel.ErrorText(error)}";
         }
         finally
         {
-            if (!closed && client == source && request == containerRead)
+            if (!closed && client == source && request == containerRegistryRead)
+            {
+                containerRegistryLoading = false;
+                PaintContainers();
+            }
+        }
+    }
+
+    private async void RefreshContainerServicesClick(object sender, RoutedEventArgs e)
+    {
+        if (client is not { } source || containerRegistryLoading || containerStarting) return;
+        if (SelectedContainerAlias != null)
+        {
+            ClearContainerDiscovery();
+            containerBusy = true;
+            containerNotice = "正在刷新服务登记…";
+        }
+        await LoadContainerServices(source);
+        if (!closed && client == source && SelectedContainerAlias != null) await LoadContainers(source);
+    }
+
+    private void ClearContainerDiscovery()
+    {
+        containerRead++;
+        containers = [];
+        containerRuntimeInfo = null;
+        remoteContainerService = null;
+        containerReason = containerNotice = containerCopyNotice = containerError = null;
+        containersUnavailable = containersFailed = false;
+        if (ContainerList == null) return;
+        containerUiLoading = true;
+        try { ContainerList.ItemsSource = null; }
+        finally { containerUiLoading = false; }
+    }
+
+    private async void ContainerServiceChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (containerUiLoading || closed || client is not { } source) return;
+        ClearContainerDiscovery();
+        await LoadContainers(source);
+    }
+
+    private async Task LoadContainers(DaemonClient source)
+    {
+        if (closed || client != source || ContainerList == null || containerStarting) return;
+        string? alias = SelectedContainerAlias;
+        if (alias == null && containerRegistry == null && containerRegistryNotice == null)
+            _ = LoadContainerServices(source);
+        int request = ++containerRead;
+        bool Current() => !closed && client == source && request == containerRead && alias == SelectedContainerAlias;
+        containerBusy = true;
+        containersFailed = false;
+        containersUnavailable = alias == null && !source.Supports(RemoteContainerService.Discovery);
+        containerError = null;
+        remoteContainerService = null;
+        containerNotice = alias == null ? "正在读取容器运行时与列表…"
+            : $"正在读取 {alias} 的容器运行时与列表…";
+        PaintContainers();
+        try
+        {
+            if (containersUnavailable)
+            {
+                containerNotice = "当前 daemon 未声明 containers.discover 能力（旧版本），容器发现不可用。";
+                return;
+            }
+
+            RemoteContainerService? service = null;
+            if (alias != null)
+            {
+                if (containerRegistry is not { } registry || !registry.Entries.Any(item => item.Alias == alias))
+                    throw new InvalidOperationException($"服务 {alias} 的登记已移除或不可读取。请刷新登记并选择可用服务。");
+                service = await source.BindContainerService(alias, registry.Revision, CancellationToken.None);
+                if (!Current()) return;
+            }
+            var ct = CancellationToken.None;
+            var runtimes = await (service == null ? source.ContainerRuntimes(ct) : source.RemoteContainerRuntimes(service, ct));
+            if (!Current()) return;
+            string runtimeFilter = SelectedRuntimeFilter();
+            bool includeStopped = ContainerIncludeStopped.IsChecked == true;
+            var response = await (service == null ? source.Containers(includeStopped, runtimeFilter, ct)
+                : source.RemoteContainers(service, includeStopped, runtimeFilter, ct));
+            if (!Current()) return;
+            containerRuntimeInfo = runtimes;
+            containers = response.Containers;
+            containerReason = response.Reason;
+            remoteContainerService = service;
+            containerNotice = null;
+        }
+        catch (Exception error)
+        {
+            if (!Current()) return;
+            containers = [];
+            containerRuntimeInfo = null;
+            containerReason = null;
+            containersFailed = true;
+            containerError = alias == null ? SharedCoreModel.ErrorText(error) : RemoteContainerError(error);
+            containerNotice = $"探测失败 · {containerError}";
+        }
+        finally
+        {
+            if (Current())
             {
                 containerBusy = false;
                 PaintContainers();
             }
         }
     }
+
+    private static string RemoteContainerError(Exception error) => error switch
+    {
+        DaemonApiException { Code: "remote_registry_changed" } => "服务登记已变化，请刷新已登记服务并重新选择。",
+        DaemonApiException { Code: "remote_instance_changed" } => "服务或当前 daemon 实例已变化，请刷新并重新选择。",
+        DaemonApiException { Code: "remote_unavailable" } => "已登记服务离线或无响应，请检查服务连接并刷新。",
+        MonitorReadException { Issue: MonitorIssue.Unsupported } => "当前 daemon 或选定服务版本较旧，请升级后刷新。",
+        MonitorReadException { Issue: MonitorIssue.Refused } => "选定服务需要不受限的管理登记与令牌，请检查权限。",
+        _ => SharedCoreModel.ErrorText(error)
+    };
 
     private ContainerDiscoveryTarget[] VisibleContainers =>
         ContainerModel.Filter(containers, ContainerSearch.Text);
@@ -130,7 +263,15 @@ public sealed partial class MainWindow
     {
         if (ContainerList == null) return;
         bool connected = client != null;
-        bool supported = connected && client!.Supports("containers.discover") && !containersUnavailable;
+        string? alias = SelectedContainerAlias;
+        bool remote = alias != null;
+        bool supported = connected && (remote || client!.Supports(RemoteContainerService.Discovery)) && !containersUnavailable;
+        ContainerServiceTarget.IsEnabled = connected && !containerStarting;
+        ContainerServiceRefresh.IsEnabled = connected && !containerRegistryLoading && !containerStarting &&
+            client!.Supports(RemoteContainerService.Workflow);
+        ShowText(ContainerServiceStatus, containerRegistryNotice ?? (!connected ? "尚未连接本地 daemon。" :
+            remote ? $"当前服务：{alias}" :
+            client!.Supports(RemoteContainerService.Workflow) ? null : "当前 daemon 版本不支持已登记服务。"));
         ContainerMissingNote.Visibility = connected && !supported ? Visibility.Visible : Visibility.Collapsed;
         // The status line lives inside the body grid, which is hidden when the capability is
         // missing. The visible note therefore carries the concrete reason, so the operator sees
@@ -144,7 +285,7 @@ public sealed partial class MainWindow
             return;
         }
 
-        bool ready = supported && !containerBusy;
+        bool ready = supported && !containerBusy && !containerStarting;
         ContainerSearch.IsEnabled = ready;
         ContainerRuntimeFilter.IsEnabled = ready;
         ContainerIncludeStopped.IsEnabled = ready;
@@ -170,7 +311,8 @@ public sealed partial class MainWindow
 
         // Start-service candidates come only from the probe: supported, installed, and the
         // service explicitly reported as not running. Listing alone never starts anything.
-        var startable = containerRuntimeInfo?.Runtimes
+        ContainerLocalActions.Visibility = ContainerCopyExec.Visibility = remote ? Visibility.Collapsed : Visibility.Visible;
+        var startable = remote ? [] : containerRuntimeInfo?.Runtimes
             .Where(info => info.Supported && info.Available && info.ServiceRunning == false)
             .ToArray() ?? [];
         var previousStart = ContainerStartRuntime.SelectedItem as ContainerRuntimeInfo;
@@ -191,11 +333,13 @@ public sealed partial class MainWindow
         var chosenStart = ContainerStartRuntime.SelectedItem as ContainerRuntimeInfo;
         ContainerStartRuntime.IsEnabled = ready && startable.Length > 0;
         ContainerStartService.IsEnabled = ready && chosenStart != null;
-        ContainerCopyExec.IsEnabled = chosen != null;
-        bool canCapture = client!.Supports(ContainerModel.CaptureCapability);
+        ContainerCopyExec.IsEnabled = !remote && ready && chosen != null;
+        bool canCapture = remote ? remoteContainerService?.CanExecute == true : client!.Supports(ContainerModel.CaptureCapability);
         string? captureIssue = chosen == null ? null : ContainerModel.CaptureProblem(chosen);
         ContainerCapture.IsEnabled = ready && canCapture && chosen != null && captureIssue == null;
-        ShowText(ContainerCaptureHint, !canCapture ? "当前 daemon 无法核对容器身份，容器命令捕获不可用。"
+        ShowText(ContainerCaptureHint, !canCapture
+            ? remote ? (remoteContainerService == null ? "" : "当前 daemon 或选定服务缺少绑定执行能力或权限。")
+                : "当前 daemon 无法核对容器身份，容器命令捕获不可用。"
             : captureIssue ?? (chosen == null ? "" : "选择后在执行工作台输入命令并确认运行。"));
         ContainerStartHint.Text = chosenStart == null
             ? "没有「已安装且服务未运行」的运行时可供启动；查询本身不会启动服务。"
@@ -204,27 +348,28 @@ public sealed partial class MainWindow
         string state = ContainerModel.DescribeListState(
             containersFailed ? null : new ContainersResponse(containers, containerReason),
             containerRuntimeInfo, shown.Length, containers.Length, runtimeFilter,
-            ContainerIncludeStopped.IsChecked == true, containersFailed, containerError);
+            ContainerIncludeStopped.IsChecked == true, containersFailed, containerError, remote);
         ShowText(ContainerStatus, containerNotice ?? state);
-        ShowText(ContainerCopyNote, containerCopyNotice ?? (chosen == null ? "" : "复制仅写入剪贴板，不会执行任何命令或进入容器。"));
+        ShowText(ContainerCopyNote, remote ? "" : containerCopyNotice ??
+            (chosen == null ? "" : "复制仅写入剪贴板，不会执行任何命令或进入容器。"));
         if (chosen == null)
         {
-            ShowText(ContainerDetail, "选择一个容器查看 ID、上下文、镜像、状态以及按参数生成的 PowerShell exec 命令。");
+            ShowText(ContainerDetail, remote ? "选择容器查看其身份与状态。"
+                : "选择一个容器查看 ID、上下文、镜像、状态以及按参数生成的 PowerShell exec 命令。");
+            return;
         }
-        else
+        string detail = $"名称：{chosen.ContainerName}\n" +
+            $"容器 ID：{chosen.ContainerId}\n" +
+            $"平台/运行时：{chosen.Platform} · 上下文：{(string.IsNullOrWhiteSpace(chosen.Context) ? "（默认）" : chosen.Context)}\n" +
+            $"命名空间：{(string.IsNullOrWhiteSpace(chosen.Namespace) ? "（无）" : chosen.Namespace)}\n" +
+            $"镜像：{chosen.Image}\n状态：{chosen.Status}";
+        if (!remote)
         {
-            string command = ContainerModel.BuildExecCommand(chosen.ExecBinary, chosen.ExecArgs);
-            ShowText(ContainerDetail,
-                $"名称：{chosen.ContainerName}\n" +
-                $"容器 ID：{chosen.ContainerId}\n" +
-                $"平台/运行时：{chosen.Platform} · 上下文：{(string.IsNullOrWhiteSpace(chosen.Context) ? "（默认）" : chosen.Context)}\n" +
-                $"命名空间：{(string.IsNullOrWhiteSpace(chosen.Namespace) ? "（无）" : chosen.Namespace)}\n" +
-                $"镜像：{chosen.Image}\n" +
-                $"状态：{chosen.Status}\n" +
-                $"可执行文件：{chosen.ExecBinary}\n" +
-                $"参数（{chosen.ExecArgs.Length} 个）：{string.Join(" | ", chosen.ExecArgs.Select(arg => (arg.Length == 0 ? "（空参数）" : arg)))}\n" +
-                $"PowerShell 命令（仅复制，不执行）：\n{command}");
+            detail += $"\n可执行文件：{chosen.ExecBinary}\n" +
+                $"参数（{chosen.ExecArgs.Length} 个）：{string.Join(" | ", chosen.ExecArgs.Select(arg => arg.Length == 0 ? "（空参数）" : arg))}\n" +
+                $"PowerShell 命令（仅复制，不执行）：\n{ContainerModel.BuildExecCommand(chosen.ExecBinary, chosen.ExecArgs)}";
         }
+        ShowText(ContainerDetail, detail);
     }
 
     private async void RefreshContainersClick(object sender, RoutedEventArgs e)
@@ -260,8 +405,9 @@ public sealed partial class MainWindow
 
     private async void StartContainerServiceClick(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || containerBusy || ContainerStartRuntime.SelectedItem is not ContainerRuntimeInfo runtime) return;
-        containerBusy = true;
+        if (SelectedContainerAlias != null || client is not { } source || containerBusy || containerStarting ||
+            ContainerStartRuntime.SelectedItem is not ContainerRuntimeInfo runtime) return;
+        containerStarting = true;
         PaintContainers();
         ContainerStartOutcome? outcome = null;
         bool applied = false, attempted = false;
@@ -273,6 +419,8 @@ public sealed partial class MainWindow
                 "若服务原本已在运行，daemon 返回 started=false。取消不会执行任何命令。",
                 async () =>
                 {
+                    if (closed || client != source || SelectedContainerAlias != null)
+                        throw new InvalidOperationException("本机服务连接已变化。");
                     attempted = true;
                     outcome = await source.StartContainerService(runtime.Runtime, CancellationToken.None);
                 }, CancellationToken.None);
@@ -289,13 +437,14 @@ public sealed partial class MainWindow
         }
         finally
         {
-            containerBusy = false;
+            containerStarting = false;
             if (!closed && client == source) await LoadContainers(source);
         }
     }
 
     private void CopyContainerExecClick(object sender, RoutedEventArgs e)
     {
+        if (SelectedContainerAlias != null || containerBusy || containerStarting) return;
         if (ContainerList.SelectedItem is not ContainerDiscoveryTarget chosen)
         {
             containerCopyNotice = "请先选择一个容器。";
@@ -319,10 +468,15 @@ public sealed partial class MainWindow
 
     private void CaptureContainerClick(object sender, RoutedEventArgs e)
     {
-        if (closed || containerBusy || client is not { } source || inventory is not { } snapshot ||
-            !source.Supports(ContainerModel.CaptureCapability) || ContainerList.SelectedItem is not ContainerDiscoveryTarget chosen)
-            return;
-        if (ExecutionWindow.PrefillContainer(source, snapshot.Hosts, chosen) is { } issue)
+        if (closed || containerBusy || containerStarting || client is not { } source ||
+            ContainerList.SelectedItem is not ContainerDiscoveryTarget chosen) return;
+        var service = remoteContainerService;
+        if (SelectedContainerAlias is { } alias)
+        {
+            if (service is not { CanExecute: true } || service.Alias != alias) return;
+        }
+        else if (!source.Supports(ContainerModel.CaptureCapability)) return;
+        if (ExecutionWindow.PrefillContainer(source, inventory?.Hosts ?? [], chosen, service) is { } issue)
             ShowText(ContainerCaptureHint, issue);
     }
 }
