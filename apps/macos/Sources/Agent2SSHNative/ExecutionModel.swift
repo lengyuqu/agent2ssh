@@ -1839,6 +1839,29 @@ final class ExecutionCoordinator {
         return true
     }
 
+    func canOpenOneShot(on target: SingleTarget) -> Bool {
+        guard let model else { return true }
+        guard model.pendingPrefill == nil else { return false }
+        if model.mode == .single, model.singleTarget == target { return true }
+        return model.singleWorkSnapshot == nil && model.singleCommand.isEmpty
+            && model.stdinText.isEmpty && model.stdinFileURL == nil && !model.stdinFileLoading
+            && model.reasonText.isEmpty && model.changeIdText.isEmpty && model.sideEffectText.isEmpty
+            && !model.force && !model.singleBusy && !model.batchBusy && !model.pingPhase.isActive
+    }
+
+    @discardableResult
+    func openRegisteredOneShot(_ request: RegisteredResidentOneShot) -> Bool {
+        guard let workspace, request.matches(workspace), let target = request.target,
+              canOpenOneShot(on: target) else { return false }
+        if let model, model.mode == .single, model.singleTarget == target {
+            showWindow()
+        } else {
+            launch(target: target)
+            model?.setMode(.single)
+        }
+        return true
+    }
+
     func launchForm(mode: ExecutionMode, host: String?) {
         launch(host: host)
         model?.setMode(mode)

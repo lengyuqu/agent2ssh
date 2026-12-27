@@ -85,6 +85,8 @@ enum NavigationModule: String, CaseIterable, Identifiable {
         if workspace.remoteServiceName != nil {
             switch self {
             case .terminal, .hosts: return true
+            case .proxies, .recordings, .keys, .sync, .config, .containers:
+                return RemoteManagementDestination(module: self)?.isAvailable(in: workspace) == true
             case .files: return workspace.available
             case .execute:
                 return workspace.available &&
@@ -195,7 +197,21 @@ struct RelatedNavigation: View {
     let open: (NavigationModule) -> Void
 
     var body: some View {
-        let modules = source.related.filter { $0.isAvailable(in: workspace) }
+        let links: [NavigationModule]
+        if workspace.remoteServiceName != nil {
+            switch source {
+            case .hosts: links = source.related + [.proxies, .keys, .config]
+            case .approvals: links = source.related + [.config]
+            case .sync: links = source.related + [.recordings]
+            case .config: links = source.related + [.recordings, .hosts]
+            case .recordings: links = source.related + [.sync]
+            case .residentSessions: links = source.related + [.execute]
+            default: links = source.related
+            }
+        } else {
+            links = source.related
+        }
+        let modules = links.filter { $0.isAvailable(in: workspace) }
         if !modules.isEmpty, workspace.remoteServiceName != nil || workspace.remoteWorkflow.active == nil {
             HStack(spacing: 10) {
                 Text(L("关联导航")).foregroundStyle(.secondary)

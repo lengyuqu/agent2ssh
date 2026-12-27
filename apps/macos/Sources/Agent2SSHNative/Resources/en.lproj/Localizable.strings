@@ -5136,3 +5136,11 @@
 "请等待当前 WebDAV 操作完成。" = "Wait for the current WebDAV operation to finish.";
 "请先完成当前 WebDAV 确认。" = "Finish the current WebDAV confirmation first.";
 "未能确认 WebDAV 上传结果。" = "The WebDAV upload result could not be confirmed.";
+
+/* M15-06 Registered service shortcuts and management navigation */
+"定位代理" = "Locate Proxy";
+"定位代理：%@（%@）" = "Located Proxy: %@ (%@)";
+"请先处理当前会话草稿，再打开管理页面。" = "Finish the current session draft before opening a management page.";
+"未能核对 WebDAV 服务和目标，请刷新后重新选择。" = "Could not verify the WebDAV service and destination. Refresh and select the action again.";
+"在所选服务一次性运行…" = "Run Once on Selected Service…";
+"执行目标已变化，或执行窗口已有需要处理的内容。" = "The execution target changed or the workbench already has work in progress.";

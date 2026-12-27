@@ -60,7 +60,7 @@ struct WebDAVSyncView: View {
                                 store.cancelConfirmation(id: plan.id)
                                 return
                             }
-                            await store.confirmPending(id: plan.id)
+                            await store.confirmPending(id: plan.id, presentedWorkspace: workspace)
                         }
                     }
                     .accessibilityIdentifier("webdav-confirm")
