@@ -5494,6 +5494,12 @@ paths:
         the selected service, unrestricted non_file access permits GET sessions/usage.
         This returns the selected service's limits and occupied sessions without
         consuming PTY output or changing session state.
+        With remote.workflow.extended_settings on both sides, GET config/export,
+        config/templates, ssh-sync/diff, doctor, secrets/status and prompts/pending
+        operate on the selected peer. All extended operations require unrestricted
+        access on both sides and HTTPS or literal loopback. The receiving instance
+        and the current registration are checked. No master-password or unlock
+        operation is proxied.
         With remote.workflow.service_settings and service_settings on the selected
         binding, the same methods as on the peer apply to config/snapshots, algo/prefs,
         webdav/config and test/push/pull/restore, recordings/config and recordings,
@@ -5624,6 +5630,11 @@ paths:
         health-snapshot with explicit hosts, expected_routes and expected_instance.
         remote.workflow.management adds host-removals, hosts/import, trust,
         host groups, proxies, approval previews, gate controls and audit maintenance.
+        remote.workflow.extended_settings adds POST config/import/preview,
+        config/import, config/templates/apply, ssh-sync/export and prompts/respond.
+        The local GUI submits the selected bundle to the peer. SSH include files
+        are written on that peer. As with GET, require trusted transport and
+        unrestricted identities. Never automatically resend an uncertain write.
         With remote.workflow.connection_control on both services, an unrestricted
         administrator binding may submit connections/{host}/connect, disconnect
         or reconnect with a ConnectionControlRequest. A changed route or instance
@@ -5744,6 +5755,9 @@ paths:
     put:
       summary: Update a reviewed remote host, approval mode or approval policy list
       description: >
+        With remote.workflow.extended_settings, PUT passphrase-cache/{host}
+        sets a temporary passphrase on the selected service only. Both identities
+        must be unrestricted. Transport must be HTTPS or literal loopback.
         Use protected/hosts for explicit credential changes over a private_management binding.
         Use local-environments/editor for a reviewed environment save or delete.
         An unrestricted remote.workflow.management binding can update hosts,
@@ -5845,6 +5859,9 @@ paths:
         The operation path must name exactly one supported resource. The service registration
         revision and remote process must match the current binding.
         private_management also permits deleting unreferenced service keys by keys/by-name/{name}.
+        With remote.workflow.extended_settings, DELETE passphrase-cache/{host}
+        forgets one entry and DELETE passphrase-cache clears the selected cache.
+        Require unrestricted identities and HTTPS or literal loopback.
       parameters:
         - name: alias
           in: path
