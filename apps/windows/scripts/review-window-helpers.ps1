@@ -32,6 +32,17 @@ function Check-Effects($expected) {
     }
     Check (($after | ConvertTo-Json -Compress) -ceq ($expected | ConvertTo-Json -Compress)) 'Unexpected command, approval, Gate or policy change'
 }
+function Check-SftpNavigation($expected, [string[]]$aliases, [string[]]$paths) {
+    # The shared daemon records SFTP canonicalization under the exec audit action.
+    # Accept only those exact fixture lookups. Keep all other effect checks intact.
+    $allowed = @($paths | ForEach-Object { "sftp resolve $_" })
+    $reads = @(Api '/audit?limit=100' | Where-Object {
+        $_.action -ceq 'exec' -and $_.host -cin $aliases -and $_.command -cin $allowed
+    })
+    Check ($reads.Count -gt 0) 'No SFTP canonicalization records for the fixture hosts'
+    $expected.commands = @(($expected.commands + @($reads.id)) | Sort-Object -Unique)
+    Check-Effects $expected
+}
 function Open-ToolName([string]$name) {
     Choose-Navigation "> $name" "tool-$name"
     Wait-Until { [Windows.Forms.Clipboard]::GetText() -ceq $name } "Wrong clipboard route for $name"

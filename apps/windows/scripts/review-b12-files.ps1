@@ -19,8 +19,8 @@ function Open-HostFilesContext([string]$alias, [switch]$menuOnly) {
     Ensure-Sidebar
     Wait-Until { Host-Row $alias } "Host row $alias was unavailable"
     Foreground
-    # A WinUI ListViewItem can lack a UIA clickable point. Verify the visible
-    # text area and its owning row under the cursor before sending a right click.
+    # Confirm layout has settled, and use the row's keyboard context menu
+    # if the item cannot expose a clickable point on this desktop.
     $bounds = (Host-Row $alias).Current.BoundingRectangle
     $point = [Windows.Point]::new($bounds.Left + $bounds.Width / 2, $bounds.Top + $bounds.Height / 2)
     Check ([HostFilesMouse]::SetCursorPos([int]$point.X, [int]$point.Y)) "Could not point to host $alias"
@@ -29,9 +29,15 @@ function Open-HostFilesContext([string]$alias, [switch]$menuOnly) {
     while ($hit -and $hit.Current.ProcessId -eq $app.Id -and !$hit.Current.Name.StartsWith("$alias  ")) {
         $hit = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
     }
-    Check ($hit -and $hit.Current.ProcessId -eq $app.Id -and $hit.Current.Name.StartsWith("$alias  ")) "Right-click point for $alias did not hit the candidate row"
-    [HostFilesMouse]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
-    [HostFilesMouse]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+    if ($hit -and $hit.Current.ProcessId -eq $app.Id -and $hit.Current.Name.StartsWith("$alias  ")) {
+        [HostFilesMouse]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
+        [HostFilesMouse]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
+    } else {
+        Select-Host $alias
+        (Host-Row $alias).SetFocus()
+        Wait-Until { (Host-Row $alias).Current.HasKeyboardFocus -and (Selected-Alias $alias) } 'No host row focus'
+        Keys '+{F10}'
+    }
     Wait-Until { (Visible SidebarContextFiles) -and (Label SidebarContextFiles) -ceq '查看文件' } 'Host file context item not shown'
     if (!$menuOnly) { Invoke-Ui SidebarContextFiles }
 }
@@ -209,7 +215,7 @@ Check ($sessions.Count -eq 0 -and $transfers.Count -eq 0) 'File navigation start
 Check (@($fileAudit | Where-Object { $_.host -ceq 'prod-api' -and $_.command -like "*$folder*" }).Count -gt 0 -and
     @($fileAudit | Where-Object { $_.host -ceq 'stage-worker' -and $_.command -like "*$folder*" }).Count -gt 0) 'Both exact aliases must appear in the file audit'
 Check (@($fileAudit | Where-Object { $_.action -match 'write|mkdir|rename|remove|delete|upload|download' }).Count -eq 0) 'File navigation wrote or transferred data'
-Check-Effects $baselineEffects
+Check-SftpNavigation $baselineEffects @('prod-api','stage-worker') @('.', $folder, $nested)
 Write-Json 'b12-files.json' @{
     directory = $folder; files = @(
         @{ alias = 'prod-api'; port = $left.Port; text = $aBytes; logins = (Get-LoginCount $left) }

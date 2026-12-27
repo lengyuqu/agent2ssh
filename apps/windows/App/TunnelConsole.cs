@@ -256,6 +256,13 @@ public sealed partial class MainWindow
         return true;
     }
 
+    private void TunnelRowChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.InRecycleQueue || args.Item is not ForwardRule rule) return;
+        AutomationProperties.SetAutomationId(args.ItemContainer, $"TunnelRule-{rule.Id:D}");
+        AutomationProperties.SetName(args.ItemContainer, $"{rule.Label} · {rule.Detail}");
+    }
+
     private void PaintTunnels()
     {
         if (TunnelList == null || TunnelStatus == null || paintingTunnels) return;

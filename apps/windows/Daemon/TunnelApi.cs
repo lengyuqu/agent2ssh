@@ -29,9 +29,11 @@ internal sealed record ForwardRule(Guid Id, string Host, string Direction, int B
     internal string Arrow => Remote ? $"远端 -R {BindPort} → {TargetHost}:{TargetPort}"
         : $"本机 -L {BindPort} → {TargetHost}:{TargetPort}";
 
-    internal string Detail => $"{Host} · {Arrow}{(Via == null ? "" : $" · 跳板 {Via}")}";
+    [JsonIgnore]
+    public string Detail => $"{Host} · {Arrow}{(Via == null ? "" : $" · 跳板 {Via}")}";
 
-    internal string Label => string.IsNullOrWhiteSpace(Name) ? $"{Host} · {BindPort}" : Name!;
+    [JsonIgnore]
+    public string Label => string.IsNullOrWhiteSpace(Name) ? $"{Host} · {BindPort}" : Name!;
 }
 
 /// <summary>

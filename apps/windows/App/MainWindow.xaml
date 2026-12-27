@@ -1019,7 +1019,7 @@
                                            AutomationProperties.AutomationId="TunnelNotice"/>
                             </StackPanel>
                             <ListView Grid.Row="4" x:Name="TunnelList" SelectionMode="Extended"
-                                      SelectionChanged="TunnelSelectionChanged"
+                                      SelectionChanged="TunnelSelectionChanged" ContainerContentChanging="TunnelRowChanging"
                                       AutomationProperties.Name="隧道规则列表" AutomationProperties.AutomationId="TunnelList">
                                 <ListView.ItemTemplate>
                                     <DataTemplate>

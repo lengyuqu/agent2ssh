@@ -71,7 +71,7 @@ $afterHandle = Check-FileEndpoint $right $two $one
 Check ($afterHandle -eq $handle -and (Get-LoginCount $right) -gt 0) 'Navigation did not reuse the file window for the second host'
 Close-Tool IndependentFilesRightEndpoint
 Pass 'File palette switched the same independent window to the second server'
-Check-Effects $before
+Check-SftpNavigation $before @('prod-api','stage-worker') @('.', $markerDir)
 Check ((Get-FileHash -LiteralPath $hostFile).Hash -ceq $initial) 'Navigation modified host definitions'
 Check (@((Api '/sessions/usage').sessions).Count -eq 0) 'Navigation created an unexpected PTY'
 Check (@((Api '/transfers').transfers).Count -eq 0) 'Navigation queued transfers'
