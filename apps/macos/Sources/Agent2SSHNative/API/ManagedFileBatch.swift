@@ -50,6 +50,7 @@ struct ManagedFileBatchSource: Sendable {
     let directory: String
     let entries: [FileEntry]
     let revision: UUID
+    var sourceRoots: [DirectoryTransferRoot]? = nil
 }
 
 struct ManagedFileUnit: Identifiable, Sendable {
@@ -235,6 +236,7 @@ enum ManagedFilePlanner {
         let bindsVersions = workspace.supportsShared(previewCapability)
         let tree = try await DirectoryTransferPreview.buildTree(source: from.path, destination: to.path, side: .local,
             selected: source.entries, targetNames: names, matchSelectedVersion: true, allowOverwrite: bindsVersions,
+            sourceRoots: source.sourceRoots,
             list: { side, path in
                 if side == .local, path.utf8.elementsEqual(from.path.utf8) { return from }
                 if side == .remote, path.utf8.elementsEqual(to.path.utf8) { return to }

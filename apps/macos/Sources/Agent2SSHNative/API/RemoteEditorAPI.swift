@@ -160,9 +160,11 @@ extension RemoteEditorTransport {
 final class WorkspaceRemoteEditorTransport: RemoteEditorTransport {
     private weak var workspace: Workspace?
     private(set) var canonicalPath: String?
+    private let browserIsCurrent: (@MainActor () -> Bool)?
 
-    init(workspace: Workspace) {
+    init(workspace: Workspace, browserIsCurrent: (@MainActor () -> Bool)? = nil) {
         self.workspace = workspace
+        self.browserIsCurrent = browserIsCurrent
     }
 
     func hasBoundRouteCapability() -> Bool {
@@ -173,7 +175,7 @@ final class WorkspaceRemoteEditorTransport: RemoteEditorTransport {
     }
 
     func isInstanceCurrent(_ revision: UUID) -> Bool {
-        workspace?.hostRevision == revision
+        workspace?.hostRevision == revision && (browserIsCurrent?() ?? true)
     }
 
     func isRouteCurrent(_ route: SharedHostRoute) -> Bool {
@@ -243,11 +245,16 @@ final class WorkspaceRemoteEditorTransport: RemoteEditorTransport {
         _ type: T.Type, _ localRoute: String, target: RemoteEditorTarget, body: any Encodable & Sendable
     ) async throws -> T {
         guard let workspace else { throw Self.changed }
+        if let browserIsCurrent {
+            guard browserIsCurrent(), workspace.remoteFileServiceBinding == target.serviceBinding,
+                  isInstanceCurrent(target.revision), isRouteCurrent(target.route) else { throw Self.changed }
+        }
         if let binding = target.serviceBinding {
             guard workspace.remoteFileServiceBinding == binding,
                   let attachment = target.attachmentID,
-                  workspace.tabs.live.contains(where: { $0.id == target.paneID && $0.files.sessionID == attachment }),
-                  isInstanceCurrent(target.revision), isRouteCurrent(target.route) else { throw Self.changed }
+                  browserIsCurrent != nil || workspace.tabs.live.contains(where: {
+                      $0.id == target.paneID && $0.files.sessionID == attachment
+                  }), isInstanceCurrent(target.revision), isRouteCurrent(target.route) else { throw Self.changed }
             let queryHost = DaemonSettings.pathSegment(target.host)
             do {
                 return try await workspace.sharedPost(
@@ -264,7 +271,8 @@ final class WorkspaceRemoteEditorTransport: RemoteEditorTransport {
         guard workspace.remoteServiceName == nil else { throw Self.changed }
         return try await workspace.sharedPost(
             type, localRoute, capability: "sftp.content.bound_route",
-            revision: target.revision, body: body, timeout: RemoteEditorLimits.requestTimeout)
+            revision: target.revision, body: body, timeout: RemoteEditorLimits.requestTimeout,
+            bindLocalInstance: browserIsCurrent != nil)
     }
 }
 

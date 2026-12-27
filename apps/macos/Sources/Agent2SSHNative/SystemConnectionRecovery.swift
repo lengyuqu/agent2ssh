@@ -119,8 +119,18 @@ final class SystemConnectionMonitor {
     private func accept(_ path: NWPath) {
         let previous = lastPath
         lastPath = path
-        guard let previous, path.status == .satisfied, previous != path else { return }
-        schedule(.network)
+        guard let previous, previous != path else { return }
+        networkPathChanged(usable: path.status == .satisfied)
+    }
+
+    func networkPathChanged(usable: Bool) {
+        if usable {
+            schedule(.network)
+        } else if pending == .network {
+            task?.cancel()
+            task = nil
+            pending = nil
+        }
     }
 
     func schedule(_ trigger: SystemConnectionTrigger) {

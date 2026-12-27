@@ -2,6 +2,13 @@ import CryptoKit
 import Darwin
 import Foundation
 
+struct DirectoryTransferRoot: Identifiable, Sendable {
+    let directory: String
+    let entry: FileEntry
+    var path: String { FilePath.join(directory, entry.name) }
+    var id: Data { Data(path.utf8) }
+}
+
 struct DirectoryTransferPreview: Identifiable, Sendable {
     enum Decision: String, CaseIterable, Sendable {
         case skip, overwrite, keepBoth
@@ -22,6 +29,8 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
         let destination: FileEntry.Kind?
         var allowsOverwrite = true
         var destinationPath: String? = nil
+        var duplicateSource: String? = nil
+        var sourcePath: String? = nil
 
         var options: [Decision] {
             guard source == .regular || source == .directory else { return [.skip] }
@@ -34,6 +43,7 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
         let id = UUID()
         let parent: Int?
         let path: String
+        let source: String
         let entry: FileEntry
         let existing: FileEntry?
         let overwriteSHA256: String?
@@ -54,6 +64,7 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
         let source: String
         let destination: String
         let targetNames: DirectoryTargetNames
+        let hasMultipleSourceDirectories: Bool
         fileprivate let items: [Item]
         fileprivate let reserved: [Int?: Set<Data>]
         var conflicts: [Conflict] { items.compactMap(\.conflict) }
@@ -71,38 +82,72 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
                                  list: (FileSide, String) async throws -> FileListing,
                                  fingerprint: (FileSide, String) async throws -> String) async throws -> Self {
         let tree = try await buildTree(source: plan.source, destination: plan.destination, side: plan.direction,
-            selected: plan.entries, targetNames: targetNames, list: list, fingerprint: fingerprint)
+            selected: plan.entries, targetNames: targetNames, sourceRoots: plan.sourceRoots,
+            list: list, fingerprint: fingerprint)
         return Self(plan: plan, host: host, revision: revision, terminal: terminal, targetNames: targetNames, tree: tree)
     }
 
     @MainActor static func buildTree(source: String, destination: String, side: FileSide, selected: [FileEntry],
                                      targetNames: DirectoryTargetNames, matchSelectedVersion: Bool = false,
                                      allowOverwrite: Bool = true,
+                                     sourceRoots: [DirectoryTransferRoot]? = nil,
                                      list: (FileSide, String) async throws -> FileListing,
                                      fingerprint: (FileSide, String) async throws -> String) async throws -> Tree {
         var items: [Item] = []
         var reserved: [Int?: Set<Data>] = [:]
-        let sourceRoot = try await checkedListing(side, source, list)
-        var current: [Data: FileEntry] = [:]
-        for entry in sourceRoot.entries {
-            guard current.updateValue(entry, forKey: entry.id) == nil else {
-                throw DaemonError(message: L("目录内容已变化，请重新预览。"))
+        var current: [Data: [Data: FileEntry]] = [:]
+        func indexed(_ entries: [FileEntry]) throws -> [Data: FileEntry] {
+            var result: [Data: FileEntry] = [:]
+            for entry in entries {
+                guard result.updateValue(entry, forKey: entry.id) == nil else {
+                    throw DaemonError(message: L("目录内容已变化，请重新预览。"))
+                }
             }
-        }
-        let selectedIds = Set(selected.map(\.id))
-        let ordered = matchSelectedVersion ? selected : sourceRoot.entries.filter { selectedIds.contains($0.id) }
-        let chosen = ordered.compactMap { entry -> FileEntry? in
-            guard let actual = current[entry.id], actual.transferable,
-                  !matchSelectedVersion || actual.kind == entry.kind && FileVersionHint(actual) == FileVersionHint(entry)
-            else { return nil }
-            return actual
-        }
-        guard chosen.count == selected.count, Set(chosen.map(\.id)).count == chosen.count else {
-            throw DaemonError(message: L("源项目已变化，请刷新目录后重新选择。"))
+            return result
         }
 
-        func walk(parent: Int?, source: String, destination: String?, relative: String,
-                  entries: [FileEntry], depth: Int) async throws {
+        func sourceEntries(_ directory: String) async throws -> [Data: FileEntry] {
+            let id = Data(directory.utf8)
+            if let cached = current[id] { return cached }
+            let listing = try await checkedListing(side, directory, list)
+            let result = try indexed(listing.entries)
+            current[id] = result
+            return result
+        }
+
+        let chosen: [DirectoryTransferRoot]
+        if let sourceRoots {
+            var physicalPaths = Set<Data>()
+            var roots: [DirectoryTransferRoot] = []
+            for root in sourceRoots {
+                try Task.checkCancellation()
+                guard physicalPaths.insert(root.id).inserted,
+                      let actual = try await sourceEntries(root.directory)[root.entry.id],
+                      actual.transferable, actual.kind == root.entry.kind,
+                      FileVersionHint(actual) == FileVersionHint(root.entry) else {
+                    throw DaemonError(message: L("源项目已变化，请刷新目录后重新选择。") + " " + root.path)
+                }
+                roots.append(DirectoryTransferRoot(directory: root.directory, entry: actual))
+            }
+            chosen = roots
+        } else {
+            let listing = try await checkedListing(side, source, list)
+            let current = try indexed(listing.entries)
+            let selectedIds = Set(selected.map(\.id))
+            let ordered = matchSelectedVersion ? selected : listing.entries.filter { selectedIds.contains($0.id) }
+            chosen = ordered.compactMap { entry in
+                guard let actual = current[entry.id], actual.transferable,
+                      !matchSelectedVersion || actual.kind == entry.kind && FileVersionHint(actual) == FileVersionHint(entry)
+                else { return nil }
+                return DirectoryTransferRoot(directory: source, entry: actual)
+            }
+            guard chosen.count == selected.count, Set(chosen.map(\.id)).count == chosen.count else {
+                throw DaemonError(message: L("源项目已变化，请刷新目录后重新选择。"))
+            }
+        }
+
+        func walk(parent: Int?, destination: String?, relative: String,
+                  roots: [DirectoryTransferRoot], depth: Int) async throws {
             guard depth < 64 else { throw DaemonError(message: L("目录深度超过 64 层。")) }
             var existing: [Data: FileEntry] = [:]
             if let destination {
@@ -113,49 +158,51 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
                 }
             }
             var used = Set(existing.keys)
-            var siblings = Set<Data>()
-            for entry in entries {
-                let key = targetNames.key(entry.name)
-                used.insert(key)
-                guard siblings.insert(key).inserted else {
-                    throw DaemonError(message: L("目标文件系统将同一目录下的多个源名称视为相同，请先重命名。"))
-                }
-            }
+            used.formUnion(roots.map { targetNames.key($0.entry.name) })
+            var siblings: [Data: String] = [:]
             reserved[parent] = used
 
-            for entry in entries {
+            for root in roots {
                 try Task.checkCancellation()
+                let entry = root.entry
                 guard FilePath.validName(entry.name) else {
                     throw DaemonError(message: L("目录包含无法传输的名称。"))
                 }
                 let path = relative.isEmpty ? entry.name : FilePath.join(relative, entry.name)
-                let from = FilePath.join(source, entry.name)
-                let match = existing[targetNames.key(entry.name)]
+                let from = root.path
+                let key = targetNames.key(entry.name)
+                let duplicate = siblings[key]
+                if duplicate == nil { siblings[key] = from }
+                if duplicate != nil, parent != nil || sourceRoots == nil {
+                    throw DaemonError(message: L("目标文件系统将同一目录下的多个源名称视为相同，请先重命名。"))
+                }
+                let match = existing[key]
                 let index = items.count
-                let intoDirectory = entry.isDirectory && match?.isDirectory == true
-                let conflict = !entry.transferable || (match != nil && !intoDirectory)
+                let intoDirectory = duplicate == nil && entry.isDirectory && match?.isDirectory == true
+                let conflict = !entry.transferable || duplicate != nil || (match != nil && !intoDirectory)
                     ? Conflict(id: index, path: path, source: entry.kind, destination: match?.kind,
-                               allowsOverwrite: allowOverwrite,
-                               destinationPath: match.flatMap { entry in destination.map { FilePath.join($0, entry.name) } }) : nil
+                               allowsOverwrite: allowOverwrite && duplicate == nil,
+                               destinationPath: match.flatMap { entry in destination.map { FilePath.join($0, entry.name) } },
+                               duplicateSource: duplicate, sourcePath: sourceRoots == nil ? nil : from) : nil
                 var hash: String?
-                if allowOverwrite, entry.kind == .regular, let match, match.kind == .regular, let destination {
+                if allowOverwrite, duplicate == nil, entry.kind == .regular, let match, match.kind == .regular, let destination {
                     hash = try await fingerprint(side.other, FilePath.join(destination, match.name))
                 }
-                items.append(Item(parent: parent, path: path, entry: entry, existing: match,
+                items.append(Item(parent: parent, path: path, source: from, entry: entry, existing: match,
                                   overwriteSHA256: hash, conflict: conflict))
                 guard items.count <= 10_000 else { throw DaemonError(message: L("单个目录最多传输 10,000 项。")) }
                 if entry.isDirectory {
                     let subtree = try await checkedListing(side, from, list)
                     let to = intoDirectory ? destination.map { FilePath.join($0, match?.name ?? entry.name) } : nil
-                    try await walk(parent: index, source: from, destination: to, relative: path,
-                                   entries: subtree.entries, depth: depth + 1)
+                    let children = subtree.entries.map { DirectoryTransferRoot(directory: from, entry: $0) }
+                    try await walk(parent: index, destination: to, relative: path, roots: children, depth: depth + 1)
                 }
             }
         }
 
-        try await walk(parent: nil, source: source, destination: destination,
-                       relative: "", entries: chosen, depth: 0)
-        return Tree(source: source, destination: destination, targetNames: targetNames, items: items, reserved: reserved)
+        try await walk(parent: nil, destination: destination, relative: "", roots: chosen, depth: 0)
+        return Tree(source: source, destination: destination, targetNames: targetNames,
+                    hasMultipleSourceDirectories: sourceRoots != nil, items: items, reserved: reserved)
     }
 
     @MainActor static func checkedListing(_ side: FileSide, _ path: String,
@@ -198,7 +245,7 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
                 kind = .file
             }
             steps.append(DirectoryTransferStep(id: item.id, kind: kind, relativePath: item.path,
-                source: FilePath.join(tree.source, item.path), destination: destination,
+                source: item.source, destination: destination,
                 version: FileVersionHint(item.entry), overwriteSHA256: choice == .overwrite ? item.overwriteSHA256 : nil,
                 targetVersion: choice == .overwrite ? item.existing.map(FileVersionHint.init) : nil))
         }

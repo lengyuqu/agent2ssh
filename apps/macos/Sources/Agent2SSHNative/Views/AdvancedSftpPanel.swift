@@ -5,6 +5,8 @@ struct AdvancedSftpPanel: View {
     let search: () -> Void
     let changeMode: () -> Void
     let locate: (SftpAdvancedMetadata) -> Void
+    var changeTitle: String = L("确认修改权限")
+    var dismiss: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -13,7 +15,7 @@ struct AdvancedSftpPanel: View {
                 if let host = model.scope?.host { Text(host).foregroundStyle(.secondary) }
                 Spacer()
                 if model.busy { ProgressView().controlSize(.mini) }
-                Button(L("关闭"), action: model.close)
+                Button(L("关闭"), action: dismiss ?? model.close)
                     .accessibilityIdentifier("file-advanced-close")
             }
             switch model.panel {
@@ -78,7 +80,7 @@ struct AdvancedSftpPanel: View {
                     if let mode = model.requestedMode {
                         Text(L("设为 \(AdvancedSftpController.modeText(mode))"))
                     }
-                    Button(L("确认修改权限"), action: changeMode)
+                    Button(changeTitle, action: changeMode)
                         .disabled(!model.canSubmit)
                         .accessibilityIdentifier("file-advanced-chmod-confirm")
                 }

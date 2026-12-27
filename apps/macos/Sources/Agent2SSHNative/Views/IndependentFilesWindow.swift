@@ -7,6 +7,93 @@ import SwiftUI
 final class IndependentFilesWindow: NSObject, NSWindowDelegate {
     @ObservationIgnored private var window: NSWindow?
     private(set) var transfer: BrowserStreamTransfer?
+    private(set) var editor: RemoteDraftModel?
+    private(set) var openingEditor = false
+    @ObservationIgnored private var editorPane: UUID?
+    @ObservationIgnored private var editorLink: BrowserFileLink?
+    @ObservationIgnored private var editorOpenTicket = UUID()
+
+    func edit(workspace: Workspace, pane: IndependentFilePaneModel, location: IndependentFilePaneModel.Location,
+              endpoint: ManagedFileEndpoint, entry: FileEntry) async throws {
+        guard window != nil, editor == nil, !openingEditor,
+              entry.kind == .regular, FilePath.validName(entry.name) else { return }
+        let directory = pane.directory
+        let path = FilePath.join(directory, entry.name)
+        guard path.hasPrefix("/") else { throw IndependentFileAPI.directoryChanged }
+        let ticket = editorOpenTicket
+        openingEditor = true
+        editorPane = pane.id
+        defer {
+            if editorOpenTicket == ticket {
+                openingEditor = false
+                if editor == nil {
+                    editorLink?.close()
+                    editorLink = nil
+                    editorPane = nil
+                }
+            }
+        }
+
+        if let route = endpoint.route {
+            guard let revision = location.binding.revision else { throw IndependentFileAPI.unavailable }
+            let link: BrowserFileLink?
+            let attachment: UUID?
+            if workspace.remoteServiceName != nil {
+                let connection = BrowserFileLink()
+                editorLink = connection
+                let api = try await connection.open(workspace: workspace, route: route, revision: revision)
+                link = connection
+                attachment = api.terminal
+            } else {
+                link = nil
+                attachment = nil
+            }
+            guard window != nil, editorOpenTicket == ticket, pane.currentLocation == location,
+                  pane.selectedFile?.id == entry.id else { throw IndependentFileAPI.directoryChanged }
+            let target = RemoteEditorTarget(paneID: pane.id, attachmentID: attachment,
+                originTitle: L("文件管理"), host: route.host.name, path: path, name: entry.name,
+                revision: revision, route: route, daemonInstanceID: workspace.daemonHealth?.instanceId,
+                serviceBinding: location.binding.serviceBinding)
+            editor = workspace.remoteEditors.openBrowserDraft(remote: target) { [weak self, weak pane, weak link] in
+                guard let self, let pane, self.window != nil, self.editorOpenTicket == ticket,
+                      pane.binding == location.binding else { return false }
+                return attachment == nil || link?.isConnected == true
+            }
+        } else {
+            let target = LocalEditorTarget(paneID: pane.id, originTitle: L("文件管理"),
+                                           url: URL(fileURLWithPath: path))
+            editor = workspace.remoteEditors.openBrowserDraft(local: target, originAlive: { [weak self] in
+                self?.window != nil
+            }, refresh: { [weak pane] savedDirectory in
+                if pane?.currentLocation == location, Data(savedDirectory.path.utf8) == location.directory {
+                    pane?.refresh()
+                }
+            })
+        }
+    }
+
+    func invalidateEditorLink(paneID: UUID) {
+        guard editorPane == paneID else { return }
+        editorOpenTicket = UUID()
+        openingEditor = false
+        editorLink?.close()
+        editorLink = nil
+        editorPane = nil
+    }
+
+    func editorDidClose(_ id: UUID) {
+        guard editor?.id == id else { return }
+        if let pane = editorPane { invalidateEditorLink(paneID: pane) }
+        editor = nil
+    }
+
+    func revealEditor(_ draft: RemoteDraftModel, workspace: Workspace) {
+        guard editor == nil || editor?.id == draft.id else { return }
+        editor = draft
+        open(workspace)
+        draft.focusText()
+    }
+
     /// Only the visible destination on this workspace is refreshed. The
     /// source selection and another directory opened meanwhile stay intact.
     private(set) var completedBatch = UUID()
@@ -47,7 +134,8 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         guard (source.endpoint.route == nil) != (destination.route == nil),
               let route = source.endpoint.route ?? destination.route else { throw DirectoryQueueIssue.stale }
         let plan = FileTransferPlan(direction: source.endpoint.route == nil ? .local : .remote,
-                                    source: source.directory, destination: path, entries: source.entries, replacing: [])
+                                    source: source.directory, destination: path, entries: source.entries,
+                                    replacing: [], sourceRoots: source.sourceRoots)
         try attach(workspace: workspace, route: route, revision: source.revision, plan: plan, refresh: refresh)
     }
 
@@ -65,10 +153,9 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
               workspace.sharedHostRoute(route.host.name).map(RemoteEditorRoutePayload.init) == RemoteEditorRoutePayload(route: route),
               workspace.supportsShared("sftp.browser.attach"),
               workspace.supportsShared("sftp.terminal.client_directory"),
-              let scope = workspace.browserRecoveryScope else {
+              workspace.browserRecoveryScope != nil else {
             throw DaemonError(message: L("此服务未就绪或不支持独立文件传输，请核对服务和主机后重试。"))
         }
-        let (daemon, _) = try workspace.managementService(true, revision: revision)
         let item = BrowserStreamTransfer(host: route.host.name, plan: plan, refresh: refresh)
         let name = route.host.name
         item.files.bindDirectoryRecovery(workspace.directoryQueueRecovery, host: name,
@@ -79,8 +166,7 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
                 return FileDraftRecord.routeSHA256(refreshed)
             }
         transfer = item
-        item.connect(daemon, revision: revision, route: RemoteEditorRoutePayload(route: route),
-                     capabilities: workspace.hostCapabilities, scope: scope)
+        item.connect(workspace: workspace, revision: revision, route: route)
     }
 
     func dismiss() {
@@ -89,14 +175,30 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         item?.stop()
     }
 
+    func prepareToLeave(_ workspace: Workspace) -> Bool {
+        guard let editor, editor.needsRecoveryDecision || editor.isSaving else { return true }
+        revealEditor(editor, workspace: workspace)
+        if editor.diffPresented { editor.dismissDiff() }
+        return editor.requestClose()
+    }
+
     func close() {
         dismiss()
+        if let editor, !editor.needsRecoveryDecision, !editor.isSaving { _ = editor.requestClose() }
         window?.close()
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool { transfer == nil }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard transfer == nil else { return false }
+        if let editor {
+            if editor.diffPresented { editor.dismissDiff() }
+            if !editor.requestClose() { return false }
+        }
+        return true
+    }
 
     func windowWillClose(_ notification: Notification) {
+        if let pane = editorPane { invalidateEditorLink(paneID: pane) }
         dismiss()
         completedLocation = nil
         window?.contentView = nil
@@ -109,7 +211,18 @@ private struct BrowserContent: View {
 
     var body: some View {
         let owner = workspace.fileBrowser
-        IndependentFilesView(workspace: workspace)
+        ZStack {
+            IndependentFilesView(workspace: workspace)
+                .opacity(owner.editor == nil ? 1 : 0)
+                .allowsHitTesting(owner.editor == nil)
+                .accessibilityHidden(owner.editor != nil)
+            if let editor = owner.editor {
+                RemoteEditorView(model: editor, previewAllowed: false, onPreview: nil, onDownload: nil,
+                                 recoveryStore: workspace.remoteEditors)
+                    .id(editor.id)
+                    .accessibilityIdentifier("independent-file-editor")
+            }
+        }
             .sheet(item: Binding(get: { owner.transfer }, set: { if $0 == nil { owner.dismiss() } })) { transfer in
                 BrowserStreamSheet(transfer: transfer, owner: owner)
                     .interactiveDismissDisabled()
@@ -128,8 +241,7 @@ final class BrowserStreamTransfer: Identifiable {
     private(set) var problem: String?
     @ObservationIgnored private let refresh: () -> Void
     @ObservationIgnored private var listener: Task<Void, Never>?
-    @ObservationIgnored private var network: URLSession?
-    @ObservationIgnored private var socket: URLSessionWebSocketTask?
+    private let link = BrowserFileLink()
 
     init(host: String, plan: FileTransferPlan?, refresh: @escaping () -> Void) {
         self.host = host
@@ -137,42 +249,27 @@ final class BrowserStreamTransfer: Identifiable {
         self.refresh = refresh
     }
 
-    func connect(_ daemon: Daemon, revision: UUID, route: RemoteEditorRoutePayload,
-                 capabilities: Set<String>, scope: StreamRecoveryScope) {
+    func connect(workspace: Workspace, revision: UUID, route: SharedHostRoute) {
         guard listener == nil else { return }
-        struct Reply: Decodable {
-            let type: String
-            let id: UUID?
-            let host: String?
-            let hostKey: String?
+        link.onDisconnect = { [weak self] in
+            self?.problem = L("独立文件连接已中断，请重新核对服务和目录。")
+            self?.files.disconnect()
         }
-        listener = Task { [weak self] in
-            guard let self else { return }
+        listener = Task { [weak self, weak workspace] in
+            guard let self, let workspace else { return }
             do {
-                let request = try await daemon.fileAttachmentRequest(host: host, revision: revision, route: route)
+                let api = try await link.open(workspace: workspace, route: route, revision: revision)
+                guard api.supportsDirectoryCopy, let key = link.hostKey else {
+                    throw FileDraftRecoveryError.unavailable
+                }
                 try Task.checkCancellation()
-                let session = Daemon.session(requestTimeout: 30)
-                network = session
-                let ws = session.webSocketTask(with: request)
-                socket = ws
-                ws.resume()
-                guard case let .string(text) = try await ws.receive() else { throw RemoteClientFile.invalidReply }
-                let reply = try Daemon.decode(Reply.self, from: Data(text.utf8))
-                guard reply.type == "files", let id = reply.id, reply.host == host, let key = reply.hostKey,
-                      !key.isEmpty else { throw RemoteClientFile.invalidReply }
-                try Task.checkCancellation()
-                let api = TerminalFileAPI(daemon: daemon, revision: revision, terminal: id,
-                    capabilities: capabilities, remoteHost: host, expectedRoute: route, recoveryScope: scope)
-                guard api.supportsDirectoryCopy else { throw FileDraftRecoveryError.unavailable }
                 files.bind(api, hostKey: key)
                 if let plan { files.previewBrowserTransfer(plan, host: host) }
-                _ = try await ws.receive()
-                throw RemoteClientFile.invalidReply
             } catch {
                 if !Task.isCancelled {
                     problem = L("独立文件连接已中断，请重新核对服务和目录。") + " " + error.localizedDescription
                     files.disconnect()
-                    network?.invalidateAndCancel()
+                    link.close()
                 }
             }
         }
@@ -181,8 +278,7 @@ final class BrowserStreamTransfer: Identifiable {
     func stop() {
         listener?.cancel()
         listener = nil
-        socket?.cancel(with: .goingAway, reason: nil)
-        network?.invalidateAndCancel()
+        link.close()
         files.disconnect()
         refresh()
     }

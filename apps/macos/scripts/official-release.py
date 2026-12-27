@@ -270,7 +270,8 @@ def digest(path):
 
 def clean_build_environment(app):
     env = dict(os.environ)
-    for variable in ("AGENT2SSH_NATIVE_SIGN_IDENTITY", "AGENT2SSH_NATIVE_UPDATE_FEED",
+    for variable in ("AGENT2SSH_NATIVE_SIGN_IDENTITY", "AGENT2SSH_NATIVE_BUILD_NUMBER",
+                     "AGENT2SSH_NATIVE_UPDATE_FEED",
                      "AGENT2SSH_NATIVE_UPDATE_PUBLIC_KEY"):
         env.pop(variable, None)
     env["AGENT2SSH_NATIVE_APP_PATH"] = str(app)

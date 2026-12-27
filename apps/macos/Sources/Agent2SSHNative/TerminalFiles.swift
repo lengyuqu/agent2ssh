@@ -131,6 +131,7 @@ struct FileTransferPlan: Sendable {
     let entries: [FileEntry]
     let replacing: Set<Data>
     var destinationVersions: [Data: FileVersionHint] = [:]
+    var sourceRoots: [DirectoryTransferRoot]? = nil
 
     var label: String { direction == .local ? L("上传") : L("下载") }
 }
