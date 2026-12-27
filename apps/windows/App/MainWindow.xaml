@@ -229,6 +229,8 @@
                         <MenuFlyoutItem x:Name="MenuPalette" Text="命令面板" Click="OpenPaletteMenu"
                                         AutomationProperties.AutomationId="MenuPalette"
                                         KeyboardAcceleratorTextOverride="Ctrl+Shift+P"/>
+                        <MenuFlyoutItem x:Name="MenuRegisteredActivity" Text="登记服务活动…" Click="OpenRegisteredActivityClick"
+                                        AutomationProperties.AutomationId="MenuRegisteredActivity"/>
                         <MenuFlyoutItem x:Name="MenuRegisteredConnections" Text="登记服务连接…" Click="OpenRegisteredConnectionsClick"
                                         AutomationProperties.AutomationId="MenuRegisteredConnections"/>
                         <MenuFlyoutItem x:Name="MenuRegisteredKeys" Text="登记服务密钥…" Click="OpenRegisteredKeysClick"

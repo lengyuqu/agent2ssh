@@ -8,6 +8,7 @@ public sealed partial class MainWindow
 {
     private RegisteredConnectionsWindow? registeredConnections;
     private RegisteredKeysWindow? registeredKeys;
+    private RegisteredActivityWindow? registeredActivity;
     private bool locatingRegisteredHost;
 
     private bool MayOpenServiceTools => !closed && !exiting && !closeDialog && !closeFlowRunning &&
@@ -45,13 +46,36 @@ public sealed partial class MainWindow
         registeredKeys.Activate();
     }
 
-    // Follow the originating service binding, never a local host with the same alias.
-    private async Task<string?> LocateRegisteredKeyHost(DaemonClient source, string alias, string revision,
+    private void OpenRegisteredActivity()
+    {
+        if (!MayOpenServiceTools) return;
+        if (registeredActivity == null)
+        {
+            var window = new RegisteredActivityWindow(this, LocateRegisteredActivityHost);
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(registeredActivity, window)) registeredActivity = null;
+            };
+            registeredActivity = window;
+        }
+        registeredActivity.Activate();
+    }
+
+    private Task<string?> LocateRegisteredKeyHost(DaemonClient source, string alias, string revision,
+        Guid localId, Guid peerId, HostEntry host, Func<bool> current) =>
+        LocateRegisteredHost(registeredKeys, source, alias, revision, localId, peerId, host, current);
+
+    private Task<string?> LocateRegisteredActivityHost(DaemonClient source, string alias, string revision,
+        Guid localId, Guid peerId, HostEntry host, Func<bool> current) =>
+        LocateRegisteredHost(registeredActivity, source, alias, revision, localId, peerId, host, current);
+
+    // Keep the originating window and the bound peer together across both remote reads.
+    private async Task<string?> LocateRegisteredHost(Window? origin, DaemonClient source, string alias, string revision,
         Guid localId, Guid peerId, HostEntry host, Func<bool> current)
     {
-        const string stale = "登记服务或密钥引用已变化，请刷新后重新选择。";
-        var keys = registeredKeys;
-        bool StillCurrent() => MayOpenServiceTools && keys != null && keys == registeredKeys &&
+        const string stale = "登记服务、来源窗口或目标主机已变化，请刷新后重新选择。";
+        bool StillCurrent() => MayOpenServiceTools && origin != null &&
+            (ReferenceEquals(origin, registeredKeys) || ReferenceEquals(origin, registeredActivity)) &&
             source == RegisteredSettingsSource && current();
         if (!StillCurrent()) return stale;
         if (locatingRegisteredHost || registeredConnections?.Busy == true)
@@ -73,6 +97,7 @@ public sealed partial class MainWindow
 
     private void OpenRegisteredConnectionsClick(object sender, RoutedEventArgs e) => OpenRegisteredConnections();
     private void OpenRegisteredKeysClick(object sender, RoutedEventArgs e) => OpenRegisteredKeys();
+    private void OpenRegisteredActivityClick(object sender, RoutedEventArgs e) => OpenRegisteredActivity();
     private void OpenWebDavQuickSyncClick(object sender, RoutedEventArgs e)
     {
         // Start confirmation after the navigation flyout has relinquished focus.

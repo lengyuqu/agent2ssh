@@ -796,6 +796,16 @@ internal static class FeatureTests
             CommandPaletteModel.RouteForTool("containers_start_service").Id);
 
         var builtIn = CommandPaletteModel.BuiltIn;
+        foreach (var (query, id) in new[] { ("登记服务活动", "nav-registered-activity"),
+            ("registered activity", "nav-registered-activity"), ("登记服务拓扑", "nav-registered-activity"),
+            ("登记服务概览", "nav-registered-activity"), ("活动概览", "nav-overview"),
+            ("连接拓扑", "nav-topology") })
+        {
+            var first = CommandPaletteModel.Filter(builtIn, query).First();
+            Check(first.Id == id && CommandPaletteModel.NavigableIds.Contains(id),
+                $"B15 exact activity destination for {query}");
+        }
+        Console.WriteLine("PASS B15 activity and local navigation routes");
         foreach (var (query, id) in new[] { ("登记服务连接", "nav-registered-connections"),
             ("registered connections", "nav-registered-connections"), ("登记服务密钥", "nav-registered-keys"),
             ("remote key references", "nav-registered-keys"), ("WebDAV 立即同步", "open-webdav-sync"),

@@ -127,6 +127,7 @@ internal static class CommandPaletteModel
         new("nav-containers", "容器", "查看本机或已登记服务的运行时和容器", "页面", "container containers remote 容器 远程容器 docker wslc k8s 运行时"),
         new("nav-snippets", "命令片段", "管理命令片段，选择单机或多主机预览", "页面", "snippet 片段 命令 多主机"),
         new("nav-recording", "终端录制", "管理 → 终端录制与回放", "页面", "recording 录制 回放"),
+        new("nav-registered-activity", "登记服务活动", "选择服务，查看概览、实时事件、会话占用与连接拓扑", "工具", "registered activity remote overview events topology 远程活动 登记服务概览 远程事件 登记服务拓扑"),
         new("nav-registered-connections", "登记服务连接", "选择已登记服务，查看 SSH 保持状态或管理连接", "工具", "registered connections remote ssh 远程连接 保持 断开 重连"),
         new("nav-registered-keys", "登记服务密钥", "查看对端受管密钥和引用主机", "工具", "registered keys remote key references 远程密钥 受管密钥引用"),
         new("nav-registered-settings", "登记服务设置", "选择服务后管理配置快照和终端录制", "设置", "remote registered service settings snapshots recordings 远程快照 远端录制"),
@@ -160,7 +161,7 @@ internal static class CommandPaletteModel
         "nav-sessions", "nav-containers", "nav-snippets", "nav-recording", "nav-diagnostics", "nav-help",
         "nav-agent", "open-execution", "open-playbooks", "layout-standard", "layout-compact", "layout-focus",
         "nav-occupancy", "nav-connections", "nav-jobs", "nav-transfers", "nav-playbook-runs", "nav-files",
-        "nav-file-batch", "nav-independent-files", "nav-approval-review", "nav-registered-connections",
+        "nav-file-batch", "nav-independent-files", "nav-approval-review", "nav-registered-activity", "nav-registered-connections",
         "nav-registered-keys", "open-webdav-sync", "nav-registered-settings", "open-execution-input", "open-execution-single",
         "open-execution-batch", "open-execution-ping", "open-execution-local"
     ];

@@ -1,6 +1,6 @@
 #requires -Version 7.3
 # Run by review-b4-hosts.ps1 with a throwaway local broker, UI and two test SSH endpoints.
-if (!$B14Cross -or !$app -or !$window -or !$left -or !$right) {
+if (!($B14Cross -or $B15Cross) -or !$app -or !$window -or !$left -or !$right) {
     throw 'Run review-b4-hosts.ps1 -Package <directory> -B14Cross'
 }
 . "$PSScriptRoot/review-navigation-helpers.ps1"
@@ -131,6 +131,9 @@ token = "$peerToken"
     Choose-Navigation '登记服务连接' 'nav-registered-connections'
     Wait-Until { (Is-PeerTarget) -and (Tool-Window RegisteredConnectionsService).Current.NativeWindowHandle -eq $connectionsHandle } 'Palette navigation reset the selected peer'
     Pass 'Menu, command palette and repeated reference navigation reused the two registered windows'
+    if ($B15Cross) {
+        & "$PSScriptRoot/review-b15-cross.ps1"
+    }
     Check (Selected-Alias stage-worker) 'The local sidebar selection changed'
     Invoke-Ui RegisteredConnectionsConnect
     Wait-Until {
