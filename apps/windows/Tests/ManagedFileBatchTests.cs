@@ -59,7 +59,8 @@ internal static class ManagedFileBatchTests
             Remote[$"{host}|{path}"] = new TerminalFileListing(path, entries);
 
         public bool Supports(string capability) =>
-            capability != "sftp.mkdir_exclusive" || MkdirCapable;
+            capability is not (ManagedFilePlanner.PreviewCapability or ManagedFilePlanner.SameHostCapability) &&
+            (capability != "sftp.mkdir_exclusive" || MkdirCapable);
 
         public Task VerifyRoutesAsync(SharedHostRoute[] routes, Guid revision, CancellationToken ct)
         {
@@ -108,6 +109,10 @@ internal static class ManagedFileBatchTests
             Equal("plan keeps resolved source directory", root, plan.SourceDirectory);
             Equal("plan keeps destination directory", "/remote", plan.DestinationDirectory);
             Check(api.VerifyCalls >= 2, "routes are verified before and after planning");
+            Check(plan.Preview!.Conflicts.Single().RelativePath == "alpha.txt" && plan.Files.Length == 5,
+                "existing regular file is shown and skipped by default");
+            plan = await ManagedFilePlanner.ConfirmAsync(api, plan,
+                new Dictionary<int, ManagedConflictChoice> { [0] = ManagedConflictChoice.KeepBoth }, CancellationToken.None);
             var dirs = plan.Directories;
             Check(dirs.Length == 4 && dirs.ToHashSet().SetEquals(
                 ["/remote/树", "/remote/树/sub", "/remote/树/empty", "/remote/树/sub/deep"]),
@@ -125,8 +130,8 @@ internal static class ManagedFileBatchTests
             Check(files.All(file => file.Request.Operation == "upload" && file.Request.Host == "host-a"),
                 "files are uploads bound to the frozen host");
             var alpha = files.Single(file => file.RelativePath == "alpha.txt");
-            Check(alpha.Request.Replace, "existing regular destination file is an explicit replacement");
-            Equal("alpha remote path", "/remote/alpha.txt", alpha.Request.Path);
+            Check(!alpha.Request.Replace, "keep both never overwrites");
+            Equal("alpha remote path", "/remote/alpha (1).txt", alpha.Request.Path);
             Equal("alpha local path", Path.Combine(root, "alpha.txt"), alpha.Request.LocalPath);
             Check(!files.Single(file => file.RelativePath == "空 格.txt").Request.Replace,
                 "non-existing Chinese/space file is not a replacement");
@@ -139,9 +144,6 @@ internal static class ManagedFileBatchTests
                 nestedSame["树/sub/deep/同名.txt"].Request.Path);
             Equal("nested file local path", Path.Combine(root, "树", "sub", "deep", "同名.txt"),
                 nestedSame["树/sub/deep/同名.txt"].Request.LocalPath);
-            var replacements = plan.Replacements;
-            Equal("replacements list only the existing regular file", 1, replacements.Length);
-            Equal("replacement relative path", "alpha.txt", replacements.Single().RelativePath);
             Equal("plan item count", 10, plan.ItemCount);
             Equal("preassigned upload request JSON has no destination fields", false,
                 JsonSerializer.Serialize(alpha.Request, DaemonClient.ReviewJson).Contains("destination_host", StringComparison.Ordinal));
@@ -162,21 +164,19 @@ internal static class ManagedFileBatchTests
             var revision = Guid.NewGuid();
             var source = new ManagedFileBatchSource(ManagedFileEndpoint.Local, root, entries, revision, "daemon#1");
 
-            // Existing same-named destination directory must refuse, never merge implicitly.
             var api = new FakePlannerApi();
             api.Seed("host-a", "/dest", Dir("tree"), File("file.txt"));
+            api.Seed("host-a", "/dest/tree");
+            var merged = await ManagedFilePlanner.BuildAsync(api, source, ManagedFileEndpoint.Remote(route),
+                "/dest", CancellationToken.None);
+            Check(merged.Directories.Length == 0 && merged.Files.Single().Request.Path == "/dest/tree/child.txt",
+                "existing directory is reused and its source children are still planned");
+
+            api.Seed("host-a", "/dest", new TerminalFileEntry("file.txt", "symlink", null, 0), Dir("tree"));
             var error = await Throws<IOException>(() => ManagedFilePlanner.BuildAsync(api, source,
                 ManagedFileEndpoint.Remote(route), "/dest", CancellationToken.None));
-            Check(error.Message.Contains("目标已有同名项目"), "directory conflict is called out: " + error.Message);
-            Check(error.Message.Contains("tree"), "directory conflict names the entry");
-
-            // Existing symlink (non-regular) with the same name as a regular file refuses too.
-            api = new FakePlannerApi();
-            api.Seed("host-a", "/dest", new TerminalFileEntry("file.txt", "symlink", null, 0), Dir("tree"));
-            error = await Throws<IOException>(() => ManagedFilePlanner.BuildAsync(api, source,
-                ManagedFileEndpoint.Remote(route), "/dest", CancellationToken.None));
-            Check(error.Message.Contains("目标已有同名项目"), "non-regular target conflicts: " + error.Message);
-
+            Check(error.Message.Contains("目标已有同名项目") && error.Message.Contains("file.txt"),
+                "non-regular target conflicts: " + error.Message);
             // A selected symlink / special entry is refused before any listing request.
             var badSelected = new ManagedFileBatchSource(ManagedFileEndpoint.Local, root,
                 [new TerminalFileEntry("link", "symlink", 1, 0)], revision, "daemon#1");
@@ -202,10 +202,12 @@ internal static class ManagedFileBatchTests
                 ManagedFileEndpoint.Remote(route), "/dest3", CancellationToken.None));
             Check(error.Message.Contains("并行创建目录"), "missing mkdir capability refuses directories: " + error.Message);
             var fileOnly = new ManagedFileBatchSource(ManagedFileEndpoint.Local, root,
-                [File("file.txt")], revision, "daemon#1");
+                [entries.Single(item => item.Name == "file.txt")], revision, "daemon#1");
             var filePlan = await ManagedFilePlanner.BuildAsync(api, fileOnly, ManagedFileEndpoint.Remote(route),
                 "/dest3", CancellationToken.None);
-            Check(filePlan.Files.Single().Request.Replace && filePlan.Directories.Length == 0,
+            var approved = await ManagedFilePlanner.ConfirmAsync(api, filePlan,
+                new Dictionary<int, ManagedConflictChoice> { [0] = ManagedConflictChoice.KeepBoth }, CancellationToken.None);
+            Check(!approved.Files.Single().Request.Replace && approved.Directories.Length == 0,
                 "single file upload works without mkdir capability");
         }
         finally { Directory.Delete(root, true); }
@@ -243,10 +245,11 @@ internal static class ManagedFileBatchTests
             foreach (var file in files.Take(41)) System.IO.File.WriteAllText(Path.Combine(target, file.Name), "old");
             var plan = await ManagedFilePlanner.BuildAsync(api, source with { Entries = files },
                 ManagedFileEndpoint.Local, target, CancellationToken.None);
-            Equal("all conflicts reachable", 41, plan.Replacements.Length);
-            var filtered = plan.WithReplacements(new HashSet<Guid> { plan.Files[40].Id });
-            Check(filtered.Files.SequenceEqual(plan.Files.Skip(40)) && filtered.Files[0].Request.Replace &&
-                !filtered.Files[1].Request.Replace, "choices preserve ids, order and non-conflicting units");
+            Equal("all conflicts reachable", 41, plan.Preview!.Conflicts.Length);
+            var filtered = await ManagedFilePlanner.ConfirmAsync(api, plan,
+                new Dictionary<int, ManagedConflictChoice> { [40] = ManagedConflictChoice.KeepBoth }, CancellationToken.None);
+            Check(filtered.Files.Select(file => file.RelativePath).SequenceEqual(["f40", "f41"]) &&
+                filtered.Files.All(file => !file.Request.Replace), "choices preserve order and non-conflicting units");
             var host = new FakeBatchHost();
             var run = new ManagedFileBatchRun(filtered, 2);
             run.Start(host);
@@ -255,8 +258,9 @@ internal static class ManagedFileBatchTests
                 "no skipped file is submitted");
             var only = await ManagedFilePlanner.BuildAsync(api, source with { Entries = [files[0]] },
                 ManagedFileEndpoint.Local, target, CancellationToken.None);
-            var empty = await Throws<IOException>(() => Task.FromResult(only.WithReplacements(new HashSet<Guid>())));
-            Check(empty.Message.Contains("已跳过所有"), "all skipped produces no empty run");
+            var empty = await ManagedFilePlanner.ConfirmAsync(api, only,
+                new Dictionary<int, ManagedConflictChoice>(), CancellationToken.None);
+            Check(empty.ItemCount == 0, "all skipped produces no empty run");
         }
         finally { Directory.Delete(target, true); }
     }
@@ -274,19 +278,17 @@ internal static class ManagedFileBatchTests
             var revision = Guid.NewGuid();
             var downloadSource = new ManagedFileBatchSource(ManagedFileEndpoint.Remote(Route("host-a")), "/src",
                 [File("报告 1.txt", 4), Dir("sub")], revision, "daemon#1");
-            // "sub" already exists as a local directory, so a directory selection must refuse.
-            var conflict = await Throws<IOException>(() => ManagedFilePlanner.BuildAsync(api, downloadSource,
-                ManagedFileEndpoint.Local, localDest, CancellationToken.None));
-            Check(conflict.Message.Contains("同名项目"), "existing local directory conflicts: " + conflict.Message);
-            var fileOnly = new ManagedFileBatchSource(ManagedFileEndpoint.Remote(Route("host-a")), "/src",
-                [File("报告 1.txt", 4)], revision, "daemon#1");
-            var download = await ManagedFilePlanner.BuildAsync(api, fileOnly, ManagedFileEndpoint.Local, localDest,
-                CancellationToken.None);
-            var row = download.Files.Single();
-            Check(row.Request.Replace, "local target with different case is still a replacement");
+            api.Seed("host-a", "/src/sub");
+            var download = await ManagedFilePlanner.BuildAsync(api, downloadSource, ManagedFileEndpoint.Local,
+                localDest, CancellationToken.None);
+            Check(download.Preview!.Steps.Any(step => step.ReusedDirectory), "existing local directory is reused");
+            var confirmed = await ManagedFilePlanner.ConfirmAsync(api, download,
+                new Dictionary<int, ManagedConflictChoice> { [0] = ManagedConflictChoice.KeepBoth }, CancellationToken.None);
+            var row = confirmed.Files.Single();
+            Check(!row.Request.Replace, "local target with different case is detected and preserved");
             Equal("download operation", "download", row.Request.Operation);
             Equal("download source", "/src/报告 1.txt", row.Request.Path);
-            Equal("download destination", Path.Combine(localDest, "报告 1.txt"), row.Request.LocalPath);
+            Equal("download destination", Path.Combine(localDest, "报告 1 (1).txt"), row.Request.LocalPath);
             Equal("download host", "host-a", row.Request.Host);
 
             // Exchange: remote host-a → remote host-b, directories first, source tree listed.
@@ -332,7 +334,7 @@ internal static class ManagedFileBatchTests
                 [File("plain.txt", 7)], revision, "daemon#1");
             var error = await Throws<IOException>(() => ManagedFilePlanner.BuildAsync(api, sameHost,
                 ManagedFileEndpoint.Remote(Route("host-a")), "/dst", CancellationToken.None));
-            Check(error.Message.Contains("另一台主机"), "same-host exchange refuses: " + error.Message);
+            Check(error.Message.Contains("更新 daemon"), "legacy same-host exchange refuses: " + error.Message);
         }
         finally { Directory.Delete(localDest, true); }
     }
@@ -1087,6 +1089,7 @@ internal static class ManagedFileBatchTests
         DestinationCollisionsAndChoices().GetAwaiter().GetResult();
         DispatchBoundaries().GetAwaiter().GetResult();
         Console.WriteLine("PASS local collisions, replacement selection beyond 40, start/resume binding changes, route invalidation");
+        ManagedCopyTests.Verify();
         ManagedTransferWireShape();
         foreach (var (concurrency, files, expectedMax) in new[] { (1, 4, 1), (2, 5, 2), (3, 6, 3) })
             ConcurrencyCap(concurrency, files, expectedMax).GetAwaiter().GetResult();
