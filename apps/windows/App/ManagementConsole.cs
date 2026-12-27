@@ -305,8 +305,10 @@ public sealed partial class MainWindow
 
     private bool IsRetained(string name) => inventory?.Connections.Any(item => item.Host == name && item.Connected) == true;
 
-    private string[] HostsReferencingKey(ManagedKey key) =>
-        inventory?.Hosts.Where(item => SameKeyPath(item.KeyPath, key.PrivatePath)).Select(item => item.Name).ToArray() ?? [];
+    private string[] HostsReferencingKey(ManagedKey key) => key.HostReferences is { } reported
+        ? reported.Where(reference => !string.IsNullOrWhiteSpace(reference?.Alias)).Select(reference => reference.Alias)
+            .Distinct(StringComparer.Ordinal).ToArray()
+        : inventory?.Hosts.Where(item => SameKeyPath(item.KeyPath, key.PrivatePath)).Select(item => item.Name).ToArray() ?? [];
 
     private static bool SameKeyPath(string? a, string b)
     {

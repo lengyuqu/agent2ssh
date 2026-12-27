@@ -48,7 +48,10 @@ public sealed partial class MainWindow
         if (KeyList.SelectedItem is not ManagedKey key) return;
         await RunManagement(async (source, ct) =>
         {
-            var hosts = HostsReferencingKey(key);
+            var current = (await source.Keys(ct)).Where(item => item.Name == key.Name).Take(2).ToArray();
+            if (current is not [var confirmed] || !key.SameInventoryEntry(confirmed))
+                throw new InvalidOperationException("受管密钥已变化，请刷新后重新选择。");
+            var hosts = HostsReferencingKey(confirmed);
             if (hosts.Length > 0) throw new InvalidOperationException($"请先解除密钥引用 · {string.Join("、", hosts)}");
             await ConfirmManagement($"删除受管密钥 {key.Name}？", "删除",
                 $"将删除受管私钥和同名公钥。\n{key.PrivatePath}\n{key.PublicPath}",
