@@ -208,7 +208,7 @@ try {
     Local-File 'changed-tree/a-first.txt' ($utf8.GetBytes('first'))
     Local-File 'changed-tree/m-changed.txt' ($utf8.GetBytes('intended overwrite'))
     Local-File 'changed-tree/z-last.txt' ($utf8.GetBytes('last'))
-    Remote @"
+    $seed = @"
 mkdir -p '$remote/upload-tree' '$remote/download-tree/empty' '$remote/changed-tree'
 printf 'kept skip' > '$remote/upload-tree/a-skip.txt'
 printf 'kept original' > '$remote/upload-tree/b-copy.txt'
@@ -221,6 +221,7 @@ printf 'download new' > '$remote/download-tree/new.txt'
 ln -s '$remote/outside' '$remote/download-tree/source-link'
 printf 'target-A' > '$remote/changed-tree/m-changed.txt'
 "@
+    Remote (($seed -split '\r?\n') -join '; ')
 
     @{ schema_version = 1; hosts = @(@{ name = $alias; host = '127.0.0.1'; port = $sshPort; user = $user; key_path = $key }); groups = @() } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $config 'hosts.json') -Encoding utf8
