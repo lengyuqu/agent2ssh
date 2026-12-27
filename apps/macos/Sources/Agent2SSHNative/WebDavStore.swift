@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 
@@ -22,6 +23,7 @@ extension WebDavService {
 struct WebDavConfirmation: Identifiable, Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         case push
+        case enableAutoBackup
         case restoreRemote
         case restoreDownload(DesktopWebDavPullResult)
     }
@@ -38,9 +40,17 @@ struct WebDavConfirmation: Identifiable, Equatable, Sendable {
         return L("服务器：\(target.url)\n账号：\(account)\n远端路径：\(target.remotePath)\n\n")
     }
 
+    var isDestructive: Bool {
+        switch kind {
+        case .push, .enableAutoBackup: false
+        case .restoreRemote, .restoreDownload: true
+        }
+    }
+
     var title: String {
         switch kind {
         case .push: return L("上传并覆盖远端备份？")
+        case .enableAutoBackup: return L("开启本机 WebDAV 自动备份？")
         case .restoreRemote: return L("恢复云端配置？")
         case .restoreDownload: return L("用下载的备份恢复本地配置？")
         }
@@ -50,6 +60,8 @@ struct WebDavConfirmation: Identifiable, Equatable, Sendable {
         switch kind {
         case .push:
             return destination + L("将把当前本地便携配置加密后上传，覆盖远端已有备份。\n\n不会修改本地配置。上传失败时远端备份可能保持原样或只写入了一部分，状态区会显示最近结果。")
+        case .enableAutoBackup:
+            return destination + L("本机配置变更后和每隔 10 分钟，将自动上传加密备份并覆盖此路径的已有备份。")
         case .restoreRemote:
             return destination + L("将下载并解密上面的远端备份，用它覆盖当前本地便携配置（主机、分组、代理、规则、策略、剧本等），并移除备份中不存在的便携配置文件。\n\n恢复前 daemon 会自动创建 pre-cloud-restore 快照，可用它撤销这次恢复。SSH 私钥、known_hosts 与终端录制不在备份范围内，不受影响。")
         case .restoreDownload(let download):
@@ -60,6 +72,7 @@ struct WebDavConfirmation: Identifiable, Equatable, Sendable {
     var confirmTitle: String {
         switch kind {
         case .push: return L("上传备份")
+        case .enableAutoBackup: return L("开启自动备份")
         case .restoreRemote, .restoreDownload: return L("恢复配置")
         }
     }
@@ -82,6 +95,8 @@ final class WebDavStore {
         case testing
         case pulling
         case pushing
+        case enablingAutoBackup
+        case autoBackingUp
         case restoring
     }
 
@@ -138,11 +153,95 @@ final class WebDavStore {
 
     private var requiresExpectedTarget = false
 
+    private struct AutoBackupConsent: Codable {
+        enum Suspension: String, Codable {
+            case targetChanged
+            case outcomeUnknown
+        }
+
+        let targetFingerprint: String
+        var suspension: Suspension?
+    }
+
+    @ObservationIgnored private let autoBackupDefaults: UserDefaults
+    @ObservationIgnored private let sleep: @MainActor (Duration) async throws -> Void
+    @ObservationIgnored private var canUseLocalBinding: (@MainActor () -> Bool)?
+    @ObservationIgnored private var debounceTask: Task<Void, Never>?
+    @ObservationIgnored private var intervalTask: Task<Void, Never>?
+    @ObservationIgnored private var autoBackupQueued = false
+    private var autoBackupKey: String?
+    private var autoBackupConsent: AutoBackupConsent?
+    private var autoBackupReviewRead = false
+    private var autoBackupResult: AutoBackupState?
+
+    init(autoBackupDefaults: UserDefaults = .standard,
+         sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.autoBackupDefaults = autoBackupDefaults
+        self.sleep = sleep
+    }
+
+    deinit {
+        debounceTask?.cancel()
+        intervalTask?.cancel()
+    }
+
+    enum AutoBackupState: Equatable {
+        case off
+        case ready
+        case running
+        case saved(Date)
+        case failed
+        case draft
+        case unsupported
+        case targetChanged
+        case outcomeUnknown
+
+        var message: String {
+            switch self {
+            case .off: L("自动备份已关闭。")
+            case .ready: L("配置变更后和每隔 10 分钟自动备份。")
+            case .running: L("正在自动备份…")
+            case .saved(let time): L("最近一次自动备份成功：\(time.formatted())")
+            case .failed: L("自动备份失败。请检查连接及 WebDAV 状态。")
+            case .draft: L("有未保存的修改，自动备份已暂停。")
+            case .unsupported: L("当前本机服务无法校验 WebDAV 目标。升级服务后可用。")
+            case .targetChanged: L("保存的 WebDAV 目标已变化。请核对并重新开启自动备份。")
+            case .outcomeUnknown: L("自动备份已暂停。上传可能已送达，请核对状态和远端备份后再开启。")
+            }
+        }
+
+        var isError: Bool {
+            self == .failed || self == .targetChanged || self == .outcomeUnknown
+        }
+    }
+
+    var hasLocalAutoBackup: Bool { autoBackupKey != nil }
+
+    var autoBackupEnabled: Bool {
+        autoBackupConsent != nil && autoBackupConsent?.suspension == nil
+    }
+
+    var autoBackupNeedsReview: Bool {
+        autoBackupConsent?.suspension == .outcomeUnknown && !autoBackupReviewRead
+    }
+
+    var autoBackupState: AutoBackupState {
+        if busy == .autoBackingUp { return .running }
+        if autoBackupConsent?.suspension == .outcomeUnknown { return .outcomeUnknown }
+        if autoBackupConsent?.suspension == .targetChanged { return .targetChanged }
+        if !canConfirmRemoteTarget { return .unsupported }
+        if !autoBackupEnabled { return .off }
+        if formDirty { return .draft }
+        return autoBackupResult ?? .ready
+    }
+
     // MARK: Binding
 
     func bind(_ service: (any WebDavService)?, revision: UUID?, capabilities: Set<String>,
-              requiresExpectedTarget: Bool = false) {
+              requiresExpectedTarget: Bool = false, autoBackupDirectory: String? = nil,
+              canUseLocalBinding: (@MainActor () -> Bool)? = nil) {
         self.requiresExpectedTarget = requiresExpectedTarget
+        let backupKey = autoBackupDirectory.flatMap(Self.autoBackupPreferenceKey)
         guard let service, let revision else {
             if self.service != nil || self.revision != nil { clearInstanceState() }
             self.service = nil
@@ -150,12 +249,18 @@ final class WebDavStore {
             self.capabilities = []
             return
         }
-        if self.revision != revision || self.service == nil {
+        if self.revision != revision || self.service == nil || autoBackupKey != backupKey {
             clearInstanceState()
             self.revision = revision
+            autoBackupKey = backupKey
+            if let backupKey, let data = autoBackupDefaults.data(forKey: backupKey) {
+                autoBackupConsent = try? JSONDecoder().decode(AutoBackupConsent.self, from: data)
+            }
         }
         self.service = service
         self.capabilities = capabilities
+        self.canUseLocalBinding = canUseLocalBinding
+        updateAutoBackupTimer()
     }
 
     func reset() {
@@ -166,6 +271,16 @@ final class WebDavStore {
     }
 
     private func clearInstanceState() {
+        debounceTask?.cancel()
+        debounceTask = nil
+        intervalTask?.cancel()
+        intervalTask = nil
+        autoBackupQueued = false
+        autoBackupKey = nil
+        autoBackupConsent = nil
+        autoBackupReviewRead = false
+        autoBackupResult = nil
+        canUseLocalBinding = nil
         epoch = UUID()
         config = nil
         status = nil
@@ -247,20 +362,35 @@ final class WebDavStore {
     }
 
     func loadConfig(force: Bool = true) async {
-        guard supportsWebDAV, let service, !loading else { return }
+        guard supportsWebDAV, let service, !loading,
+              busy != .autoBackingUp, busy != .enablingAutoBackup else { return }
         let current = epoch
         loading = true
-        defer { if current == epoch { loading = false } }
+        defer {
+            if current == epoch {
+                loading = false
+                scheduleAutoBackupIfReady()
+            }
+        }
         do {
             let view = try await service.config()
             guard current == epoch else { return }
-            config = view
-            status = view.status
-            loadError = nil
-            if !formDirty { applyToDraft(view) }
+            adoptConfig(view)
         } catch {
             guard current == epoch else { return }
             loadError = P3RequestFailure.classify(error).message(context: L("读取 WebDAV 配置"))
+        }
+    }
+
+    private func adoptConfig(_ view: DesktopWebDavConfigView) {
+        config = view
+        status = view.status
+        loadError = nil
+        if !formDirty { applyToDraft(view) }
+        if let consent = autoBackupConsent, consent.suspension == nil,
+           view.enabled == false || view.configured == false || view.syncPasswordConfigured == false
+            || Self.fingerprint(DesktopWebDavTarget(view)) != consent.targetFingerprint {
+            suspendAutoBackup(.targetChanged)
         }
     }
 
@@ -332,9 +462,8 @@ final class WebDavStore {
         do {
             let saved = try await service.update(request)
             guard current == epoch else { return true }
-            config = saved
-            status = saved.status
             applyToDraft(saved)
+            adoptConfig(saved)
             actionNotice = L("WebDAV 配置已保存。密码与加密口令不会回显；留空保存表示保持原值。")
             return true
         } catch {
@@ -482,6 +611,7 @@ final class WebDavStore {
     func cancelConfirmation(id: UUID? = nil) {
         guard id == nil || pendingConfirmation?.id == id else { return }
         pendingConfirmation = nil
+        scheduleAutoBackupIfReady()
     }
 
     @discardableResult
@@ -489,6 +619,7 @@ final class WebDavStore {
         guard busy == nil else { return false }
         guard let plan = pendingConfirmation, id == nil || id == plan.id else { return false }
         pendingConfirmation = nil
+        defer { scheduleAutoBackupIfReady() }
         if let request = plan.registeredShortcut {
             guard let presentedWorkspace, presentedWorkspace.webdav === self,
                   request.canConfirmRegistered(in: presentedWorkspace) else {
@@ -509,6 +640,9 @@ final class WebDavStore {
             return false
         }
         switch plan.kind {
+        case .enableAutoBackup:
+            guard let target = plan.target else { return false }
+            return await enableAutoBackup(target: target, service: service)
         case .push, .restoreRemote:
             guard checkRemoteCapability() else { return false }
             guard let target = plan.target, let config, target == DesktopWebDavTarget(config) else {
@@ -533,6 +667,17 @@ final class WebDavStore {
             await performRestore(downloadId: download.id, target: plan.target, service: service)
             return true
         }
+    }
+
+    // A completed HTTP exchange with the daemon does not prove whether the
+    // DAV server accepted its PUT. A lost upstream response must pause the
+    // scheduler just like a lost response from the daemon itself.
+    private func uploadUncertain(_ error: any Error) -> Bool {
+        if P3RequestFailure.classify(error).isUnknown || error is URLError || error is CancellationError { return true }
+        guard let failure = error as? DaemonError, failure.status == 502,
+              failure.code == "webdav_remote_error" else { return false }
+        return !failure.message.hasPrefix("WebDAV upload failed: HTTP ")
+            && !failure.message.hasPrefix("WebDAV upload failed: connection failed")
     }
 
     private func performPush(target: DesktopWebDavTarget, service: any WebDavService) async {
@@ -560,7 +705,8 @@ final class WebDavStore {
                 return
             }
             let failure = P3RequestFailure.classify(error)
-            actionError = failure.isUnknown
+            if uploadUncertain(error) && autoBackupEnabled { suspendAutoBackup(.outcomeUnknown) }
+            actionError = uploadUncertain(error)
                 ? L("上传结果待确认：请求可能已送达，未自动重发。已重新读取状态供核对。")
                 : failure.message(context: L("上传备份"),
                                   locked: L("凭据库已锁定：无法读取同步加密口令。请先解锁凭据库后重试。"))
@@ -589,6 +735,7 @@ final class WebDavStore {
             }
             let failure = P3RequestFailure.classify(error)
             if failure.isUnknown {
+                if autoBackupEnabled { suspendAutoBackup(.outcomeUnknown) }
                 actionError = L("恢复结果待确认：请求可能已写入本地配置，未自动重发。已重新读取配置状态供核对。")
                 onConfigChanged?()
             } else {
@@ -597,6 +744,206 @@ final class WebDavStore {
                     locked: L("凭据库已锁定：无法解密云端备份，未修改本地配置。请先解锁凭据库后重试。"))
             }
             await loadConfig(force: true)
+        }
+    }
+
+    // MARK: Local automatic backup
+
+    private static func autoBackupPreferenceKey(_ directory: String) -> String? {
+        guard directory.hasPrefix("/") else { return nil }
+        let path = URL(fileURLWithPath: directory, isDirectory: true)
+            .standardizedFileURL.resolvingSymlinksInPath().path
+        return "agent2ssh.webdav.auto-backup.v1." + digest(path)
+    }
+
+    private static func fingerprint(_ target: DesktopWebDavTarget) -> String {
+        digest([target.url, target.username, target.remotePath, String(target.enabled)]
+            .map { "\($0.utf8.count):\($0)" }.joined())
+    }
+
+    private static func digest(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func writeAutoBackupConsent(_ consent: AutoBackupConsent) -> Bool {
+        guard let autoBackupKey, let data = try? JSONEncoder().encode(consent) else { return false }
+        autoBackupDefaults.set(data, forKey: autoBackupKey)
+        return true
+    }
+
+    var canToggleAutoBackup: Bool {
+        guard hasLocalAutoBackup, busy == nil, pendingConfirmation == nil else { return false }
+        if autoBackupEnabled { return true }
+        return !autoBackupNeedsReview && pushUnavailableReason == nil
+            && config?.syncPasswordConfigured == true && canUseLocalBinding?() == true
+    }
+
+    func setAutoBackupEnabled(_ enabled: Bool) {
+        guard canToggleAutoBackup else { return }
+        if enabled {
+            guard !autoBackupEnabled, let config else { return }
+            actionNotice = nil
+            actionError = nil
+            pendingConfirmation = WebDavConfirmation(
+                id: UUID(), kind: .enableAutoBackup, epoch: epoch, target: DesktopWebDavTarget(config))
+        } else if let autoBackupKey, autoBackupEnabled {
+            autoBackupDefaults.removeObject(forKey: autoBackupKey)
+            autoBackupConsent = nil
+            autoBackupResult = nil
+            stopQueuedAutoBackup()
+            updateAutoBackupTimer()
+        }
+    }
+
+    private func enableAutoBackup(target: DesktopWebDavTarget, service: any WebDavService) async -> Bool {
+        guard canToggleAutoBackup, let config, DesktopWebDavTarget(config) == target,
+              let current = begin(.enablingAutoBackup) else {
+            actionError = L("WebDAV 目标已变化，未发送请求。请核对后重新确认。")
+            return false
+        }
+        defer { finish(current, .enablingAutoBackup) }
+        do {
+            let latest = try await service.config()
+            guard current == epoch, !formDirty, canConfirmRemoteTarget, canUseLocalBinding?() == true else {
+                return false
+            }
+            adoptConfig(latest)
+            guard latest.enabled, latest.configured, latest.syncPasswordConfigured,
+                  DesktopWebDavTarget(latest) == target else {
+                actionError = L("WebDAV 目标已变化，未发送请求。请核对后重新确认。")
+                return false
+            }
+            let consent = AutoBackupConsent(targetFingerprint: Self.fingerprint(target))
+            guard writeAutoBackupConsent(consent) else { return false }
+            autoBackupConsent = consent
+            autoBackupReviewRead = false
+            autoBackupResult = nil
+            updateAutoBackupTimer()
+            return true
+        } catch {
+            guard current == epoch else { return false }
+            actionError = L("无法读取已保存的 WebDAV 配置，请刷新后重试。")
+            return false
+        }
+    }
+
+    func reviewAutoBackup() async {
+        guard hasLocalAutoBackup, autoBackupNeedsReview, !loading, busy == nil,
+              canUseLocalBinding?() == true else { return }
+        let current = epoch
+        await loadConfig(force: true)
+        guard current == epoch, loadError == nil, config != nil else { return }
+        autoBackupReviewRead = true
+    }
+
+    private func suspendAutoBackup(_ reason: AutoBackupConsent.Suspension) {
+        guard var consent = autoBackupConsent else { return }
+        consent.suspension = reason
+        _ = writeAutoBackupConsent(consent)
+        autoBackupConsent = consent
+        autoBackupReviewRead = false
+        stopQueuedAutoBackup()
+        updateAutoBackupTimer()
+    }
+
+    private func stopQueuedAutoBackup() {
+        autoBackupQueued = false
+        debounceTask?.cancel()
+        debounceTask = nil
+    }
+
+    private func updateAutoBackupTimer() {
+        guard autoBackupEnabled, canConfirmRemoteTarget else {
+            intervalTask?.cancel()
+            intervalTask = nil
+            return
+        }
+        guard intervalTask == nil else { return }
+        let sleep = self.sleep
+        intervalTask = Task { [weak self] in
+            do {
+                while !Task.isCancelled {
+                    try await sleep(.seconds(600))
+                    guard !Task.isCancelled, let self else { return }
+                    self.noteAutoBackupChange()
+                }
+            } catch { return }
+        }
+    }
+
+    func noteAutoBackupChange() {
+        guard autoBackupEnabled, canConfirmRemoteTarget else { return }
+        autoBackupQueued = true
+        debounceTask?.cancel()
+        debounceTask = nil
+        scheduleAutoBackupIfReady()
+    }
+
+    private var autoBackupMayStart: Bool {
+        autoBackupEnabled && canConfirmRemoteTarget && canUseLocalBinding?() == true
+            && !formDirty && !loading && config != nil && busy == nil && pendingConfirmation == nil
+    }
+
+    private func scheduleAutoBackupIfReady() {
+        guard autoBackupQueued, debounceTask == nil, autoBackupMayStart else { return }
+        let sleep = self.sleep
+        debounceTask = Task { [weak self] in
+            do { try await sleep(.seconds(2)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.debounceTask = nil
+            await self.runAutoBackup()
+        }
+    }
+
+    private func runAutoBackup() async {
+        guard autoBackupQueued, autoBackupMayStart, let consent = autoBackupConsent,
+              let service, let current = begin(.autoBackingUp) else { return }
+        autoBackupQueued = false
+        defer { finish(current, .autoBackingUp) }
+
+        let latest: DesktopWebDavConfigView
+        do {
+            latest = try await service.config()
+        } catch {
+            if current == epoch { autoBackupResult = .failed }
+            return
+        }
+        guard current == epoch, canConfirmRemoteTarget, canUseLocalBinding?() == true, !formDirty else { return }
+        adoptConfig(latest)
+        guard autoBackupEnabled else { return }
+
+        // Keep the pause across a daemon restart or app exit during a write.
+        // Only a definitive response clears this record.
+        var inFlight = consent
+        inFlight.suspension = .outcomeUnknown
+        guard writeAutoBackupConsent(inFlight) else {
+            autoBackupResult = .failed
+            return
+        }
+        do {
+            let result = try await service.push(expected: DesktopWebDavTarget(latest))
+            guard current == epoch else { return }
+            status = result
+            if result.lastSuccess == nil {
+                suspendAutoBackup(.outcomeUnknown)
+            } else {
+                _ = writeAutoBackupConsent(consent)
+                autoBackupResult = result.lastSuccess == true ? .saved(.now) : .failed
+            }
+        } catch {
+            guard current == epoch else { return }
+            if (error as? DaemonError)?.status == 412 {
+                suspendAutoBackup(.targetChanged)
+                do {
+                    let changed = try await service.config()
+                    if current == epoch { adoptConfig(changed) }
+                } catch { return }
+            } else if uploadUncertain(error) {
+                suspendAutoBackup(.outcomeUnknown)
+            } else {
+                _ = writeAutoBackupConsent(consent)
+                autoBackupResult = .failed
+            }
         }
     }
 
@@ -611,5 +958,6 @@ final class WebDavStore {
     private func finish(_ started: UUID, _ action: Busy) {
         guard started == epoch else { return }
         if busy == action { busy = nil }
+        scheduleAutoBackupIfReady()
     }
 }

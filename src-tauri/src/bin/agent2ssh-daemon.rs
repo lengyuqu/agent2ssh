@@ -103,6 +103,8 @@ mod agent2ssh_daemon_trace;
 mod exec_tasks;
 #[path = "agent2ssh_daemon/remote_workflow.rs"]
 mod remote_workflow;
+#[path = "agent2ssh_daemon/doctor.rs"]
+mod service_doctor;
 #[path = "agent2ssh_daemon/sftp_batch.rs"]
 mod sftp_batch;
 #[path = "agent2ssh_daemon/terminal_file_editor.rs"]
@@ -1797,7 +1799,7 @@ async fn health() -> Json<serde_json::Value> {
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file", remote_workflow::APPROVAL_REWRITE_CAPABILITY,
-                         "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY, remote_workflow::management::CONNECTION_CONTROL_CAPABILITY, remote_workflow::activity::CAPABILITY, "remote.workflow.session_usage"],
+                         "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY, remote_workflow::management::CONNECTION_CONTROL_CAPABILITY, remote_workflow::activity::CAPABILITY, "remote.workflow.session_usage", remote_workflow::service_settings::EXTENDED],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -10087,6 +10089,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/console", get(serve_console))
         .route("/health", get(health))
+        .route("/doctor", get(service_doctor::report))
         .route("/metrics", get(metrics))
         .route("/metrics/trend", get(metrics_trend))
         .route("/containers/runtimes", get(container_runtimes))

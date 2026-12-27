@@ -532,10 +532,15 @@ import Testing
     // Start/stop re-reads statistics: the state machine has `starting` and
     // `stopping_error`, so the client cannot compute the result itself.
     let setRunning = try #require(store.range(of: "func setRunning("))
-    let body = store[setRunning.lowerBound...].prefix(1_400)
-    #expect(body.contains("await readStats("))
-    // A lost reply is surfaced as uncertain, and the list is re-read.
-    #expect(body.contains("uncertain = true"))
+    let method = store[setRunning.lowerBound...]
+    let end = try #require(method.range(of: "\n    }\n"))
+    let body = method[..<end.lowerBound]
+    let failure = try #require(body.range(of: "} catch {"))
+    #expect(body[..<failure.lowerBound].contains("await readStats("))
+    // Require the read-back in the failure branch as well as the success path.
+    let recovery = body[failure.upperBound...]
+    #expect(recovery.contains(".resultUnknown { uncertain = true }"))
+    #expect(recovery.contains("await readStats("))
 }
 
 // MARK: - 入口与既有约束

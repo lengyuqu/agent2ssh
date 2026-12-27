@@ -3,6 +3,7 @@ import SwiftUI
 
 struct HostSidebar: View {
     @Bindable var workspace: Workspace
+    @Environment(\.openSettings) private var openSettings
     @Binding var action: HostAction?
     let open: (String, Bool) -> Void
     @Bindable var layout: LayoutPreferences
@@ -749,6 +750,13 @@ struct HostSidebar: View {
         Divider()
         if workspace.canWriteHosts { Button(L("编辑主机…")) { action = .edit(host) } }
         if workspace.canCheckFingerprint { Button(L("检查指纹…")) { action = .fingerprint(host) } }
+        if workspace.canForgetSystemTrust && workspace.isPresentedService {
+            let target = LocalSystemTrustTarget(workspace: workspace, host: host)
+            Button(L("移除 OpenSSH 信任记录…"), systemImage: "checkmark.shield") {
+                if workspace.showSystemTrust(for: target) { openSettings() }
+            }
+            .accessibilityIdentifier("host-forget-system-trust-\(host.name)")
+        }
         if workspace.canWriteHosts {
             Button(L("删除主机…"), role: .destructive) { action = .delete(host) }
         }

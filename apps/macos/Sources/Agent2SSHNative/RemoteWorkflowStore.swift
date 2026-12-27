@@ -51,7 +51,10 @@ final class RemoteWorkflowStore {
         selectionError = nil
         defer {
             busy = false
-            if let active, active !== leaving { active.refreshRemoteConnections() }
+            if let active, active !== leaving {
+                active.refreshRemoteConnections()
+                if let health = active.daemonHealth { active.configureRemoteCredentials(health: health) }
+            }
         }
         do {
             let workspace = try await local.remoteWorkspace(alias: entry.alias, registry: registry.revision)

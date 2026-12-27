@@ -20,6 +20,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     private(set) var refusalReason: String?
     /// The last record a notification pointed at, for the window to consume.
     private(set) var pendingRoute: Route?
+    private(set) var refusedRegisteredRoute: RegisteredNotificationRefusal?
 
     enum Authorization: Equatable, Sendable {
         case unknown
@@ -33,7 +34,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// Where a notification points. Only identifiers: the window re-reads the
     /// real object, so a stale notification cannot act on a recycled id.
     struct Route: Equatable, Sendable {
-        enum Kind: Equatable, Sendable {
+        enum Kind: Hashable, Sendable {
             case approval, activity
 
             init?(prefix: String) {
@@ -64,10 +65,16 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         /// from a previous instance must not resolve against the current one.
         let revision: UUID?
         var decision: ApprovalNotificationDecision? = nil
+        var registeredScope: RegisteredNotificationScope? = nil
+        var registeredDelivery: UUID? = nil
+        var registeredHostRouteHash: String? = nil
         /// The notification's own identifier, derived from the object id so a
         /// repeat delivery for the same object is recognisable — and so the tap
         /// handler can rebuild the route without trusting the banner's payload.
-        var identifier: String { "\(kind.identifierPrefix)-\(id)" }
+        var identifier: String {
+            if let registeredDelivery { return "registered-\(registeredDelivery.uuidString)" }
+            return "\(kind.identifierPrefix)-\(id)"
+        }
     }
 
     /// Notification identifiers already delivered, so the same object cannot
@@ -87,6 +94,17 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     private static let routeCapacity = 64
     @ObservationIgnored private var center: UNUserNotificationCenter?
     @ObservationIgnored private var openedShortcuts = Set<String>()
+    private struct RegisteredDeliveryKey: Hashable {
+        let service: String
+        let registry: String
+        let instance: UUID
+        let kind: Route.Kind
+        let id: String
+    }
+    @ObservationIgnored private var registeredDeliveries = Set<RegisteredDeliveryKey>()
+    @ObservationIgnored private var registeredRoutes = [String: Route]()
+    @ObservationIgnored private var registeredOrder = [String]()
+    @ObservationIgnored private var openedRegisteredShortcuts = Set<String>()
 
     static let approvalCategory = "agent2ssh.approval"
     static let approveAction = "agent2ssh.approval.approve"
@@ -273,6 +291,22 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         await post(route, title: L("新的审批请求"), supportsActions: supportsActions)
     }
 
+    func notifyRegisteredActivity(_ event: DaemonEvent, scope: RegisteredNotificationScope,
+                                  supportsActions: Bool, hostRouteHash: String? = nil) async {
+        guard enabled, authorization == .granted, ActivityAttention.needsAttention(event),
+              !event.isLaggedNotice else { return }
+        let approval = event.eventType == "approval_requested"
+        guard let id = approval ? event.data?.id : event.id, !id.isEmpty else { return }
+        let kind: Route.Kind = approval ? .approval : .activity
+        let key = RegisteredDeliveryKey(service: scope.service, registry: scope.registry,
+                                        instance: scope.daemonInstance, kind: kind, id: id)
+        guard registeredDeliveries.insert(key).inserted else { return }
+        let route = Route(kind: kind, id: id, host: event.data?.host, revision: scope.hostRevision,
+                          registeredScope: scope, registeredDelivery: UUID(), registeredHostRouteHash: hostRouteHash)
+        let title = approval ? L("新的审批请求") : L("登记服务活动需要关注")
+        await post(route, title: title, supportsActions: supportsActions)
+    }
+
     private func deliveryKey(_ route: Route) -> String {
         "\(route.revision?.uuidString ?? "noinst")|\(route.identifier)"
     }
@@ -292,6 +326,16 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     private func remember(_ route: Route) {
         let key = route.identifier
+        if route.registeredScope != nil {
+            registeredRoutes[key] = route
+            registeredOrder.append(key)
+            while registeredOrder.count > Self.routeCapacity {
+                let expired = registeredOrder.removeFirst()
+                registeredRoutes.removeValue(forKey: expired)
+                openedRegisteredShortcuts.remove(expired)
+            }
+            return
+        }
         if routes[key] == nil { order.append(key) }
         routes[key] = route
         while order.count > Self.routeCapacity {
@@ -306,7 +350,9 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         content.body = L("打开窗口查看详情")
         content.sound = .default
         if let revision = route.revision {
-            content.userInfo = [Self.revisionKey: revision.uuidString]
+            if route.registeredScope == nil {
+                content.userInfo = [Self.revisionKey: revision.uuidString]
+            }
             if route.kind == .approval && supportsActions {
                 content.categoryIdentifier = Self.approvalCategory
             }
@@ -342,12 +388,19 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
             .flatMap(UUID.init(uuidString:))
         let identifier = request.identifier
         let category = request.content.categoryIdentifier
+        if identifier.hasPrefix("registered-") {
+            await self.refreshAuthorization()
+        }
         await self.route(tapped: identifier, action: action, deliveryRevision: revision,
                          category: category)
     }
 
     func route(tapped identifier: String, action: String = UNNotificationDefaultActionIdentifier,
                deliveryRevision: UUID? = nil, category: String? = nil) {
+        if identifier.hasPrefix("registered-") {
+            routeRegistered(tapped: identifier, action: action, category: category)
+            return
+        }
         guard let split = identifier.firstIndex(of: "-") else { return }
         let prefix = String(identifier[..<split])
         let id = String(identifier[identifier.index(after: split)...])
@@ -372,6 +425,28 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         pendingRoute = route
     }
 
+    private func routeRegistered(tapped identifier: String, action: String, category: String?) {
+        guard action == UNNotificationDefaultActionIdentifier ||
+                action == Self.approveAction || action == Self.rejectAction else { return }
+        guard enabled, authorization == .granted else {
+            refusedRegisteredRoute = .init(issue: .changedAccess)
+            return
+        }
+        guard var route = registeredRoutes[identifier] else {
+            refusedRegisteredRoute = .init(issue: .gone)
+            return
+        }
+        if action != UNNotificationDefaultActionIdentifier {
+            guard route.kind == .approval, category == Self.approvalCategory else { return }
+            guard openedRegisteredShortcuts.insert(identifier).inserted else {
+                refusedRegisteredRoute = .init(issue: .duplicate)
+                return
+            }
+            route.decision = action == Self.approveAction ? .approve : .reject
+        }
+        pendingRoute = route
+    }
+
     /// Clears the de-duplication memory, for a new daemon instance: its ids are
     /// not the previous instance's ids.
     ///
@@ -385,7 +460,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         openedShortcuts.removeAll()
         routes.removeAll()
         order.removeAll()
-        pendingRoute = nil
+        if pendingRoute?.registeredScope == nil { pendingRoute = nil }
     }
 
     /// Test seam: the real permission prompt cannot be driven from a unit test,

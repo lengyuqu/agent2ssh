@@ -7,38 +7,34 @@ struct TrustSettingsView: View {
     @State private var selectedFile: URL?
     @State private var pickingFile = false
     @State private var importing = false
-    @State private var busy = false
     @State private var importMessage: String?
-    @State private var forgetMessage: String?
-    @State private var hostName = ""
-    @State private var portText = "22"
-    @State private var preview: SystemTrustResult?
+    private var draft: SystemTrustDraft { workspace.systemTrustDraft }
+    private let forgetSectionID = "trust-system-forget"
 
     private var systemPath: String {
         DaemonSettings.sshDirectory.appending(path: "known_hosts").path
     }
 
-    private var port: Int? {
-        guard let value = Int(portText.trimmingCharacters(in: .whitespacesAndNewlines)),
-              (1...65535).contains(value) else { return nil }
-        return value
-    }
-
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if workspace.canImportTrust {
-                    importSection
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if workspace.canImportTrust {
+                        importSection
+                    }
+                    if workspace.canImportTrust && workspace.canForgetSystemTrust { Divider() }
+                    if workspace.canForgetSystemTrust {
+                        forgetSection.id(forgetSectionID)
+                    }
+                    if draft.busy { ProgressView().controlSize(.small) }
                 }
-                if workspace.canImportTrust && workspace.canForgetSystemTrust { Divider() }
-                if workspace.canForgetSystemTrust {
-                    forgetSection
-                }
-                if busy { ProgressView().controlSize(.small) }
+                .padding(18)
             }
-            .padding(18)
+            .onChange(of: draft.revealID, initial: true) { _, id in
+                if id != nil { scroll.scrollTo(forgetSectionID, anchor: .top) }
+            }
         }
-        .disabled(busy)
+        .disabled(draft.busy)
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.data]) { result in
             if case let .success(url) = result {
                 selectedFile = url
@@ -46,8 +42,6 @@ struct TrustSettingsView: View {
             }
         }
         .fileDialogDefaultDirectory(DaemonSettings.sshDirectory)
-        .onChange(of: hostName) { _, _ in preview = nil }
-        .onChange(of: portText) { _, _ in preview = nil }
         .alert(L("导入到 Agent2SSH？"), isPresented: $importing) {
             Button(L("取消"), role: .cancel) {}
             Button(L("导入")) { importTrust() }.accessibilityIdentifier("trust-confirm-import")
@@ -75,24 +69,26 @@ struct TrustSettingsView: View {
     }
 
     private var forgetSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        @Bindable var draft = workspace.systemTrustDraft
+        return VStack(alignment: .leading, spacing: 8) {
             Text(L("移除 OpenSSH 信任记录")).font(.headline)
+                .accessibilityIdentifier(forgetSectionID)
             Text(L("仅处理此用户文件中的指定地址和端口。Agent2SSH 自己的信任记录继续保留。"))
                 .font(.callout).foregroundStyle(.secondary)
             Text(systemPath).font(.caption.monospaced()).textSelection(.enabled)
             HStack {
-                TextField(L("主机名或 IP"), text: $hostName).accessibilityIdentifier("trust-forget-host")
-                TextField(L("端口"), text: $portText)
+                TextField(L("主机名或 IP"), text: $draft.hostName).accessibilityIdentifier("trust-forget-host")
+                TextField(L("端口"), text: $draft.portText)
                     .frame(width: 70).accessibilityIdentifier("trust-forget-port")
                 Button(L("核对范围")) {
-                    guard let port else { return }
-                    changeSystemFile(SystemTrustRequest(hostName: hostName, port: port, expectedPath: systemPath,
+                    guard let port = draft.port else { return }
+                    changeSystemFile(SystemTrustRequest(hostName: draft.hostName, port: port, expectedPath: systemPath,
                                                         confirmRevision: nil))
                 }
-                .disabled(hostName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || port == nil)
+                .disabled(draft.hostName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.port == nil)
                 .accessibilityIdentifier("trust-preview-forget")
             }
-            if let preview {
+            if let preview = draft.preview, draft.previewHostRevision == revision {
                 let address = preview.hostName.contains(":") ? "[\(preview.hostName)]" : preview.hostName
                 Text(L("\(address):\(String(preview.port)) · \(preview.matching) 条匹配记录"))
                     .accessibilityIdentifier("trust-forget-match")
@@ -100,25 +96,30 @@ struct TrustSettingsView: View {
                     .font(.caption.monospaced()).textSelection(.enabled)
                     .accessibilityIdentifier("trust-forget-scope")
                 HStack {
-                    Button(L("取消")) { self.preview = nil }.accessibilityIdentifier("trust-cancel-forget")
+                    Button(L("取消")) { draft.setPreview(nil) }.accessibilityIdentifier("trust-cancel-forget")
                     Button(L("确认移除"), role: .destructive) {
-                        changeSystemFile(SystemTrustRequest(hostName: preview.hostName, port: preview.port,
+                        changeSystemFile(SystemTrustRequest(hostName: draft.hostName, port: preview.port,
                                                             expectedPath: preview.path, confirmRevision: preview.revision))
                     }.disabled(preview.matching == 0).accessibilityIdentifier("trust-confirm-forget")
                 }
             }
-            if let forgetMessage {
-                Text(forgetMessage).font(.callout).accessibilityIdentifier("trust-forget-message")
+            if draft.prefillRefused {
+                Text(L("已保留当前核对草稿。请先完成核对，或清空地址并将端口改回 22，再从主机菜单选择。"))
+                    .font(.callout).accessibilityIdentifier("trust-forget-prefill-refused")
+            }
+            if let message = draft.message {
+                Text(message).font(.callout).accessibilityIdentifier("trust-forget-message")
             }
         }
     }
 
     private func importTrust() {
+        guard !draft.busy else { return }
         let file = selectedFile
-        busy = true
+        draft.busy = true
         importMessage = nil
         Task {
-            defer { busy = false }
+            defer { draft.busy = false }
             do {
                 let result = try await workspace.importTrust(file, preview: false, revision: revision)
                 importMessage = L("新增 \(result.imported) 条，跳过 \(result.skipped) 条（含 \(result.conflicts) 条指纹冲突）。")
@@ -134,26 +135,35 @@ struct TrustSettingsView: View {
     }
 
     private func changeSystemFile(_ request: SystemTrustRequest) {
-        busy = true
-        preview = nil
-        forgetMessage = nil
+        guard !draft.busy else { return }
+        if let revision = request.confirmRevision {
+            guard let preview = draft.preview, preview.revision == revision,
+                  draft.previewHostRevision == self.revision, draft.hostName == request.hostName,
+                  preview.port == request.port, draft.port == request.port,
+                  preview.path == request.expectedPath, preview.matching > 0 else { return }
+        }
+        let target = draft.target
+        draft.busy = true
+        draft.setPreview(nil)
+        draft.message = nil
         Task {
-            defer { busy = false }
+            defer { draft.busy = false }
             do {
-                let result = try await workspace.systemTrust(request, revision: revision)
+                let result = try await workspace.systemTrust(request, revision: revision, target: target)
                 if request.confirmRevision == nil {
-                    preview = result
+                    guard workspace.hostRevision == revision else { return }
+                    draft.setPreview(result, hostRevision: revision)
                 } else {
-                    forgetMessage = L("已移除 \(result.removed) 条匹配记录。备份位于 \(result.backupPath)。")
+                    draft.message = L("已移除 \(result.removed) 条匹配记录。备份位于 \(result.backupPath)。")
                 }
             } catch let error as DaemonError where error.kind == .resultUnknown && request.confirmRevision != nil {
                 let check = SystemTrustRequest(hostName: request.hostName, port: request.port,
                                                expectedPath: request.expectedPath, confirmRevision: nil)
                 let snapshot = try? await workspace.systemTrust(check, revision: revision)
-                forgetMessage = snapshot.map { L("结果待确认。重查仍有 \($0.matching) 条匹配，请核对文件和备份。") }
+                draft.message = snapshot.map { L("结果待确认。重查仍有 \($0.matching) 条匹配，请核对文件和备份。") }
                     ?? L("结果待确认。暂时无法重查文件。")
             } catch {
-                forgetMessage = error.localizedDescription
+                draft.message = error.localizedDescription
             }
         }
     }

@@ -19,10 +19,10 @@ final class TerminalTabs {
         }
     }
 
-    func existing(for profile: Host) -> TerminalSession? {
+    func existing(for profile: Host, matching: @escaping (TerminalSession) -> Bool = { _ in true }) -> TerminalSession? {
         let candidates = live
         return recentPanes.lazy.compactMap { id in
-            candidates.first { $0.id == id && $0.matches(profile) }
+            candidates.first { $0.id == id && $0.matches(profile) && matching($0) }
         }.first
     }
 

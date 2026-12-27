@@ -3,10 +3,24 @@ import SwiftUI
 enum RemoteServiceSettingsSection: String, CaseIterable, Identifiable {
     case snapshots, webdav, recordings, webhook, redaction, highlights, algorithms
 
+    case templates, team, sshSync, doctor, credentials
+
     var id: Self { self }
+
+    var extended: Bool {
+        switch self {
+        case .templates, .team, .sshSync, .doctor, .credentials: true
+        default: false
+        }
+    }
 
     var title: String {
         switch self {
+        case .templates: L("配置模板")
+        case .team: L("导入导出")
+        case .sshSync: L("SSH 同步")
+        case .doctor: "Doctor"
+        case .credentials: L("凭据")
         case .snapshots: L("配置快照")
         case .webdav: "WebDAV"
         case .recordings: L("录制")
@@ -26,6 +40,8 @@ enum RemoteServiceSettingsSection: String, CaseIterable, Identifiable {
         guard workspace.remoteServiceSettingsAvailable,
               !requiresTrustedTransport || workspace.remoteServiceSettingsTrusted else { return false }
         switch self {
+        case .team, .sshSync, .credentials, .doctor: return workspace.supportsExtendedSettings
+        case .templates: return workspace.supportsExtendedSettings && workspace.configSync.supportsTemplates
         case .snapshots: return workspace.configSync.supportsSnapshots
         case .webdav: return workspace.webdav.supportsWebDAV
         default: return true
@@ -34,8 +50,8 @@ enum RemoteServiceSettingsSection: String, CaseIterable, Identifiable {
 
     var module: NavigationModule? {
         switch self {
-        case .snapshots: return .config
-        case .webdav: return .sync
+        case .snapshots, .templates, .team: return .config
+        case .webdav, .sshSync: return .sync
         case .recordings: return .recordings
         default: return nil
         }
@@ -66,7 +82,7 @@ struct RemoteServiceSettingsView: View {
                         Text(item.title).tag(item)
                     }
                 }
-                .pickerStyle(.segmented)
+                .pickerStyle(.menu)
                 .labelsHidden()
                 .padding(.horizontal, 14)
                 .accessibilityIdentifier("remote-service-settings-section")
@@ -74,6 +90,9 @@ struct RemoteServiceSettingsView: View {
                 if section.requiresTrustedTransport && !workspace.remoteServiceSettingsTrusted {
                     notice(L("此设置需要 HTTPS 或回环连接。"),
                            id: "remote-service-settings-transport")
+                } else if section.extended && !section.isAvailable(in: workspace) {
+                    notice(L("请更新两端 daemon，并使用完整的远程登记和管理员令牌管理所选服务的设置。"),
+                           id: "remote-service-settings-extended-unavailable")
                 } else {
                     selectedSection
                         .accessibilityElement(children: .contain)
@@ -88,6 +107,9 @@ struct RemoteServiceSettingsView: View {
 
     @ViewBuilder private var selectedSection: some View {
         switch section {
+        case .team, .templates: RemoteTeamConfigView(workspace: workspace, templates: section == .templates)
+        case .sshSync, .doctor: RemoteSyncToolsView(workspace: workspace, doctor: section == .doctor)
+        case .credentials: RemoteCredentialView(workspace: workspace)
         case .snapshots: ConfigSnapshotSettingsView(workspace: workspace)
         case .webdav: WebDAVSyncView(workspace: workspace, confirmationMessage: workspace.settingsConfirmation)
         case .recordings: RecordingSettingsView(workspace: workspace)
