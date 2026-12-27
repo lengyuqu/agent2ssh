@@ -30,6 +30,9 @@ try {
     Wait-Until { (Api '/approvals') | Where-Object { $_.command -ceq $command -and $_.status -eq 'pending' } } 'Missing isolated approval'
     $row = (Api '/approvals') | Where-Object { $_.command -ceq $command } | Select-Object -First 1
     Choose-Navigation '键盘复核审批' 'nav-approval-review'
+    Start-Sleep -Milliseconds 350
+    $focus = [Windows.Automation.AutomationElement]::FocusedElement
+    Write-Host "Review focus=$($focus.Current.AutomationId), list=$((Ui ApprovalKeyboardList).Current.HasKeyboardFocus), selected=[$(Label ApprovalKeyboardSelected)]"
     Wait-Until { (Ui ApprovalKeyboardList).Current.HasKeyboardFocus -and (Label ApprovalKeyboardSelected) -like '*stage-worker*' } 'Keyboard command did not focus the pending approval'
     Check (!$request.IsCompleted) 'Opening review made a decision'
     Assert-Target 0

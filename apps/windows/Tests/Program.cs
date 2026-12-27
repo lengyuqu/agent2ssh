@@ -22,6 +22,7 @@ try
     ApprovalRewriteTests.Verify();
     ApprovalInteractionTests.Verify();
     IndependentFilesTests.Verify();
+    IndependentDragTests.Verify();
     Console.WriteLine("PASS independent file selection, operation binding and preview checks");
     DirectoryMergeTests.Verify();
     Console.WriteLine("PASS terminal directory merge plans and wire conditions");
