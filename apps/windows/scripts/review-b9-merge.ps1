@@ -99,9 +99,23 @@ function Docker-Command([string[]]$arguments) {
     $result
 }
 function Remote([string]$script) { Docker-Command @('exec', '-u', $user, $container, 'sh', '-ec', $script) }
-function Write-Requests {
+function Write-Audit {
     Invoke-RestMethod -Uri "$daemonUrl/audit?limit=300" -Headers @{ Authorization = "Bearer $token" } -NoProxy -TimeoutSec 10 |
         ForEach-Object { $_ } | Where-Object { $_.host -ceq $alias -and $_.command -cmatch '^sftp (mkdir|upload|download) ' }
+}
+function Write-Requests {
+    # A 429 is audited during preflight, before a transfer worker is started.
+    # Count it separately and continue to reject any other failed or duplicate write.
+    $all = @(Write-Audit)
+    $limits = @($all | Where-Object { $_.exit_code -eq $null -and $_.risk_level -eq 'blocked' -and
+        $_.reason -like 'execution limit exceeded:*' })
+    $evidence.limitRejections = @($limits | Select-Object id, command, reason)
+    $evidence.attempts = @($all | Select-Object id, command, outcome, risk_level, reason)
+    foreach ($item in $all) {
+        if ($DefaultLimits -and $item.id -in $limits.id) { continue }
+        Check ($item.outcome -eq 'success') "Unexpected SFTP outcome: $($item.outcome)"
+        $item
+    }
 }
 function Local-File([string]$relativePath, [byte[]]$bytes) {
     $path = Join-Path $local $relativePath
@@ -264,13 +278,13 @@ default_tag_per_minute = 1000
     Click FileRemoteGo
     Wait-Until { (Row FileLocalList 'upload-tree') -and (Row FileRemoteList 'download-tree') } 'Both workspace paths must be loaded'
 
-    Check (@(Write-Requests).Count -eq 0) 'Fixture had unexpected initial SFTP writes'
+    Check (@(Write-Audit).Count -eq 0) 'Fixture had unexpected initial SFTP writes'
     Preview Upload 'upload-tree'
-    Check (@(Write-Requests).Count -eq 0) 'Opening recursive preview wrote data'
+    Check (@(Write-Audit).Count -eq 0) 'Opening recursive preview wrote data'
     Check ((Ui FileMergeSummary).Current.HelpText -like '*4 冲突*') 'Upload preview did not include regular and link conflicts'
     Click CloseButton
     Wait-Until { !(Visible FileMergeSummary) -and (Label FileStatus) -like '*未派发写入*' } 'Cancelling preview did not settle'
-    Check (@(Write-Requests).Count -eq 0) 'Cancelling preview dispatched writes'
+    Check (@(Write-Audit).Count -eq 0) 'Cancelling preview dispatched writes'
     Check ((Remote "find '$remote/upload-tree' -type f | wc -l").Trim() -eq '4') 'Preview cancellation changed target files'
     Pass 'Recursive preview and cancellation dispatch zero writes'
 
