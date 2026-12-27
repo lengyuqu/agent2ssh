@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$DockerExe = 'docker.exe',
-    [string]$SshdImage = 'agent2ssh-windows-sshd:local'
+    [string]$SshdImage = 'agent2ssh-windows-sshd:local',
+    [switch]$DefaultLimits
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -34,7 +35,8 @@ $remote = "/tmp/$alias"
 $key = Join-Path $config 'fixture-key'
 $portSet = [Collections.Generic.HashSet[int]]::new()
 $checks = [Collections.Generic.List[string]]::new()
-$evidence = [ordered]@{ scenario = 'Windows B9 terminal directory merge'; run = $run; status = 'running'; checks = $checks }
+$evidence = [ordered]@{ scenario = 'Windows B9 terminal directory merge'; run = $run; status = 'running'; checks = $checks
+    defaultLimits = $DefaultLimits.IsPresent; candidate = (Get-FileHash -LiteralPath $exe).Hash }
 $fixture = $app = $window = $token = $user = $null
 $daemonStarted = $false
 $scope = [System.Windows.Automation.TreeScope]::Descendants
@@ -173,10 +175,10 @@ function Preview([string]$direction, [string]$name) {
     Wait-Until { $null -ne (Row $list $name) } "Missing $list file row $name"
     (Row $list $name).Select()
     Click "FileMerge$direction"
-    Wait-Until { (Visible FileMergeSummary) -and (Label PrimaryButton) -eq '开始合并' } 'Recursive preview did not open' 45
+    Wait-Until { (Visible FileMergeSummary) -and (Label PrimaryButton) -eq '开始合并' } 'Recursive preview did not open' 225
 }
 function Complete-Merge([string]$action) {
-    Wait-Until { (Label FileStatus) -like "${action}完成*" } "$action did not complete" 60
+    Wait-Until { (Label FileStatus) -like "${action}完成*" } "$action did not complete" 240
 }
 function Host-Row {
     foreach ($row in $window.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition)) {
@@ -226,6 +228,17 @@ printf 'target-A' > '$remote/changed-tree/m-changed.txt'
 
     @{ schema_version = 1; hosts = @(@{ name = $alias; host = '127.0.0.1'; port = $sshPort; user = $user; key_path = $key }); groups = @() } |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $config 'hosts.json') -Encoding utf8
+    # Several complete scenarios share one profile. As in review-b5-sftp.ps1,
+    # keep limits enabled and use a separate budget for this isolated fixture.
+    if (!$DefaultLimits) {
+        @'
+enabled = true
+window_secs = 60
+default_source_per_minute = 1000
+default_host_per_minute = 1000
+default_tag_per_minute = 1000
+'@ | Set-Content -LiteralPath (Join-Path $config 'execution_limits.toml') -Encoding utf8
+    }
     $daemonStarted = $true
     Invoke-Cli @('daemon', 'start') | Out-Null
     Wait-Until { (Invoke-RestMethod -Uri "$daemonUrl/health" -NoProxy -TimeoutSec 2).ok } 'Isolated daemon did not become healthy' 30
@@ -305,7 +318,7 @@ printf 'target-A' > '$remote/changed-tree/m-changed.txt'
     $beforeChange = @(Write-Requests).Count
     Remote "printf 'target-B' > '$remote/changed-tree/m-changed.txt'"
     Click PrimaryButton
-    Wait-Until { (Label FileStatus) -like '*需要复核*' -and (Visible FileResume) } 'Changed target did not stop the run' 30
+    Wait-Until { (Label FileStatus) -like '*需要复核*' -and (Visible FileResume) } 'Changed target did not stop the run' 210
     $changed = @(Write-Requests | Where-Object command -like "*$remote/changed-tree/*")
     Check ($changed.Count -eq 1 -and $changed[0].command.EndsWith('/a-first.txt')) 'Change check dispatched the changed row or did not preserve the first write'
     Check (@(Write-Requests).Count -eq ($beforeChange + 1)) 'Changed run dispatched extra write requests'
