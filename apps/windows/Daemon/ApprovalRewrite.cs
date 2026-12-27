@@ -22,7 +22,8 @@ internal sealed record ApprovalRewritePlan(Approval Request, Guid Instance)
         return next.Length > 0 && next != Normalize(Request.Command) ? next : null;
     }
 
-    internal static string Normalize(string text) => text.ReplaceLineEndings("\n").Trim();
+    private static string Normalize(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal)
+        .Replace('\r', '\n').Trim();
 
     internal string Difference(string draft)
     {

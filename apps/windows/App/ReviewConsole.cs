@@ -34,7 +34,6 @@ public sealed partial class MainWindow
         internal DateTimeOffset NextRead;
         internal readonly Dictionary<Guid, WriteStage> Decisions = new();
         internal readonly HashSet<Guid> UncertainDecisions = new();
-        internal readonly HashSet<Guid> UncertainRewrites = new();
         internal string? GateMessage;
         internal readonly Queue<Guid> EventOrder = new();
         internal readonly HashSet<Guid> EventIds = new();
@@ -436,7 +435,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private static void ReconcileWrites(ReviewConnection connection, ReviewSnapshot snapshot)
+    private void ReconcileWrites(ReviewConnection connection, ReviewSnapshot snapshot)
     {
         var pendingIds = snapshot.Approvals.Where(item => item.Status == "pending").Select(item => item.Id).ToHashSet();
         foreach (var (id, stage) in connection.Decisions.ToArray())
@@ -446,6 +445,7 @@ public sealed partial class MainWindow
             connection.Decisions.Remove(id);
         }
         connection.UncertainDecisions.IntersectWith(pendingIds);
+        connection.UncertainDecisions.UnionWith(pendingIds.Where(id => IsRewriteUncertain(connection, id)));
     }
 
     private void RenderReview()
@@ -485,7 +485,7 @@ public sealed partial class MainWindow
             if (approval.Status != "pending") continue;
             bool expired = approval.ExpiresAt <= now;
             WriteStage? stage = connection != null && connection.Decisions.TryGetValue(approval.Id, out var write) ? write : null;
-            bool unknownRewrite = connection?.UncertainRewrites.Contains(approval.Id) == true;
+            bool unknownRewrite = IsRewriteUncertain(connection, approval.Id);
             bool available = connection is { SnapshotError: null } && !expired && stage == null;
             card.Approve.IsEnabled = card.Reject.IsEnabled = available && !unknownRewrite;
             bool rewritable = connection?.Snapshot?.ApprovalInstance != null && approval.Context?.Rewritable == true;
@@ -610,7 +610,7 @@ public sealed partial class MainWindow
         if (review is not { SnapshotError: null, Snapshot: { } snapshot } connection || closeDialog) return;
         var targets = snapshot.Approvals
             .Where(item => item.Status == "pending" && item.ExpiresAt > DateTimeOffset.UtcNow)
-            .Where(item => !connection.UncertainRewrites.Contains(item.Id))
+            .Where(item => !IsRewriteUncertain(connection, item.Id))
             .Where(MatchesApprovalFilter)
             .DistinctBy(item => item.Id)
             .OrderBy(item => item.ExpiresAt)
@@ -650,7 +650,7 @@ public sealed partial class MainWindow
                 skipped++;
                 continue;
             }
-            if (connection.UncertainRewrites.Contains(target.Id) ||
+            if (IsRewriteUncertain(connection, target.Id) ||
                 !connection.Decisions.TryAdd(target.Id, WriteStage.Sending))
             {
                 skipped++;
@@ -757,7 +757,7 @@ public sealed partial class MainWindow
     {
         if (review is not { SnapshotError: null, Snapshot: { } snapshot } connection || item.ExpiresAt <= DateTimeOffset.UtcNow ||
             !snapshot.Approvals.Any(current => current.Id == item.Id && current.Status == "pending") ||
-            connection.UncertainRewrites.Contains(item.Id) ||
+            IsRewriteUncertain(connection, item.Id) ||
             !connection.Decisions.TryAdd(item.Id, WriteStage.Sending)) return;
         connection.UncertainDecisions.Remove(item.Id);
         RenderReview();

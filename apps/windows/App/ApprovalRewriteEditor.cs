@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Threading;
@@ -14,6 +15,10 @@ namespace Agent2SSHNative;
 public sealed partial class MainWindow
 {
     private Action? refreshApprovalRewrite;
+    private readonly HashSet<(Guid Instance, Guid Approval)> uncertainApprovalRewrites = new();
+
+    private bool IsRewriteUncertain(ReviewConnection? connection, Guid id) =>
+        connection?.Snapshot?.ApprovalInstance is Guid instance && uncertainApprovalRewrites.Contains((instance, id));
 
     private async Task OpenApprovalRewrite(Approval item)
     {
@@ -22,7 +27,7 @@ public sealed partial class MainWindow
             return;
         var plan = new ApprovalRewritePlan(item, instance);
         if (!plan.Matches(snapshot, DateTimeOffset.UtcNow) || snapshot.Gate.Paused ||
-            connection.Decisions.ContainsKey(item.Id) || connection.UncertainRewrites.Contains(item.Id))
+            connection.Decisions.ContainsKey(item.Id) || IsRewriteUncertain(connection, item.Id))
             return;
 
         var draft = Field("ApprovalRewriteCommand", "改写命令", item.Command);
@@ -179,7 +184,7 @@ public sealed partial class MainWindow
             catch (Exception) when (sending)
             {
                 unknownCommand = replacement;
-                connection.UncertainRewrites.Add(item.Id);
+                uncertainApprovalRewrites.Add((instance, item.Id));
                 connection.UncertainDecisions.Add(item.Id);
                 await CheckReceipt();
             }
