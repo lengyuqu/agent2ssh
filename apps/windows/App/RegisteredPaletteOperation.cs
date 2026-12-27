@@ -19,6 +19,8 @@ internal sealed partial class RegisteredPaletteOperation
     private readonly RegisteredPaletteTool tool;
     private readonly RegisteredPaletteTarget target;
     private readonly CancellationToken lifetime;
+    private Action? requireLoadingOrigin;
+    private readonly ForwardRule? expectedForward;
     private readonly StackPanel fields = new() { Spacing = 8 };
     private readonly StackPanel buttons = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly TextBlock targetText = Message("Target");
@@ -44,7 +46,8 @@ internal sealed partial class RegisteredPaletteOperation
     internal bool HasDraft => dirty;
 
     internal RegisteredPaletteOperation(RegisteredPaletteWindow window, DaemonClient source,
-        RegisteredPaletteScope scope, RegisteredPaletteTool tool, RegisteredPaletteTarget target, CancellationToken lifetime)
+        RegisteredPaletteScope scope, RegisteredPaletteTool tool, RegisteredPaletteTarget target, CancellationToken lifetime,
+        Action? requireLoadingOrigin = null, ForwardRule? expectedForward = null)
     {
         this.window = window;
         this.source = source;
@@ -52,6 +55,8 @@ internal sealed partial class RegisteredPaletteOperation
         this.tool = tool;
         this.target = target;
         this.lifetime = lifetime;
+        this.requireLoadingOrigin = requireLoadingOrigin;
+        this.expectedForward = expectedForward;
         if (target.Host != null) referenceHosts.Add(target.Host);
 
         targetText.Text = $"{scope.Binding.Label}\n{tool.Label} · {tool.Name}";
@@ -80,9 +85,9 @@ internal sealed partial class RegisteredPaletteOperation
     internal async Task LoadInitial(CancellationToken ct)
     {
         foreach (var load in loading) await load(ct);
+        requireLoadingOrigin = null;
         loaded = true;
-        dirty = target != new RegisteredPaletteTarget() &&
-            (target.Host != null || target.Path != null || target.Object != null);
+        dirty = target != new RegisteredPaletteTarget();
     }
 
     internal void HideDialog() => dialog?.Hide();
@@ -180,6 +185,8 @@ internal sealed partial class RegisteredPaletteOperation
         loading.Add(async ct =>
         {
             var records = Rows(await Read(route, ct), envelope);
+            if (key == "Approval" && target.Host is { } hostFilter)
+                records = records.Where(row => Field(row, "host") == hostFilter).ToArray();
             var byId = records.Where(row => Field(row, field) != "")
                 .ToLookup(row => Field(row, field), StringComparer.Ordinal);
             if (byId.Any(group => group.Count() != 1))
@@ -188,8 +195,11 @@ internal sealed partial class RegisteredPaletteOperation
             if (wanted != null)
             {
                 if (!byId.Contains(wanted)) throw new InvalidDataException($"当前登记服务中没有所指定的对象「{wanted}」。");
+                var row = byId[wanted].Single();
+                if (key == "Forward" && expectedForward != null && row.Deserialize<ForwardRule>(DaemonClient.ReviewJson) != expectedForward)
+                    throw new DaemonInstanceChangedException();
                 choice.SelectedItem = wanted;
-                if (showSelected) Show(byId[wanted].Single());
+                if (showSelected) Show(row);
             }
             choice.SelectionChanged += (_, _) =>
             {
@@ -239,7 +249,7 @@ internal sealed partial class RegisteredPaletteOperation
         {
             "Task" => ["task_id", "host", "command", "created_at"],
             "Resident" => ["id", "host", "label"],
-            "Forward" => ["id", "host", "direction", "bind_host", "bind_port", "target_host", "target_port"],
+            "Forward" => ["id", "host", "direction", "bind_host", "bind_port", "target_host", "target_port", "name", "group_id", "via"],
             "Transfer" => ["transfer_id", "host", "operation"],
             "Run" => ["run_id", "host", "playbook"],
             _ => []
@@ -309,10 +319,13 @@ internal sealed partial class RegisteredPaletteOperation
 
     private async Task<JsonElement> Request(RegisteredPaletteCall call, CancellationToken ct)
     {
-        window.RequireBroker(source);
+        bool opening = requireLoadingOrigin != null;
+        if (requireLoadingOrigin != null) requireLoadingOrigin();
+        else window.RequireBroker(source);
         return await source.RunRegisteredPalette(scope, call, ct, () =>
         {
-            window.RequireBroker(source);
+            if (opening) window.RequireOwnerBroker(source);
+            else window.RequireBroker(source);
             if (call.Mutation) sent = true;
         });
     }

@@ -51,10 +51,10 @@ internal sealed partial class RegisteredPaletteWindow : Window
         catch (InvalidDataException) { return false; }
     }
 
-    internal Task<string?> NavigateTransfer(RegisteredConnectionBinding binding, string tool, string host, string path)
+    internal Task<string?> NavigateFiles(RegisteredConnectionBinding binding, string tool, string host, string path)
     {
-        if (tool is not ("ssh_sftp_upload" or "ssh_sftp_download") || !NavigationCurrent(binding))
-            return Task.FromResult<string?>("登记服务或传输来源已变化，请重新定位。");
+        if (tool is not ("ssh_sftp_ls" or "ssh_sftp_upload" or "ssh_sftp_download") || !NavigationCurrent(binding))
+            return Task.FromResult<string?>("登记服务或文件来源已变化，请重新定位。");
         return navigate(binding, tool, JsonSerializer.Serialize(new { host, path }));
     }
 
@@ -156,6 +156,64 @@ internal sealed partial class RegisteredPaletteWindow : Window
         input.Text = query;
         Activate();
         return null;
+    }
+
+    internal Task<string?> OpenOperationAsync(RegisteredConnectionBinding binding, string tool, string raw,
+        ExpectedExecRoute? expectedRoute, Func<bool> current) => OpenOperationAsync(binding, tool, raw, expectedRoute, current, null);
+
+    internal async Task<string?> OpenOperationAsync(RegisteredConnectionBinding binding, string tool, string raw,
+        ExpectedExecRoute? expectedRoute, Func<bool> current, ForwardRule? expectedRule)
+    {
+        if (closed || Busy || HasDraft || HasUnknown) return "命令面板有操作、草稿或待核对结果。";
+        if (!current() || owner.RegisteredSettingsSource is not { } broker)
+            return Failure(new DaemonInstanceChangedException());
+
+        busy = true;
+        Paint();
+        try
+        {
+            var target = RegisteredPaletteModel.OperationTarget(tool, raw);
+            if (tool == "ssh_forward_control")
+            {
+                if (expectedRule == null || expectedRule.Id.ToString("D") != target.Object || expectedRoute == null)
+                    throw new DaemonInstanceChangedException();
+                target = target with { Host = expectedRule.Host };
+            }
+            var entry = RegisteredPaletteModel.Tools.Single(item => item.Name == tool);
+            using var timeout = Deadline(55);
+            var selected = await broker.BindRegisteredPalette(binding.Alias, timeout.Token, binding);
+            RequireOrigin();
+            if (selected.Refusal(entry) is { } refusal) return refusal;
+            if (target.Host != null)
+            {
+                var route = selected.Route(target.Host);
+                if (expectedRoute != null && !RegisteredConnectionOperation.SameRoute(expectedRoute, route))
+                    throw new DaemonInstanceChangedException();
+            }
+            else if (expectedRoute != null) throw new DaemonInstanceChangedException();
+
+            var candidate = new RegisteredPaletteOperation(this, broker, selected, entry, target,
+                lifetime.Token, RequireOrigin, expectedRule);
+            await candidate.LoadInitial(timeout.Token);
+            RequireOrigin();
+
+            source = broker;
+            scope = selected;
+            PresentRegistry(selected.Binding.Registry, selected.Binding.Alias);
+            status.Text = selected.Binding.Label;
+            input.Text = ">" + tool;
+            ShowOperation(candidate);
+            Activate();
+            return null;
+
+            void RequireOrigin()
+            {
+                if (closed || owner.RegisteredSettingsSource != broker || !current())
+                    throw new DaemonInstanceChangedException();
+            }
+        }
+        catch (Exception error) { return Failure(error); }
+        finally { busy = false; Paint(); }
     }
 
     private async Task ReadRegistry()
@@ -263,20 +321,25 @@ internal sealed partial class RegisteredPaletteWindow : Window
             await candidate.LoadInitial(timeout.Token);
             RequireBroker(broker);
 
-            var content = new Grid { RowSpacing = 12 };
-            content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            if (back.Parent is Grid parent) parent.Children.Remove(back);
-            content.Children.Add(back);
-            Grid.SetRow(candidate.View, 1);
-            content.Children.Add(candidate.View);
-            root.Children.Clear();
-            root.Children.Add(content);
-            operation = candidate;
+            ShowOperation(candidate);
             return null;
         }
         catch (Exception failure) { return Failure(failure); }
         finally { busy = false; Paint(); }
+    }
+
+    private void ShowOperation(RegisteredPaletteOperation candidate)
+    {
+        var content = new Grid { RowSpacing = 12 };
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        if (back.Parent is Grid parent) parent.Children.Remove(back);
+        content.Children.Add(back);
+        Grid.SetRow(candidate.View, 1);
+        content.Children.Add(candidate.View);
+        root.Children.Clear();
+        root.Children.Add(content);
+        operation = candidate;
     }
 
     internal void Recheck(RegisteredPaletteScope current, RegisteredPaletteScope previous, RegisteredPaletteTool tool,
@@ -290,8 +353,13 @@ internal sealed partial class RegisteredPaletteWindow : Window
 
     internal void RequireBroker(DaemonClient broker)
     {
-        if (closed || owner.RegisteredSettingsSource != broker || source != broker)
-            throw new DaemonInstanceChangedException();
+        RequireOwnerBroker(broker);
+        if (source != broker) throw new DaemonInstanceChangedException();
+    }
+
+    internal void RequireOwnerBroker(DaemonClient broker)
+    {
+        if (closed || owner.RegisteredSettingsSource != broker) throw new DaemonInstanceChangedException();
     }
 
     private async Task<bool> ConfirmDraft()

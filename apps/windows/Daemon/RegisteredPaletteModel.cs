@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 
 namespace Agent2SSHNative;
 
@@ -17,7 +18,8 @@ internal sealed record RegisteredPaletteTool(string Name, string Label, string G
 }
 
 internal sealed record RegisteredPaletteQuery(string Search, RegisteredPaletteTool? Tool, string Raw);
-internal sealed record RegisteredPaletteTarget(string? Host = null, string? Path = null, string? Object = null);
+internal sealed record RegisteredPaletteTarget(string? Host = null, string? Path = null, string? Object = null,
+    string? Command = null);
 
 internal static class RegisteredPaletteModel
 {
@@ -199,6 +201,39 @@ internal static class RegisteredPaletteModel
 
     internal static bool AbsolutePath(string path) => path.StartsWith('/') && !path.Contains('\0') &&
         !path.Split('/').Any(segment => segment is "." or "..");
+
+    internal static RegisteredPaletteTarget OperationTarget(string tool, string raw)
+    {
+        if (tool is not ("ssh_exec" or "ssh_audit" or "ssh_approval_list" or "ssh_forward_control"))
+            throw new System.IO.InvalidDataException("此工具不支持从其他窗口直接打开。");
+        if (raw.Length > 64 * 1024)
+            throw new System.IO.InvalidDataException("操作预填参数过长。");
+        using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(raw) ? "{}" : raw);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            throw new System.IO.InvalidDataException("操作预填需要 JSON 对象。");
+
+        string? host = null, command = null, id = null;
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in document.RootElement.EnumerateObject())
+        {
+            if (!keys.Add(field.Name) || field.Value.ValueKind != JsonValueKind.String ||
+                field.Value.GetString() is not { } value || string.IsNullOrWhiteSpace(value) || value.Contains('\0'))
+                throw new System.IO.InvalidDataException($"预填参数「{field.Name}」无效。");
+            switch (field.Name)
+            {
+                case "host": host = value; break;
+                case "command" when tool == "ssh_exec": command = value; break;
+                case "id" when tool is "ssh_approval_list" or "ssh_forward_control" && Guid.TryParseExact(value, "D", out var uuid) && uuid != Guid.Empty:
+                    id = uuid.ToString("D"); break;
+                default: throw new System.IO.InvalidDataException($"此操作不接受预填参数「{field.Name}」。");
+            }
+        }
+        if (tool == "ssh_exec" && host == null)
+            throw new System.IO.InvalidDataException("请从当前登记服务选择完整的 SSH 主机别名。");
+        if (tool == "ssh_forward_control" && (id == null || host != null))
+            throw new System.IO.InvalidDataException("请从当前登记服务选择完整的隧道 UUID。");
+        return new(Host: host, Object: id, Command: command);
+    }
 
     internal static bool TaskId(string id) => id.Length is > 0 and <= 128 && id is not "." and not ".." &&
         id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');

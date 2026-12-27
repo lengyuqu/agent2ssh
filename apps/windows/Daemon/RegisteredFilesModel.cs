@@ -26,8 +26,13 @@ internal static class RegisteredFilesPath
     }
 }
 
-internal sealed record RegisteredFilesPrefill(string? Host, string? Directory, string[] Paths, bool TransferNavigation = false)
+internal sealed record RegisteredFilesPrefill(string? Host, string? Directory, string[] Paths, bool TransferNavigation = false,
+    bool Upload = false)
 {
+    internal bool AllowsTransfer(bool upload, string directory, TerminalFileEntry[] entries) =>
+        TransferNavigation && Upload == upload && Directory == directory &&
+        (Paths.Length == 0 || entries is [{ Regular: true } entry] && entry.Name == Paths[0][(Paths[0].LastIndexOf('/') + 1)..]);
+
     internal static RegisteredFilesPrefill Parse(string tool, string arguments)
     {
         if (string.IsNullOrWhiteSpace(arguments)) arguments = "{}";
@@ -64,11 +69,12 @@ internal sealed record RegisteredFilesPrefill(string? Host, string? Directory, s
             "ssh_sftp_rm" or "ssh_sftp_rmdir" or "ssh_sftp_rm_rf"))
             throw new IOException("此操作没有登记文件窗口入口。");
         bool transfer = tool is "ssh_sftp_upload" or "ssh_sftp_download";
+        bool upload = tool == "ssh_sftp_upload";
         var file = Text(root, "remote_path") ?? Text(root, "path") ?? Text(root, "old_path");
-        if (file == null) return new(host, ".", [], transfer);
+        if (file == null) return new(host, ".", [], transfer, upload);
         if (transfer && file.EndsWith('/') && RegisteredFilesPath.IsNavigation(DirectoryPath(file)))
-            return new(host, DirectoryPath(file), [], true);
-        return new(host, RegisteredFilesPath.Parent(FilePath(file)), [file], transfer);
+            return new(host, DirectoryPath(file), [], true, upload);
+        return new(host, RegisteredFilesPath.Parent(FilePath(file)), [file], transfer, upload);
     }
 
     private static string DirectoryPath(string path) => path.Length > 1 && path.StartsWith('/') ? path.TrimEnd('/') : path;
@@ -88,16 +94,21 @@ internal sealed record RegisteredBatchItem(string Id, string Host, string Operat
 internal sealed record RegisteredBatchRequest(Guid BatchId, RegisteredBatchItem[] Items, bool StopOnError = true)
 {
     internal static RegisteredBatchRequest Build(RegisteredFilesTarget target, string[] paths, string operation,
+        Func<string, bool> isDirectory) => Build(target, paths.Select(path => (path, operation)).ToArray(), isDirectory);
+
+    internal static RegisteredBatchRequest Build(RegisteredFilesTarget target, (string Path, string Operation)[] steps,
         Func<string, bool> isDirectory)
     {
-        if (paths.Length is < 1 or > 32 || paths.Any(path => path == "/" || !RegisteredFilesPath.IsAbsolute(path)))
+        if (steps.Length is < 1 or > 32 || steps.Any(step => step.Path == "/" || !RegisteredFilesPath.IsAbsolute(step.Path)) ||
+            steps.Select(step => step.Path).Distinct(StringComparer.Ordinal).Count() != steps.Length)
             throw new IOException("请选择 1 至 32 个远端文件。");
-        if (operation is not ("stat" or "read" or "checksum" or "delete")) throw new ArgumentException(nameof(operation));
+        if (steps.Any(step => step.Operation is not ("stat" or "read" or "checksum" or "delete")))
+            throw new ArgumentException("不支持所选批处理操作。", nameof(steps));
         var route = DaemonClient.PublicConnectionRoute(target.Route);
-        return new(Guid.NewGuid(), paths.Select((path, index) => new RegisteredBatchItem(
+        return new(Guid.NewGuid(), steps.Select((step, index) => new RegisteredBatchItem(
             (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), target.Host.Name,
-            operation switch { "delete" => isDirectory(path) ? "rm-rf" : "rm", "checksum" => "file", _ => operation },
-            path, route, operation == "checksum" ? "checksum" : null, operation == "read" ? 32768 : null)).ToArray());
+            step.Operation switch { "delete" => isDirectory(step.Path) ? "rm-rf" : "rm", "checksum" => "file", _ => step.Operation },
+            step.Path, route, step.Operation == "checksum" ? "checksum" : null, step.Operation == "read" ? 32768 : null)).ToArray());
     }
 
     internal bool Matches(SftpBatchReport report) => report.BatchId == BatchId && report.Total == Items.Length &&

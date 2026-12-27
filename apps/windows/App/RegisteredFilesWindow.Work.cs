@@ -30,7 +30,7 @@ internal sealed partial class RegisteredFilesWindow
             local.Listing is not { } here || remote.Listing is not { } there ||
             !selected.Inventory.CanStream || queue.Busy || queue.HasUnknown) return;
         var entries = (isUpload ? local : remote).Selected;
-        if (entries.Length == 0) return;
+        if (entries.Length == 0 || !AllowsTransfer(isUpload, there.Path, entries)) return;
         bool useParallel = parallel.IsChecked == true;
         await Perform(async ct =>
         {
@@ -97,33 +97,45 @@ internal sealed partial class RegisteredFilesWindow
         var listing = remote.Listing;
         var entries = listing?.Entries.ToDictionary(entry => RegisteredFilesPath.Join(listing.Path, entry.Name), StringComparer.Ordinal) ?? [];
         var panel = new StackPanel { Spacing = 8 };
-        var action = Id(new ComboBox { Header = "操作" }, "BatchAction");
-        action.ItemsSource = paths.All(entries.ContainsKey) ? new[] { "查看属性", "读取内容", "校验 SHA-256", "永久删除" } :
-            new[] { "查看属性", "读取内容", "校验 SHA-256" };
+        string[] operations = ["查看属性", "读取内容", "校验 SHA-256", "永久删除"];
+        var action = Id(new ComboBox { Header = "默认操作" }, "BatchAction");
+        action.ItemsSource = paths.All(entries.ContainsKey) ? operations : operations[..3];
         action.SelectedIndex = 0;
-        var deleteNotice = Paragraph("");
-        action.SelectionChanged += (_, _) => deleteNotice.Text = action.SelectedIndex == 3 ? "目录及其内容将被永久删除。" : "";
         panel.Children.Add(Paragraph(selected.Label));
+        panel.Children.Add(Paragraph("按下列顺序执行，遇到首个失败即停止。目录删除会永久移除其内容。"));
         panel.Children.Add(action);
-        panel.Children.Add(deleteNotice);
-        panel.Children.Add(Paragraph(string.Join("\n", paths.Select((path, index) => $"{index + 1}. {path}"))));
+        var overrides = paths.Select((path, index) => Id(new ComboBox
+        {
+            Header = $"{index + 1}. {path}",
+            ItemsSource = new[] { "使用默认操作" }.Concat(entries.ContainsKey(path) ? operations : operations[..3]).ToArray(),
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        }, $"BatchItem{index}")).ToArray();
+        foreach (var picker in overrides) panel.Children.Add(picker);
         await Perform(async ct =>
         {
             if (!await Confirm("确认有序文件批处理", Scroller(panel), "执行所选操作", "BatchConfirm")) return;
             CheckOwner(current, ct);
-            string operation = action.SelectedIndex switch { 1 => "read", 2 => "checksum", 3 => "delete", _ => "stat" };
-            if (operation == "delete")
+            var steps = paths.Select((path, index) => (Path: path, Operation:
+                (overrides[index].SelectedIndex > 0 ? overrides[index].SelectedIndex - 1 : action.SelectedIndex) switch
+                { 1 => "read", 2 => "checksum", 3 => "delete", _ => "stat" })).ToArray();
+            var deletions = steps.Where(step => step.Operation == "delete").Select(step => step.Path).ToArray();
+            if (deletions.Length > 0)
             {
                 var attached = link ?? throw new DaemonInstanceChangedException();
                 var latest = await attached.List(listing!.Path, ct);
-                if (latest.Path != listing.Path || paths.Any(path => !latest.Entries.Contains(entries[path])))
+                if (latest.Path != listing.Path || deletions.Any(path => !latest.Entries.Contains(entries[path])))
                     throw new IOException("所选项目已变化，请刷新后重新选择。");
-                if (!await Confirm("永久删除所选项目", Paragraph(selected.Label + "\n" + string.Join("\n", paths)),
+                if (!await Confirm("永久删除所选项目", Paragraph(selected.Label + "\n" + string.Join("\n", deletions)),
                     "确认永久删除", "DeleteConfirm")) return;
+                CheckOwner(current, ct);
+                latest = await attached.List(listing.Path, ct);
+                if (latest.Path != listing.Path || deletions.Any(path => !latest.Entries.Contains(entries[path])))
+                    throw new IOException("所选项目已变化，请刷新后重新选择。");
                 CheckOwner(current, ct);
             }
             queue.SubmitBatch(current, selected,
-                RegisteredBatchRequest.Build(selected, paths, operation, path => entries.GetValueOrDefault(path)?.Directory == true));
+                RegisteredBatchRequest.Build(selected, steps, path => entries.GetValueOrDefault(path)?.Directory == true));
         });
     }
 

@@ -36,15 +36,15 @@ internal sealed partial class RegisteredPaletteOperation
                 });
                 return true;
             case "ssh_ping":
-                Host();
+                Hosts();
                 Text("Timeout", "超时秒数", "10");
                 ActionButton("检查连通性", "Ping", ct =>
                 {
-                    string host = Required("Host");
+                    string[] hosts = HostSelection();
                     return Inspect(RegisteredPaletteCall.Post("ping", new
                     {
-                        hosts = new[] { host }, timeout_secs = Number("Timeout", 1, 60), expected_routes = Routes(new[] { host })
-                    }), ct, [host]);
+                        hosts, timeout_secs = Number("Timeout", 1, 60), expected_routes = Routes(hosts)
+                    }), ct, hosts);
                 });
                 return true;
             case "local_exec":
@@ -89,7 +89,7 @@ internal sealed partial class RegisteredPaletteOperation
     {
         bool multiple = tool.Name is "ssh_exec_multi" or "ssh_exec_compare" or "ssh_task_start_multi";
         if (multiple) Hosts(); else Host();
-        Text("Command", "命令", multiline: true);
+        Text("Command", "命令", target.Command ?? "", multiline: true);
         Text("Timeout", "超时秒数", "30");
         if (tool.Name != "ssh_preview_exec")
         {
@@ -317,7 +317,9 @@ internal sealed partial class RegisteredPaletteOperation
                 if (resident) Text("Timeout", "超时秒数", "30");
                 ActionButton(resident ? "执行命令…" : "发送输入…", "Submit", ct =>
                 {
-                    string command = Required("Command");
+                    string command = resident ? Required("Command") : Value("Command");
+                    if (!resident && (command.Length == 0 || command.Contains('\0')))
+                        throw new InvalidDataException("请输入要原样发送的内容，可以只发送回车。");
                     object body = resident ? new { command, force = false, timeout_secs = Number("Timeout", 1, 600) } :
                         new { input = command, force = false };
                     return Change(RegisteredPaletteCall.Post(Path() + (resident ? "/exec" : "/write"), body, mutation: true),

@@ -329,7 +329,19 @@ internal sealed partial class RegisteredPaletteOperation
     {
         if (tool.Name == "ssh_approval_list" && target.Object == null)
         {
-            ReadAction("approvals", "读取待审批事项");
+            if (target.Host == null) ReadAction("approvals", "读取待审批事项");
+            else
+            {
+                Text("Host", "仅显示该 SSH 主机的待审批项", target.Host, readOnly: true);
+                ActionButton("读取待审批事项", "Read", async ct =>
+                {
+                    await Recheck(ct);
+                    var items = Rows(await Read("approvals", ct));
+                    window.RequireBroker(source);
+                    Show(JsonSerializer.SerializeToElement(items.Where(row => Field(row, "host") == target.Host).ToArray()));
+                    status.Text = "已读取所选 SSH 主机的待审批项。";
+                });
+            }
             return;
         }
         ObjectList("Approval", "审批 UUID", "approvals");
