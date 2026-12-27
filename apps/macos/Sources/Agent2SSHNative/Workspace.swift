@@ -445,6 +445,8 @@ final class Workspace {
     private(set) var daemonHealth: Health?
     private var remoteSessionUsageProxy = false
     private var remoteEventProxy = false
+    private var registeredNotificationAccessEpoch = UUID()
+    @ObservationIgnored private weak var registeredNotifier: SystemNotifier?
     @ObservationIgnored private var remoteEventTask: Task<Void, Never>?
     private(set) var eventStreamOnline = false
     private var systemConnectionRecovery: SystemConnectionRecovery<Section>?
@@ -630,6 +632,7 @@ final class Workspace {
         workspace.remoteAllowsTerminal = binding.terminal
         workspace.remoteSessionUsageProxy = hostCapabilities.contains("remote.workflow.session_usage")
         workspace.remoteEventProxy = hostCapabilities.contains("remote.workflow.events")
+        workspace.registeredNotifier = notifier
         workspace.remoteContainerPTY = binding.containerTerminal == true
         workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
         workspace.remoteApprovalRewriteProxy = hostCapabilities.contains("remote.workflow.approval_rewrite")
@@ -867,6 +870,7 @@ final class Workspace {
             broadcast.bind(daemon, revision: revision)
             refresh([.approvals, .gate])
         } else if previous {
+            registeredNotificationAccessEpoch = UUID()
             hostCapabilities.subtract(optionalCapabilities)
             invalidateRemoteSnapshotReads()
             snippets.reset()
@@ -931,8 +935,8 @@ final class Workspace {
         remoteServiceName != nil && available && remoteEventProxy && remoteOperationsSupported
     }
 
-    // A peer's events belong only to its review store. Do not route them through
-    // the local system notifier or refresh local service state.
+    // Each peer keeps its own review store. The shared notifier carries the
+    // selected registration with any action needing attention.
     func updateRemoteEventStream() {
         guard remoteEventsSupported, let daemon, daemon.remoteWorkflow != nil,
               parentWorkflow?.active === self else {
@@ -971,6 +975,17 @@ final class Workspace {
 
     private func recordRemoteEvent(_ event: DaemonEvent) {
         guard review.record(event) else { return }
+        if let scope = registeredNotificationScope, isPresentedService, remoteEventsSupported,
+           let registeredNotifier, ActivityAttention.needsAttention(event) {
+            let supportsActions = canReviewApprovalNotifications
+            let routeHash = event.data?.host.flatMap { registeredNotificationHostHash($0) }
+            Task { [weak self] in
+                guard let self, self.registeredNotificationScope == scope, self.isPresentedService,
+                      self.remoteEventsSupported else { return }
+                await registeredNotifier.notifyRegisteredActivity(event, scope: scope, supportsActions: supportsActions,
+                                                                  hostRouteHash: routeHash)
+            }
+        }
         switch event.eventType {
         case "stream_connected":
             eventStreamOnline = true
@@ -980,6 +995,101 @@ final class Workspace {
             refresh([.approvals, .gate])
         default: break
         }
+    }
+
+    var registeredNotificationScope: RegisteredNotificationScope? {
+        guard let service = remoteServiceName, let route = daemon?.remoteWorkflow, route.alias == service,
+              let hostRevision else { return nil }
+        return RegisteredNotificationScope(service: service, registry: route.registry, daemonInstance: route.instance,
+                                           workspaceInstance: instanceToken, hostRevision: hostRevision,
+                                           accessEpoch: registeredNotificationAccessEpoch)
+    }
+
+    func validateRegisteredNotification(_ route: SystemNotifier.Route) throws {
+        try RegisteredNotificationSession.requireUnlocked()
+        guard let scope = route.registeredScope else { throw RegisteredNotificationIssue.changedService }
+        try scope.requireCurrent(registeredNotificationScope, presented: isPresentedService,
+                                 available: available, permitted: remoteEventsSupported)
+        if let hash = route.registeredHostRouteHash,
+           route.host.flatMap({ registeredNotificationHostHash($0) }) != hash {
+            throw RegisteredNotificationIssue.changedAccess
+        }
+    }
+
+    private func registeredNotificationHostHash(_ alias: String) -> String? {
+        sharedHostRoute(alias).map { FileDraftRecord.routeSHA256($0) }
+    }
+
+    private func verifyRegisteredNotification(_ route: SystemNotifier.Route) async throws -> Health {
+        try validateRegisteredNotification(route)
+        guard let daemon, let revision, revision == route.revision else {
+            throw RegisteredNotificationIssue.changedService
+        }
+        let health: Health
+        do {
+            health = try await daemon.verifyReviewBinding(revision: revision)
+            let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
+            guard inventory.nonFile == true else { throw RegisteredNotificationIssue.changedAccess }
+            if let alias = route.host, let hash = route.registeredHostRouteHash {
+                guard let hostRoute = try inventory.hostRoutes()[alias],
+                      FileDraftRecord.routeSHA256(hostRoute) == hash else {
+                    throw RegisteredNotificationIssue.changedAccess
+                }
+            }
+        } catch {
+            throw RegisteredNotificationIssue.verificationFailure(error)
+        }
+        try Task.checkCancellation()
+        try validateRegisteredNotification(route)
+        return health
+    }
+
+    func locateRegisteredNotification(_ route: SystemNotifier.Route) async throws -> LocateRequest {
+        let target: LocateRequest.Target
+        switch route.kind {
+        case .approval:
+            let (_, _, rows) = try await registeredNotificationApproval(route)
+            review.replaceApprovals(rows)
+            target = .approval(route.id)
+        case .activity:
+            _ = try await verifyRegisteredNotification(route)
+            guard review.activity.contains(where: { item in
+                guard case let .event(event) = item else { return false }
+                return event.id == route.id && event.data?.host == route.host
+            }) else { throw RegisteredNotificationIssue.gone }
+            target = .event(route.id)
+        }
+        return LocateRequest(target: target, revision: route.revision)
+    }
+
+    private func registeredNotificationApproval(_ route: SystemNotifier.Route) async throws
+        -> (Approval, String, [Approval]) {
+        let health = try await verifyRegisteredNotification(route)
+        guard let daemon, let revision, revision == route.revision else {
+            throw RegisteredNotificationIssue.changedService
+        }
+        let rows: [Approval]
+        do {
+            rows = try await daemon.get([Approval].self, "/approvals", revision: revision)
+        } catch {
+            throw RegisteredNotificationIssue.verificationFailure(error)
+        }
+        try Task.checkCancellation()
+        try validateRegisteredNotification(route)
+        guard let instance = health.instanceId,
+              UUID(uuidString: instance) == route.registeredScope?.daemonInstance else {
+            throw RegisteredNotificationIssue.changedService
+        }
+        if route.decision != nil && (!canReviewApprovalNotifications || !health.supports("approval.notification_instance")) {
+            throw RegisteredNotificationIssue.changedAccess
+        }
+        // Local decision tombstones may know a request has resolved even while
+        // a snapshot read was in flight. Compare the exact current pending row.
+        let requests = rows.map { $0.withStatus(review.status(of: $0)) }
+        let request = try RegisteredNotificationApproval.pending(
+            route: route, in: requests, busy: decisions.union(checkingApprovals), uncertain: uncertainApprovals
+        )
+        return (request, instance, rows)
     }
 
     private func stopRemoteEventStream() {
@@ -1914,6 +2024,7 @@ final class Workspace {
               let expiresAt = request.expiresAt, expiresAt > .now,
               decisions.insert(id).inserted else { return false }
         perform {
+            if let route = confirmed?.registeredNotification { try self.validateRegisteredNotification(route) }
             let result = try await daemon.submitApproval(id, approve: approve, revision: revision,
                                                         expectedInstance: confirmed?.daemonInstance)
             try Self.acknowledge(result)
@@ -2125,10 +2236,16 @@ final class Workspace {
             throw DaemonError(message: L("无法确认通知对应的 daemon 实例。"))
         }
         let workspaceInstance = instanceToken
-        let (request, instance) = try await verifyNotificationApproval(id: route.id, revision: revision)
+        let request: Approval
+        let instance: String
+        if route.registeredScope != nil {
+            (request, instance, _) = try await registeredNotificationApproval(route)
+        } else {
+            (request, instance) = try await verifyNotificationApproval(id: route.id, revision: revision)
+        }
         return ApprovalNotificationPlan(request: request, revision: revision, daemonInstance: instance,
                                         workspaceInstance: workspaceInstance, serviceName: remoteServiceName,
-                                        decision: decision)
+                                        decision: decision, registeredNotification: route.registeredScope == nil ? nil : route)
     }
 
     func confirmApprovalNotification(_ confirmed: ApprovalNotificationPlan) async throws {
@@ -2139,8 +2256,14 @@ final class Workspace {
         guard confirmed.workspaceInstance == instanceToken, confirmed.serviceName == remoteServiceName else {
             throw DaemonError(message: L("审批所属服务已变化，请重新打开该请求。"))
         }
-        let (fresh, instance) = try await verifyNotificationApproval(id: confirmed.request.id,
+        let fresh: Approval
+        let instance: String
+        if let route = confirmed.registeredNotification {
+            (fresh, instance, _) = try await registeredNotificationApproval(route)
+        } else {
+            (fresh, instance) = try await verifyNotificationApproval(id: confirmed.request.id,
                                                                     revision: confirmed.revision)
+        }
         try Task.checkCancellation()
         guard sourceIsOpen(), confirmed.workspaceInstance == instanceToken,
               confirmed.matches(fresh, revision: confirmed.revision, daemonInstance: instance),

@@ -5186,3 +5186,11 @@
 "连接状态未知" = "Connection status is unknown";
 "预览上传…" = "Preview upload…";
 "预览下载…" = "Preview download…";
+
+"登记服务活动需要关注" = "Registered service activity needs attention";
+"通知所属的登记服务或实例已变化。" = "The registered service or instance for this notification has changed.";
+"通知所属登记服务的权限已变化。" = "Access to the registered service for this notification has changed.";
+"无法核对这条登记服务通知。" = "This registered service notification could not be verified.";
+"请先解锁 macOS，再查看登记服务通知。" = "Unlock macOS before opening a registered service notification.";
+"请先处理当前确认或草稿，再查看登记服务通知。" = "Finish the current confirmation or draft before opening the registered service notification.";
+"这条通知的快捷操作已打开，请在应用内核对。" = "This notification action was already opened. Review it in the app.";
