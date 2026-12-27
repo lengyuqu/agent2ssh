@@ -2698,6 +2698,9 @@
                                     <TextBlock x:Name="WebDavMissingNote" Visibility="Collapsed" FontSize="12"
                                                Foreground="#F0B67F" TextWrapping="Wrap"
                                                AutomationProperties.AutomationId="WebDavMissingNote"/>
+                                    <TextBlock x:Name="WebDavNotice" FontSize="12" Foreground="#B9C7D9" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="WebDavNotice"
+                                               AutomationProperties.LiveSetting="Polite"/>
                                     <StackPanel x:Name="WebDavControls" Spacing="8">
                                         <CheckBox x:Name="WebDavEnabled" Content="启用桌面 WebDAV 备份（上传/恢复需要启用）"
                                                   AutomationProperties.AutomationId="WebDavEnabled"/>
@@ -2763,9 +2766,6 @@
                                                    AutomationProperties.LiveSetting="Polite"/>
                                         <TextBlock x:Name="WebDavPullText" FontSize="11" Foreground="#BAC9DB" TextWrapping="Wrap"
                                                    AutomationProperties.AutomationId="WebDavPullText"/>
-                                        <TextBlock x:Name="WebDavNotice" FontSize="12" Foreground="#B9C7D9" TextWrapping="Wrap"
-                                                   AutomationProperties.AutomationId="WebDavNotice"
-                                                   AutomationProperties.LiveSetting="Polite"/>
                                     </StackPanel>
                                 </StackPanel>
                             </StackPanel>

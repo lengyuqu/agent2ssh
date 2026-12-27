@@ -17,11 +17,20 @@ namespace Agent2SSHNative;
 /// </summary>
 public sealed partial class MainWindow
 {
+    private static readonly WebDavTarget EmptyWebDavForm = new("", "", "", false);
     private DesktopWebDavConfigView? webDavView;
+    private WebDavTarget webDavFormTarget = EmptyWebDavForm;
     private DesktopWebDavPullResult? lastWebDavPull;
     private bool webDavBusy, webDavUnavailable, webDavNeedsRefresh;
     private int webDavRead;
     private string? webDavNotice;
+
+    private bool WebDavOperationBusy => webDavBusy || WebDavQuickSyncBusy;
+
+    private bool WebDavFormEdited() => WebDavModel.FormEdited(webDavFormTarget,
+        new WebDavTarget(WebDavUrl.Text, WebDavUsername.Text, WebDavRemotePath.Text, WebDavEnabled.IsChecked == true),
+        WebDavPassword.Password.Length > 0 || WebDavSyncPassword.Password.Length > 0,
+        WebDavClearPassword.IsChecked == true || WebDavClearSyncPassword.IsChecked == true);
 
     private void ResetWebDavState()
     {
@@ -33,6 +42,11 @@ public sealed partial class MainWindow
         webDavRead++;
         webDavNotice = null;
         if (closed || WebDavStatusText == null) return;
+        webDavFormTarget = EmptyWebDavForm;
+        WebDavEnabled.IsChecked = false;
+        WebDavUrl.Text = "";
+        WebDavUsername.Text = "";
+        WebDavRemotePath.Text = "";
         WebDavPassword.Password = "";
         WebDavSyncPassword.Password = "";
         WebDavClearPassword.IsChecked = false;
@@ -53,17 +67,17 @@ public sealed partial class MainWindow
         WebDavControls.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
         if (!supported)
         {
-            ShowText(WebDavNotice, connected
+            ShowText(WebDavNotice, webDavNotice ?? (connected
                 ? "当前 daemon 不支持桌面 WebDAV 备份（缺少 webdav.sync）。"
-                : "尚未连接本地 daemon。");
+                : "尚未连接本地 daemon。"));
             return;
         }
         var view = webDavView;
-        bool ready = !webDavBusy && !webDavNeedsRefresh;
+        bool ready = !WebDavOperationBusy && !webDavNeedsRefresh;
         bool canWrite = ready && canBind && view != null;
         bool hasPull = lastWebDavPull is { } pull && !string.IsNullOrWhiteSpace(pull.Id);
         WebDavSave.IsEnabled = ready;
-        WebDavRefresh.IsEnabled = !webDavBusy;
+        WebDavRefresh.IsEnabled = !WebDavOperationBusy;
         WebDavTest.IsEnabled = ready && view?.Configured == true;
         WebDavPush.IsEnabled = canWrite && view is { Enabled: true, Configured: true, SyncPasswordConfigured: true };
         WebDavPull.IsEnabled = ready && view is { Configured: true, SyncPasswordConfigured: true };
@@ -91,6 +105,7 @@ public sealed partial class MainWindow
 
     private void FillWebDavFields(DesktopWebDavConfigView view)
     {
+        webDavFormTarget = view.Target;
         WebDavEnabled.IsChecked = view.Enabled;
         WebDavUrl.Text = view.Url;
         WebDavUsername.Text = view.Username ?? "";
@@ -101,9 +116,9 @@ public sealed partial class MainWindow
         WebDavClearSyncPassword.IsChecked = false;
     }
 
-    private async Task LoadWebDav(DaemonClient source)
+    private async Task LoadWebDav(DaemonClient source, bool replaceDraft = false)
     {
-        if (client != source) return;
+        if (client != source || WebDavOperationBusy) return;
         if (!source.Supports("webdav.sync"))
         {
             webDavView = null;
@@ -121,8 +136,8 @@ public sealed partial class MainWindow
             webDavUnavailable = false;
             webDavNeedsRefresh = false;
             webDavView = view;
-            webDavNotice = null;
-            FillWebDavFields(view);
+            if (replaceDraft) webDavNotice = null;
+            if (replaceDraft || !WebDavFormEdited()) FillWebDavFields(view);
         }
         catch (Exception error)
         {
@@ -149,12 +164,12 @@ public sealed partial class MainWindow
 
     private async void RefreshWebDavClick(object sender, RoutedEventArgs e)
     {
-        if (client is { } source) await LoadWebDav(source);
+        if (client is { } source) await LoadWebDav(source, replaceDraft: true);
     }
 
     private async void SaveWebDavClick(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || webDavBusy || !source.Supports("webdav.sync")) return;
+        if (client is not { } source || WebDavOperationBusy || !source.Supports("webdav.sync")) return;
         JsonObject body;
         try
         {
@@ -205,7 +220,7 @@ public sealed partial class MainWindow
 
     private async void TestWebDavClick(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || webDavBusy || !source.Supports("webdav.sync")) return;
+        if (client is not { } source || WebDavOperationBusy || !source.Supports("webdav.sync")) return;
         webDavBusy = true;
         webDavNotice = "正在测试 WebDAV 连接…";
         PaintWebDav();
@@ -232,7 +247,7 @@ public sealed partial class MainWindow
 
     private async void PullWebDavClick(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || webDavBusy || !source.Supports("webdav.sync")) return;
+        if (client is not { } source || WebDavOperationBusy || !source.Supports("webdav.sync")) return;
         webDavBusy = true;
         webDavNotice = "正在下载并校验云端备份（不修改本机配置）…";
         PaintWebDav();
@@ -265,16 +280,13 @@ public sealed partial class MainWindow
 
     private async Task ConfirmWebDavWrite(WebDavWrite operation)
     {
-        if (client is not { } source || webDavBusy || webDavNeedsRefresh || webDavView is not { } view ||
+        if (client is not { } source || WebDavOperationBusy || webDavNeedsRefresh || webDavView is not { } view ||
             !source.Supports("webdav.sync") || !source.Supports("webdav.expected_target")) return;
 
         // Freeze the exact saved values before opening the dialog. A later read must never
         // substitute another client's settings for the destination the operator saw.
         var target = view.Target;
-        if (WebDavUrl.Text != target.Url || WebDavUsername.Text != target.Username ||
-            WebDavRemotePath.Text != target.RemotePath || WebDavEnabled.IsChecked != target.Enabled ||
-            WebDavPassword.Password.Length != 0 || WebDavSyncPassword.Password.Length != 0 ||
-            WebDavClearPassword.IsChecked == true || WebDavClearSyncPassword.IsChecked == true)
+        if (WebDavFormEdited() || webDavFormTarget != target)
         {
             webDavNotice = "表单与已保存的 WebDAV 配置不同。请先保存修改或刷新配置，再确认上传或恢复。";
             PaintWebDav();

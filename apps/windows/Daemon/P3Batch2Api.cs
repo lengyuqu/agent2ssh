@@ -200,8 +200,14 @@ internal sealed partial class DaemonClient
     internal Task<DesktopWebDavStatus> TestWebDav(CancellationToken ct) =>
         Manage<DesktopWebDavStatus>(HttpMethod.Post, "webdav/test", new JsonObject(), ct, readOnly: true);
 
-    internal Task<DesktopWebDavStatus> PushWebDav(WebDavTarget target, CancellationToken ct) =>
-        Manage<DesktopWebDavStatus>(HttpMethod.Post, "webdav/push", target.Request(), ct);
+    internal Task<DesktopWebDavConfigView> WebDavConfig(Guid instance, CancellationToken ct) =>
+        Manage<DesktopWebDavConfigView>(HttpMethod.Get, "webdav/config", null, ct, readOnly: true,
+            workflowInstance: instance);
+
+    internal Task<DesktopWebDavStatus> PushWebDav(WebDavTarget target, CancellationToken ct,
+        Guid? instance = null, Action? sending = null) =>
+        Manage<DesktopWebDavStatus>(HttpMethod.Post, "webdav/push", target.Request(), ct,
+            workflowInstance: instance, sending: sending);
 
     internal Task<DesktopWebDavPullResult> PullWebDav(CancellationToken ct) =>
         Manage<DesktopWebDavPullResult>(HttpMethod.Post, "webdav/pull", new JsonObject(), ct);

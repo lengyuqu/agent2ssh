@@ -11,6 +11,55 @@ namespace Agent2SSHNative;
 /// secret and clearing requires the explicit checkbox.</summary>
 internal static class WebDavModel
 {
+    internal const string DraftNotice = "有未保存的 WebDAV 修改。请保存，或用「刷新」放弃修改并重新载入已保存配置。";
+
+    internal static bool FormEdited(WebDavTarget original, WebDavTarget current, bool typedSecret, bool clearSecret) =>
+        original != current || typedSecret || clearSecret;
+
+    internal static string? UploadBlock(DesktopWebDavConfigView view)
+    {
+        if (!view.Configured) return "WebDAV 尚未配置，请填写服务器和远端路径后保存。";
+        if (!view.Enabled) return "WebDAV 尚未启用，请启用并保存配置。";
+        if (!view.SyncPasswordConfigured) return "请设置并保存同步加密密码。";
+        if (!TryUploadDestination(view.Target, out _)) return "无法核对 WebDAV 上传地址，请检查服务器和远端路径。";
+        return null;
+    }
+
+    internal static bool SameUploadConfig(DesktopWebDavConfigView original, DesktopWebDavConfigView current) =>
+        original.Target == current.Target && original.Configured == current.Configured &&
+        original.PasswordConfigured == current.PasswordConfigured &&
+        original.SyncPasswordConfigured == current.SyncPasswordConfigured;
+
+    internal static bool TryUploadDestination(WebDavTarget target, out Uri? destination)
+    {
+        destination = null;
+        if (string.IsNullOrWhiteSpace(target.Url) || string.IsNullOrWhiteSpace(target.RemotePath) ||
+            !Uri.TryCreate(target.Url.Trim().TrimEnd('/') + "/", UriKind.Absolute, out var server) ||
+            server.Scheme is not ("http" or "https") || server.UserInfo.Length > 0 ||
+            server.Query.Length > 0 || server.Fragment.Length > 0 ||
+            !Uri.TryCreate(server, target.RemotePath.TrimStart('/'), out var file) ||
+            server.GetLeftPart(UriPartial.Authority) != file.GetLeftPart(UriPartial.Authority) ||
+            file.UserInfo.Length > 0 || file.Query.Length > 0 || file.Fragment.Length > 0) return false;
+        destination = file;
+        return true;
+    }
+
+    internal static bool UploadConfirmed(WebDavTarget target, DesktopWebDavStatus status) =>
+        status.LastSuccess == true && status.LastAction == "upload" &&
+        status.LastRemotePath == target.RemotePath && status.LastUploadedBytes is > 0;
+
+    internal static string DescribeUploadReadback(DesktopWebDavConfigView before, DesktopWebDavConfigView after)
+    {
+        if (!SameUploadConfig(before, after)) return "只读核对发现已保存的配置发生变化，请在原目标核对备份。";
+        var status = after.Status;
+        if (status.LastSyncAt != before.Status.LastSyncAt && UploadConfirmed(before.Target, status))
+            return "只读核对读到该路径有较新的上传成功记录，当前请求仍缺少可关联的回执。";
+        if (status.LastSyncAt != before.Status.LastSyncAt && status.LastAction == "upload" &&
+            status.LastSuccess == false && status.LastRemotePath == before.RemotePath)
+            return "只读核对读到该路径有较新的上传失败记录，请在原目标核对备份。";
+        return "只读核对未发现该路径的新上传结果，请在原目标核对备份。";
+    }
+
     internal static JsonObject BuildUpdate(bool enabled, string url, string username, string remotePath,
         string password, bool clearPassword, string syncPassword, bool clearSyncPassword)
     {
