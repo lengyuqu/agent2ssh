@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -209,13 +209,20 @@ public sealed partial class MainWindow
         FileRemoteDelete.IsEnabled = remote && remoteCount > 0;
         FileUpload.IsEnabled = local && remote && localCount > 0;
         FileDownload.IsEnabled = local && remote && remoteCount > 0;
-        FileCancel.IsEnabled = files.Transfer is { Stop.IsCancellationRequested: false };
+        var localSelection = SelectedFiles(FileLocalList);
+        var remoteSelection = SelectedFiles(FileRemoteList);
+        bool mergeAvailable = local && remote && tab.Source.Supports("sftp.terminal.directory_copy");
+        FileMergeUpload.IsEnabled = mergeAvailable && localSelection.Any(entry => entry.Directory) && localSelection.All(entry => entry.Transferable);
+        FileMergeDownload.IsEnabled = mergeAvailable && remoteSelection.Any(entry => entry.Directory) && remoteSelection.All(entry => entry.Transferable);
+        FileCancel.IsEnabled = files.Transfer is { Stop.IsCancellationRequested: false } ||
+            files.MergePreparation is { IsCancellationRequested: false };
         var task = files.Task;
         bool bindingAlive = task != null && !files.Working && BindingAlive(tab, task);
         // Continue / restart / check are offered only for rows that can really take that
         // action. An older daemon has no resumable rows, so Continue stays hidden for them.
-        bool canContinue = bindingAlive && task!.CanContinue;
-        FileResume.Content = task is { ContinuableCount: > 1 } ? $"继续传输 {task.ContinuableCount} 项" : "继续传输";
+        bool canContinue = bindingAlive && (task!.IsDirectoryMerge ? HasDirectoryMergeRemaining(task) : task.CanContinue);
+        FileResume.Content = task is { IsDirectoryMerge: true } ? "继续合并" :
+            task is { ContinuableCount: > 1 } ? $"继续传输 {task.ContinuableCount} 项" : "继续传输";
         FileResume.Visibility = canContinue ? Visibility.Visible : Visibility.Collapsed;
         bool canRestart = bindingAlive && task!.CanRestart;
         FileRestart.Visibility = canRestart ? Visibility.Visible : Visibility.Collapsed;

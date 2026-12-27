@@ -608,6 +608,7 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -647,7 +648,15 @@
                                     FontSize="11" Padding="8,2,8,2"
                                     AutomationProperties.AutomationId="FileBatchDetail"/>
                         </StackPanel>
-                        <TextBlock Grid.Row="3" Grid.ColumnSpan="2" x:Name="FileStatus" TextTrimming="CharacterEllipsis"
+                        <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="6">
+                            <Button x:Name="FileMergeUpload" Content="合并上传 →" Click="PreviewDirectoryMerge"
+                                    IsEnabled="False" AutomationProperties.AutomationId="FileMergeUpload"
+                                    ToolTipService.ToolTip="递归预览并串行合并所选本机目录"/>
+                            <Button x:Name="FileMergeDownload" Content="← 合并下载" Click="PreviewDirectoryMerge"
+                                    IsEnabled="False" AutomationProperties.AutomationId="FileMergeDownload"
+                                    ToolTipService.ToolTip="递归预览并串行合并所选远端目录"/>
+                        </StackPanel>
+                        <TextBlock Grid.Row="4" Grid.ColumnSpan="2" x:Name="FileStatus" TextTrimming="CharacterEllipsis"
                                    Foreground="#BAC9DB" AutomationProperties.LiveSetting="Polite"/>
                     </Grid>
                     <Grid x:Name="AdvancedSftpOverlay" Grid.RowSpan="5" Grid.ColumnSpan="2" Visibility="Collapsed"
