@@ -49,4 +49,32 @@ final class SystemConnectionRecoveryTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(40))
         XCTAssertEqual(received, [.wake])
     }
+    @MainActor
+    func testNetworkRecoveryWaitsForAUsablePathAndDoesNotCancelWake() async throws {
+        let monitor = SystemConnectionMonitor(notifications: NotificationCenter(), settle: .milliseconds(25))
+        var received = [SystemConnectionTrigger]()
+        monitor.start(observeNetwork: false) { received.append($0) }
+        defer { monitor.stop() }
+
+        monitor.networkPathChanged(usable: true)
+        monitor.networkPathChanged(usable: false)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(received, [])
+
+        monitor.networkPathChanged(usable: true)
+        let deadline = ContinuousClock.now + .seconds(1)
+        while received.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(received, [.network])
+
+        monitor.schedule(.wake)
+        monitor.networkPathChanged(usable: false)
+        let wakeDeadline = ContinuousClock.now + .seconds(1)
+        while received.count == 1 && ContinuousClock.now < wakeDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(received, [.network, .wake])
+    }
+
 }

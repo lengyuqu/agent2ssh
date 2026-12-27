@@ -35,6 +35,7 @@ final class RemoteWorkflowStore {
         guard !busy, let registry, registry.entries.contains(entry) else { return }
         let leaving = active
         let current = leaving ?? local
+        guard current.fileBrowser.prepareToLeave(current) else { return }
         let confirmedQuickSession = current.quickTerminal.session?.id
         let confirmedFileTransfer = current.fileBrowser.transfer?.id
         if leaving != nil || current.fileBrowser.transferring {
@@ -47,6 +48,10 @@ final class RemoteWorkflowStore {
         defer { busy = false }
         do {
             let workspace = try await local.remoteWorkspace(alias: entry.alias, registry: registry.revision)
+            guard current.fileBrowser.prepareToLeave(current) else {
+                workspace.stop()
+                return
+            }
             let quickChanged = current.quickTerminal.session.map { $0.id != confirmedQuickSession } ?? false
             let newTransfer = current.fileBrowser.transfer.map { $0.id != confirmedFileTransfer } ?? false
             if (quickChanged || newTransfer), !confirmLeaving(current) {
@@ -69,20 +74,31 @@ final class RemoteWorkflowStore {
         guard !busy, !refreshing, !needsReselection, let active else { return }
         refreshing = true
         defer { refreshing = false }
-        do {
-            try await active.refreshRemoteWorkflow()
-            if self.active === active { connectionError = nil }
-        } catch {
+        let retryDelays: [Duration] = [.milliseconds(350), .seconds(1), .seconds(2)]
+        for attempt in 0...retryDelays.count {
             guard !Task.isCancelled, self.active === active else { return }
-            active.markRemoteOffline()
-            let code = (error as? DaemonError)?.code
-            needsReselection = code == "remote_registry_changed" || code == "remote_instance_changed"
-            connectionError = Self.message(error)
+            do {
+                try await active.refreshRemoteWorkflow()
+                if !Task.isCancelled, self.active === active { connectionError = nil }
+                return
+            } catch {
+                guard !Task.isCancelled, self.active === active else { return }
+                let code = (error as? DaemonError)?.code
+                needsReselection = code == "remote_registry_changed" || code == "remote_instance_changed"
+                let retry = attempt < retryDelays.count && Self.isTransient(error)
+                // A health or inventory read can fail while an already attached
+                // terminal still has a usable WebSocket. Let it report its own
+                // loss during the brief recovery window.
+                active.markRemoteOffline(preserveTerminals: retry)
+                connectionError = Self.message(error)
+                guard retry else { return }
+                do { try await Task.sleep(for: retryDelays[attempt]) } catch { return }
+            }
         }
     }
 
     func returnToLocal(_ local: Workspace, confirmLeaving: (Workspace) -> Bool) {
-        guard !busy, let active, confirmLeaving(active) else { return }
+        guard !busy, let active, active.fileBrowser.prepareToLeave(active), confirmLeaving(active) else { return }
         active.stop()
         self.active = nil
         needsReselection = false
@@ -94,6 +110,17 @@ final class RemoteWorkflowStore {
     func stop() {
         active?.stop()
         active = nil
+    }
+
+    private static func isTransient(_ error: any Error) -> Bool {
+        if let error = error as? DaemonError { return error.code == "remote_unavailable" }
+        guard let error = error as? URLError else { return false }
+        switch error.code {
+        case .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet, .timedOut:
+            return true
+        default:
+            return false
+        }
     }
 
     private static func message(_ error: any Error) -> String {

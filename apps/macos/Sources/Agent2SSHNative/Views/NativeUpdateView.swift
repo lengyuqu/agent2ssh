@@ -4,10 +4,20 @@ import SwiftUI
 struct NativeUpdateView: View {
     @Bindable var updater = NativeUpdater.shared
     @State private var confirm = false
+    private let installedBuild = NativeBuildInfo.current
 
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
+                Text(L("已安装版本：\(installedBuild.version)（构建 \(installedBuild.build)）")).font(.caption)
+                    .accessibilityIdentifier("update-installed-version")
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(L("源码提交")).foregroundStyle(.secondary)
+                    Text(verbatim: installedBuild.revisionLabel).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("update-installed-revision")
+                }
+                .font(.caption)
                 Toggle(L("启动时自动检查更新"), isOn: $updater.automatic)
                     .accessibilityIdentifier("update-auto")
                 Text(status).fixedSize(horizontal: false, vertical: true)

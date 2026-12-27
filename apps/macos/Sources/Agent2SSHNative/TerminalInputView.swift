@@ -746,11 +746,19 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
               event.modifierFlags.intersection([.command, .shift, .control, .option]) == .command else {
             return super.performKeyEquivalent(with: event)
         }
+        let edit: (Any?) -> Void
         switch event.charactersIgnoringModifiers?.lowercased() {
-        case "a": selectAll(nil)
-        case "c": copy(nil)
-        case "v": paste(nil)
+        case "a": edit = selectAll
+        case "c": edit = copy
+        case "v": edit = paste
         default: return super.performKeyEquivalent(with: event)
+        }
+        if hasMarkedText() {
+            // The window offers key equivalents before keyDown. Give this
+            // stroke to AppKit once so the Edit menu cannot intercept it.
+            keyDown(with: event)
+        } else {
+            edit(nil)
         }
         return true
     }

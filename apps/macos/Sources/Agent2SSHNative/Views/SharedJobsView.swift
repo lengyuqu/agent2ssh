@@ -800,7 +800,8 @@ private struct ManagedBatchPreviewSection: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         ForEach(resolution, id: \.id) { step in
-                            Label(step.relativePath + " → " + step.destination,
+                            Label((plan.preview?.tree.hasMultipleSourceDirectories == true ? step.source : step.relativePath)
+                                + " → " + step.destination,
                                   systemImage: step.kind == .file ? "doc" : "folder")
                                 .font(.caption.monospaced()).textSelection(.enabled)
                         }
@@ -854,14 +855,18 @@ private struct ManagedBatchPreviewSection: View {
                     ForEach(conflicts) { conflict in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(conflict.path).textSelection(.enabled)
+                                Text(conflict.sourcePath ?? conflict.path).textSelection(.enabled)
+                                if let existing = conflict.duplicateSource {
+                                    Text(existing).font(.caption.monospaced()).textSelection(.enabled)
+                                    Text(L("多个来源使用同一个目标文件名。")).font(.caption).foregroundStyle(.secondary)
+                                }
                                 if let path = conflict.destinationPath {
                                     Text(path).font(.caption.monospaced()).textSelection(.enabled)
                                 }
                                 if let destination = conflict.destination, conflict.source == .regular || conflict.source == .directory {
                                     Text(L("源：\(kind(conflict.source)) · 目标：\(kind(destination))"))
                                         .font(.caption).foregroundStyle(.secondary)
-                                } else {
+                                } else if conflict.duplicateSource == nil {
                                     Text(L("源符号链接与特殊文件会跳过")).font(.caption).foregroundStyle(.secondary)
                                 }
                             }

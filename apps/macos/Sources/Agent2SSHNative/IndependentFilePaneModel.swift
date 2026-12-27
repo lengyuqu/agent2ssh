@@ -8,6 +8,26 @@ final class IndependentFilePaneModel {
         case host(String)
     }
 
+    enum TypeFilter: String, CaseIterable {
+        case all, directories, files
+
+        var title: String {
+            switch self {
+            case .all: L("全部")
+            case .directories: L("目录")
+            case .files: L("文件")
+            }
+        }
+
+        func includes(_ entry: FileEntry) -> Bool {
+            switch self {
+            case .all: true
+            case .directories: entry.isDirectory
+            case .files: !entry.isDirectory
+            }
+        }
+    }
+
     struct Binding: Equatable {
         let choice: EndpointChoice
         let workspace: UUID
@@ -35,14 +55,21 @@ final class IndependentFilePaneModel {
         var initialName: String { kind == .rename ? entries.first?.name ?? "" : "" }
     }
 
+    let id = UUID()
     let workspace: Workspace
     private let initialLocalPath: String
     private(set) var choice: EndpointChoice = .local
     private(set) var browser: FileBrowser
     private(set) var busy = false
+    var typeFilter: TypeFilter = .all {
+        didSet { browser.selection.formIntersection(visibleEntries.map(\.id)) }
+    }
+    private(set) var appendedFiles: [DirectoryTransferRoot] = []
+    private(set) var appendedRevision = UUID()
     private(set) var error: String?
     private(set) var receiptUnknown = false
     let preview = FilePreviewModel()
+    let permissions = IndependentFilePermissions()
     private var applied: Binding?
     private var navigation = UUID()
 
@@ -82,7 +109,14 @@ final class IndependentFilePaneModel {
     }
 
     var directory: String { browser.path }
-    var selectedEntries: [FileEntry] { currentLocation == nil ? [] : browser.selected }
+    var visibleEntries: [FileEntry] { browser.visible.filter(typeFilter.includes) }
+    var selectedEntries: [FileEntry] {
+        currentLocation == nil ? [] : visibleEntries.filter { browser.selection.contains($0.id) }
+    }
+    var selectedFile: FileEntry? {
+        let selected = selectedEntries
+        return selected.count == 1 && selected.first?.kind == .regular ? selected.first : nil
+    }
     var currentLocation: Location? {
         guard browser.settled, browser.error == nil, let applied, applied == binding else { return nil }
         return Location(binding: applied, directory: Data(directory.utf8), navigation: navigation)
@@ -105,8 +139,38 @@ final class IndependentFilePaneModel {
     }
 
     var canPreviewFile: Bool {
-        currentLocation != nil && browser.selectedFile != nil
+        selectedFile != nil
             && (choice == .local || workspace.supportsShared("sftp.content.bound_route"))
+    }
+
+    var canEdit: Bool {
+        guard !busy, selectedFile != nil, !workspace.fileBrowser.openingEditor else { return false }
+        if choice == .local { return true }
+        return workspace.available && workspace.remoteEditors.supportsBoundEditing(workspace)
+            && (workspace.remoteServiceName == nil || workspace.supportsShared("sftp.browser.attach"))
+    }
+
+    var permissionTarget: IndependentFilePermissions.Target? {
+        guard !busy, let location = currentLocation, let route = endpoint?.route,
+              let revision = location.binding.revision, IndependentFileAPI.browserPermissionsAvailable(workspace)
+        else { return nil }
+        let entries = selectedEntries
+        guard !entries.isEmpty, entries.count <= 20 else { return nil }
+        return .init(location: location, route: route, revision: revision,
+                     paths: entries.map { FilePath.join(directory, $0.name) })
+    }
+
+    func openEditor() async {
+        guard canEdit, let selected = selectedFile, let location = currentLocation, let endpoint else { return }
+        error = nil
+        do {
+            try await workspace.fileBrowser.edit(workspace: workspace, pane: self, location: location,
+                                                endpoint: endpoint, entry: selected)
+        } catch {
+            if currentLocation == location, !(error is CancellationError) {
+                self.error = (error as? DaemonError)?.policyExplanation ?? error.localizedDescription
+            }
+        }
     }
 
     func select(_ choice: EndpointChoice) {
@@ -123,6 +187,9 @@ final class IndependentFilePaneModel {
         let previous = browser
         previous.cancelRead()
         preview.close()
+        permissions.close()
+        workspace.fileBrowser.invalidateEditorLink(paneID: id)
+        clearAppendedFiles()
         let path = choice == .local ? initialLocalPath : "."
         browser = FileBrowser(path: path)
         browser.sort = previous.sort
@@ -145,7 +212,7 @@ final class IndependentFilePaneModel {
     }
 
     func open(_ entry: FileEntry) {
-        guard entry.isDirectory, currentLocation != nil, browser.visible.contains(where: { $0.id == entry.id }) else {
+        guard entry.isDirectory, currentLocation != nil, visibleEntries.contains(where: { $0.id == entry.id }) else {
             return
         }
         navigate(to: FilePath.join(directory, entry.name))
@@ -187,11 +254,13 @@ final class IndependentFilePaneModel {
     func dismiss() {
         browser.cancelRead()
         preview.close()
+        permissions.close()
+        workspace.fileBrowser.invalidateEditorLink(paneID: id)
         applied = nil
     }
 
     func openPreview() {
-        guard canPreviewFile, let entry = browser.selectedFile, let location = currentLocation, let endpoint else {
+        guard canPreviewFile, let entry = selectedFile, let location = currentLocation, let endpoint else {
             return
         }
         let path = FilePath.join(directory, entry.name)
@@ -277,18 +346,60 @@ final class IndependentFilePaneModel {
             && actual.size == original.size && actual.modifiedUnix == original.modifiedUnix
     }
 
-    func transferSource(entries: [FileEntry]? = nil) -> ManagedFileBatchSource? {
+    func chooseLocalDirectory(_ url: URL, at location: Location) {
+        guard !busy, choice == .local, currentLocation == location, url.isFileURL else { return }
+        navigate(to: url.path)
+    }
+
+    func chooseRemoteDirectory(_ path: String, at location: Location) {
+        guard currentLocation == location, endpoint?.route != nil else { return }
+        navigate(to: path)
+    }
+
+    func appendLocalFiles(_ urls: [URL], at location: Location) async {
+        guard !busy, choice == .local, currentLocation == location, !urls.isEmpty else { return }
+        error = nil
+        do {
+            let files = try await IndependentFileAPI.localFileRoots(urls)
+            guard !Task.isCancelled, !busy, choice == .local, currentLocation == location else { return }
+            var seen = Set(appendedFiles.map(\.id))
+            appendedFiles += files.filter { seen.insert($0.id).inserted }
+            appendedRevision = UUID()
+        } catch {
+            if currentLocation == location { self.error = error.localizedDescription }
+        }
+    }
+
+    func removeAppendedFile(_ id: Data) {
+        appendedFiles.removeAll { $0.id == id }
+        appendedRevision = UUID()
+    }
+
+    private func clearAppendedFiles() {
+        appendedFiles.removeAll()
+        appendedRevision = UUID()
+    }
+
+    func transferSource(entries: [FileEntry]? = nil, includingAppended: Bool = false) -> ManagedFileBatchSource? {
         guard let location = currentLocation, let endpoint, let revision = location.binding.revision else { return nil }
         let wanted = entries ?? selectedEntries
-        guard !wanted.isEmpty, wanted.allSatisfy(\.transferable) else { return nil }
-        let available = Dictionary(browser.visible.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard wanted.allSatisfy(\.transferable) else { return nil }
+        let available = Dictionary(visibleEntries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         guard wanted.allSatisfy({ original in available[original.id].map { Self.sameVersion($0, original) } == true })
         else { return nil }
+        if choice == .local, includingAppended, !appendedFiles.isEmpty {
+            var ids = Set<Data>()
+            let regularRoots = wanted.map { DirectoryTransferRoot(directory: directory, entry: $0) }
+            let roots = (regularRoots + appendedFiles).filter { ids.insert($0.id).inserted }
+            return ManagedFileBatchSource(endpoint: endpoint, directory: directory, entries: roots.map(\.entry),
+                                          revision: revision, sourceRoots: roots)
+        }
+        guard !wanted.isEmpty else { return nil }
         return ManagedFileBatchSource(endpoint: endpoint, directory: directory, entries: wanted, revision: revision)
     }
 
     func canPreviewTransfer(to other: IndependentFilePaneModel) -> Bool {
-        IndependentFileTransferIntent(from: self, to: other) != nil
+        IndependentFileTransferIntent(from: self, to: other, includingAppended: true) != nil
     }
 
     func previewTransfer(to other: IndependentFilePaneModel, entries: [FileEntry]? = nil,

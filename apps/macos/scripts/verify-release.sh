@@ -12,6 +12,12 @@ project="$(cd "$(dirname "$0")/.." && pwd -P)"
 source "$project/scripts/localization-bundle.sh"
 repo="$(cd "$project/../.." && pwd -P)"
 cd "$repo"
+revision="$(git rev-parse --verify --end-of-options "$revision^{commit}")"
+if [[ "$revision" != "$(git rev-parse HEAD)" ]]; then
+    echo "The requested source revision does not match this worktree's HEAD." >&2
+    exit 2
+fi
+build_number="${AGENT2SSH_NATIVE_BUILD_NUMBER:-}"
 
 scratch="$(mktemp -d /private/tmp/a2r.XXXXXX)"
 trap 'rm -rf "$scratch"' EXIT
@@ -57,9 +63,12 @@ checksum="$(sed -nE 's/^[[:space:]]+checksum: "([0-9a-f]{64})"$/\1/p' "$project/
 # SwiftPM checks the manifest's SHA-256 when downloading the binary target.
 swift test --package-path "$project" --cache-path "$scratch/swift-cache" --disable-automatic-resolution
 app="$scratch/Agent2SSH Native.app"
-AGENT2SSH_NATIVE_APP_PATH="$app" "$project/scripts/build-app.sh" release
+AGENT2SSH_NATIVE_APP_PATH="$app" AGENT2SSH_NATIVE_BUILD_NUMBER="$build_number" \
+    "$project/scripts/build-app.sh" release
 
 plist="$app/Contents/Info.plist"
+built_revision="$(/usr/libexec/PlistBuddy -c 'Print :Agent2SSHSourceRevision' "$plist")"
+[[ "$built_revision" == "$revision" ]]
 verify_app_icon() {
     local bundle="$1" icon
     icon="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$bundle/Contents/Info.plist")"
@@ -78,6 +87,8 @@ version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plis
 [[ "$cli_version" == "agent2ssh $version" && "$daemon_version" == "agent2ssh-daemon $version" ]]
 {
     printf 'App version: %s\nApp build: %s\n' "$version" "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+    printf 'App source revision: %s\nSource dirty: %s\n' "$built_revision" \
+        "$(/usr/libexec/PlistBuddy -c 'Print :Agent2SSHSourceDirty' "$plist")"
     /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist"
     printf '%s\n' "$cli_version" "$daemon_version"
     [[ "$mcp_present" == "1" ]]

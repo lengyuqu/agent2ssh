@@ -124,6 +124,12 @@ for command in args.dropFirst(3) {
             exit(4)
         }
         press(button, mayQuit: command == "confirm")
+    case "build-info":
+        for id in ["help-app-version", "help-source-revision",
+                   "update-installed-version", "update-installed-revision"] {
+            let item = find(kAXIdentifierAttribute, id)
+            print("VALUE", id, attribute(item, kAXValueAttribute) ?? "" as CFString)
+        }
     case "status", "version":
         let id = command == "version" ? "help-app-version" : "update-" + command
         let item = find(kAXIdentifierAttribute, id)

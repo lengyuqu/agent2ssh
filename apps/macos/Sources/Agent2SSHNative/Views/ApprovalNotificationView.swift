@@ -58,41 +58,11 @@ struct ApprovalNotificationConfirmation: View {
                 Text(L("远程服务 · \(serviceName)"))
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("remote-workflow-decision-service")
+            } else {
+                LabeledContent(L("来源服务"), value: L("本机"))
             }
             Text(L("请核对请求内容，再提交决定。"))
-            LabeledContent(L("主机"), value: plan.request.host)
-            if let address = plan.request.context?.hostAddress {
-                LabeledContent(L("地址"), value: address)
-            }
-            if let source = plan.request.context?.source {
-                LabeledContent(L("来源"), value: source)
-            }
-            LabeledContent(L("风险"), value: ReviewLabels.risk(plan.request.riskLevel))
-            if let policy = plan.request.context?.riskDetails?.matchedPolicy {
-                Text(L("策略  \(policy)"))
-            }
-            if plan.request.context?.riskDetails?.riskUnclassified == true {
-                Text(L("当前命令语言未经过风险分类"))
-                    .foregroundStyle(.orange)
-            }
-            if let expiry = plan.request.expiresAt {
-                LabeledContent(L("有效期"), value: expiry.formatted(date: .abbreviated, time: .standard))
-            }
-            if let reason = plan.request.context?.reason {
-                LabeledContent(L("原因"), value: reason)
-            }
-            if let changeId = plan.request.context?.changeId {
-                LabeledContent(L("变更编号"), value: changeId)
-            }
-            LabeledContent(L("请求 ID"), value: plan.request.id)
-            Text(L("命令")).font(.caption)
-            ScrollView([.vertical, .horizontal]) {
-                Text(plan.request.command)
-                    .font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("approval-notification-command")
-            }
-            .frame(minHeight: 48, idealHeight: 100, maxHeight: 180)
+            ApprovalReviewDetails(request: plan.request, commandID: "approval-notification-command")
             HStack {
                 Spacer()
                 Button(L("取消"), role: .cancel, action: cancel)
@@ -107,5 +77,46 @@ struct ApprovalNotificationConfirmation: View {
         .frame(minWidth: 390, idealWidth: 470)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("approval-notification-review")
+    }
+}
+
+struct ApprovalReviewDetails: View {
+    let request: Approval
+    let commandID: String
+
+    var body: some View {
+        LabeledContent(L("主机"), value: request.host)
+        if let address = request.context?.hostAddress {
+            LabeledContent(L("地址"), value: address)
+        }
+        if let source = request.context?.source {
+            LabeledContent(L("来源"), value: source)
+        }
+        LabeledContent(L("风险"), value: ReviewLabels.risk(request.riskLevel))
+        if let policy = request.context?.riskDetails?.matchedPolicy {
+            Text(L("策略  \(policy)"))
+        }
+        if request.context?.riskDetails?.riskUnclassified == true {
+            Text(L("当前命令语言未经过风险分类"))
+                .foregroundStyle(.orange)
+        }
+        if let expiry = request.expiresAt {
+            LabeledContent(L("有效期"), value: expiry.formatted(date: .abbreviated, time: .standard))
+        }
+        if let reason = request.context?.reason {
+            LabeledContent(L("原因"), value: reason)
+        }
+        if let changeId = request.context?.changeId {
+            LabeledContent(L("变更编号"), value: changeId)
+        }
+        LabeledContent(L("请求 ID"), value: request.id)
+        Text(L("命令")).font(.caption)
+        ScrollView([.vertical, .horizontal]) {
+            Text(request.command)
+                .font(.system(.body, design: .monospaced))
+                .textSelection(.enabled)
+                .accessibilityIdentifier(commandID)
+        }
+        .frame(minHeight: 48, idealHeight: 100, maxHeight: 180)
     }
 }

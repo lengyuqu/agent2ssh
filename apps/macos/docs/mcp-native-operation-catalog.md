@@ -26,12 +26,12 @@ Base64 走当前服务 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_audit` | `core` | 专用 | 审计页查询与筛选。 |
 | `ssh_sftp_read` | `core` | 专用 | Base64 窗口完整读取、分段、翻页及尾部刷新。 |
 | `ssh_sftp_write` | `core` | 专用 | Base64 窗口独占新建、替换和追加，预览后确认。 |
-| `ssh_sftp_ls` | `core` | 专用 | 独立文件管理或终端文件面板的远端列表。 |
+| `ssh_sftp_ls` | `core` | 专用 | 独立文件管理或终端文件面板的远端列表，独立窗口可分类筛选。 |
 | `ssh_sftp_stat` | `core` | 专用 | 远端文件属性，可定位路径并显式读取。 |
 | `ssh_sftp_mkdir` | `core` | 专用 | 独立文件管理或终端文件面板新建文件夹。 |
 | `ssh_sftp_rename` | `core` | 专用 | 独立文件管理或终端文件行重命名。 |
 | `ssh_sftp_rm` | `core` | 专用 | 独立文件管理或终端文件行删除确认。 |
-| `ssh_sftp_upload` | `core` | 专用 | 独立文件管理或终端文件面板选文件上传，支持按能力核对检查点。 |
+| `ssh_sftp_upload` | `core` | 专用 | 独立窗口可跨目录追加上传项。终端文件面板也可上传，按能力核对检查点。 |
 | `ssh_sftp_download` | `core` | 专用 | 独立文件管理或终端文件面板选文件下载，支持按能力核对检查点。 |
 | `ssh_session_open` | `core` | 专用 | M5-04 持久终端新建表单，面板仅预填 SSH 目标。 |
 | `ssh_session_write` | `core` | 专用 | M5-04 持久终端详情启用写入并预览确认。 |
@@ -74,7 +74,7 @@ Base64 走当前服务 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_remove_host` | `admin` | 仅导航 | 输入完整别名定位主机，另行确认删除。 |
 | `ssh_gate_status` | `admin` | 专用 | 概览和顶部执行门禁状态。 |
 | `ssh_approval_list` | `admin` | 专用 | 概览与审批侧栏。 |
-| `ssh_approval_respond` | `admin` | 仅导航 | 定位审批栏或指定请求，人工核对后决定。支持改写的请求可另行确认改写内容。 |
+| `ssh_approval_respond` | `admin` | 仅导航 | 定位审批栏或指定请求，人工核对后决定。可以脱敏复制或带入执行窗口。支持改写的请求可另行确认改写内容。 |
 | `ssh_approval_policies_list` | `admin` | 专用 | 设置 → 审阅 → 审批策略，可编辑和确认保存。 |
 | `ssh_approval_check` | `admin` | 专用 | 设置 → 审阅，用当前草稿进行匹配测试。 |
 | `ssh_webhook_config` | `admin` | 专用 | 设置 → 通知，编辑和保存。 |

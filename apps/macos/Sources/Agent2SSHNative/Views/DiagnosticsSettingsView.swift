@@ -160,7 +160,7 @@ struct DiagnosticsSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("settings-notifications-refusal")
                 } else {
-                    Text(L("通知只提示「有新的审批」或「出现异常」，正文不含命令或凭据，也没有批准、拒绝或执行按钮。点按只会打开对应页面，不会做出任何决定。"))
+                    Text(L("通知正文不含命令或凭据。点按通知打开对应页面；审批快捷操作需要解锁，并在应用窗口中核对和确认。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

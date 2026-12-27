@@ -42,7 +42,11 @@ struct ApprovalPanel: View {
     /// approval does not claim a result; this is how the user goes to look.
     var openAudit: ((String, String?) -> Void)? = nil
     var onFold: (() -> Void)? = nil
-    @State private var remoteDecision = ApprovalNotificationReview()
+    @State private var decisionReview = ApprovalNotificationReview()
+    @State private var decisionTask: Task<Void, Never>?
+    @State private var keyboardReview: Approval?
+    @State private var selectedApprovalID: String?
+    @FocusState private var approvalListFocused: Bool
     @State private var rewritePlan: ApprovalRewritePlan?
     @State private var resolvedExpanded = false
     @State private var gateMenu = false
@@ -133,6 +137,7 @@ struct ApprovalPanel: View {
             gateBar
             Divider()
             if filtering { filterBar }
+            if !filtered.isEmpty { keyboardListFocus }
             if let plan = batchPlan {
                 batchConfirm(plan)
             } else if !batch.outcomes.isEmpty, let report = batch.report {
@@ -166,6 +171,9 @@ struct ApprovalPanel: View {
                     }
                     history
                     }.padding(11)
+                }
+                .onChange(of: selectedApprovalID) { _, id in
+                    if let id { proxy.scrollTo(id, anchor: .center) }
                 }
                 .onChange(of: revealed) { _, id in
                     guard let id else { return }
@@ -203,27 +211,126 @@ struct ApprovalPanel: View {
         } message: { _ in
             Text(L("之后的命令请求将不再弹出审批卡片。\n\n仍然生效：已阻止的命令规则、执行门禁暂停、执行限额、审计记录。\n\n切换不会替你处理已经存在的 \(workspace.approvals.count) 条待审批请求，它们仍然需要单独决定。"))
         }
-        .sheet(item: Binding(get: { remoteDecision.plan },
-                             set: { if $0 == nil { remoteDecision.cancel() } })) { plan in
-            ApprovalNotificationConfirmation(plan: plan, serviceName: workspace.remoteServiceName, confirm: {
-                Task {
+        .sheet(item: Binding(get: { decisionReview.plan },
+                             set: { if $0 == nil { decisionReview.cancel() } })) { plan in
+            ApprovalNotificationConfirmation(plan: plan, serviceName: plan.serviceName, confirm: {
+                let parent = NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow
+                decisionTask = Task {
                     do {
-                        try await remoteDecision.confirm(plan.id, submit: workspace.confirmApprovalNotification)
-                    } catch { workspace.noteError(error.localizedDescription) }
+                        try await decisionReview.confirm(plan.id) {
+                            try await workspace.confirmApprovalReview($0) { parent?.isVisible == true }
+                        }
+                    } catch where !Task.isCancelled {
+                        workspace.noteError(error.localizedDescription)
+                    } catch {}
                 }
-            }, cancel: remoteDecision.cancel)
+            }, cancel: decisionReview.cancel)
+        }
+        .sheet(item: $keyboardReview) { request in
+            VStack(alignment: .leading, spacing: 12) {
+                Text(L("复核审批请求")).font(.headline)
+                LabeledContent(L("来源服务"), value: workspace.remoteServiceName ?? L("本机"))
+                ApprovalReviewDetails(request: request, commandID: "approval-keyboard-review-command")
+                HStack {
+                    Spacer()
+                    Button(L("关闭")) { keyboardReview = nil }
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("approval-keyboard-review-close")
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 390, idealWidth: 470)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("approval-keyboard-review")
         }
         .sheet(item: $rewritePlan) { plan in
             ApprovalRewriteEditor(workspace: workspace, plan: plan) { rewritePlan = nil }
         }
+        .onChange(of: filtered.map(\.id)) { _, ids in
+            if let selectedApprovalID, !ids.contains(selectedApprovalID) {
+                self.selectedApprovalID = nil
+            }
+        }
         .onChange(of: workspace.instanceToken) { _, _ in
-            remoteDecision.cancel()
+            clearApprovalReview()
             modeConfirmation.instanceDidChange()
         }
+        .onDisappear { clearApprovalReview() }
         .onChange(of: workspace.locateRequest, initial: true) { _, request in
             guard let request else { return }
             reveal(request)
         }
+    }
+
+    // On macOS the physical Backspace key reports U+007F. SwiftUI's
+    // KeyEquivalent.delete also matches U+0008 on some keyboard paths.
+    private static let backwardDelete = KeyEquivalent("\u{7f}")
+
+    private var keyboardListFocus: some View {
+        Button {
+            selectedApprovalID = selectedApprovalID ?? filtered.first?.id
+            approvalListFocused = true
+        } label: {
+            Label(L("↑↓ 选择 · ↵ 复核 · ⌘↵ 批准 · ⌫ 拒绝"), systemImage: "keyboard")
+                .font(.caption2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.borderless)
+        .focusable()
+        .focused($approvalListFocused)
+        .onChange(of: approvalListFocused) { _, focused in
+            if focused, selectedApprovalID == nil { selectedApprovalID = filtered.first?.id }
+        }
+        .onKeyPress(keys: [.upArrow, .downArrow, .return, .delete, Self.backwardDelete],
+                    phases: [.down, .repeat]) {
+            handleListKey($0)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 4)
+        .accessibilityIdentifier("approval-keyboard-list")
+    }
+
+    private func handleListKey(_ press: KeyPress) -> KeyPress.Result {
+        guard approvalListFocused, let window = NSApp.keyWindow, window.attachedSheet == nil,
+              NSApp.modalWindow == nil, !gateMenu, modeConfirmation.pending == nil,
+              batchPlan == nil, !batch.running, rewritePlan == nil, keyboardReview == nil,
+              decisionReview.plan == nil, !decisionReview.loading, !decisionReview.submitting,
+              !(window.firstResponder is NSTextView), !(window.firstResponder is NSTextField),
+              !(window.firstResponder is TerminalInputView),
+              !NativeKeyboardInput.hasMarkedText(window.firstResponder) else { return .ignored }
+        let modifiers = press.modifiers.intersection([.command, .control, .option, .shift])
+        let rows = filtered
+        if modifiers.isEmpty, press.key == .upArrow || press.key == .downArrow {
+            selectedApprovalID = Self.adjacentApprovalID(selectedApprovalID, in: rows.map(\.id),
+                                                        direction: press.key == .upArrow ? -1 : 1)
+            return .handled
+        }
+        guard press.phase == .down, let request = rows.first(where: { $0.id == selectedApprovalID }) else {
+            return .ignored
+        }
+        if press.key == .return, modifiers.isEmpty {
+            keyboardReview = request
+        } else if press.key == .return, modifiers == .command {
+            decide(request, .approve)
+        } else if (press.key == .delete || press.key == Self.backwardDelete), modifiers.isEmpty {
+            decide(request, .reject)
+        } else {
+            return .ignored
+        }
+        return .handled
+    }
+
+    static func adjacentApprovalID(_ selected: String?, in ids: [String], direction: Int) -> String? {
+        guard let index = ids.firstIndex(where: { $0 == selected }) else { return ids.first }
+        return ids[min(ids.count - 1, max(0, index + direction))]
+    }
+
+    private func clearApprovalReview() {
+        decisionReview.cancel()
+        decisionTask?.cancel()
+        decisionTask = nil
+        selectedApprovalID = nil
+        keyboardReview = nil
+        rewritePlan = nil
     }
 
     /// The highlight behind a revealed card. Deliberately restrained: a border and
@@ -670,7 +777,24 @@ struct ApprovalPanel: View {
     private func card(_ request: Approval, status: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
-                Text(request.host).font(.subheadline.weight(.semibold))
+                if status == "pending" {
+                    Button {
+                        selectedApprovalID = request.id
+                        approvalListFocused = true
+                    } label: {
+                        Text(request.host).font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("approval-select-\(request.id)")
+                    if selectedApprovalID == request.id {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityLabel(L("当前选择"))
+                            .accessibilityIdentifier("approval-keyboard-selected-\(request.id)")
+                    }
+                } else {
+                    Text(request.host).font(.subheadline.weight(.semibold))
+                }
                 Spacer(minLength: 5)
                 Text(ReviewLabels.risk(request.riskLevel)).font(.caption)
                     .foregroundStyle(request.riskLevel == "high" ? .orange : .secondary)
@@ -742,7 +866,7 @@ struct ApprovalPanel: View {
 
     private func approvalDraftActions(_ request: Approval) -> some View {
         let plan = workspace.approvalRewritePlan(request)
-        return HStack {
+        return VStack(alignment: .leading, spacing: 4) {
             if request.context?.rewritable == true {
                 Button(L("改写命令…")) {
                     rewritePlan = workspace.approvalRewritePlan(request)
@@ -751,27 +875,25 @@ struct ApprovalPanel: View {
                 .accessibilityIdentifier("approval-rewrite-open")
                 .help(workspace.approvalRewriteSupported ? "" : L("当前服务无法提交审批改写。"))
             }
-            Button(L("预填到执行窗口…")) {
-                Task { await workspace.openApprovalInExecution(request) }
-            }
-            .disabled(!workspace.available)
-            .accessibilityIdentifier("approval-prefill-execution")
+            ApprovalDraftActions(workspace: workspace, request: request)
         }
         .buttonStyle(.borderless)
         .font(.caption)
     }
 
     private func decide(_ request: Approval, _ decision: ApprovalNotificationDecision) {
-        guard workspace.remoteServiceName != nil else {
-            workspace.respond(to: request.id, approve: decision.approve)
-            return
-        }
-        let route = SystemNotifier.Route(kind: .approval, id: request.id, host: request.host,
-                                        revision: workspace.hostRevision, decision: decision)
+        let window = NSApp.keyWindow
         Task {
             do {
-                try await remoteDecision.open { try await workspace.prepareApprovalNotification(route) }
-            } catch { workspace.noteError(error.localizedDescription) }
+                try await decisionReview.open {
+                    let plan = try await workspace.prepareApprovalListDecision(request, decision: decision)
+                    guard window?.isVisible == true else { throw CancellationError() }
+                    return plan
+                }
+            } catch is CancellationError {
+            } catch {
+                workspace.noteError(error.localizedDescription)
+            }
         }
     }
 
