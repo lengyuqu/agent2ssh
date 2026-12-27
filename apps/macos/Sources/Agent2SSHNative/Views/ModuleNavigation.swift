@@ -85,13 +85,15 @@ enum NavigationModule: String, CaseIterable, Identifiable {
         if workspace.remoteServiceName != nil {
             switch self {
             case .terminal, .hosts: return true
+            case .proxies, .recordings, .keys, .sync, .config, .containers:
+                return RemoteManagementDestination(module: self)?.isAvailable(in: workspace) == true
+            case .dashboard, .activity, .topology: return workspace.isPresentedService
             case .files: return workspace.available
             case .execute:
                 return workspace.available &&
                     (!workspace.hosts.isEmpty || workspace.supportsShared("remote.workflow.advanced"))
             case .approvals, .tunnels, .audit, .residentSessions:
                 return workspace.available && workspace.remoteOperationsSupported
-            default: return false
             }
         }
         switch self {
@@ -194,8 +196,21 @@ struct RelatedNavigation: View {
     var identifier = "related-navigation"
     let open: (NavigationModule) -> Void
 
+    private var links: [NavigationModule] {
+        guard workspace.remoteServiceName != nil else { return source.related }
+        switch source {
+        case .hosts: return source.related + [.proxies, .keys, .config]
+        case .approvals: return source.related + [.config]
+        case .sync: return source.related + [.recordings]
+        case .config: return source.related + [.recordings, .hosts]
+        case .recordings: return source.related + [.sync]
+        case .residentSessions: return source.related + [.execute]
+        default: return source.related
+        }
+    }
+
     var body: some View {
-        let modules = source.related.filter { $0.isAvailable(in: workspace) }
+        let modules = links.filter { $0.isAvailable(in: workspace) }
         if !modules.isEmpty, workspace.remoteServiceName != nil || workspace.remoteWorkflow.active == nil {
             HStack(spacing: 10) {
                 Text(L("关联导航")).foregroundStyle(.secondary)

@@ -300,6 +300,17 @@ final class Workspace {
     /// it empty rather than failing the refresh.
     private(set) var proxies: [HostProxy] = []
     private(set) var proxiesLoaded = false
+    @ObservationIgnored private var remoteSnapshotReadID = UUID()
+    private(set) var remoteOverviewApprovalsLoaded = false
+
+    var remoteObservationAddress: String? {
+        guard let remoteServiceName else { return nil }
+        return parentWorkflow?.registry?.entries.first { $0.alias == remoteServiceName }?.origin
+    }
+
+    var remoteOverviewAuditAvailable: Bool {
+        remoteServiceName != nil && available && isPresentedService && remoteOperationsSupported
+    }
     /// Activity page segment requested through navigation (palette, overview
     /// cards). The page still renders the same segments; this only selects one.
     var activitySection: TunnelSection = .events
@@ -404,6 +415,7 @@ final class Workspace {
     @ObservationIgnored let execution = ExecutionCoordinator()
     @ObservationIgnored let sharedFiles = SharedFileWindows()
     @ObservationIgnored let fileBrowser = IndependentFilesWindow()
+    @ObservationIgnored let backgroundFileTransfers = BackgroundFileTransfers()
     var browserRecoveryScope: StreamRecoveryScope? { streamRecoveryScope }
     /// F27: remote text editor drafts owned by Workspace, so pane switches,
     /// collapsed drawers and main-window hiding never drop unsaved drafts.
@@ -431,6 +443,9 @@ final class Workspace {
     var terminal: TerminalSession? { tabs.current }
     private(set) var available = false
     private(set) var daemonHealth: Health?
+    private var remoteSessionUsageProxy = false
+    private var remoteEventProxy = false
+    @ObservationIgnored private var remoteEventTask: Task<Void, Never>?
     private(set) var eventStreamOnline = false
     private var systemConnectionRecovery: SystemConnectionRecovery<Section>?
     var systemConnectionRecoveryTitle: String? { systemConnectionRecovery?.title }
@@ -548,10 +563,50 @@ final class Workspace {
         }
     }
 
+    /// In-memory registered-service fixture for navigation and confirmation tests.
+    func seedRegisteredPresentationForTest(alias: String, workflow: RemoteWorkflowStore,
+                                           settingsAllowed: Bool, trustedTransport: Bool) {
+        remoteServiceName = alias
+        parentWorkflow = workflow
+        remoteServiceSettingsAllowed = settingsAllowed
+        remoteServiceSettingsTrusted = settingsAllowed && trustedTransport
+        workflow.seedActiveForTest(self)
+    }
+
     @ObservationIgnored private var streamRecoveryScope: StreamRecoveryScope?
 
     var remoteFileServiceBinding: String? {
         daemon?.remoteWorkflow.map { RemoteTextEncoding.sha256Hex(Data($0.prefix.utf8)) }
+    }
+
+    var remoteMetricsSupported: Bool {
+        remoteServiceName != nil && isPresentedService && available && remoteOperationsSupported
+    }
+
+    func paletteMonitorBinding(_ scope: RemotePaletteScope) -> ServiceMonitorBinding? {
+        guard scope.matches(self), remoteMetricsSupported, let health = daemonHealth,
+              let (daemon, revision) = try? executionService() else { return nil }
+        return ServiceMonitorBinding(daemon: daemon, health: health, revision: revision, localRevision: revision)
+    }
+
+    func paletteHealthCollectionOptions(_ scope: RemotePaletteScope, service: ServiceMonitorService) throws
+        -> HealthCollectionOptions {
+        guard let alias = remoteServiceName, service == .remote(alias), let binding = paletteMonitorBinding(scope),
+              let route = binding.daemon.remoteWorkflow else { throw HealthCollectionIssue.changed }
+        guard binding.health.supports(ServiceMonitorAPI.healthCollectionCapability) else {
+            throw HealthCollectionIssue.unsupported
+        }
+        let targets = hosts.compactMap { sharedHostRoute($0.name).map(HealthCollectionOptions.Target.init) }
+            .sorted { $0.id < $1.id }
+        return HealthCollectionOptions(service: service, binding: binding, registry: route.registry, targets: targets)
+    }
+
+    func verifyPaletteMonitorService(_ scope: RemotePaletteScope) async throws {
+        guard scope.matches(self), let (daemon, revision) = try? executionService() else {
+            throw ServiceMonitorIssue.changed
+        }
+        _ = try await daemon.verifyReviewBinding(revision: revision)
+        guard !Task.isCancelled, scope.matches(self) else { throw ServiceMonitorIssue.changed }
     }
 
     func monitorLocalBinding() -> ServiceMonitorBinding? {
@@ -573,6 +628,8 @@ final class Workspace {
         workspace.parentWorkflow = remoteWorkflow
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
+        workspace.remoteSessionUsageProxy = hostCapabilities.contains("remote.workflow.session_usage")
+        workspace.remoteEventProxy = hostCapabilities.contains("remote.workflow.events")
         workspace.remoteContainerPTY = binding.containerTerminal == true
         workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
         workspace.remoteApprovalRewriteProxy = hostCapabilities.contains("remote.workflow.approval_rewrite")
@@ -724,6 +781,15 @@ final class Workspace {
 
     var remoteManagementSupported: Bool { hostCapabilities.contains("remote.workflow.management") }
 
+    var canReadRegisteredHostGroups: Bool {
+        remoteServiceName != nil && available && isPresentedService && remoteManagementSupported
+    }
+
+    func refreshRegisteredHostGroups() {
+        guard canReadRegisteredHostGroups else { return }
+        refresh([.groups])
+    }
+
     var remoteManagementUnavailableMessage: String {
         if daemonHealth?.supports("remote.workflow.management") != true {
             return L("请更新远程服务后使用远程管理。")
@@ -739,6 +805,7 @@ final class Workspace {
         ]
         let privateCapabilities: Set<String> = ["remote.workflow.private_management", "keys.manage", "keys.delete"]
         let advertised = Set(health.capabilities ?? [])
+        let previouslyManaged = remoteManagementSupported
         var next = hostCapabilities.subtracting(capabilities.union(privateCapabilities))
         next.remove(RemoteConnectionAction.capability)
         if allowed == true {
@@ -751,6 +818,12 @@ final class Workspace {
             }
         }
         if next != hostCapabilities { hostCapabilities = next }
+        if previouslyManaged && !remoteManagementSupported {
+            invalidateRemoteSnapshotReads()
+            proxies = []
+            proxiesLoaded = false
+            if remoteOperationsSupported { refresh([.approvals, .gate]) }
+        }
         let connectionIssue = RemoteConnectionSnapshot.State.accessIssue(
             proxySupported: remoteConnectionProxySupported,
             peerSupported: advertised.contains("remote.workflow.management"), permitted: allowed)
@@ -758,7 +831,7 @@ final class Workspace {
             invalidateRemoteConnections()
             remoteConnectionAccessIssue = connectionIssue
         }
-        guard allowed == true else { return }
+        guard remoteManagementSupported else { return }
         refresh([.groups, .proxies])
     }
 
@@ -779,6 +852,11 @@ final class Workspace {
             "forwards.stats", "forwards.control", "forwards.control.save_current",
             "local-environments.list", "local-environments.shells", "approval.notification_instance",
         ]
+        if allowed && remoteSessionUsageProxy && daemonHealth?.supports("sessions.usage") == true {
+            hostCapabilities.insert("sessions.usage")
+        } else {
+            hostCapabilities.remove("sessions.usage")
+        }
         let previous = remoteOperationsSupported
         if allowed, let daemon, let revision {
             hostCapabilities.formUnion(Set(daemonHealth?.capabilities ?? []).intersection(optionalCapabilities))
@@ -790,11 +868,15 @@ final class Workspace {
             refresh([.approvals, .gate])
         } else if previous {
             hostCapabilities.subtract(optionalCapabilities)
+            invalidateRemoteSnapshotReads()
             snippets.reset()
             sessions.reset()
             tunnels.reset()
             broadcast.shutdown()
             review.reset()
+            overviewAudit.reset()
+            topology.clearReveal()
+            remoteOverviewApprovalsLoaded = false
             gate = nil
         }
     }
@@ -809,8 +891,12 @@ final class Workspace {
         let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
         guard self.revision == revision, !Task.isCancelled else { throw CancellationError() }
         try adoptRemoteInventory(inventory)
+        var updated = current
+        updated.revision = revision
+        daemonHealth = updated
         available = true
         configureRemoteOperations(inventory.nonFile == true)
+        updateRemoteEventStream()
         configureAdvancedWorkflow(inventory.advanced == true)
         configureRemoteManagement(inventory.management, sensitive: inventory.privateManagement == true, health: current)
         configureRemoteServiceManagement(inventory.serviceManagement == true,
@@ -841,11 +927,83 @@ final class Workspace {
         hostsLoaded = true
     }
 
+    var remoteEventsSupported: Bool {
+        remoteServiceName != nil && available && remoteEventProxy && remoteOperationsSupported
+    }
+
+    // A peer's events belong only to its review store. Do not route them through
+    // the local system notifier or refresh local service state.
+    func updateRemoteEventStream() {
+        guard remoteEventsSupported, let daemon, daemon.remoteWorkflow != nil,
+              parentWorkflow?.active === self else {
+            stopRemoteEventStream()
+            return
+        }
+        guard remoteEventTask == nil else { return }
+        remoteEventTask = Task { [weak self] in
+            var delay = 500
+            while !Task.isCancelled, self?.remoteEventsSupported == true {
+                do {
+                    let bytes = try await daemon.eventBytes()
+                    defer { bytes.task.cancel() }
+                    var parser = EventStreamParser()
+                    for try await byte in bytes {
+                        guard !Task.isCancelled else { return }
+                        if let event = try parser.consume(byte) {
+                            guard let self, self.remoteEventsSupported,
+                                  self.parentWorkflow?.active === self else { return }
+                            if event.eventType == "stream_connected" { delay = 500 }
+                            self.recordRemoteEvent(event)
+                        }
+                    }
+                    throw DaemonError(message: L("事件流已断开。"))
+                } catch {
+                    guard !Task.isCancelled, let self else { return }
+                    if self.eventStreamOnline { self.review.markGap() }
+                    self.eventStreamOnline = false
+                    self.eventError = error.localizedDescription
+                }
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                delay = min(delay * 2, 8_000)
+            }
+        }
+    }
+
+    private func recordRemoteEvent(_ event: DaemonEvent) {
+        guard review.record(event) else { return }
+        switch event.eventType {
+        case "stream_connected":
+            eventStreamOnline = true
+            eventError = nil
+            refresh([.approvals, .gate])
+        case "event_bus_lagged", "approval_requested", "approval_responded", "gate_changed":
+            refresh([.approvals, .gate])
+        default: break
+        }
+    }
+
+    private func stopRemoteEventStream() {
+        remoteEventTask?.cancel()
+        remoteEventTask = nil
+        if eventStreamOnline { review.markGap() }
+        eventStreamOnline = false
+        eventError = nil
+    }
+
     func markRemoteOffline(preserveTerminals: Bool) {
         guard remoteServiceName != nil else { return }
         available = false
+        stopRemoteEventStream()
         invalidateRemoteConnections()
         connections.removeAll()
+        invalidateRemoteSnapshotReads()
+        remoteOverviewApprovalsLoaded = false
+        proxies = []
+        proxiesLoaded = false
+        gate = nil
+        overviewAudit.reset()
+        topology.clearReveal()
+        tunnels.invalidateSnapshot()
         if !preserveTerminals {
             quickTerminal.session?.close()
             tabs.endAll()
@@ -1039,17 +1197,22 @@ final class Workspace {
 
     func stop() {
         hostReveal = nil
+        backgroundFileTransfers.stop()
         fileBrowser.close()
         quickTerminal.close()
         closeContainerTerminal()
         systemConnectionRecovery = nil
         if remoteServiceName != nil {
+            stopRemoteEventStream()
             playbooks.closeWindow()
             available = false
             revision = nil
             hostRevision = nil
             invalidateRemoteConnections()
             connections.removeAll()
+            remoteOverviewApprovalsLoaded = false
+            overviewAudit.reset()
+            topology.clearReveal()
         }
         lifecycle?.cancel()
         lifecycle = nil
@@ -1403,23 +1566,36 @@ final class Workspace {
     }
 
     func refreshOverview() {
-        credentials.refresh()
-        refresh([.approvals, .gate])
+        if remoteServiceName != nil, !isPresentedService { return }
+        if remoteServiceName == nil { credentials.refresh() }
+        if remoteServiceName == nil || remoteOperationsSupported { refresh([.approvals, .gate]) }
         refreshTopology()
         refreshOverviewAudit()
     }
 
     func refreshTopology() {
-        refresh([.hosts, .connections, .proxies])
+        if remoteServiceName == nil {
+            refresh([.hosts, .connections, .proxies])
+        } else {
+            guard available, isPresentedService else { return }
+            refreshRemoteConnections()
+            if remoteManagementSupported { refresh([.proxies]) }
+            if remoteOperationsSupported, tunnels.capability != .unsupported, !tunnels.loading { tunnels.reload() }
+            return
+        }
         if tunnels.capability != .unsupported, !tunnels.loaded { tunnels.reload() }
         if tunnels.capability == .live { tunnels.refreshStats() }
     }
 
     func fetchOverviewAudit(_ window: OverviewAuditWindow, revision: UUID) async throws -> OverviewAuditSample {
-        let (daemon, revision) = try managementService(available, revision: revision)
+        let allowed = remoteServiceName == nil ? available : remoteOverviewAuditAvailable
+        let (daemon, revision) = try managementService(allowed, revision: revision)
         let generation = self.generation
+        let remoteReadID = remoteSnapshotReadID
         let sample = try await OverviewAuditAPI.fetch(daemon: daemon, revision: revision, window: window)
-        guard generation == self.generation, revision == self.revision else { throw CancellationError() }
+        guard generation == self.generation, revision == self.revision, !Task.isCancelled,
+              remoteServiceName == nil || (remoteReadID == remoteSnapshotReadID && remoteOverviewAuditAvailable)
+        else { throw CancellationError() }
         return sample
     }
 
@@ -1436,18 +1612,40 @@ final class Workspace {
         guard !sections.isEmpty else { return }
         pendingRefresh.formUnion(sections)
         guard refreshTask == nil else { return }
-        refreshTask = Task { [weak self, generation] in
-            await self?.readSnapshots(from: daemon, revision: revision, generation: generation)
+        refreshTask = Task { [weak self, generation, remoteSnapshotReadID] in
+            await self?.readSnapshots(from: daemon, revision: revision, generation: generation,
+                                      remoteReadID: remoteSnapshotReadID)
         }
     }
 
-    private func readSnapshots(from daemon: Daemon, revision: UUID, generation: UUID) async {
-        defer { if self.generation == generation { refreshTask = nil } }
-        while !pendingRefresh.isEmpty, generation == self.generation, !Task.isCancelled {
+    private func invalidateRemoteSnapshotReads() {
+        remoteSnapshotReadID = UUID()
+        refreshTask?.cancel()
+        refreshTask = nil
+        pendingRefresh.removeAll()
+        readErrors.removeAll()
+    }
+
+    private func canReadSnapshot(_ section: Section) -> Bool {
+        guard remoteServiceName != nil else { return true }
+        guard available else { return false }
+        switch section {
+        case .groups, .proxies: return remoteManagementSupported
+        case .approvals, .gate: return remoteOperationsSupported
+        case .hosts, .connections: return true
+        }
+    }
+
+    private func readSnapshots(from daemon: Daemon, revision: UUID, generation: UUID, remoteReadID: UUID) async {
+        var current: Bool { self.generation == generation && remoteSnapshotReadID == remoteReadID }
+        defer { if current { refreshTask = nil } }
+        while !pendingRefresh.isEmpty, current, !Task.isCancelled {
             let requested = pendingRefresh
             let recoveryPass = systemConnectionRecovery?.pass
             pendingRefresh.removeAll()
             for section in Section.allCases where requested.contains(section) {
+                guard current, !Task.isCancelled else { return }
+                guard canReadSnapshot(section) else { continue }
                 do {
                     switch section {
                     case .hosts:
@@ -1456,7 +1654,8 @@ final class Workspace {
                             break
                         }
                         let result = try await daemon.get([Host].self, "/hosts", revision: revision)
-                        guard generation == self.generation else { return }
+                        guard current, !Task.isCancelled else { return }
+                        guard canReadSnapshot(section) else { continue }
                         if !pendingRefresh.contains(section) {
                             hosts = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                             if let selected, !hosts.contains(where: { $0.name == selected }) { self.selected = nil }
@@ -1464,16 +1663,30 @@ final class Workspace {
                             hostsReadError = nil
                         }
                     case .groups:
-                        if canWriteHosts {
-                            let groups = try await daemon.get([HostGroup].self, "/host-groups", revision: revision)
+                        if remoteServiceName != nil {
+                            // Registered inventory always has the group ids. Names are
+                            // optional and may be unavailable on an older or scoped peer.
+                            guard canReadRegisteredHostGroups else {
+                                hostGroups = []
+                                break
+                            }
+                            let groups = try? await daemon.get([HostGroup].self, "/host-groups", revision: revision)
                             guard generation == self.generation else { return }
+                            if !pendingRefresh.contains(section) {
+                                hostGroups = canReadRegisteredHostGroups ? groups ?? [] : []
+                            }
+                        } else if canWriteHosts {
+                            let groups = try await daemon.get([HostGroup].self, "/host-groups", revision: revision)
+                            guard current, !Task.isCancelled else { return }
+                            guard canReadSnapshot(section) else { continue }
                             if !pendingRefresh.contains(section) { hostGroups = groups }
                         } else {
                             hostGroups = []
                         }
                     case .connections:
                         let result = try await daemon.get([Connection].self, "/connections", revision: revision)
-                        guard generation == self.generation else { return }
+                        guard current, !Task.isCancelled else { return }
+                        guard canReadSnapshot(section) else { continue }
                         if !pendingRefresh.contains(section) {
                             connections = result
                             connectionsLoaded = true
@@ -1481,7 +1694,8 @@ final class Workspace {
                     case .proxies:
                         do {
                             let result = try await daemon.get([HostProxy].self, "/proxies", revision: revision)
-                            guard generation == self.generation else { return }
+                            guard current, !Task.isCancelled else { return }
+                            guard canReadSnapshot(section) else { continue }
                             if !pendingRefresh.contains(section) {
                                 proxies = result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                                 proxiesLoaded = true
@@ -1489,22 +1703,26 @@ final class Workspace {
                         } catch let error as DaemonError where error.status == 404 {
                             // A daemon predating the proxy route has no proxies
                             // to show; this is not a refresh failure.
-                            guard generation == self.generation else { return }
+                            guard current, !Task.isCancelled else { return }
+                            guard canReadSnapshot(section) else { continue }
                             proxies = []
                             proxiesLoaded = true
                         }
                     case .approvals:
                         let result = try await daemon.get([Approval].self, "/approvals", revision: revision)
-                        guard generation == self.generation else { return }
+                        guard current, !Task.isCancelled else { return }
+                        guard canReadSnapshot(section) else { continue }
                         if !pendingRefresh.contains(section) {
                             review.replaceApprovals(result)
+                            if remoteServiceName != nil { remoteOverviewApprovalsLoaded = true }
                             uncertainApprovals.subtract(checkingApprovals)
                             uncertainApprovals.formIntersection(Set(review.pending.map(\.id)))
                             checkingApprovals.removeAll()
                         }
                     case .gate:
                         let result = try await daemon.get(Gate.self, "/gate", revision: revision)
-                        guard generation == self.generation else { return }
+                        guard current, !Task.isCancelled else { return }
+                        guard canReadSnapshot(section) else { continue }
                         if !pendingRefresh.contains(section) {
                             gate = result
                             if gateAwaitingSnapshot {
@@ -1518,13 +1736,17 @@ final class Workspace {
                         systemConnectionRecovery?.record(section, pass: recoveryPass, succeeded: true)
                     }
                 } catch {
-                    guard generation == self.generation else { return }
+                    guard current, !Task.isCancelled else { return }
+                    guard canReadSnapshot(section) else { continue }
                     systemConnectionRecovery?.record(section, pass: recoveryPass, succeeded: false)
                     readErrors[section] = error.localizedDescription
                     recovery.capture(.snapshotReadFailed, status: (error as? DaemonError)?.status)
                     if section == .hosts { hostsReadError = error.localizedDescription }
                     if section == .connections { connectionsLoaded = false }
-                    if section == .approvals { checkingApprovals.removeAll() }
+                    if section == .approvals {
+                        checkingApprovals.removeAll()
+                        if remoteServiceName != nil { remoteOverviewApprovalsLoaded = false }
+                    }
                 }
             }
             refreshError = Section.allCases.compactMap { readErrors[$0] }.first

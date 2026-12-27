@@ -758,6 +758,13 @@ struct MainWindow: View {
             else { request.send() }
             return
         }
+        if case let .webDavSync(request) = destination,
+           let source = paletteNavigationScope?.workspace, source.remoteServiceName != nil {
+            guard request.availability(in: source).isEnabled, ModuleNavigationInput.allowsNavigation() else { return }
+            closeCommandPalette(restoreFocus: false)
+            NotificationCenter.default.post(name: WebDavPaletteRequest.remoteNotification, object: request)
+            return
+        }
         guard paletteNavigationScope?.workspace === workspace, workspace.remoteWorkflow.active == nil else {
             closeCommandPalette()
             return

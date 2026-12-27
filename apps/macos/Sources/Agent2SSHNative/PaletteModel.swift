@@ -90,10 +90,13 @@ enum PaletteAvailability: Equatable {
 }
 
 /// A service-level action, independent of the selected SSH host.
-struct WebDavPaletteRequest: Equatable {
+struct WebDavPaletteRequest: Equatable, Sendable {
+    static let remoteNotification = Notification.Name("Agent2SSH.webDavPalette")
     private let workspaceID: ObjectIdentifier
     private let instance: UUID
     private let revision: UUID?
+    private let service: String?
+    private let storeEpoch: UUID
     private let target: DesktopWebDavTarget?
 
     @MainActor
@@ -101,29 +104,75 @@ struct WebDavPaletteRequest: Equatable {
         workspaceID = ObjectIdentifier(workspace)
         instance = workspace.instanceToken
         revision = workspace.hostRevision
+        service = workspace.remoteServiceName
+        storeEpoch = workspace.webdav.epoch
         target = workspace.webdav.config.map(DesktopWebDavTarget.init)
     }
 
     @MainActor
+    private func matchesService(_ workspace: Workspace) -> Bool {
+        workspaceID == ObjectIdentifier(workspace) && instance == workspace.instanceToken
+            && revision == workspace.hostRevision && service == workspace.remoteServiceName
+            && storeEpoch == workspace.webdav.epoch && workspace.isPresentedService
+    }
+
+    @MainActor
     func availability(in workspace: Workspace) -> PaletteAvailability {
-        guard workspace.remoteServiceName == nil, workspace.isPresentedService, self == Self(workspace) else {
+        guard matchesService(workspace), target == workspace.webdav.config.map(DesktopWebDavTarget.init) else {
             return .disabled(L("导航来源已变化，请重新选择。"))
         }
         guard workspace.available, revision != nil else {
-            return .disabled(L("本地 daemon 离线或尚未就绪"))
+            return .disabled(service == nil ? L("本地 daemon 离线或尚未就绪") : L("当前远程服务离线或尚未就绪。"))
+        }
+        if service != nil {
+            guard workspace.remoteServiceSettingsAvailable else {
+                return .disabled(workspace.remoteManagementUnavailableMessage)
+            }
+            guard workspace.remoteServiceSettingsTrusted else {
+                return .disabled(L("此设置需要 HTTPS 或回环连接。"))
+            }
+            guard RemoteManagementDestination.settings(.webdav).isAvailable(in: workspace) else {
+                return .disabled(L("当前服务不提供此模块"))
+            }
         }
         guard workspace.configSync.pendingConfirmation == nil else {
             return .disabled(L("请先完成当前配置确认。"))
         }
-        if let reason = workspace.webdav.pushUnavailableReason { return .disabled(reason) }
+        let store = workspace.webdav
+        if service != nil, store.config == nil, store.canConfirmRemoteTarget,
+           !store.formDirty, !store.loading, store.busy == nil, store.pendingConfirmation == nil {
+            return .enabled
+        }
+        if let reason = store.pushUnavailableReason { return .disabled(reason) }
         return .enabled
     }
 
     @MainActor
     func prepare(in workspace: Workspace) -> Bool {
-        guard availability(in: workspace).isEnabled, workspace.webdav.beginPush() else { return false }
+        guard service == nil, availability(in: workspace).isEnabled, workspace.webdav.beginPush() else { return false }
         workspace.settingsSection = .configSync
         return true
+    }
+
+    @MainActor
+    func prepareRegistered(in workspace: Workspace, openSettings: @MainActor () -> Bool) async -> Bool {
+        guard service != nil, availability(in: workspace).isEnabled else { return false }
+        let store = workspace.webdav
+        await store.loadConfig(force: true)
+        guard !Task.isCancelled, matchesService(workspace), store.loadError == nil,
+              let current = store.config.map(DesktopWebDavTarget.init), target == nil || target == current
+        else { return false }
+        let refreshed = Self(workspace)
+        guard refreshed.availability(in: workspace).isEnabled, openSettings() else { return false }
+        return store.beginPush(registeredShortcut: refreshed)
+    }
+
+    @MainActor
+    func canConfirmRegistered(in workspace: Workspace) -> Bool {
+        service != nil && revision != nil && target != nil && matchesService(workspace)
+            && target == workspace.webdav.config.map(DesktopWebDavTarget.init)
+            && RemoteManagementDestination.settings(.webdav).isAvailable(in: workspace)
+            && workspace.configSync.pendingConfirmation == nil
     }
 }
 
@@ -671,13 +720,23 @@ enum McpPaletteDirectory {
 }
 
 enum PaletteModel {
+    @MainActor
+    private static func webDavSyncCommand(in workspace: Workspace) -> PaletteCommand {
+        let request = WebDavPaletteRequest(workspace)
+        return PaletteCommand(
+            id: "tool:webdav-sync", group: .tools, title: L("WebDAV 立即同步…"),
+            detail: L("在 WebDAV 设置中核对目标并确认上传"), shortcut: nil, systemImage: "arrow.triangle.2.circlepath",
+            keywords: ["WebDAV", "Sync now", "upload", "backup", "立即同步", "上传", "备份"],
+            availability: request.availability(in: workspace), destination: .webDavSync(request))
+    }
+
     /// All native palette actions for the current workspace snapshot. Pure
     /// navigation/prefill: there is intentionally no approve, reject, delete,
     /// reset-config or execute-item destination in this enum.
     @MainActor
     static func commands(for workspace: Workspace, query: String = "") -> [PaletteCommand] {
         if workspace.remoteServiceName != nil {
-            return RemotePaletteModel.commands(for: workspace, query: query)
+            return RemotePaletteModel.commands(for: workspace, query: query) + [webDavSyncCommand(in: workspace)]
         }
         let navigation = NavigationModule.shortcuts.map { module in
             PaletteCommand(id: "module:\(module.id)", group: .pages, title: module.title,
@@ -888,12 +947,7 @@ enum PaletteModel {
             availability: workspace.broadcastCandidates().count >= 2 ? .enabled : .disabled(L("需要至少 2 个已连接的终端窗格")),
             destination: .openBroadcast))
 
-        let webDavSync = WebDavPaletteRequest(workspace)
-        items.append(PaletteCommand(
-            id: "tool:webdav-sync", group: .tools, title: L("WebDAV 立即同步…"),
-            detail: L("在 WebDAV 设置中核对目标并确认上传"), shortcut: nil, systemImage: "arrow.triangle.2.circlepath",
-            keywords: ["WebDAV", "Sync now", "upload", "backup", "立即同步", "上传", "备份"],
-            availability: webDavSync.availability(in: workspace), destination: .webDavSync(webDavSync)))
+        items.append(webDavSyncCommand(in: workspace))
 
         // Settings pages
         let sections: [(SettingsSection, String, String, [String], Bool)] = [

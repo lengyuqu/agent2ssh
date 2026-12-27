@@ -14,6 +14,8 @@ struct OrderedSFTPBatchPreview {
 @MainActor @Observable
 final class OrderedSFTPBatchModel {
     let workspace: Workspace
+    let selection: OrderedSFTPSelection?
+    private let refreshSelection: () -> Void
     var host = "" { didSet { preview = nil } }
     var stopOnError = true { didSet { preview = nil } }
     var drafts = [OrderedSFTPDraft()] { didSet { preview = nil } }
@@ -26,24 +28,36 @@ final class OrderedSFTPBatchModel {
     private(set) var error: String?
     private var receiptService: String?
 
-    init(workspace: Workspace, host: String?, checksumPath: String? = nil) {
+    init(workspace: Workspace, host: String?, checksumPath: String? = nil,
+         selection: OrderedSFTPSelection? = nil, refreshSelection: @escaping () -> Void = {}) {
         self.workspace = workspace
-        self.host = host ?? workspace.hosts.first?.name ?? ""
-        if let checksumPath {
+        self.selection = selection
+        self.refreshSelection = refreshSelection
+        self.host = selection?.scope.route.host.name ?? host ?? workspace.hosts.first?.name ?? ""
+        if let selection {
+            drafts = selection.drafts
+        } else if let checksumPath {
             drafts = [OrderedSFTPDraft(action: .checksum, path: checksumPath)]
         }
     }
 
     static let boundRoute = "sftp.batch.bound_route"
 
+    private var selectionIsCurrent: Bool {
+        guard let selection else { return true }
+        return workspace.isPresentedService && selection.scope.isCurrent(in: workspace)
+    }
+
     var supportsStop: Bool { workspace.supportsShared("sftp.batch.stop_on_error") }
     var canStart: Bool {
         workspace.canUseIndependentFileTools
-            && workspace.supportsShared(Self.boundRoute) && !busy && batchID == nil && !drafts.isEmpty
+            && workspace.supportsShared(Self.boundRoute) && selectionIsCurrent &&
+            !busy && batchID == nil && (1...OrderedSFTPRequest.itemLimit).contains(drafts.count)
     }
 
     var canQuery: Bool {
         guard !busy, workspace.canUseIndependentFileTools, workspace.supportsShared("sftp.batch") else { return false }
+        if selection != nil, !workspace.isPresentedService { return false }
         if batchID != nil { return receiptService == workspace.remoteServiceName }
         return UUID(uuidString: receiptQuery) != nil
     }
@@ -66,7 +80,8 @@ final class OrderedSFTPBatchModel {
         for (index, draft) in drafts.enumerated() {
             do {
                 let alias = draft.host.isEmpty ? host : draft.host
-                guard let route = routes[alias] ?? workspace.sharedHostRoute(alias) else {
+                guard (selection.map { alias == $0.scope.route.host.name } ?? true),
+                      let route = routes[alias] ?? workspace.sharedHostRoute(alias) else {
                     throw DaemonError(message: L("请选择主机"))
                 }
                 let item = try draft.prepare(host: host, route: route)
@@ -89,7 +104,7 @@ final class OrderedSFTPBatchModel {
     func isCurrent(_ plan: OrderedSFTPBatchPreview) -> Bool {
         workspace.hostRevision == plan.revision && workspace.daemonHealth?.instanceId == plan.instance
             && workspace.remoteServiceName == plan.service && workspace.canUseIndependentFileTools
-            && workspace.supportsShared(Self.boundRoute)
+            && workspace.supportsShared(Self.boundRoute) && selectionIsCurrent
             && (plan.stopOnError == nil || supportsStop)
             && plan.routes.allSatisfy { alias, route in
                 workspace.sharedHostRoute(alias).map(RemoteEditorRoutePayload.init(route:)) == .init(route: route)
@@ -119,6 +134,7 @@ final class OrderedSFTPBatchModel {
                 body: OrderedSFTPRequest(batchId: id, items: plan.items, stopOnError: plan.stopOnError),
                 timeout: 600)
             try accept(received, id: id)
+            if received.finished { refreshSelection() }
         } catch {
             self.error = (error as? DaemonError)?.policyExplanation ?? error.localizedDescription
         }
@@ -139,6 +155,7 @@ final class OrderedSFTPBatchModel {
             try accept(received, id: id)
             batchID = id
             receiptService = service
+            if received.finished { refreshSelection() }
         } catch {
             self.error = error.localizedDescription
         }
@@ -151,7 +168,7 @@ final class OrderedSFTPBatchModel {
         report = nil
         receiptQuery = ""
         error = nil
-        drafts = [OrderedSFTPDraft()]
+        drafts = selection?.drafts ?? [OrderedSFTPDraft()]
     }
 
     private func accept(_ received: OrderedSFTPReport, id: UUID) throws {

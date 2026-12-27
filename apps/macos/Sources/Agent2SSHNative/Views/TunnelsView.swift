@@ -9,6 +9,7 @@ import SwiftUI
 struct TunnelsView: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
+    var paletteTarget: RemotePaletteTunnelTarget?
     @State private var editor: TunnelEditorDraft?
     @State private var creationBatch: TunnelBatch?
     @State private var showingCreationBatch = false
@@ -29,6 +30,7 @@ struct TunnelsView: View {
     }
 
     private func matchingRules(for target: TopologyTunnelTarget) -> Set<UUID> {
+        if let matches = target.matches(workspace.tunnels.rules) { return matches }
         let request = TopologyNavigationRequest.endpoint(nodeID: target.nodeID, address: target.address)
         guard case .success(.tunnels(let current)) = TopologyModel.navigation(
             request, in: workspace, from: TopologyNavigationScope(workspace)) else { return [] }
@@ -41,14 +43,14 @@ struct TunnelsView: View {
     }
 
     var body: some View {
-        let target = topologyTarget
+        let target = paletteTarget == nil ? topologyTarget : nil
         let relatedIDs = target.map(matchingRules(for:)) ?? []
         let scope = TunnelListScope(sorted: store.sorted, host: store.hostFilter, revealing: relatedIDs)
         VStack(alignment: .leading, spacing: 0) {
             header
-            toolbar(scope)
-            if store.loaded && store.capability != .unsupported {
-                filterBar(scope)
+            if paletteTarget == nil {
+                toolbar(scope)
+                if store.loaded && store.capability != .unsupported { filterBar(scope) }
             }
             if let target {
                 topologyLocation(target, relatedCount: relatedIDs.count, filterLifted: scope.liftedForTopology)
@@ -57,14 +59,18 @@ struct TunnelsView: View {
                 Text(batchMessage).font(.caption).foregroundStyle(.orange).padding(.horizontal, 12)
             }
             Divider()
-            content(scope: scope, relatedIDs: relatedIDs)
+            if let paletteTarget {
+                paletteContent(paletteTarget)
+            } else {
+                content(scope: scope, relatedIDs: relatedIDs)
+            }
         }
         .background(.background)
         .task {
-            if !store.loaded { store.reload() }
-            store.startPolling()
+            if !store.loaded || paletteTarget != nil { store.reload() }
+            if paletteTarget == nil { store.startPolling() }
         }
-        .onDisappear { store.stopPolling() }
+        .onDisappear { if paletteTarget == nil { store.stopPolling() } }
         .onChange(of: workspace.instanceToken) { _, _ in clearBatchState() }
         .onChange(of: workspace.hostRevision) { _, _ in clearBatchState() }
         .onChange(of: scope.visibleIDs) { _, ids in selectedRules.formIntersection(ids) }
@@ -89,11 +95,30 @@ struct TunnelsView: View {
             Button(L("删除"), role: .destructive) {
                 let id = tunnel.id
                 deletion = nil
+                guard paletteTarget == nil || (paletteTarget?.scope.matches(workspace) == true
+                    && store.rules.filter({ $0.id == id }) == [tunnel.rule] && !store.uncertain) else { return }
                 store.delete(id)
             }
             Button(L("取消"), role: .cancel) { deletion = nil }
         } message: { tunnel in
             Text(describe(tunnel) + L("\n\n删除后该端口立即释放，正在经它传输的连接会中断。"))
+        }
+    }
+
+    @ViewBuilder private func paletteContent(_ target: RemotePaletteTunnelTarget) -> some View {
+        if !target.scope.matches(workspace) {
+            Text(L("导航来源已变化，请重新选择。"))
+        } else if store.loading {
+            ProgressView().controlSize(.small)
+        } else if let error = store.error, store.uncertain {
+            unavailable(error)
+        } else {
+            let available = store.sorted.filter { target.rule == nil || $0.rule == target.rule }
+            if available.isEmpty {
+                unavailable(L("当前服务中未找到所指定的隧道。"))
+            } else {
+                list(available, relatedIDs: Set(available.map(\.id)))
+            }
         }
     }
 
@@ -415,7 +440,7 @@ struct TunnelsView: View {
         let busy = store.busy.contains(tunnel.id) || store.deleting.contains(tunnel.id)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if workspace.supportsShared("forwards.control") {
+                if paletteTarget == nil, workspace.supportsShared("forwards.control") {
                     Toggle("", isOn: Binding(get: { selectedRules.contains(rule.id) }, set: {
                         guard currentScope.visibleIDs.contains(rule.id) else { return }
                         if $0 { selectedRules.insert(rule.id) } else { selectedRules.remove(rule.id) }
@@ -429,13 +454,13 @@ struct TunnelsView: View {
                 HostReferenceLink(workspace: workspace, alias: rule.host, source: .tunnel(rule),
                                   identifier: "tunnel-locate-host-\(rule.id.uuidString)")
                     .font(.caption)
-                if highlighted {
+                if highlighted && paletteTarget == nil {
                     Text(L("拓扑目标")).font(.caption2).foregroundStyle(Color.accentColor)
                         .accessibilityIdentifier("topology-tunnel-match-\(rule.id.uuidString)")
                 }
                 Spacer(minLength: 6)
                 if busy { ProgressView().controlSize(.mini) }
-                if workspace.supportsShared("forwards.control") {
+                if paletteTarget == nil, workspace.supportsShared("forwards.control") {
                     Menu {
                         if workspace.supportsShared("forwards.control.save_current") {
                             Button(L("保存规则")) { save(rule, autoStart: false) }
@@ -451,7 +476,11 @@ struct TunnelsView: View {
                     .menuStyle(.borderlessButton)
                     .disabled(batchBusy || busy)
                 }
-                controls(tunnel, busy: busy || batchBusy)
+                if let paletteTarget {
+                    paletteControls(tunnel, target: paletteTarget, busy: busy)
+                } else {
+                    controls(tunnel, busy: busy || batchBusy)
+                }
             }
             Text(describe(tunnel))
                 .font(.system(.caption, design: .monospaced))
@@ -623,6 +652,26 @@ struct TunnelsView: View {
         }
     }
 
+    @ViewBuilder private func paletteControls(_ tunnel: Tunnel, target: RemotePaletteTunnelTarget, busy: Bool) -> some View {
+        let stillCurrent = target.scope.matches(workspace) && !store.uncertain
+            && store.rules.filter { $0.id == tunnel.id } == [tunnel.rule]
+        switch target.operation {
+        case .control:
+            Button(tunnel.isRunning ? L("停止") : L("启动")) {
+                guard target.scope.matches(workspace), !store.uncertain,
+                      store.rules.filter({ $0.id == tunnel.id }) == [tunnel.rule] else { return }
+                store.setRunning(tunnel.id, !tunnel.isRunning)
+            }
+            .disabled(!stillCurrent || !tunnel.canToggle || busy || !canManage ||
+                      !workspace.supportsShared("forwards.control"))
+            .accessibilityIdentifier("remote-mcp-tunnel-control-\(tunnel.id.uuidString)")
+        case .remove:
+            Button(L("删除…"), role: .destructive) { deletion = tunnel }
+                .disabled(!stillCurrent || busy || !canManage)
+                .accessibilityIdentifier("remote-mcp-tunnel-remove-\(tunnel.id.uuidString)")
+        }
+    }
+
     @ViewBuilder private func controls(_ tunnel: Tunnel, busy: Bool) -> some View {
         HStack(spacing: 6) {
             if tunnel.isRunning {
@@ -662,6 +711,12 @@ struct TunnelsView: View {
     private func bytes(_ value: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: value, countStyle: .binary)
     }
+}
+
+struct RemotePaletteTunnelTarget {
+    let operation: RemotePaletteRequest.TunnelAction
+    let rule: ForwardRule?
+    let scope: RemotePaletteScope
 }
 
 /// What the editor is editing: a new rule, an existing rule, or a copy of one.

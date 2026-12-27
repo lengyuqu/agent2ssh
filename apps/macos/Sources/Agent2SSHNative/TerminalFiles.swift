@@ -358,7 +358,7 @@ final class TerminalFiles {
     private var hostKey: String?
     var canContinueDirectory: Bool {
         guard let run = directoryRun, run.remaining > 0, let api, connected, !running,
-              canMergeDirectories else { return false }
+              canMergeDirectories, backgroundTargetIsCurrent?() ?? true else { return false }
         return api.terminal == run.terminal || (run.hostKey != nil && hostKey == run.hostKey)
     }
     let preview = FilePreviewModel()
@@ -377,10 +377,20 @@ final class TerminalFiles {
     private(set) var recoveryLoading = false
 
     @ObservationIgnored private var api: (any TerminalFileTransport)?
-    @ObservationIgnored private var transferID: UUID?
+    @ObservationIgnored private var transferIDs = Set<UUID>()
     @ObservationIgnored private var work: Task<Void, Never>?
-    @ObservationIgnored private var rateWait: Task<Void, any Error>?
+    @ObservationIgnored private var rateWaits: [UUID: Task<Void, any Error>] = [:]
+    @ObservationIgnored private var backgroundTargetIsCurrent: (@MainActor () -> Bool)?
+    @ObservationIgnored private var backgroundRefresh: (() -> Void)?
     @ObservationIgnored private var rateWaitDeadline: ContinuousClock.Instant?
+    private(set) var directoryConcurrency = 1
+
+    func configureBackground(concurrency: Int, targetIsCurrent: @escaping @MainActor () -> Bool,
+                             refresh: @escaping () -> Void) {
+        directoryConcurrency = max(1, min(3, concurrency))
+        backgroundTargetIsCurrent = targetIsCurrent
+        backgroundRefresh = refresh
+    }
 
     func bind(_ api: any TerminalFileTransport, hostKey: String? = nil) {
         self.api = api
@@ -411,7 +421,7 @@ final class TerminalFiles {
         api = nil
         local.cancelRead()
         remote.cancelRead()
-        rateWait?.cancel()
+        rateWaits.values.forEach { $0.cancel() }
         // The preview rode on this attachment; it cannot outlive it.
         preview.invalidate()
         // The daemon cancels unpublished transfers when the owning socket
@@ -918,22 +928,23 @@ final class TerminalFiles {
         stopping = true
         do { try saveDirectoryProgress { $0.paused = true } }
         catch { report(error) }
-        rateWait?.cancel()
-        if var current = task, let active = current.activeFileID,
-           let index = current.files.firstIndex(where: { $0.id == active }) {
-            current.files[index].state = .cancelling
+        rateWaits.values.forEach { $0.cancel() }
+        if var current = task {
+            for index in current.files.indices where transferIDs.contains(current.files[index].id) {
+                current.files[index].state = .cancelling
+            }
             task = current
         }
-        guard let api, let id = transferID else { return }
-        Task {
-            do {
-                try await api.cancel(id)
-            } catch let error as DaemonError where error.status == 404 {
-                // The copy may finish before the cancellation reaches it, or
-                // its POST may still be travelling. The request task reports
-                // the result and polling tries once if it sees registration.
-            } catch {
-                report(error)
+        guard let api else { return }
+        for id in transferIDs {
+            Task {
+                do {
+                    try await api.cancel(id)
+                } catch let error as DaemonError where error.status == 404 {
+                    // Polling tries again once it sees the transfer register.
+                } catch {
+                    if transferIDs.contains(id) { note(error.localizedDescription) }
+                }
             }
         }
     }
@@ -958,7 +969,7 @@ final class TerminalFiles {
             }
             let preview = try await DirectoryTransferPreview.build(
                 plan: plan, host: host, terminal: api.terminal, revision: api.revision, targetNames: names,
-                list: { side, path in try await self.directoryList(side, path, api) },
+                matchSelectedVersion: self.backgroundTargetIsCurrent != nil, list: { side, path in try await self.directoryList(side, path, api) },
                 fingerprint: { side, path in
                     try await self.transferStep {
                         switch side {
@@ -984,6 +995,15 @@ final class TerminalFiles {
     func confirmDirectoryTransfer(_ choices: [Int: DirectoryTransferPreview.Decision]) {
         guard let preview = directoryPreview, let api, connected, !running,
               api.revision == preview.revision, api.terminal == preview.terminal else { return }
+        do { try requireTransfer() }
+        catch { directoryPreview = nil; report(error); return }
+        // Background windows can outlive the terminal that launched them.
+        // Keep a durable queue before allowing any step to write.
+        if backgroundTargetIsCurrent != nil, directoryQueueStore?.profile == nil {
+            directoryPreview = nil
+            report(DirectoryQueueIssue.stale)
+            return
+        }
         let result: (steps: [DirectoryTransferStep], skipped: Int)
         do { result = try preview.resolve(choices) }
         catch { report(error); return }
@@ -1051,21 +1071,24 @@ final class TerminalFiles {
                         _ = try await self.directoryList(run.direction.other, step.destination, api)
                     }
                 }
-                for index in run.next..<run.steps.count {
-                    let step = run.steps[index]
-                    item = step.relativePath
+                var next = run.next
+                while next < run.steps.count {
                     try self.requireTransfer()
-                    self.status = "\(run.direction == .local ? L("上传") : L("下载")) \(index + 1)/\(run.steps.count) · \(item)"
-                    switch self.directoryCheckpoint?[index] {
-                    case .succeeded, .unknown, .cancelled: break
-                    default:
-                        try await self.runDirectoryStep(step, direction: run.direction, index: index, api: api)
-                        try self.saveDirectoryProgress { $0[index] = .succeeded }
+                    let step = run.steps[next]
+                    item = step.relativePath
+                    let upperBound = self.directoryGroupEnd(run, from: next)
+                    if upperBound == next + 1 {
+                        self.status = "\(run.direction == .local ? L("上传") : L("下载")) \(next + 1)/\(run.steps.count) · \(item)"
+                        try await self.executeDirectoryStep(run, index: next, api: api)
+                    } else {
+                        self.status = L("并行传输 \(next + 1)–\(upperBound)/\(run.steps.count) 项")
+                        try await self.executeDirectoryGroup(run, indices: next..<upperBound, api: api)
                     }
-                    self.directoryRun?.next = index + 1
+                    next = upperBound
+                    self.directoryRun?.next = next
                     self.directoryRun?.attempted = false
                     self.directoryRun?.mkdirUnconfirmed = false
-                    self.task?.directoryRemaining = run.steps.count - index - 1
+                    self.task?.directoryRemaining = run.steps.count - next
                 }
                 if let checkpoint = self.directoryCheckpoint {
                     if checkpoint.unresolved == 0 {
@@ -1079,10 +1102,59 @@ final class TerminalFiles {
                     self.status = L("已传输 \(run.steps.count) 项，跳过 \(run.skipped) 项")
                 }
             } catch {
-                throw DaemonError(message: L("\(item) · \(error.localizedDescription)"),
-                                  kind: (error as? DaemonError)?.kind ?? .diagnostic)
+                let groupFailure = error as? DirectoryGroupFailure
+                let path = groupFailure.map { run.steps[$0.index].relativePath } ?? item
+                let cause = groupFailure?.error ?? error
+                throw DaemonError(message: L("\(path) · \(cause.localizedDescription)"),
+                                  kind: (cause as? DaemonError)?.kind ?? .diagnostic)
             }
         }
+    }
+
+    private func directoryGroupEnd(_ run: DirectoryTransferRun, from index: Int) -> Int {
+        guard directoryConcurrency > 1, run.steps[index].kind == .file else { return index + 1 }
+        let end = min(index + directoryConcurrency, run.steps.count)
+        return (index..<end).first { run.steps[$0].kind != .file } ?? end
+    }
+
+    private func executeDirectoryStep(_ run: DirectoryTransferRun, index: Int,
+                                      api: any TerminalFileTransport) async throws {
+        try requireTransfer()
+        switch directoryCheckpoint?[index] {
+        case .succeeded, .unknown, .cancelled: return
+        default:
+            try await runDirectoryStep(run.steps[index], direction: run.direction, index: index, api: api)
+            try saveDirectoryProgress { $0[index] = .succeeded }
+        }
+    }
+
+    private func executeDirectoryGroup(_ run: DirectoryTransferRun, indices: Range<Int>,
+                                       api: any TerminalFileTransport) async throws {
+        // Each file owns its checkpoint and transfer ID. Wait for all active
+        // steps to settle before moving on to another group or a directory.
+        let failure = await withTaskGroup(of: DirectoryGroupFailure?.self) { group in
+            for index in indices {
+                group.addTask {
+                    do {
+                        try await self.executeDirectoryStep(run, index: index, api: api)
+                        return nil
+                    } catch {
+                        return DirectoryGroupFailure(index: index, error: error)
+                    }
+                }
+            }
+            var first: DirectoryGroupFailure?
+            for await failure in group {
+                if let failure, first.map({ failure.index < $0.index }) ?? true { first = failure }
+            }
+            return first
+        }
+        if let failure { throw failure }
+    }
+
+    private struct DirectoryGroupFailure: Error {
+        let index: Int
+        let error: any Error
     }
 
     private func runDirectoryStep(_ step: DirectoryTransferStep, direction: FileSide, index: Int,
@@ -1118,14 +1190,14 @@ final class TerminalFiles {
             return
         }
 
-        if directoryRun?.attempted == true || directoryCheckpoint?[index] == .sent,
+        if (directoryConcurrency == 1 && directoryRun?.attempted == true) || directoryCheckpoint?[index] == .sent,
            try await reconcileDirectoryFile(step, api: api) { return }
         // The daemon rechecks these paths and pinned overwrite contents at the
         // filesystem write boundary, after authorization has completed.
         try await transferStep {
             let previouslySent = directoryCheckpoint?[index] == .sent
             try saveDirectoryProgress { $0[index] = .sent }
-            directoryRun?.attempted = true
+            if directoryConcurrency == 1 { directoryRun?.attempted = true }
             do {
                 try await copyFile(direction: direction, from: step.source, to: step.destination,
                                fileName: step.relativePath, replace: step.overwriteSHA256 != nil,
@@ -1266,20 +1338,26 @@ final class TerminalFiles {
             if detachDirectoryQueue { releaseDirectoryQueue() }
             stopping = false
             progress = nil
-            transferID = nil
+            transferIDs.removeAll()
             running = false
-            navigate(.local, local.path)
-            // Refreshing immediately after stopping a rate wait would spend
-            // another request in the same full window.
-            if connected && (rateWaitDeadline.map { $0 <= .now } ?? true) {
-                navigate(.remote, remote.path)
+            if backgroundTargetIsCurrent == nil {
+                navigate(.local, local.path)
+                // Refreshing immediately after stopping a rate wait would spend
+                // another request in the same full window.
+                if connected && (rateWaitDeadline.map { $0 <= .now } ?? true) {
+                    navigate(.remote, remote.path)
+                }
             }
             work = nil
+            if task != nil, backgroundTargetIsCurrent?() == true { backgroundRefresh?() }
         }
     }
 
     private func requireTransfer() throws {
         guard connected else { throw Self.disconnected }
+        if let backgroundTargetIsCurrent, !backgroundTargetIsCurrent() {
+            throw DirectoryQueueIssue.stale
+        }
         if stopping { throw DaemonError(message: L("传输已停止，已完成的项目保留。")) }
     }
 
@@ -1299,8 +1377,9 @@ final class TerminalFiles {
                 let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
                 rateWaitDeadline = deadline
                 let waiter = Task { try await ContinuousClock().sleep(until: deadline) }
-                rateWait = waiter
-                defer { rateWait = nil }
+                let waitID = UUID()
+                rateWaits[waitID] = waiter
+                defer { rateWaits.removeValue(forKey: waitID) }
                 do { try await waiter.value }
                 catch {
                     try requireTransfer()
@@ -1340,7 +1419,7 @@ final class TerminalFiles {
                           restoring: StreamCheckpoint? = nil, directoryCopy: DirectoryCopyCondition? = nil) async throws {
         let id = reuse ?? UUID()
         let upload = direction == .local
-        transferID = id
+        transferIDs.insert(id)
         progress = nil
         if var current = task {
             if let index = current.files.firstIndex(where: { $0.id == id }) {
@@ -1360,7 +1439,7 @@ final class TerminalFiles {
         let poll = Task { [weak self] in
             var sentCancel = false
             while !Task.isCancelled {
-                if let progress = try? await api.progress(id), let self, transferID == id, !Task.isCancelled {
+                if let progress = try? await api.progress(id), let self, transferIDs.contains(id), !Task.isCancelled {
                     self.progress = progress
                     if var current = self.task,
                        let index = current.files.firstIndex(where: { $0.id == id }) {
@@ -1381,8 +1460,8 @@ final class TerminalFiles {
         }
         defer {
             poll.cancel()
-            transferID = nil
-            progress = nil
+            transferIDs.remove(id)
+            if transferIDs.isEmpty { progress = nil }
         }
         var request = FileRequest(operation: upload ? .upload : .download,
                                   path: upload ? destination : source,

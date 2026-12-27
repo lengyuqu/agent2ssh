@@ -87,9 +87,11 @@ final class BatchFilesModel {
 @MainActor
 final class SharedFileWindows: NSObject, NSWindowDelegate {
     private var batches: [NSWindow: BatchFilesModel] = [:]
+    private var selectedBatches: [NSWindow: OrderedSFTPBatchModel] = [:]
     private var transfers: Set<NSWindow> = []
     private var browserBatchPreviews: Set<NSWindow> = []
     var hasBrowserBatchPreview: Bool { !browserBatchPreviews.isEmpty }
+    var submittingSelectedBatch: Bool { selectedBatches.values.contains { $0.busy } }
 
     @discardableResult
     func openBatch(workspace: Workspace, selection: BatchFileSelection, refresh: @escaping () -> Void) -> BatchFilesModel {
@@ -99,6 +101,18 @@ final class SharedFileWindows: NSObject, NSWindowDelegate {
         batches[window] = model
         window.makeKeyAndOrderFront(nil)
         return model
+    }
+
+    func openSelectedBatch(workspace: Workspace, selection: OrderedSFTPSelection, refresh: @escaping () -> Void) {
+        let model = OrderedSFTPBatchModel(workspace: workspace, host: nil, selection: selection,
+                                          refreshSelection: refresh)
+        guard model.canStart else { return }
+        let window = makeWindow(title: L("有序文件批处理"), width: 830, height: 690)
+        window.identifier = NSUserInterfaceItemIdentifier("sftp-ordered-batch-window")
+        window.setAccessibilityIdentifier("sftp-ordered-batch-window")
+        window.contentView = NSHostingView(rootView: OrderedSFTPBatchWindow(model: model).nativeAppTheme())
+        selectedBatches[window] = model
+        window.makeKeyAndOrderFront(nil)
     }
 
     func openTransfer(workspace: Workspace, submission: ManagedTransferSubmission) {
@@ -147,18 +161,19 @@ final class SharedFileWindows: NSObject, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        batches[sender]?.busy != true
+        batches[sender]?.busy != true && selectedBatches[sender]?.busy != true
     }
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         batches.removeValue(forKey: window)
+        selectedBatches.removeValue(forKey: window)
         transfers.remove(window)
         browserBatchPreviews.remove(window)
     }
 
     func shutdown() {
-        for window in Array(batches.keys) + Array(transfers) { window.close() }
+        for window in Array(batches.keys) + Array(selectedBatches.keys) + Array(transfers) { window.close() }
     }
 }
 

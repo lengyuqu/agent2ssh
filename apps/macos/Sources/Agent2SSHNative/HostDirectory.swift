@@ -12,7 +12,8 @@ struct HostDirectory {
 
     init(hosts: [Host], groups: [HostGroup], query: String,
          attributeFilter: HostAttributeFilter = HostAttributeFilter(),
-         sortOrder: HostSortOrder = .defaultOrder, retainedHosts: Set<String>? = nil) {
+         sortOrder: HostSortOrder = .defaultOrder, retainedHosts: Set<String>? = nil,
+         connectionRanks: [String: Int]? = nil) {
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         let buckets = Dictionary(grouping: hosts) { $0.group ?? "default" }
         let missing = buckets.keys.filter { key in !groups.contains { $0.id == key } }.sorted()
@@ -27,8 +28,9 @@ struct HostDirectory {
                 }
             }
             guard !members.isEmpty else { return nil }
-            return HostSection(id: id, title: title,
-                               hosts: sortOrder.sorted(members, retainedHosts: retainedHosts))
+            let sorted = connectionRanks.map { sortOrder.sorted(members, connectionRanks: $0) }
+                ?? sortOrder.sorted(members, retainedHosts: retainedHosts)
+            return HostSection(id: id, title: title, hosts: sorted)
         }
     }
 

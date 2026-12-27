@@ -6,6 +6,8 @@ import SwiftUI
 struct OverviewView: View {
     let workspace: Workspace
     var navigate: (OverviewRoute) -> Void = { _ in }
+    var canNavigate: (OverviewRoute) -> Bool = { _ in true }
+    var refreshRemote: (() -> Void)?
     @State private var windowVisible = false
 
     private struct Presentation: Equatable {
@@ -14,7 +16,8 @@ struct OverviewView: View {
     }
 
     private var presentation: Presentation? {
-        guard windowVisible, workspace.available, let revision = workspace.hostRevision else { return nil }
+        guard windowVisible, workspace.available, let revision = workspace.hostRevision,
+              workspace.remoteServiceName == nil || workspace.remoteOverviewAuditAvailable else { return nil }
         return Presentation(revision: revision, instance: workspace.instanceToken)
     }
 
@@ -34,7 +37,7 @@ struct OverviewView: View {
                         cardView(card)
                     }
                 }
-                footer
+                if workspace.remoteServiceName == nil || workspace.remoteOverviewAuditAvailable { footer }
             }
             .padding(12)
         }
@@ -47,6 +50,16 @@ struct OverviewView: View {
             workspace.showOverviewAudit(revision: current?.revision)
             if current != nil { workspace.refreshOverview() }
         }
+        .onAppear {
+            if workspace.remoteServiceName != nil { workspace.refreshOverview() }
+        }
+        .task(id: windowVisible && workspace.remoteOverviewAuditAvailable) {
+            guard windowVisible, workspace.remoteOverviewAuditAvailable else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                workspace.refreshTopology()
+            }
+        }
         .onDisappear { workspace.showOverviewAudit(revision: nil) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("overview")
@@ -54,7 +67,7 @@ struct OverviewView: View {
 
     private func header(_ snapshot: OverviewSnapshot) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(workspace.available ? L("本地 daemon 在线") : L("本地 daemon 离线"))
+            Text(connectionLabel(online: snapshot.online))
                 .font(.caption)
                 .foregroundStyle(workspace.available ? Color.secondary : Color.orange)
                 .accessibilityIdentifier("overview-connection")
@@ -64,15 +77,30 @@ struct OverviewView: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("overview-snapshot-time")
             }
-            Button(L("刷新"), systemImage: "arrow.clockwise") { workspace.refreshOverview() }
+            Button(L("刷新"), systemImage: "arrow.clockwise") {
+                if let refreshRemote { refreshRemote() }
+                else { workspace.refreshOverview() }
+            }
                 .buttonStyle(.borderless).font(.caption)
                 .accessibilityIdentifier("overview-refresh")
         }
     }
 
+    private func connectionLabel(online: Bool) -> String {
+        if let service = workspace.remoteServiceName {
+            return online ? L("登记服务 \(service) 在线") : L("登记服务 \(service) 离线")
+        }
+        return online ? L("本地 daemon 在线") : L("本地 daemon 离线")
+    }
+
     private func offlineBanner(_ snapshot: OverviewSnapshot) -> some View {
-        Label(snapshot.generatedAt.map { L("daemon 当前离线，显示最后一次有效快照（\(OverviewModel.time($0))）。") }
-                ?? L("daemon 当前离线，尚未取得有效快照。"),
+        let message = if workspace.remoteServiceName != nil {
+            L("当前无法读取所选登记服务。")
+        } else {
+            snapshot.generatedAt.map { L("daemon 当前离线，显示最后一次有效快照（\(OverviewModel.time($0))）。") }
+                ?? L("daemon 当前离线，尚未取得有效快照。")
+        }
+        return Label(message,
               systemImage: "wifi.slash")
             .font(.caption)
             .foregroundStyle(.orange)
@@ -105,11 +133,13 @@ struct OverviewView: View {
                     .accessibilityIdentifier("overview-scope-\(card.kind.rawValue)")
             }
             Spacer(minLength: 0)
-            HStack {
-                Spacer()
-                Button(card.actionTitle) { navigate(card.route) }
-                    .buttonStyle(.link).font(.caption)
-                    .accessibilityIdentifier("overview-action-\(card.kind.rawValue)")
+            if !card.actionTitle.isEmpty, canNavigate(card.route) {
+                HStack {
+                    Spacer()
+                    Button(card.actionTitle) { navigate(card.route) }
+                        .buttonStyle(.link).font(.caption)
+                        .accessibilityIdentifier("overview-action-\(card.kind.rawValue)")
+                }
             }
         }
         .padding(12)

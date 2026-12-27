@@ -37,6 +37,13 @@ struct RemoteWorkflowPicker: View {
             }
             .disabled(workflow.busy || workflow.needsReselection)
             .accessibilityIdentifier("open-independent-files")
+            if let service = workflow.active, service.backgroundFileTransfers.transfer != nil {
+                Button(L("后台文件传输"), systemImage: "tray.full") {
+                    service.backgroundFileTransfers.show(service)
+                }
+                .disabled(workflow.busy || workflow.needsReselection)
+                .accessibilityIdentifier("file-background-open")
+            }
             if let error = workflow.error {
                 Text(error).foregroundStyle(.orange)
                     .lineLimit(2)
@@ -105,35 +112,31 @@ struct RemoteWorkflowView: View {
     var revealWindowForNavigation: () -> Void = {}
     @State private var page: Page = .terminal
     @State private var operationDetails: OperationDetailsDestination?
+    @State private var paletteForm: RemotePaletteForm?
     @State private var auditPrefill: AuditPrefill?
     @State private var binaryFiles = BinaryFileWindowCoordinator()
     @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
     @State private var navigatingHosts = false
+    @State private var managementLocation: RemoteManagementLocation?
+    @State private var managementSource: NavigationModule?
 
     @State private var playbookRunID: UUID?
     @State private var playbookRunScope: RemotePaletteScope?
     @State private var playbookRunNavigation = UUID()
     @State private var sessionDraftActive = false
 
-    private enum Page { case terminal, tasks, playbookRuns, sessions, containers, tunnels, audit, approvals, management }
-    @State private var hostQuery = ""
-    @State private var connectionConfirmation: RemoteConnectionPlan?
-    @AppStorage(HostSortOrder.remoteWorkflowDefaultsKey) private var hostSortOrder: HostSortOrder = .defaultOrder
-    @FocusState private var searching: Bool
-
-    private var shownHosts: [Host] {
-        let query = hostQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matches = query.isEmpty ? workspace.hosts : workspace.hosts.filter {
-            $0.name.localizedCaseInsensitiveContains(query) || $0.address.localizedCaseInsensitiveContains(query)
-        }
-        return hostSortOrder.sorted(matches, connectionRanks: workspace.remoteConnectionState.statuses.mapValues(\.rank))
+    private enum Page {
+        case terminal, dashboard, activity, topology
+        case tasks, playbookRuns, sessions, containers, tunnels, audit, approvals, management
     }
+    @FocusState private var searching: Bool
 
     var body: some View {
         let scope = navigationScope
         VStack(spacing: 0) {
             controls
             Divider()
+            observationControls
             operationControls
             RelatedNavigation(source: navigationSource, workspace: workspace) { module in
                 navigateModule(ModuleNavigationRequest(module: module, scope: scope))
@@ -142,8 +145,15 @@ struct RemoteWorkflowView: View {
             BroadcastStatusBanner(workspace: workspace, model: workspace.broadcast)
             FileDraftRecoveryBanner(store: workspace.remoteEditors)
             HStack(spacing: 0) {
-                hosts
-                Divider()
+                if let service = workspace.remoteServiceName {
+                    RemoteHostSidebar(workspace: workspace, service: service, searching: $searching,
+                                      openTerminalPage: { page = .terminal },
+                                      onReveal: { request in
+                        if request.openTerminal { page = .terminal }
+                        else { navigatingHosts = true }
+                    })
+                    Divider()
+                }
                 ZStack {
                     terminal
                         .opacity(page == .terminal ? 1 : 0)
@@ -161,6 +171,9 @@ struct RemoteWorkflowView: View {
         .background(NativeAppColors.canvas)
         .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
         .sheet(item: $operationDetails) { $0.view(in: workspace) }
+        .sheet(item: $paletteForm) { form in
+            form.view(workspace: workspace, layout: layout)
+        }
         .confirmationDialog(L("插入多行片段「\(workspace.pendingSnippet?.snippet.name ?? "")」？"),
                             isPresented: Binding(get: { workspace.pendingSnippet != nil },
                                                  set: { if !$0 { workspace.cancelSnippet() } }),
@@ -171,7 +184,10 @@ struct RemoteWorkflowView: View {
             Text(plan.previewText)
         }
         .onChange(of: workspace.remoteApprovalRecoveryRequested) { _, requested in
-            if requested { page = .management }
+            if requested {
+                managementLocation = nil
+                page = .management
+            }
         }
         .onChange(of: workspace.mainPageRequest) { _, request in
             guard request == .terminal else { return }
@@ -214,6 +230,20 @@ struct RemoteWorkflowView: View {
             guard let request = notice.object as? RemotePaletteRequest else { return }
             navigatePalette(request)
         }
+        .onReceive(NotificationCenter.default.publisher(for: WebDavPaletteRequest.remoteNotification)) { notice in
+            guard let request = notice.object as? WebDavPaletteRequest,
+                  request.availability(in: workspace).isEnabled else { return }
+            let origin = page
+            Task {
+                let prepared = await request.prepareRegistered(in: workspace) {
+                    page == origin && openRemoteManagement(.settings(.webdav))
+                }
+                if !prepared, workspace.isPresentedService {
+                    workspace.noteAction(workspace.webdav.loadError
+                                         ?? L("未能核对 WebDAV 服务和目标，请刷新后重新选择。"))
+                }
+            }
+        }
     }
 
     private var navigationSource: NavigationModule {
@@ -221,13 +251,16 @@ struct RemoteWorkflowView: View {
         switch page {
         case .terminal:
             return workspace.terminal == nil || workspace.selected != workspace.terminal?.host ? .hosts : .terminal
+        case .dashboard: return .dashboard
+        case .activity: return .activity
+        case .topology: return .topology
         case .tasks, .playbookRuns: return .execute
         case .containers: return .containers
         case .sessions: return .residentSessions
         case .tunnels: return .tunnels
         case .audit: return .audit
         case .approvals: return .approvals
-        case .management: return .dashboard
+        case .management: return managementSource ?? .hosts
         }
     }
 
@@ -250,6 +283,10 @@ struct RemoteWorkflowView: View {
             workspace.noteAction(L("导航来源已变化，请重新选择。"))
             return
         }
+        if [.dashboard, .activity, .topology].contains(module), page == .sessions, sessionDraftActive {
+            workspace.noteAction(L("请先处理当前会话草稿，再切换观测页面。"))
+            return
+        }
         navigatingHosts = module == .hosts
         if revealMainWindow { revealWindowForNavigation() }
         switch module {
@@ -261,6 +298,7 @@ struct RemoteWorkflowView: View {
         case .execute:
             workspace.execution.launch(target: request.scope.host.map(SingleTarget.host) ?? .unselected)
         case .hosts:
+            page = .terminal
             if let host = request.scope.host {
                 workspace.navigateToInspectedHost(host, openTerminal: false)
             }
@@ -272,15 +310,45 @@ struct RemoteWorkflowView: View {
         case .residentSessions:
             workspace.sessions.navigate(to: .resident(id: nil))
             page = .sessions
-        case .dashboard, .activity, .topology, .proxies, .recordings, .keys, .sync, .config, .containers:
-            break
+        case .dashboard: page = .dashboard
+        case .activity: page = .activity
+        case .topology: page = .topology
+        case .proxies, .recordings, .keys, .sync, .config, .containers:
+            if let destination = RemoteManagementDestination(module: module) {
+                openRemoteManagement(destination)
+            }
         }
+    }
+
+    @discardableResult
+    func openRemoteManagement(_ destination: RemoteManagementDestination) -> Bool {
+        guard workflow.active === workspace, !navigationBlocked, !workspace.isCommandPaletteOpen,
+              operationDetails == nil, !workspace.broadcastPresented, !workspace.remoteSnippetsPresented,
+              workspace.pendingSnippet == nil, ModuleNavigationInput.allowsNavigation(),
+              destination.isAvailable(in: workspace) else { return false }
+        guard page != .sessions || !sessionDraftActive else {
+            workspace.noteAction(L("请先处理当前会话草稿，再打开管理页面。"))
+            return false
+        }
+        if destination == .audit {
+            page = .audit
+            return true
+        }
+        managementLocation = RemoteManagementLocation(destination, workspace: workspace)
+        page = .management
+        return true
+    }
+
+    private func locateRelatedHost() {
+        guard workspace.isPresentedService, workspace.selected == workspace.hostReveal?.alias else { return }
+        page = .terminal
     }
 
     private func navigatePalette(_ request: RemotePaletteRequest) {
         guard workflow.active === workspace, !workflow.busy, !workflow.needsReselection,
               workspace.isPresentedService, !navigationBlocked, !workspace.isCommandPaletteOpen,
-              operationDetails == nil, !workspace.broadcastPresented, !workspace.remoteSnippetsPresented,
+              operationDetails == nil, paletteForm == nil,
+              !workspace.broadcastPresented, !workspace.remoteSnippetsPresented,
               workspace.pendingSnippet == nil, ModuleNavigationInput.allowsNavigation() else { return }
         if let reason = request.availability(in: workspace).reason {
             workspace.noteAction(reason)
@@ -301,6 +369,8 @@ struct RemoteWorkflowView: View {
         case .host(.locate, let host):
             guard let route = host.route else { return }
             navigatingHosts = workspace.navigateToInspectedHost(host.alias, openTerminal: false, expectedRoute: route)
+        case .host(.remove, let host):
+            paletteForm = .removeHost(host, request.scope)
         case .host(.execute, let host), .host(.backgroundTask, let host):
             let target = SingleTarget.host(host.alias)
             if let model = workspace.execution.model, model.mode == .single, model.singleTarget == target {
@@ -336,14 +406,56 @@ struct RemoteWorkflowView: View {
             operationDetails = .file(host: host.alias, path: path)
         case .file(.read, let host, let path):
             binaryFiles.openFromPalette(host: host.alias, path: path, workspace: workspace)
+        case .file(.write, let host, let path):
+            binaryFiles.openFromPalette(.write, host: host.alias, path: path, workspace: workspace)
+        case .file(.list, let host, let path):
+            workspace.fileBrowser.openFromPalette(workspace, host: host.alias, path: path, transfer: nil)
+        case .file(.upload, let host, let path):
+            workspace.fileBrowser.openFromPalette(workspace, host: host.alias, path: path, transfer: .upload)
+        case .file(.download, let host, let path):
+            workspace.fileBrowser.openFromPalette(workspace, host: host.alias, path: path, transfer: .download)
         case .file(let action, let host, let path):
-            let operation: OrderedSFTPAction?
-            switch action {
-            case .properties: operation = .stat
-            case .advanced: operation = .checksum
-            case .batch, .read: operation = nil
+            let operation: OrderedSFTPAction? = switch action {
+            case .properties: .stat
+            case .advanced: .checksum
+            case .mkdir: .mkdir
+            case .rename: .rename
+            case .remove: .rm
+            case .rmdir: .rmdir
+            case .removeTree: .removeTree
+            case .batch, .list, .upload, .download, .read, .write: nil
             }
             orderedSFTP.openFromPalette(workspace: workspace, host: host.alias, operation: operation, path: path)
+        case .addHost:
+            paletteForm = .addHost(request.scope)
+        case .connection(let action, let host):
+            paletteForm = .connection(action, host, request.scope)
+        case .batch(let action, let host):
+            workspace.execution.openBatchFromPalette(action, host: host?.alias)
+        case .localExecution(let target):
+            if let model = workspace.execution.model, model.mode == .single, model.singleTarget == target {
+                workspace.execution.showWindow()
+            } else {
+                workspace.execution.launch(target: target)
+            }
+        case .risk(let host):
+            operationDetails = .risk(command: nil, host: host?.alias)
+        case .addTunnel(let host):
+            paletteForm = .addTunnel(host, request.scope)
+        case .tunnel(let operation, let rule):
+            paletteForm = .tunnel(operation, rule, request.scope)
+        case .snippetEditor(let operation, let snippet):
+            paletteForm = .snippet(operation, snippet, request.scope)
+        case .management(let destination):
+            openRemoteManagement(destination)
+        case .policy(let tab):
+            if openRemoteManagement(.review) { workspace.approvalPolicies.tab = tab }
+        case .auditExport:
+            paletteForm = .auditExport(request.scope)
+        case .monitor(let section):
+            paletteForm = .monitor(section, request.scope)
+        case .serviceRegistry(let action):
+            paletteForm = .registry(action, request.scope)
         case .playbooks(let section, let name):
             workspace.playbooks.openFromPalette(section, name: name, scope: request.scope)
         case .playbookRuns(let id):
@@ -413,7 +525,7 @@ struct RemoteWorkflowView: View {
                 .disabled(!workspace.available)
             }
             if workspace.remoteManagementSupported {
-                Button(L("管理"), systemImage: "gearshape") { page = .management }
+                Button(L("管理"), systemImage: "gearshape") { openRemoteManagement(.hosts) }
                     .accessibilityIdentifier("remote-workflow-management")
                     .disabled(!workspace.available || workflow.needsReselection)
             } else {
@@ -448,9 +560,125 @@ struct RemoteWorkflowView: View {
         .background(NativeAppColors.chrome)
     }
 
+    private var observationControls: some View {
+        HStack(spacing: 8) {
+            ForEach([NavigationModule.dashboard, .activity, .topology]) { module in
+                Button(module.title, systemImage: module.icon) {
+                    navigateModule(ModuleNavigationRequest(module: module, scope: navigationScope))
+                }
+                .disabled(!module.isAvailable(in: workspace))
+                .accessibilityIdentifier("remote-workflow-\(module.id)")
+            }
+            Spacer(minLength: 0)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 8).padding(.vertical, 5)
+    }
+
+    private func canNavigateRemoteOverview(_ route: OverviewRoute) -> Bool {
+        guard workspace.isPresentedService, workspace.available else { return false }
+        switch route {
+        case .hosts, .topology: return true
+        case .approvals: return NavigationModule.approvals.isAvailable(in: workspace)
+        case .anomalies, .audit: return NavigationModule.audit.isAvailable(in: workspace)
+        case .tunnels: return NavigationModule.tunnels.isAvailable(in: workspace)
+        case .credentials, .diagnostics: return false
+        }
+    }
+
+    private func navigateRemoteOverview(_ route: OverviewRoute, from scope: TopologyNavigationScope) {
+        guard page == .dashboard, scope == TopologyNavigationScope(workspace),
+              canNavigateRemoteOverview(route) else { return }
+        let module: NavigationModule
+        switch route {
+        case .hosts:
+            page = .terminal
+            navigatingHosts = true
+            searching = true
+            return
+        case .topology: module = .topology
+        case .approvals: module = .approvals
+        case .anomalies, .audit:
+            auditPrefill = nil
+            module = .audit
+        case .tunnels: module = .tunnels
+        case .credentials, .diagnostics: return
+        }
+        navigateModule(ModuleNavigationRequest(module: module, scope: .init(workspace)))
+    }
+
+    private func navigateRemoteTopology(_ destination: RemoteTopologyDestination,
+                                        from scope: TopologyNavigationScope) -> TopologyNavigationIssue? {
+        guard page == .topology, workspace.available, workspace.isPresentedService,
+              scope.revision != nil, scope == TopologyNavigationScope(workspace),
+              !navigationBlocked, !workspace.isCommandPaletteOpen, workspace.pendingSnippet == nil,
+              ModuleNavigationInput.allowsNavigation() else { return .snapshotChanged }
+        switch destination {
+        case .host(let action, let alias, let expected):
+            guard let current = workspace.sharedHostRoute(alias), RemoteEditorRoutePayload(route: current) == expected
+            else { return .snapshotChanged }
+            switch action {
+            case .locate:
+                guard workspace.navigateToInspectedHost(alias, openTerminal: false, expectedRoute: current)
+                else { return .snapshotChanged }
+                navigatingHosts = true
+            case .terminal:
+                guard workspace.canOpenRemoteTopologyTerminal(alias) else { return .destinationUnavailable }
+                if let terminal = workspace.existingRemoteTopologyTerminal(for: current) {
+                    workspace.selectTerminal(terminal)
+                } else {
+                    guard workspace.navigateToInspectedHost(alias, openTerminal: true, expectedRoute: current)
+                    else { return .snapshotChanged }
+                }
+                page = .terminal
+            case .execute:
+                guard NavigationModule.execute.isAvailable(in: workspace) else { return .destinationUnavailable }
+                workspace.execution.launch(target: .host(alias))
+            }
+        case .link(.activity):
+            page = .activity
+        case .link(.proxy(let proxy)):
+            guard openRemoteManagement(.proxy(proxy)) else { return .proxyUnavailable }
+        case .link(.tunnels(let target)):
+            guard NavigationModule.tunnels.isAvailable(in: workspace),
+                  target.matches(workspace.tunnels.rules) == Set(target.ruleIDs) else { return .tunnelsUnavailable }
+            workspace.topology.showTunnels(target, from: scope)
+            page = .tunnels
+        }
+        return nil
+    }
+
     @ViewBuilder private var selectedPage: some View {
         switch page {
         case .terminal: EmptyView()
+        case .dashboard:
+            let scope = TopologyNavigationScope(workspace)
+            OverviewView(workspace: workspace,
+                         navigate: { navigateRemoteOverview($0, from: scope) },
+                         canNavigate: canNavigateRemoteOverview,
+                         refreshRemote: {
+                             Task {
+                                 await workflow.refreshActive()
+                                 guard scope == TopologyNavigationScope(workspace),
+                                       workspace.isPresentedService else { return }
+                                 workspace.refreshOverview()
+                             }
+                         })
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("remote-workflow-dashboard-page")
+        case .activity:
+            registeredActivity
+        case .topology:
+            if workspace.available, workspace.isPresentedService {
+                TopologyView(workspace: workspace, navigateRemote: navigateRemoteTopology)
+                    .id(TopologyNavigationScope(workspace))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("remote-workflow-topology-page")
+            } else {
+                ContentUnavailableView(L("连接拓扑"), systemImage: "point.3.connected.trianglepath.dotted",
+                                       description: Text(L("当前无法读取所选登记服务。")))
+                    .accessibilityIdentifier("remote-topology-unavailable")
+            }
         case .tasks:
             SharedTasksView(workspace: workspace, locateFromMCP: true)
                 .accessibilityElement(children: .contain)
@@ -470,7 +698,10 @@ struct RemoteWorkflowView: View {
             AuditView(workspace: workspace, layout: layout, prefill: auditPrefill,
                       consumePrefill: { auditPrefill = nil })
         case .management where workspace.remoteManagementSupported:
-            RemoteManagementView(workspace: workspace) { page = .audit }
+            RemoteManagementView(workspace: workspace, location: managementLocation,
+                                 openAudit: { openRemoteManagement(.audit) },
+                                 openRelatedHost: locateRelatedHost,
+                                 sourceChanged: { managementSource = $0 })
         case .approvals where workspace.remoteOperationsSupported:
             ApprovalPanel(workspace: workspace, layout: layout, openAudit: { host, source in
                 auditPrefill = AuditPrefill(host: host, source: source)
@@ -479,6 +710,23 @@ struct RemoteWorkflowView: View {
         default:
             Text(workspace.remoteOperationsUnavailableMessage)
         }
+    }
+
+    private var registeredActivity: some View {
+        Group {
+            if workspace.isPresentedService, workspace.remoteEventsSupported {
+                ActivityView(review: workspace.review, online: workspace.eventStreamOnline,
+                             layout: layout, workspace: workspace, registeredEventsOnly: true)
+                    .id(TopologyNavigationScope(workspace))
+            } else {
+                ContentUnavailableView(L("实时活动"), systemImage: "waveform.path",
+                                       description: Text(workspace.available && workspace.isPresentedService
+                                           ? L("当前登记的实时活动不可用。") : L("当前无法读取所选登记服务。")))
+                    .accessibilityIdentifier("remote-activity-unavailable")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("remote-workflow-activity-page")
     }
 
     @ViewBuilder private var operationControls: some View {
@@ -502,6 +750,10 @@ struct RemoteWorkflowView: View {
                 Button(workspace.approvals.isEmpty ? L("审批") : L("待审批 \(workspace.approvals.count)"),
                        systemImage: "checkmark.shield") { page = .approvals }
                     .accessibilityIdentifier("remote-workflow-approvals")
+                if page == .approvals, RemoteManagementDestination.review.isAvailable(in: workspace) {
+                    Button(L("审批策略"), systemImage: "list.clipboard") { openRemoteManagement(.review) }
+                        .accessibilityIdentifier("remote-approval-open-policy")
+                }
                 Spacer(minLength: 0)
             }
             .controlSize(.small)
@@ -514,108 +766,6 @@ struct RemoteWorkflowView: View {
                 .padding(8)
                 .accessibilityIdentifier("remote-workflow-non-file-unavailable")
         }
-    }
-
-    private var hosts: some View {
-        let connectionState = workspace.remoteConnectionState
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                TextField(L("搜索主机"), text: $hostQuery)
-                    .focused($searching)
-                    .accessibilityIdentifier("remote-workflow-host-search")
-                HostSortMenu(order: $hostSortOrder, identifier: "remote-workflow-host-sort")
-                Button(L("刷新连接状态"), systemImage: "arrow.clockwise") { workspace.refreshRemoteConnections() }
-                    .labelStyle(.iconOnly).buttonStyle(.borderless)
-                    .disabled(!workspace.available || !workspace.isPresentedService)
-                    .help(L("刷新连接状态"))
-                    .accessibilityIdentifier("remote-workflow-connections-refresh")
-            }
-            .padding(6)
-            if let summary = connectionState.summary {
-                Text(summary)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .accessibilityIdentifier("remote-workflow-host-status-summary")
-            }
-            if let issue = workspace.remoteConnectionControlIssue, issue != connectionState.summary {
-                Text(issue).font(.caption).foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .accessibilityIdentifier("remote-workflow-connection-controls-unavailable")
-            }
-            if let plan = connectionConfirmation {
-                RemoteConnectionConfirmation(plan: plan, cancel: { connectionConfirmation = nil }) {
-                    connectionConfirmation = nil
-                    workspace.submitRemoteConnection(plan)
-                }
-                .padding(.horizontal, 6)
-            }
-            ScrollViewReader { reader in
-                List(shownHosts) { host in
-                    let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)
-                    HStack(spacing: 6) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Button {
-                                workspace.selected = host.name
-                                if workspace.remoteAllowsTerminal {
-                                    page = .terminal
-                                    workspace.openTerminal(for: host.name)
-                                }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(host.name)
-                                        .fontWeight(workspace.selected == host.name ? .semibold : .regular)
-                                    Text(host.address).font(.caption).foregroundStyle(.secondary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!workspace.available)
-                            .accessibilityIdentifier("remote-workflow-host-\(host.name)")
-                            Text(connectionState.statuses[host.name]?.title ?? L("状态未知"))
-                                .font(.caption).foregroundStyle(.secondary)
-                                .accessibilityIdentifier("remote-workflow-host-status-\(host.name)")
-                            RemoteConnectionControls(workspace: workspace, host: host,
-                                                     confirming: connectionConfirmation != nil) { plan in
-                                if plan.action.confirmationTitle == nil {
-                                    workspace.submitRemoteConnection(plan)
-                                } else {
-                                    connectionConfirmation = plan
-                                }
-                            }
-                        }
-                        Button(L("打开文件管理"), systemImage: "folder") {
-                            workspace.fileBrowser.open(workspace, target: filesTarget)
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help(L("打开文件管理"))
-                        .disabled(workflow.busy)
-                        .accessibilityIdentifier("remote-host-open-files-\(host.name)")
-                    }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("remote-workflow-host-row-\(host.name)")
-                    .id(host.name)
-                }
-                .onChange(of: workspace.hostReveal) { _, request in
-                    guard let request, workspace.isPresentedService, request.alias == workspace.selected else { return }
-                    page = .terminal
-                    if !shownHosts.contains(where: { $0.name == request.alias }) { hostQuery = "" }
-                    Task { @MainActor in
-                        await Task.yield()
-                        guard workspace.hostReveal == request, workspace.isPresentedService else { return }
-                        reader.scrollTo(request.alias, anchor: .center)
-                    }
-                }
-            }
-            if !workspace.remoteAllowsTerminal {
-                Text(L("此服务的命令范围允许受控执行。交互终端需要允许交互的登记及令牌。"))
-                    .font(.caption).foregroundStyle(.secondary).padding(6)
-            }
-        }
-        .frame(width: 205)
-        .onChange(of: workspace.instanceToken) { _, _ in connectionConfirmation = nil }
-        .onDisappear { connectionConfirmation = nil }
     }
 
     @ViewBuilder private var terminal: some View {

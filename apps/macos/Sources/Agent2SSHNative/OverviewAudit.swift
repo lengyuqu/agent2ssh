@@ -189,6 +189,14 @@ final class OverviewAuditStore {
         finishRead()
     }
 
+    func reset() {
+        cancel()
+        revision = nil
+        sample = nil
+        requestedWindow = nil
+        error = nil
+    }
+
     func cancel() {
         presented = nil
         timerGeneration = UUID()
@@ -200,7 +208,8 @@ final class OverviewAuditStore {
 
 extension Workspace {
     func showOverviewAudit(revision: UUID?) {
-        guard let revision, available, hostRevision == revision else {
+        guard let revision, available, hostRevision == revision,
+              remoteServiceName == nil || remoteOverviewAuditAvailable else {
             overviewAudit.cancel()
             return
         }

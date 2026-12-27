@@ -2750,6 +2750,11 @@ fn handler_item<'a>(daemon: &'a str, handler: &str) -> Option<&'a str> {
                 include_str!("../src/bin/agent2ssh_daemon/remote_workflow/service_management.rs"),
                 format!("\npub(crate) async fn {name}("),
             )
+        } else if let Some(name) = handler.strip_prefix("remote_workflow::activity::") {
+            (
+                include_str!("../src/bin/agent2ssh_daemon/remote_workflow/activity.rs"),
+                format!("\npub(crate) async fn {name}("),
+            )
         } else if let Some(name) = handler.strip_prefix("remote_workflow::management::") {
             (
                 include_str!("../src/bin/agent2ssh_daemon/remote_workflow/management.rs"),

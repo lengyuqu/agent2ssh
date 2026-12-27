@@ -4,6 +4,8 @@ struct ConnectionSettingsView: View {
     let workspace: Workspace
     let isProxy: Bool
     let revision: UUID?
+    var remoteProxyLocation: RemoteManagementLocation? = nil
+    var onLocated: (() -> Void)? = nil
     @State private var groups: [HostGroup] = []
     @State private var proxies: [HostProxy] = []
     @State private var busy = false
@@ -17,6 +19,11 @@ struct ConnectionSettingsView: View {
     private var identifier: String { isProxy ? "proxy" : "group" }
 
     private var revealedProxy: HostProxy? {
+        if let remoteProxyLocation {
+            guard isProxy, remoteProxyLocation.matches(workspace),
+                  case .proxy(let proxy) = remoteProxyLocation.destination else { return nil }
+            return proxy
+        }
         guard isProxy, let reveal = workspace.topology.reveal,
               reveal.scope == TopologyNavigationScope(workspace),
               case .proxy(let proxy) = reveal.destination else { return nil }
@@ -24,9 +31,11 @@ struct ConnectionSettingsView: View {
     }
 
     private var focusedProxyID: String? {
-        guard let id = revealedProxy?.id, loaded,
-              proxies.filter({ $0.id == id }).count == 1 else { return nil }
-        return id
+        guard let proxy = revealedProxy, loaded else { return nil }
+        if remoteProxyLocation != nil {
+            return RemoteManagementDestination.matchingProxy(proxy, in: proxies)?.id
+        }
+        return proxies.filter { $0.id == proxy.id }.count == 1 ? proxy.id : nil
     }
 
     var body: some View {
@@ -49,16 +58,24 @@ struct ConnectionSettingsView: View {
             if !busy && loaded && (isProxy ? proxies.isEmpty : groups.isEmpty) {
                 Text(L("暂无\(kind)。")).foregroundStyle(.secondary)
             }
+            if let remoteProxyLocation, !remoteProxyLocation.matches(workspace) {
+                Text(L("导航来源已变化，请重新选择。"))
+                    .font(.caption)
+                    .accessibilityIdentifier("remote-management-proxy-reveal-message")
+            }
             if let proxy = revealedProxy {
                 VStack(alignment: .leading, spacing: 3) {
-                    Label(L("拓扑代理：\(proxy.name)（\(proxy.id)）"), systemImage: "network")
-                        .accessibilityIdentifier("topology-proxy-reveal")
+                    Label(remoteProxyLocation == nil ? L("拓扑代理：\(proxy.name)（\(proxy.id)）")
+                          : L("定位代理：\(proxy.name)（\(proxy.id)）"), systemImage: "network")
+                        .accessibilityIdentifier(remoteProxyLocation == nil ? "topology-proxy-reveal"
+                                                 : "remote-management-proxy-reveal")
                     if !workspace.available {
                         Text(L("服务离线，显示缓存的拓扑位置。"))
                             .accessibilityIdentifier("topology-proxy-reveal-message")
                     } else if loaded && focusedProxyID == nil {
                         Text(TopologyNavigationIssue.proxyUnavailable.message)
-                            .accessibilityIdentifier("topology-proxy-reveal-message")
+                            .accessibilityIdentifier(remoteProxyLocation == nil ? "topology-proxy-reveal-message"
+                                                     : "remote-management-proxy-reveal-message")
                     }
                 }
                 .font(.caption)
@@ -95,7 +112,10 @@ struct ConnectionSettingsView: View {
         }
         .padding(18)
         .disabled(busy)
-        .task { await reload() }
+        .task(id: remoteProxyLocation?.id) {
+            loaded = false
+            await reload()
+        }
         .sheet(item: $groupEditor) { draft in
             GroupSettingsSheet(draft: draft) { group in
                 run {
@@ -157,7 +177,7 @@ struct ConnectionSettingsView: View {
                 .accessibilityIdentifier("\(identifier)-detail-\(id)")
             if let proxy {
                 HostReferenceList(workspace: workspace, aliases: hosts, source: .proxy(proxy),
-                                  identifier: "proxy-locate-host-\(id)")
+                                  identifier: "proxy-locate-host-\(id)", onLocated: onLocated)
             }
             Divider()
         }
@@ -194,11 +214,15 @@ struct ConnectionSettingsView: View {
         busy = true
         defer { busy = false }
         do {
-            (groups, proxies) = try await workspace.hostChoices(revision: revision)
+            let choices = try await workspace.hostChoices(revision: revision)
+            try Task.checkCancellation()
+            (groups, proxies) = choices
             loaded = true
         } catch {
-            if !Task.isCancelled { message = error.localizedDescription }
-            loaded = false
+            if !Task.isCancelled {
+                message = error.localizedDescription
+                loaded = false
+            }
             return
         }
         // Registered workspaces refresh their route inventory through the remote workflow.

@@ -1,27 +1,3 @@
-func checkpoint(_ name: String) {
-    let root = bundle.deletingLastPathComponent()
-    let path = root.appending(path: name)
-    guard FileManager.default.createFile(atPath: path.path, contents: nil) else { fail("No fixture signal") }
-    _ = until("verification: " + name, timeout: 16) {
-        FileManager.default.fileExists(atPath: path.path + ".verified") ? true : nil
-    }
-}
-
-func chooseTool(_ query: String, expecting id: String) {
-    key(35, [.maskCommand, .maskShift])
-    setText("palette-search", query)
-    _ = wait("palette-row-" + id)
-    settleUI(0.4)
-    print("Select", id)
-    key(36)
-    gone("palette-search")
-}
-
-func tool(_ query: String) {
-    let name = String(query.prefix { !$0.isWhitespace })
-    chooseTool(">" + query, expecting: "mcp:" + name)
-}
-
 func manageConnections() {
     let state = "remote-workflow-host-status-poc-b"
     let cancel = "remote-host-connection-cancel"

@@ -2,6 +2,17 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+private extension SingleTarget {
+    func displayTitle(registered: Bool) -> String {
+        guard registered else { return title }
+        switch self {
+        case .local: return L("登记服务（local）")
+        case .namedEnvironment(let id): return L("登记服务环境（\(id)）")
+        default: return title
+        }
+    }
+}
+
 // MARK: - Command editor
 
 struct CommandTextEditor: NSViewRepresentable {
@@ -444,7 +455,7 @@ private struct LocalTargetSection: View {
             // The default target is always present: it needs no definition, so a
             // daemon without the list route still offers it.
             let defaultEnvironment = model.localEnvironments.environment(id: "local")
-            row(id: "local", title: L("本机（local）"),
+            row(id: "local", title: SingleTarget.local.displayTitle(registered: model.sshOnly),
                 detail: defaultEnvironment?.disabledReason ?? (model.sshOnly
                     ? L("在所选远程服务的机器上执行") : L("在 daemon 所在机器执行，走 /local-exec")),
                 symbol: "desktopcomputer", enabled: defaultEnvironment?.isSelectable ?? true)
@@ -812,7 +823,7 @@ private struct ExecutionSinglePane: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(L("单机执行")).font(.title3.weight(.semibold))
-                    Text(model.singleTarget.title).font(.callout).foregroundStyle(.secondary)
+                    Text(model.singleTarget.displayTitle(registered: model.sshOnly)).font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("exec-single-target")
                     Spacer()
                 }
@@ -847,7 +858,7 @@ private struct ExecutionSinglePane: View {
                         .accessibilityIdentifier("exec-single-background")
                     }
                     if model.singleBusy { ProgressView().controlSize(.small) }
-                    Text(L("目标：\(model.singleTarget.title)")).font(.caption).foregroundStyle(.secondary)
+                    Text(L("目标：\(model.singleTarget.displayTitle(registered: model.sshOnly))")).font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button(L("高级选项 \(model.showAdvanced ? "▲" : "▼")")) {
                         model.showAdvanced.toggle()
@@ -1111,7 +1122,7 @@ private struct SingleResultView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(L("目标：\(run.target.title)")).font(.caption).foregroundStyle(.secondary)
+                    Text(L("目标：\(run.target.displayTitle(registered: remote))")).font(.caption).foregroundStyle(.secondary)
                         .textSelection(.enabled)
                     Text(L("命令：\(run.request.command)"))
                         .font(.system(.caption, design: .monospaced))
@@ -1256,6 +1267,7 @@ private struct ExecutionBatchPane: View {
                         }
                         .disabled(!(model.canRunBatch) || (try? model.makeBatchRequest().strategy) != nil || (try? model.makeBatchRequest().changeId) != nil ||
                             model.selectedBatchTargets.contains { workspace.sharedHostRoute($0) == nil })
+                        .tint(model.paletteBatchAction == .background ? Color.accentColor : nil)
                         .accessibilityIdentifier("exec-batch-background")
                     }
                     if model.batchBusy { ProgressView().controlSize(.small) }

@@ -32,9 +32,11 @@ enum TerminalClosePrompt {
         return CloseProtectionSummary(
             sessionTitles: live.map { session in workspace.remoteServiceName.map { $0 + " / " + session.title } ?? session.title },
             sessionAddress: live.count == 1 ? live.first?.address : nil,
-            activeTransfers: live.filter { $0.files.transferring }.count + (workspace.fileBrowser.transferring ? 1 : 0),
+            activeTransfers: live.filter { $0.files.transferring }.count +
+                (workspace.fileBrowser.transferring ? 1 : 0) + (workspace.backgroundFileTransfers.active ? 1 : 0),
             broadcastInFlight: workspace.broadcast.phase == .submitting,
-            executionInFlight: (model?.singleBusy == true) || (model?.batchBusy == true) || workspace.remoteTaskRequests > 0,
+            executionInFlight: (model?.singleBusy == true) || (model?.batchBusy == true) ||
+                workspace.remoteTaskRequests > 0 || workspace.sharedFiles.submittingSelectedBatch,
             playbookDirty: workspace.playbooks.store?.hasUnsavedChanges == true,
             editorDirtyDrafts: workspace.remoteEditors.dirtyDraftCount,
             editorSaving: workspace.remoteEditors.savingDraftCount,
