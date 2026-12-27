@@ -6313,7 +6313,7 @@ async fn ssh_connect(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(host): Path<String>,
-    headers: HeaderMap,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
     control_connection(s, auth, host, headers, body, ConnectionAction::Connect).await
@@ -6323,7 +6323,7 @@ async fn ssh_reconnect(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(host): Path<String>,
-    headers: HeaderMap,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
     control_connection(s, auth, host, headers, body, ConnectionAction::Reconnect).await
@@ -6333,7 +6333,7 @@ async fn ssh_disconnect(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(host): Path<String>,
-    headers: HeaderMap,
+    headers: axum::http::HeaderMap,
     body: Bytes,
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
     control_connection(s, auth, host, headers, body, ConnectionAction::Disconnect).await
@@ -6365,7 +6365,7 @@ async fn control_connection(
     s: AppState,
     auth: AuthContext,
     host: String,
-    headers: HeaderMap,
+    headers: axum::http::HeaderMap,
     body: Bytes,
     action: ConnectionAction,
 ) -> Result<Json<OkBody>, (StatusCode, Json<ErrorBody>)> {
