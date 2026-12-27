@@ -388,6 +388,7 @@ final class Workspace {
         workspace.remoteAllowsTerminal = binding.terminal
         workspace.remoteContainerPTY = binding.containerTerminal == true
         workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
+        workspace.remoteApprovalRewriteProxy = hostCapabilities.contains("remote.workflow.approval_rewrite")
         try workspace.adoptRemote(binding)
         let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
         let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
@@ -433,6 +434,7 @@ final class Workspace {
     }
 
     private var remoteExchangeTreeAllowed = false
+    private var remoteApprovalRewriteProxy = false
 
     private func configureAdvancedWorkflow(_ permitted: Bool) {
         let capabilities = Set(daemonHealth?.capabilities ?? [])
@@ -1474,6 +1476,112 @@ final class Workspace {
             if self.auditRequested { self.queryAudit(self.review.auditQuery) }
         }
         return true
+    }
+
+    var approvalRewriteSupported: Bool {
+        canReviewApprovalNotifications && (remoteServiceName == nil ||
+            (remoteOperationsSupported && remoteApprovalRewriteProxy &&
+             daemonHealth?.supports("remote.workflow.approval_rewrite") == true))
+    }
+
+    func approvalRewritePlan(_ request: Approval) -> ApprovalRewritePlan? {
+        guard approvalRewriteSupported, let revision, let instance = daemonHealth?.instanceId,
+              request.context?.rewritable == true, review.pending.contains(request),
+              approvalReviewEligibility(request.id).isReady else { return nil }
+        return ApprovalRewritePlan(request: request, workspaceInstance: instanceToken,
+                                   revision: revision, daemonInstance: instance)
+    }
+
+    private func approvalReviewEligibility(_ id: String, now: Date = .now) -> ApprovalEligibility {
+        let row = review.approvals.first { $0.id == id }.map { $0.withStatus(review.status(of: $0)) }
+        return ApprovalEligibility.of(id: id, in: row.map { [$0] } ?? [],
+                                      busy: decisions.union(checkingApprovals),
+                                      uncertain: uncertainApprovals, now: now)
+    }
+
+    private func owns(_ plan: ApprovalRewritePlan) -> Bool {
+        instanceToken == plan.workspaceInstance && revision == plan.revision &&
+            daemonHealth?.instanceId == plan.daemonInstance
+    }
+
+    func approvalRewriteRefusal(_ plan: ApprovalRewritePlan, now: Date = .now) -> String? {
+        guard owns(plan) else { return L("审批所属服务已变化，请重新打开该请求。") }
+        guard approvalRewriteSupported else { return L("当前服务无法提交审批改写。") }
+        let eligibility = approvalReviewEligibility(plan.request.id, now: now)
+        guard eligibility.isReady else { return eligibility.message }
+        guard review.pending.contains(plan.request) else {
+            return L("审批内容或状态已变化，请重新核对。")
+        }
+        return nil
+    }
+
+    func submitApprovalRewrite(_ plan: ApprovalRewritePlan, draft: String) async throws {
+        guard let command = plan.replacement(draft) else {
+            throw DaemonError(message: L("请输入不同于原文的非空命令。"))
+        }
+        if let refusal = approvalRewriteRefusal(plan) { throw DaemonError(message: refusal) }
+        guard let daemon else { throw DaemonError(message: L("当前服务无法提交审批改写。")) }
+        let id = plan.request.id
+        guard decisions.insert(id).inserted else { throw DaemonError(message: ApprovalEligibility.busy.message) }
+        defer {
+            if owns(plan) {
+                decisions.remove(id)
+                refreshApprovals()
+                if auditRequested { queryAudit(review.auditQuery) }
+            }
+        }
+
+        let (health, rows) = try await notificationApprovalSnapshot(revision: plan.revision)
+        let eligibility = ApprovalEligibility.of(id: id, in: rows)
+        guard eligibility.isReady else { throw DaemonError(message: eligibility.message) }
+        guard owns(plan), approvalRewriteSupported,
+              let current = rows.first(where: { $0.id == id }), let instance = health.instanceId,
+              plan.matches(current, workspaceInstance: instanceToken, revision: plan.revision,
+                           daemonInstance: instance) else {
+            throw DaemonError(message: L("审批内容或状态已变化，请重新核对。"))
+        }
+
+        do {
+            let result = try await daemon.submitApproval(id, approve: true, revision: plan.revision,
+                                                         expectedInstance: plan.daemonInstance,
+                                                         rewrite: ApprovalRewriteBody(command: command))
+            guard owns(plan), result.ok else {
+                throw DaemonError(message: L("服务未确认审批改写。"), kind: .resultUnknown)
+            }
+            review.markDecided(id, status: "approved_rewritten")
+            noteAction(L("已提交批准决定，执行结果可在审计中查看。"))
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            if owns(plan) {
+                uncertainApprovals.insert(id)
+                recovery.capture(.writeOutcomeUnknown, status: error.status)
+            }
+            throw error
+        }
+    }
+
+    /// Resolve an approval's target within this workbench's service.
+    func approvalPrefillTarget(_ request: Approval) -> SingleTarget? {
+        guard available else { return nil }
+        let catalog = execution.model?.localEnvironments ?? localEnvironments
+        let mapping = AuditTargetMapping.of(host: request.host, hosts: hosts, environments: catalog)
+        guard let target = mapping.target, target.hostField == request.host else { return nil }
+        if remoteServiceName != nil {
+            if target.isLocal, !supportsShared("remote.workflow.advanced") { return nil }
+            if case .host(let alias) = target, sharedHostRoute(alias) == nil { return nil }
+        }
+        return target
+    }
+
+    func openApprovalInExecution(_ request: Approval) async {
+        let instance = instanceToken
+        let frozenRevision = revision
+        if request.host.hasPrefix("local:") { await refreshLocalEnvironments() }
+        guard instanceToken == instance, revision == frozenRevision,
+              review.pending.contains(request), let target = approvalPrefillTarget(request) else {
+            noteError(L("当前服务无法定位审批的执行目标。"))
+            return
+        }
+        execution.launch(target: target, command: request.command)
     }
 
     var canReviewApprovalNotifications: Bool {

@@ -4916,3 +4916,17 @@
 "选择远程服务后检查版本。" = "Select a remote service to check its version.";
 "定位远程服务的版本诊断" = "Open version diagnostics for a remote service";
 "符号链接" = "Symbolic link";
+
+"改写命令…" = "Rewrite Command…";
+"预填到执行窗口…" = "Prefill Execution Window…";
+"改写审批命令" = "Rewrite Approval Command";
+"来源服务：%@ · 目标：%@" = "Service: %@ · Target: %@";
+"请求原文" = "Original Command";
+"改写内容" = "Replacement Command";
+"服务会重新检查改写内容的风险，并将批准的命令交给原请求执行。" = "The service reassesses the replacement’s risk and gives the approved command to the original request.";
+"批准改写命令" = "Approve Replacement Command";
+"审批所属服务已变化，请重新打开该请求。" = "The approval’s service has changed. Reopen the request.";
+"当前服务无法提交审批改写。" = "The current service cannot accept approval rewrites.";
+"请输入不同于原文的非空命令。" = "Enter a command that differs from the original.";
+"服务未确认审批改写。" = "The service did not confirm the approval rewrite.";
+"当前服务无法定位审批的执行目标。" = "The current service could not resolve the approval’s execution target.";
