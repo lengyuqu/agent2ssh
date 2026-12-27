@@ -191,7 +191,6 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
@@ -221,14 +220,6 @@
                         <Button x:Name="OpenPingTerminalButton" Content="打开终端" Click="OpenPingTerminal"
                                 AutomationProperties.AutomationId="OpenPingTerminal"/>
                     </StackPanel>
-                    <ListView Grid.Row="2" x:Name="PingList" SelectionMode="Single" SelectionChanged="PingResultSelectionChanged"
-                              AutomationProperties.Name="Ping 结果" AutomationProperties.AutomationId="PingResults">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="local:PingNavigationRow">
-                                <TextBlock Text="{x:Bind Label}" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind Label}"/>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
                 </Grid>
             </PivotItem>
         </Pivot>
@@ -281,6 +272,15 @@
                 <Button Grid.Column="2" Content="关闭" Click="CloseWindow" AutomationProperties.AutomationId="CloseExecution"/>
             </Grid>
             <Grid Grid.Row="1">
+                <ListView Visibility="Collapsed" x:Name="PingList" SelectionMode="Single" SelectionChanged="PingResultSelectionChanged"
+                          ContainerContentChanging="PingResultContainerChanging"
+                          AutomationProperties.Name="Ping 结果" AutomationProperties.AutomationId="PingResults">
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="local:PingNavigationRow">
+                            <TextBlock Text="{x:Bind Label}" TextWrapping="Wrap"/>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
                 <Grid x:Name="SingleResults" ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
