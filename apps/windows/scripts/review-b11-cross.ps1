@@ -6,6 +6,19 @@ if (!$B11Cross -or !$app -or !$window -or !$left -or !$right) {
 . "$PSScriptRoot/review-navigation-helpers.ps1"
 . "$PSScriptRoot/review-window-helpers.ps1"
 
+function Editor-Choice([string]$name) {
+    $ae = [Windows.Automation.AutomationElement]
+    $button = [Windows.Automation.AndCondition]::new(
+        [Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty, $app.Id),
+        [Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [Windows.Automation.ControlType]::Button),
+        [Windows.Automation.PropertyCondition]::new($ae::NameProperty, $name))
+    $ae::RootElement.FindAll([Windows.Automation.TreeScope]::Descendants, $button) |
+        Where-Object { $_.Current.IsEnabled -and !$_.Current.IsOffscreen } | Select-Object -First 1
+}
+function Choose-Discard([string]$name) {
+    Wait-Until { (Editor-Choice '放弃草稿并关闭') -and (Editor-Choice $name) } "Missing editor decision $name"
+    (Editor-Choice $name).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
 function Fixture-Text([string]$id) {
     $element = Ui $id -popup
     if ($element) {
@@ -78,10 +91,10 @@ Wait-Until { !(Visible ExitSummaryText) -and (Fixture-Text IndependentEditorText
 Check ([IO.File]::ReadAllText($localPath) -ceq $origin) 'Exit confirmation saved a draft'
 Pass 'Main exit identifies only the file, keeps a cancelled draft, and does not write it'
 Invoke-Ui IndependentEditorClose
-Invoke-Ui IndependentEditorCancelDiscard
-Wait-Until { !(Visible IndependentEditorConfirmDiscard) -and (Fixture-Text IndependentEditorText) -ceq $draft } 'Cancelling editor close lost text'
+Choose-Discard '取消'
+Wait-Until { !(Editor-Choice '放弃草稿并关闭') -and (Fixture-Text IndependentEditorText) -ceq $draft } 'Cancelling editor close lost text'
 Invoke-Ui IndependentEditorClose
-Invoke-Ui IndependentEditorConfirmDiscard
+Choose-Discard '放弃草稿并关闭'
 Wait-Until { !(Ui IndependentEditorText -popup) } 'Editor did not close after discard'
 Close-Tool IndependentFilesLeftEndpoint
 Check ([IO.File]::ReadAllText($localPath) -ceq $origin) 'Discard changed the original'

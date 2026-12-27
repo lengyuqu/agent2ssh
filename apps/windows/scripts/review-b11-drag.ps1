@@ -12,9 +12,46 @@ using System;
 using System.Runtime.InteropServices;
 public static class B11DragDesktop
 {
-    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    public delegate bool ChildProc(IntPtr child, IntPtr param);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, ChildProc cb, IntPtr param);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr child);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr child, System.Text.StringBuilder text, int size);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr child);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr child);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessage(IntPtr child, int message, IntPtr param, string text);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr child, int message, IntPtr param, IntPtr value);
+    public static IntPtr Child(IntPtr owner, int id, string type) {
+        IntPtr result = IntPtr.Zero;
+        EnumChildWindows(owner, (h,p) => {
+            if (GetDlgCtrlID(h) != id || !IsWindowVisible(h) || !IsWindowEnabled(h)) return true;
+            var name = new System.Text.StringBuilder(128);
+            GetClassName(h, name, 128);
+            if (name.ToString() != type) return true;
+            result = h;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+    public static bool Choose(IntPtr dialog, IntPtr owner, int id, string selection) {
+        if (GetForegroundWindow() != dialog || GetWindow(dialog, 4) != owner || !IsWindowEnabled(dialog)) return false;
+        var button = Child(dialog, id, "Button");
+        if (button == IntPtr.Zero) return false;
+        if (id == 1) {
+            var edit = Child(dialog, 1152, "Edit");
+            if (edit == IntPtr.Zero) edit = Child(dialog, 1148, "Edit");
+            if (edit == IntPtr.Zero) edit = Child(dialog, 1001, "Edit");
+            if (edit == IntPtr.Zero || SendMessage(edit, 0x000c, IntPtr.Zero, selection) == IntPtr.Zero) return false;
+        }
+        return PostMessage(button, 0x00f5, IntPtr.Zero, IntPtr.Zero);
+    }
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    public static void Move(int x, int y) {
+        // SetCursorPos can move the cursor without delivering PointerMoved to WinUI.
+        uint dx = (uint)Math.Round((x - GetSystemMetrics(76) + 0.5) * 65536 / GetSystemMetrics(78));
+        uint dy = (uint)Math.Round((y - GetSystemMetrics(77) + 0.5) * 65536 / GetSystemMetrics(79));
+        mouse_event(0xC001u, dx, dy, 0, UIntPtr.Zero);
+    }
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
-    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint command);
@@ -40,6 +77,9 @@ $outDir = [IO.Directory]::CreateDirectory([IO.Path]::GetFullPath($OutputDirector
 $temp = [IO.Directory]::CreateTempSubdirectory('a2s-b11-drag-').FullName
 $cfg = [IO.Directory]::CreateDirectory((Join-Path $temp 'config')).FullName
 $homeDir = [IO.Directory]::CreateDirectory((Join-Path $temp 'home')).FullName
+foreach ($folderName in 'Desktop','Documents','Downloads','Pictures') {
+    $null = [IO.Directory]::CreateDirectory((Join-Path $homeDir $folderName))
+}
 $folder = "/tmp/a2s-b11-$run"
 $left = 'IndependentFilesLeft'
 $right = 'IndependentFilesRight'
@@ -152,7 +192,9 @@ function Click([string]$Id, [string]$Name) {
     $node = if ($Id) { Find $Id } else { Find -Name $Name -Button }
     $node.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
-function Field([string]$Id) { (Find $Id).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern) }
+function Field([string]$Id) {
+    if ($node = Find $Id) { $node.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern) }
+}
 function SetField([string]$Id, [string]$Value) {
     Await { $null -ne (Find $Id) } "Missing field $Id."
     (Field $Id).SetValue($Value)
@@ -208,6 +250,11 @@ function Drag([string]$From, [string]$Name, [string]$To) {
     $handle = PanelHandle
     $null = [B11DragDesktop]::SetForegroundWindow($handle)
     Await { [B11DragDesktop]::GetForegroundWindow() -eq $handle } 'Independent files window did not gain focus.'
+    $scroll = $null
+    if ($row.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scroll)) {
+        $scroll.ScrollIntoView()
+        Start-Sleep -Milliseconds 400
+    }
     $start = $row.Current.BoundingRectangle
     $finish = $destination.Current.BoundingRectangle
     $x0 = [int]($start.X + [Math]::Min(50, $start.Width / 2))
@@ -215,17 +262,18 @@ function Drag([string]$From, [string]$Name, [string]$To) {
     $x1 = [int]($finish.X + $finish.Width / 2)
     $y1 = [int]($finish.Y + $finish.Height / 2)
     Check ($start.Width -gt 20 -and $finish.Height -gt 24) 'File row or drop target is clipped.'
-    $null = [B11DragDesktop]::SetCursorPos($x0, $y0)
+    [B11DragDesktop]::Move($x0, $y0)
     Start-Sleep -Milliseconds 70
     [B11DragDesktop]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
     try {
         Start-Sleep -Milliseconds 110
         for ($step = 1; $step -le 16; $step++) {
-            $null = [B11DragDesktop]::SetCursorPos([int]($x0 + ($x1 - $x0) * $step / 16),
+            [B11DragDesktop]::Move([int]($x0 + ($x1 - $x0) * $step / 16),
                 [int]($y0 + ($y1 - $y0) * $step / 16))
             Start-Sleep -Milliseconds 26
         }
         Start-Sleep -Milliseconds 170
+        Write-Host "Drag $Name at ($x0,$y0) to ($x1,$y1) height=$($start.Height) hint=$(Label IndependentFilesStatus)"
     } finally { [B11DragDesktop]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero) }
 }
 function OpenPicker([string]$Id) {
@@ -235,36 +283,27 @@ function OpenPicker([string]$Id) {
     Await {
         $foreground = [B11DragDesktop]::GetForegroundWindow()
         $foreground -ne [IntPtr]::Zero -and $foreground -ne $ownerWindow -and
-            [B11DragDesktop]::GetWindow($foreground, 4) -eq $ownerWindow
+            [B11DragDesktop]::GetWindow($foreground, 4) -eq $ownerWindow -and
+            [System.Windows.Automation.AutomationElement]::FromHandle($foreground).Current.ClassName -eq '#32770'
     } "Owned system picker never appeared for $Id." 10
-    [System.Windows.Automation.AutomationElement]::FromHandle([B11DragDesktop]::GetForegroundWindow())
+    $handle = [B11DragDesktop]::GetForegroundWindow()
+    # Some Windows builds expose just the Shell file list to UIA. Bind the native
+    # dialog controls to this file window via GW_OWNER and the foreground HWND.
+    Await { [B11DragDesktop]::Child($handle, 2, 'Button') -ne [IntPtr]::Zero } "Native picker did not finish loading for $Id." 20
+    $handle
 }
 function CancelPicker([string]$Id) {
     $ownerWindow = PanelHandle
-    $null = OpenPicker $Id
-    [B11DragDesktop]::keybd_event(0x1b, 0, 0, [UIntPtr]::Zero)
-    [B11DragDesktop]::keybd_event(0x1b, 0, 2, [UIntPtr]::Zero)
+    $picker = OpenPicker $Id
+    Check ([B11DragDesktop]::Choose($picker, $ownerWindow, 2, '')) 'Cannot cancel owned picker.'
     Await { [B11DragDesktop]::GetForegroundWindow() -eq $ownerWindow } "System picker did not close for $Id." 10
 }
 function PickFiles([string]$Id, [string[]]$Paths) {
+    $ownerWindow = PanelHandle
     $picker = OpenPicker $Id
-    $element = [System.Windows.Automation.AutomationElement]
-    $scope = [System.Windows.Automation.TreeScope]::Descendants
-    $edit = [System.Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Edit)
-    $name = $picker.FindAll($scope, $edit) | Where-Object {
-        $_.Current.Name -match 'File name|文件名' -or $_.Current.AutomationId -eq '1148'
-    } | Select-Object -First 1
-    Check ($null -ne $name) 'Native picker filename field is unavailable.'
     $selection = ($Paths | ForEach-Object { '"' + $_ + '"' }) -join ' '
-    $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($selection)
-    $primary = [System.Windows.Automation.AndCondition]::new(
-        [System.Windows.Automation.PropertyCondition]::new($element::ControlTypeProperty,
-            [System.Windows.Automation.ControlType]::Button),
-        [System.Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty, '1'))
-    $button = $picker.FindFirst($scope, $primary)
-    Check ($null -ne $button) 'Native picker Open button is unavailable.'
-    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Check ([B11DragDesktop]::Choose($picker, $ownerWindow, 1, $selection)) 'Cannot select fixture files.'
+    Await { [B11DragDesktop]::GetForegroundWindow() -eq $ownerWindow } 'Native multi-select did not close.' 10
 }
 function Writes {
     @(Trace | Where-Object { $_.method -eq 'POST' -and $_.path -in '/sftp/mkdir','/transfers','/sftp/batch' }).Count
@@ -285,7 +324,7 @@ function RemoteText($Fixture, [string]$RelativePath) {
     (DockerRun @('exec','-u','fixture',$Fixture.container,'cat',"$folder/$RelativePath")) -join [Environment]::NewLine
 }
 function PreviewText([string]$Expected) {
-    Await { (Label ManagedBatchSummary) -like $Expected } "Managed preview missing or incorrect: $Expected. Status: $(Label IndependentFilesStatus)"
+    Await { (Label ManagedBatchSummary) -like $Expected } "Managed preview missing or incorrect: $Expected. Status: $(Label IndependentFilesStatus)" 12
 }
 function ExitPreview([string]$Button) {
     Click '' $Button
@@ -301,6 +340,12 @@ try {
     $a = Fixture a
     $b = Fixture b
     WriteHosts @($a.profile, $b.profile)
+    # Exercise many previews and listings in seconds against these temporary hosts.
+    @'
+default_source_per_minute = 1000
+default_host_per_minute = 1000
+default_tag_per_minute = 1000
+'@ | Set-Content -LiteralPath (Join-Path $cfg 'execution_limits.toml') -Encoding utf8NoBOM
     $null = DockerRun @('exec','-u','fixture',$a.container,'mkdir',"$folder/target","$folder/reverse")
     [IO.File]::WriteAllText((Join-Path $homeDir 'local.txt'), 'local-fixture')
     $start = Spawn $cli @('daemon','start') $isolated
@@ -330,13 +375,25 @@ try {
     Await { (Find IndependentFilesRefreshHosts).Current.IsEnabled } 'Host inventory did not settle.'
     Choose $right $a.profile.name
     Navigate $right "$folder/target"
+    SetField "$($left)Search" 'local.txt'
+    Await { (Find "$($left)Entry:local.txt") -and !(Find "$($left)Entry:Desktop") } 'Local row not visible before pick.'
     $before = Writes
     foreach ($id in "$($left)ChooseDirectory","$($left)PickFiles") {
         CancelPicker $id
+        Await { (Find $id).Current.IsEnabled -and (Find "$($left)Entry:local.txt") } 'Picker did not release original list.'
         Check ((Field "$($left)Path").Current.Value -ceq $homeDir -and (Find "$($left)Entry:local.txt") -and
             !(Find ManagedBatchSummary) -and (Writes) -eq $before) "Cancellation changed the plan for $id."
     }
     Pass 'native folder and multi-file pickers cancel without a plan or write' @{ mutationPosts = (Writes) }
+    SetField "$($left)Search" ''
+    $ownerWindow = PanelHandle
+    $picker = OpenPicker "$($left)ChooseDirectory"
+    $chosen = Join-Path $homeDir 'Documents'
+    Check ([B11DragDesktop]::Choose($picker,$ownerWindow,1,$chosen)) 'Could not choose the fixture folder.'
+    Await { [B11DragDesktop]::GetForegroundWindow() -eq $ownerWindow } 'Chosen folder did not close the native dialog.'
+    Await { (Field "$($left)Path").Current.Value -ceq $chosen -and (Label "$($left)Status") -like '*目录为空*' } 'Folder selection did not navigate.'
+    Pass 'native folder selection navigated only the local pane' @{ mutationPosts = (Writes) }
+    Navigate $left $homeDir
 
     $localOne = Join-Path $homeDir 'picked-one.txt'
     $localTwo = Join-Path $homeDir 'picked-two.txt'
@@ -418,7 +475,7 @@ try {
     Check (@($trace | Where-Object path -match '^/terminal(?:[/?]|$)').Count -eq 0 -and
         @(Api '/sessions' | Where-Object { $_ }).Count -eq 0) 'Independent drag started a terminal.'
     Pass 'all UI copy cases used zero PTY' @{ terminalRequests = 0 }
-} catch { $failure = $_ }
+} catch { $failure = $_; Write-Host $_.ScriptStackTrace }
 finally {
     if ($app) {
         try { ConvertTo-Json -InputObject @(Trace) -Depth 8 | Set-Content -LiteralPath (Join-Path $outDir 'trace.json') -Encoding utf8 } catch {}

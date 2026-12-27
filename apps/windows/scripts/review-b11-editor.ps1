@@ -336,6 +336,7 @@ default_host_max_sessions = 16
         $gui = $isolated.Clone(); $gui.AGENT2SSH_DAEMON_ADDR = "127.0.0.1:$proxy"
         $app = Spawn $exe @() $gui -Gui
         Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not open.'
+        $mainHandle = $app.MainWindowHandle
         Click ManagementTab
         Await { (Label PreviewStatus) -like '*回读成功*' } 'WinUI did not bind to the isolated daemon.'
         Click OpenIndependentFilesButton
@@ -420,13 +421,19 @@ default_host_max_sessions = 16
         Click IndependentEditorSave
         Await { PendingApproval 'approval.txt' } 'SSH write never entered the daemon approval gate.'
         $approval = PendingApproval 'approval.txt'
+        $main = [Windows.Automation.AutomationElement]::FromHandle($mainHandle)
+        $main.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+        Await { (Find PreviewStatus).Current.HelpText -like '*独立文件编辑器正在保存*' } 'Main exit did not block on the save.'
+        Check ((PendingApproval 'approval.txt').id -eq $approval.id) 'Main exit changed the pending request.'
         Click ApprovalsTab
+        SetField ApprovalLocateId $approval.id
+        Click ApprovalLocate
         Click "Reject-$($approval.id)"
         Await { (Label IndependentEditorStatus) -like '保存未提交或已拒绝*' } 'Rejected SSH save did not settle.'
         Check ((RemoteB64 $ssh 'approval.txt') -ceq $originalB64 -and
             (Label IndependentEditorState) -eq '未保存草稿' -and (Writes) -eq ($posts + 1)) 'Rejected approval wrote file or discarded draft.'
         CloseEditor -Discard
-        Pass 'paused Gate and rejected approval retain draft' @{ approval = $approval.id; writePosts = (Writes) }
+        Pass 'paused Gate and rejected approval retain draft' @{ approval = $approval.id; writePosts = (Writes); exitBlocked = $true }
 
         Editor $right 'lost.txt'
         Edit $edited

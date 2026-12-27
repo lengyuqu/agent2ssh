@@ -29,8 +29,8 @@ public sealed partial class MainWindow
     private static void ShowApprovalActionStatus(TextBlock status, string message)
     {
         if (status.Text != message) status.Text = message;
-        if (AutomationProperties.GetName(status) == message) return;
-        AutomationProperties.SetName(status, message);
+        // Use the TextBlock's implicit accessible name. Existing locate and filter
+        // handlers also update Text, and an explicit Name would mask those changes.
     }
 
     private async Task<bool> CopyApprovalCommand(ReviewConnection connection, Approval item, Guid? instance,

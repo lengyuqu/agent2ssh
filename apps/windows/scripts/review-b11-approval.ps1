@@ -206,7 +206,10 @@ function Editor($row) {
     $null = Rewrite-Primary
     Check ((Text $main ApprovalRewriteOriginal) -ceq $row.command) 'Editor original text mismatch.'
 }
-function Set-Rewrite([string]$value) { Set-Value $main ApprovalRewriteCommand $value }
+function Set-Rewrite([string]$value) {
+    $null = Await { !(Control $main ApprovalRewriteCommand).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.IsReadOnly } 'Rewrite did not release the draft.'
+    Set-Value $main ApprovalRewriteCommand $value
+}
 function Close-Editor([string]$button = '取消') {
     Click-Dialog ApprovalRewriteEditor CloseButton $button
     $null = Await { !(Dialog-Visible ApprovalRewriteEditor) } 'Rewrite editor did not close.'
@@ -230,7 +233,17 @@ function Open-ClipboardSnapshot {
 }
 function Read-Clipboard { [Windows.Forms.Clipboard]::GetText([Windows.Forms.TextDataFormat]::UnicodeText) }
 function Check-Clipboard([string]$expected) {
-    $null = Await { (Read-Clipboard) -ceq $expected } 'Clipboard did not contain the expected redacted command.'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ((Read-Clipboard) -ceq $expected) {
+            # Let the desktop IME finish synchronizing this copy before the next
+            # command samples the clipboard sequence number.
+            Start-Sleep -Milliseconds 1400
+            return
+        }
+        Start-Sleep -Milliseconds 16
+    } while ($clock.Elapsed.TotalSeconds -lt 5)
+    throw 'Clipboard did not contain the expected redacted command.'
 }
 function Focus-Main([string]$id) {
     [void][B11ApprovalInput]::SetForegroundWindow([IntPtr]$main.Current.NativeWindowHandle)
@@ -379,8 +392,7 @@ default_tag_per_minute = 100
     }
     else {
         $clipboardSnapshot = Open-ClipboardSnapshot
-        $clipboardSentinel = "B11 clipboard before test $run"
-        [Windows.Forms.Clipboard]::SetText($clipboardSentinel)
+        # Each fixture command already contains a unique run ID.
         Click $main "CopyApproval-$($rowA.id)"
         Check-Clipboard $redactedOriginal
         No-Change @($rowA, $rowB) @($pathA, $pathB)
@@ -391,13 +403,16 @@ default_tag_per_minute = 100
         Check-Clipboard $cardB
         $exec = Await { App-Window ExecutionCommand } 'Card did not open the execution workbench.'
         $null = Await { (Value $exec ExecutionCommand) -ceq $originalB } 'Workbench did not receive the original command.'
+        (Control $exec ExecInputOptions).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
         Set-Value $exec ExecutionCommand 'old workbench command'
         Set-Value $exec ExecStdinManual 'old target input'
 
         Editor $rowA
         Set-Rewrite ($draftA + 'X')
         Focus-Main ApprovalRewriteCommand
-        Keys '{END}{BACKSPACE}'
+        # End alone stops on the first visual line of a wrapped command.
+        Keys '^{END}'
+        Keys '{BACKSPACE}'
         $null = Await { (Value $main ApprovalRewriteCommand) -ceq $draftA } 'Backspace did not edit the rewrite draft.'
         $null = Await { (Text $main ApprovalRewriteDiff) -like '*+ *B11_DRAFT_SECRET*' } 'Diff omitted the draft.'
         Click $main ApprovalRewriteCopy
@@ -423,10 +438,12 @@ default_tag_per_minute = 100
         Stage 'blank-fallback-and-combined-draft-prefill' @{ approval = $rowA.id; no_dispatch = $true }
 
         Close-Editor
+        $null = Await { (Find $main "CopyApproval-$($rowA.id)").Current.IsEnabled } 'Rewrite did not release the approval.'
         Relay-Control @{ op = 'set'; rules = @{ '/redact/clipboard' = @{ exact = $true; method = 'POST'; mode = 'respond'; status = 503; body = '{"error":"fixture redact unavailable"}' } } } | Out-Null
+        $clipboardBeforeFailure = Read-Clipboard
         Click $main "CopyApproval-$($rowA.id)"
         $null = Await { (Text $main ApprovalLocateStatus) -like '复制失败*' } 'Redaction failure did not appear.'
-        Check ((Read-Clipboard) -ceq $redactedDraft) 'Failed redaction changed the existing clipboard.'
+        Check ((Read-Clipboard) -ceq $clipboardBeforeFailure) 'Failed redaction changed the existing clipboard.'
         Relay-Control @{ op = 'clear' } | Out-Null
         Stage 'copy-failure-preserves-clipboard' @{ approval = $rowA.id }
 
@@ -446,12 +463,14 @@ default_tag_per_minute = 100
         Check ($review.Current.Name -like "*$($rowB.id)*") 'Review showed the wrong request.'
         Click-Dialog ApprovalKeyboardReview CloseButton '关闭'
         $null = Await { !(Dialog-Visible ApprovalKeyboardReview) } 'Review did not close.'
+        $null = Await { (Find $main "Reject-$($rowB.id)").Current.IsEnabled } 'Review did not release the selected request.'
         Focus-Main ApprovalKeyboardList
         Keys '{BACKSPACE}'
         $review = Control $main ApprovalKeyboardDecision
         Check ($review.Current.Name -like "*$($rowB.id)*") 'Reject preview showed the wrong request.'
         Click-Dialog ApprovalKeyboardDecision CloseButton '取消'
         $null = Await { !(Dialog-Visible ApprovalKeyboardDecision) } 'Reject confirmation did not close.'
+        $null = Await { (Find $main "Reject-$($rowB.id)").Current.IsEnabled } 'Reject did not release the selected request.'
         No-Change @($rowA, $rowB) @($pathA, $pathB)
         Stage 'keyboard-focus-review-and-reject-cancel' @{ review = $rowB.id; no_dispatch = $true }
 
@@ -474,7 +493,7 @@ default_tag_per_minute = 100
         Stage 'expired-keyboard-confirmation-zero-dispatch' @{ approval = $expired.id }
 
         Set-Value $main ApprovalFilter 'B11_ASK_a'
-        $null = Control $main "Approve-$($rowA.id)"
+        $null = Await { (Find $main "Approve-$($rowA.id)").Current.IsEnabled } 'Approve did not become ready.'
         Focus-Main ApprovalKeyboardList
         Keys '^{ENTER}'
         $review = Control $main ApprovalKeyboardDecision
@@ -492,8 +511,9 @@ default_tag_per_minute = 100
     else {
         $null = Await { !(Dialog-Visible ApprovalKeyboardDecision) } 'Approval confirmation did not close.'
         Set-Value $main ApprovalFilter 'B11_ASK_b'
-        $null = Control $main "Reject-$($rowB.id)"
+        $null = Await { (Find $main "Reject-$($rowB.id)").Current.IsEnabled } 'Reject did not become ready.'
         Focus-Main ApprovalKeyboardList
+        $null = Await { (Text $main ApprovalKeyboardSelected) -like "*$hostB*" } 'B not selected for rejection.'
         Keys '{BACKSPACE}'
         $review = Control $main ApprovalKeyboardDecision
         Check ($review.Current.Name -like "*$($rowB.id)*" -and @(Writes $rowB.id).Count -eq 0) 'Reject did not wait for confirmation of the right request.'
@@ -518,8 +538,10 @@ default_tag_per_minute = 100
     Check ($nonRewrite.context.rewritable -ne $true) 'A batch approval unexpectedly supports rewriting.'
     if (!$FixtureOnly) {
         Set-Value $main ApprovalFilter 'B11_ASK_nonrewrite'
+        $null = Await { (Find $main "CopyApproval-$($nonRewrite.id)").Current.IsEnabled } 'Non-rewritable request did not become ready.'
         Click $main "CopyApproval-$($nonRewrite.id)"
         Check-Clipboard ($nonRewriteCommand.Replace('B11_ORIGINAL_SECRET', $replacement))
+        $null = Await { (Find $main "CopyApproval-$($nonRewrite.id)").Current.IsEnabled } 'Non-rewritable copy did not finish.'
         $canPrefill = (Control $main "PrefillApproval-$($nonRewrite.id)").Current.IsEnabled
         Check ($canPrefill -eq ($nonRewrite.context.host_address -ceq '127.0.0.1')) 'Non-rewritable request prefill did not follow the verifiable SSH target.'
         Check (@(Writes $nonRewrite.id).Count -eq 0) 'Copy of a non-rewritable request decided it.'
@@ -530,7 +552,7 @@ default_tag_per_minute = 100
     Stage 'non-rewritable-approval-fixture' @{ approval = $nonRewrite.id; host_address = $nonRewrite.context.host_address; clipboard_checked = !$FixtureOnly }
 }
 
-catch { $failure = $_ }
+catch { $failure = $_; Write-Host "Failure at line $($_.InvocationInfo.ScriptLineNumber) $($_.ScriptStackTrace)" }
 finally {
     if ($app -and !$app.HasExited) { $app.Kill(); [void]$app.WaitForExit(5000) }
     if ($clipboardSnapshot) {
