@@ -345,6 +345,8 @@ pub(super) async fn bind(
         "container_terminal": target.scope.is_none() && permissions["container_terminal"] == true
             && service_management::trusted_transport(&target) && has_capability(&health, "remote.workflow.container_actions"),
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
+        "managed_exchange_tree": target.scope.is_none() && permissions["advanced"] == true
+            && has_capability(&health, "sftp.managed_exchange_tree"),
         "health": health,
         "hosts": hosts,
         "routes": permissions["routes"],

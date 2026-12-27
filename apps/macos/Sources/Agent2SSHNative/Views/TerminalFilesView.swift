@@ -269,15 +269,20 @@ struct TerminalFilesView: View {
               let revision = workspace.hostRevision, let route = workspace.sharedHostRoute(session.host),
               workspace.supportsShared("sftp.managed_exchange") else { return }
         let chosen = entries ?? files.remote.selected
-        guard !chosen.isEmpty, chosen.allSatisfy(\.transferable) else { return }
+        guard canExchange(chosen) else { return }
         let source = ManagedFileBatchSource(endpoint: .remote(route), directory: files.remote.path,
                                             entries: chosen, revision: revision)
         if workspace.remoteServiceName != nil {
-            guard chosen.allSatisfy({ $0.kind == .regular }) else { return }
             workspace.sharedFiles.openTransferHistory(workspace: workspace, remoteSource: source)
         } else {
             workspace.sharedFiles.openExchange(workspace: workspace, source: source)
         }
+    }
+
+    private func canExchange(_ entries: [FileEntry]) -> Bool {
+        guard !entries.isEmpty, entries.allSatisfy(\.transferable) else { return false }
+        return workspace.remoteServiceName == nil || workspace.supportsShared(ManagedFilePlanner.remoteTreeCapability) ||
+            (entries.count <= 32 && entries.allSatisfy { $0.kind == .regular })
     }
 
     private var hasPrompt: Bool { naming != nil || deleting != nil || replacing != nil || restarting != nil }
@@ -316,10 +321,7 @@ struct TerminalFilesView: View {
                     }
                     if workspace.supportsShared("sftp.managed_exchange") {
                         Button(L("复制到其他主机…")) { prepareExchange() }
-                            .disabled(!canUseSharedFiles || files.remote.selected.isEmpty ||
-                                !files.remote.selected.allSatisfy {
-                                    workspace.remoteServiceName == nil ? $0.transferable : $0.kind == .regular
-                                })
+                            .disabled(!canUseSharedFiles || !files.remote.settled || !canExchange(files.remote.selected))
                             .accessibilityIdentifier("file-cross-host-copy")
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
@@ -765,7 +767,7 @@ struct TerminalFilesView: View {
                     .disabled(!enabled || advancedScope == nil)
                 if workspace.supportsShared("sftp.managed_exchange"), entry.transferable {
                     Button(L("复制到其他主机…")) { prepareExchange(entries: [entry]) }
-                        .disabled(!canUseSharedFiles || !browser.settled)
+                        .disabled(!canUseSharedFiles || !browser.settled || !canExchange([entry]))
                 }
                 Button(L("插入路径到终端")) { session.insertRemotePath(path) }
                     .disabled(!enabled || FilePath.shellQuoted(path) == nil)

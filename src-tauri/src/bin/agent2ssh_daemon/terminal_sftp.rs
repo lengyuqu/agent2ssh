@@ -174,6 +174,8 @@ pub(super) enum Operation {
         replace: bool,
         #[serde(default)]
         resume: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        large_file: bool,
     },
     Exchange {
         path: String,
@@ -182,12 +184,20 @@ pub(super) enum Operation {
         transfer_id: Uuid,
         #[serde(default)]
         replace: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_destination: Option<ExchangeDestinationHint>,
     },
     Read {
         path: String,
         #[serde(default, rename = "maxBytes", alias = "max_bytes")]
         max_bytes: Option<u64>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ExchangeDestinationHint {
+    size: Option<u64>,
+    modified_unix: Option<u64>,
 }
 
 impl Operation {
@@ -237,8 +247,16 @@ impl Operation {
                 format!("sftp upload {local_path} -> {path}")
             }
             Self::Download {
-                path, local_path, ..
+                path,
+                local_path,
+                large_file,
+                resume,
+                ..
             } => {
+                ensure!(
+                    !large_file || *resume,
+                    "large downloads require resumable staging"
+                );
                 validate_entry(path)?;
                 ensure!(
                     Path::new(local_path).is_absolute(),
@@ -250,8 +268,14 @@ impl Operation {
                 path,
                 destination_host,
                 destination_path,
+                replace,
+                expected_destination,
                 ..
             } => {
+                ensure!(
+                    *replace || expected_destination.is_none(),
+                    "destination expectation requires replacement"
+                );
                 validate_entry(path)?;
                 validate_entry(destination_path)?;
                 ensure!(
@@ -269,6 +293,11 @@ impl Operation {
 
     fn resumable(mut self) -> Result<Self> {
         match &mut self {
+            Self::Download {
+                large_file: true, ..
+            } => {
+                bail!("large_file is only supported for terminal downloads")
+            }
             Self::Upload { resume, .. } | Self::Download { resume, .. } => *resume = true,
             Self::Exchange { .. } => {}
             _ => bail!("managed transfers require upload, download or exchange"),
@@ -303,16 +332,23 @@ impl Operation {
                 destination_host,
                 destination_path,
                 replace,
+                expected_destination,
                 ..
-            } => super::work_receipts::fingerprint(&(
-                "exchange",
-                route.source,
-                route.destination,
-                path,
-                destination_host,
-                destination_path,
-                replace,
-            )),
+            } => {
+                let identity = (
+                    "exchange",
+                    route.source,
+                    route.destination,
+                    path,
+                    destination_host,
+                    destination_path,
+                    replace,
+                );
+                match expected_destination {
+                    Some(version) => super::work_receipts::fingerprint(&(identity, version)),
+                    None => super::work_receipts::fingerprint(&identity),
+                }
+            }
             _ => Err(err(StatusCode::BAD_REQUEST, "transfer operation required")),
         }
     }
@@ -1168,6 +1204,7 @@ async fn run_exchange(
         destination_path,
         transfer_id,
         replace,
+        expected_destination,
     } = operation
     else {
         bail!("exchange operation required");
@@ -1184,8 +1221,17 @@ async fn run_exchange(
             agent2ssh::core::open_bound_managed_sftp(destination_host, 10, dest_route).await?;
         let destination = destination_path.clone();
         let track = transfer.clone();
+        let expected = expected_destination.clone();
         let version = tokio::task::spawn_blocking(move || {
-            remote_destination_version(&sftp, Path::new(&destination), true, &track)
+            let actual = remote_destination_version(&sftp, Path::new(&destination), true, &track)?;
+            if let Some(expected) = expected {
+                ensure!(
+                    matches!(&actual, DestinationVersion::Existing { size, modified, .. }
+                        if *size == expected.size && modified.map(|(seconds, _)| seconds) == expected.modified_unix),
+                    "the remote destination changed since preview"
+                );
+            }
+            Ok::<_, anyhow::Error>(actual)
         })
         .await??;
         stage.pin_destination(&version)?;
@@ -1237,6 +1283,7 @@ async fn run_exchange(
                     transfer_id: id,
                     replace: false,
                     resume: true,
+                    large_file: false,
                 },
                 Some(&track),
             );
@@ -1560,6 +1607,7 @@ fn run(
             transfer_id,
             replace,
             resume,
+            large_file,
         } => {
             let track = transfer.context("no active transfer")?;
             let bytes = agent2ssh::core::with_sftp_destination_lock(
@@ -1579,6 +1627,7 @@ fn run(
                         track,
                         resume,
                         transfer_id,
+                        large_file || track.managed_exchange.load(Ordering::Relaxed),
                     )
                 },
             )?;
@@ -1586,6 +1635,7 @@ fn run(
                 "ok": true,
                 "bytes": bytes,
                 "resumed_from": track.resumed_from.load(Ordering::Relaxed),
+                "sha256": track.sha256.lock().unwrap().as_deref(),
             }));
         }
         Operation::Exchange { .. } => bail!("exchange requires a managed transfer"),
@@ -2297,6 +2347,7 @@ fn upload(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn download(
     attachment: &Attachment,
     sftp: &Sftp,
@@ -2306,6 +2357,7 @@ fn download(
     transfer: &Transfer,
     resume: bool,
     transfer_id: Uuid,
+    allow_large: bool,
 ) -> Result<u64> {
     const MAX_DOWNLOAD: u64 = 100 * 1024 * 1024;
     attachment.check()?;
@@ -2325,7 +2377,7 @@ fn download(
             .context("could not determine remote file size")?
     };
     ensure!(
-        size <= MAX_DOWNLOAD || transfer.managed_exchange.load(Ordering::Relaxed),
+        size <= MAX_DOWNLOAD || allow_large,
         "SFTP download is capped at 100 MiB per file"
     );
     *transfer.total.lock().unwrap() = Some(size);

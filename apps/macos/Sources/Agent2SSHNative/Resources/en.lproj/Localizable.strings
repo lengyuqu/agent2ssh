@@ -4830,3 +4830,8 @@
 "结束会话" = "End session";
 "确认启动" = "Confirm start";
 "远程容器操作需要新版服务、完整管理权限及 HTTPS 或回环连接。" = "Remote container actions require an updated service, full management access, and HTTPS or a loopback connection.";
+"每行一个文件或目录名" = "One file or folder name per line";
+"请选择不同的 SSH 主机、绝对目录和有效的文件或目录名。" = "Select two different SSH hosts and enter absolute directories and valid file or folder names.";
+"源目录中找不到「%@」。" = "“%@” was not found in the source directory.";
+"文件将分成 %lld 批，每批最多 32 个。" = "Files will be transferred in %lld groups of up to 32.";
+"文件批次 %lld/%lld" = "File group %lld/%lld";

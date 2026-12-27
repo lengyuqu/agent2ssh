@@ -45,6 +45,7 @@ struct FileRequest: Encodable, Sendable {
     /// silently read as "full copy" — which is the exact failure this flag
     /// exists to prevent.
     var resume: Bool? = nil
+    var largeFile: Bool? = nil
     /// Read only. Omitted means the daemon's own 1 MiB default. The encoder
     /// maps this to `max_bytes`, which the daemon accepts as an alias for
     /// `maxBytes`.
@@ -165,7 +166,12 @@ struct TerminalFileAPI: TerminalFileTransport {
             }
             return try await transferClientBytes(request)
         }
-        let result = try await daemon.post(FileResult.self, scoped(route), body: request, revision: revision,
+        var body = request
+        if remoteHost == nil, request.operation == .download, request.resume == true,
+           capabilities.contains("sftp.terminal.large_download") {
+            body.largeFile = true
+        }
+        let result = try await daemon.post(FileResult.self, scoped(route), body: body, revision: revision,
                                            timeout: request.transferId == nil ? 900 : 3_600)
         guard result.ok else { throw DaemonError(message: L("daemon 未确认文件操作。"), kind: .resultUnknown) }
         return result
