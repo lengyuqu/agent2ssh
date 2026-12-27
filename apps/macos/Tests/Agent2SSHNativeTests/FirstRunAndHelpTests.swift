@@ -38,7 +38,9 @@ struct FirstRunAndHelpTests {
 
         workspace.seedForTest(hosts: [], online: false, hostsLoaded: false)
         let offline = rows()
-        for tool in ["ssh_list_daemons", "ssh_daemon_diagnose", "ssh_daemon_version_check", "ssh_daemons_view"] {
+        #expect(offline["ssh_daemon_version_check"]?.destination == .remoteVersionCheck(alias: nil))
+        #expect(offline["ssh_daemon_version_check"]?.isEnabled == true)
+        for tool in ["ssh_list_daemons", "ssh_daemon_diagnose", "ssh_daemons_view"] {
             #expect(offline[tool]?.destination == .remoteServices)
             #expect(offline[tool]?.isEnabled == true)
         }

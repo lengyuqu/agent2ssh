@@ -208,7 +208,16 @@ struct ExecutionTests {
         #expect(request.stdin.map { Data($0.utf8) } == bytes)
         #expect(request.maxOutputBytes == 17)
         let wire = try encodeKeys(request)
-        #expect((wire["stdin"] as? String).map { Data($0.utf8) } == bytes)
+        // JSONSerialization bridges a leading U+FEFF out of the nested
+        // NSString on macOS. Inspect the encoder's actual wire bytes as well
+        // as the exact UTF-8 bytes recovered by the typed JSON decoder.
+        struct StdinWire: Decodable { let stdin: String }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let body = try encoder.encode(request)
+        #expect(body.range(of: Data([0xEF, 0xBB, 0xBF])) != nil)
+        let decoded = try JSONDecoder().decode(StdinWire.self, from: body)
+        #expect(Data(decoded.stdin.utf8) == bytes)
         #expect(wire["max_output_bytes"] as? Int == 17)
 
         // The file changes after preview. Neither submission entry point may
