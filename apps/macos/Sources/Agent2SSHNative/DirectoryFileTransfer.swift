@@ -20,15 +20,18 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
         let path: String
         let source: FileEntry.Kind
         let destination: FileEntry.Kind?
+        var allowsOverwrite = true
+        var destinationPath: String? = nil
 
         var options: [Decision] {
             guard source == .regular || source == .directory else { return [.skip] }
-            return source == .regular && destination == .regular
+            return allowsOverwrite && source == .regular && destination == .regular
                 ? [.skip, .overwrite, .keepBoth] : [.skip, .keepBoth]
         }
     }
 
-    private struct Item: Sendable {
+    fileprivate struct Item: Sendable {
+        let id = UUID()
         let parent: Int?
         let path: String
         let entry: FileEntry
@@ -43,21 +46,58 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
     let revision: UUID
     let terminal: UUID
     let targetNames: DirectoryTargetNames
-    private let items: [Item]
-    private let reserved: [Int?: Set<Data>]
-    var conflicts: [Conflict] { items.compactMap(\.conflict) }
-    var count: Int { items.count }
+    private let tree: Tree
+    var conflicts: [Conflict] { tree.conflicts }
+    var count: Int { tree.count }
+
+    struct Tree: Sendable {
+        let source: String
+        let destination: String
+        let targetNames: DirectoryTargetNames
+        fileprivate let items: [Item]
+        fileprivate let reserved: [Int?: Set<Data>]
+        var conflicts: [Conflict] { items.compactMap(\.conflict) }
+        var count: Int { items.count }
+        var fileCount: Int { items.filter { $0.entry.kind == .regular }.count }
+        var directoryCount: Int { items.filter { $0.entry.isDirectory }.count }
+
+        func resolve(_ choices: [Int: Decision]) throws -> (steps: [DirectoryTransferStep], skipped: Int) {
+            try DirectoryTransferPreview.resolveTree(self, choices: choices)
+        }
+    }
 
     @MainActor static func build(plan: FileTransferPlan, host: String, terminal: UUID, revision: UUID,
                                  targetNames: DirectoryTargetNames,
                                  list: (FileSide, String) async throws -> FileListing,
                                  fingerprint: (FileSide, String) async throws -> String) async throws -> Self {
+        let tree = try await buildTree(source: plan.source, destination: plan.destination, side: plan.direction,
+            selected: plan.entries, targetNames: targetNames, list: list, fingerprint: fingerprint)
+        return Self(plan: plan, host: host, revision: revision, terminal: terminal, targetNames: targetNames, tree: tree)
+    }
+
+    @MainActor static func buildTree(source: String, destination: String, side: FileSide, selected: [FileEntry],
+                                     targetNames: DirectoryTargetNames, matchSelectedVersion: Bool = false,
+                                     allowOverwrite: Bool = true,
+                                     list: (FileSide, String) async throws -> FileListing,
+                                     fingerprint: (FileSide, String) async throws -> String) async throws -> Tree {
         var items: [Item] = []
         var reserved: [Int?: Set<Data>] = [:]
-        let sourceRoot = try await checkedListing(plan.direction, plan.source, list)
-        let selecting = Set(plan.entries.map(\.id))
-        let chosen = sourceRoot.entries.filter { selecting.contains($0.id) }
-        guard chosen.count == plan.entries.count, chosen.allSatisfy(\.transferable) else {
+        let sourceRoot = try await checkedListing(side, source, list)
+        var current: [Data: FileEntry] = [:]
+        for entry in sourceRoot.entries {
+            guard current.updateValue(entry, forKey: entry.id) == nil else {
+                throw DaemonError(message: L("目录内容已变化，请重新预览。"))
+            }
+        }
+        let selectedIds = Set(selected.map(\.id))
+        let ordered = matchSelectedVersion ? selected : sourceRoot.entries.filter { selectedIds.contains($0.id) }
+        let chosen = ordered.compactMap { entry -> FileEntry? in
+            guard let actual = current[entry.id], actual.transferable,
+                  !matchSelectedVersion || actual.kind == entry.kind && FileVersionHint(actual) == FileVersionHint(entry)
+            else { return nil }
+            return actual
+        }
+        guard chosen.count == selected.count, Set(chosen.map(\.id)).count == chosen.count else {
             throw DaemonError(message: L("源项目已变化，请刷新目录后重新选择。"))
         }
 
@@ -66,8 +106,10 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
             guard depth < 64 else { throw DaemonError(message: L("目录深度超过 64 层。")) }
             var existing: [Data: FileEntry] = [:]
             if let destination {
-                for row in try await checkedListing(plan.direction.other, destination, list).entries {
-                    existing[targetNames.key(row.name)] = row
+                for row in try await checkedListing(side.other, destination, list).entries {
+                    guard existing.updateValue(row, forKey: targetNames.key(row.name)) == nil else {
+                        throw DaemonError(message: L("目录内容已变化，请重新预览。"))
+                    }
                 }
             }
             var used = Set(existing.keys)
@@ -82,6 +124,7 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
             reserved[parent] = used
 
             for entry in entries {
+                try Task.checkCancellation()
                 guard FilePath.validName(entry.name) else {
                     throw DaemonError(message: L("目录包含无法传输的名称。"))
                 }
@@ -91,16 +134,18 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
                 let index = items.count
                 let intoDirectory = entry.isDirectory && match?.isDirectory == true
                 let conflict = !entry.transferable || (match != nil && !intoDirectory)
-                    ? Conflict(id: index, path: path, source: entry.kind, destination: match?.kind) : nil
+                    ? Conflict(id: index, path: path, source: entry.kind, destination: match?.kind,
+                               allowsOverwrite: allowOverwrite,
+                               destinationPath: match.flatMap { entry in destination.map { FilePath.join($0, entry.name) } }) : nil
                 var hash: String?
-                if entry.kind == .regular, let match, match.kind == .regular, let destination {
-                    hash = try await fingerprint(plan.direction.other, FilePath.join(destination, match.name))
+                if allowOverwrite, entry.kind == .regular, let match, match.kind == .regular, let destination {
+                    hash = try await fingerprint(side.other, FilePath.join(destination, match.name))
                 }
                 items.append(Item(parent: parent, path: path, entry: entry, existing: match,
                                   overwriteSHA256: hash, conflict: conflict))
                 guard items.count <= 10_000 else { throw DaemonError(message: L("单个目录最多传输 10,000 项。")) }
                 if entry.isDirectory {
-                    let subtree = try await checkedListing(plan.direction, from, list)
+                    let subtree = try await checkedListing(side, from, list)
                     let to = intoDirectory ? destination.map { FilePath.join($0, match?.name ?? entry.name) } : nil
                     try await walk(parent: index, source: from, destination: to, relative: path,
                                    entries: subtree.entries, depth: depth + 1)
@@ -108,10 +153,9 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
             }
         }
 
-        try await walk(parent: nil, source: plan.source, destination: plan.destination,
+        try await walk(parent: nil, source: source, destination: destination,
                        relative: "", entries: chosen, depth: 0)
-        return Self(plan: plan, host: host, revision: revision, terminal: terminal, targetNames: targetNames,
-                    items: items, reserved: reserved)
+        return Tree(source: source, destination: destination, targetNames: targetNames, items: items, reserved: reserved)
     }
 
     @MainActor static func checkedListing(_ side: FileSide, _ path: String,
@@ -124,13 +168,17 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
     }
 
     func resolve(_ choices: [Int: Decision]) throws -> (steps: [DirectoryTransferStep], skipped: Int) {
+        try tree.resolve(choices)
+    }
+
+    private static func resolveTree(_ tree: Tree, choices: [Int: Decision]) throws -> (steps: [DirectoryTransferStep], skipped: Int) {
         var destinations: [Int: String] = [:]
-        var reserved = self.reserved
+        var reserved = tree.reserved
         var steps: [DirectoryTransferStep] = []
-        for (index, item) in items.enumerated() {
+        for (index, item) in tree.items.enumerated() {
             let parent = item.parent.flatMap { destinations[$0] }
             if item.parent != nil && parent == nil { continue }
-            let base = parent ?? plan.destination
+            let base = parent ?? tree.destination
             let choice = item.conflict.map { choices[$0.id, default: .skip] }
             if let conflict = item.conflict, let choice, !conflict.options.contains(choice) {
                 throw DaemonError(message: L("此项目无法使用选定的冲突处理方式。"))
@@ -138,8 +186,8 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
             if choice == .skip { continue }
             var name = item.existing?.name ?? item.entry.name
             if choice == .keepBoth {
-                name = try targetNames.availableCopy(of: item.entry, reserved: reserved[item.parent, default: []])
-                reserved[item.parent, default: []].insert(targetNames.key(name))
+                name = try tree.targetNames.availableCopy(of: item.entry, reserved: reserved[item.parent, default: []])
+                reserved[item.parent, default: []].insert(tree.targetNames.key(name))
             }
             let destination = FilePath.join(base, name)
             let kind: DirectoryTransferStep.Kind
@@ -149,11 +197,12 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
             } else {
                 kind = .file
             }
-            steps.append(DirectoryTransferStep(kind: kind, relativePath: item.path,
-                source: FilePath.join(plan.source, item.path), destination: destination,
-                version: FileVersionHint(item.entry), overwriteSHA256: choice == .overwrite ? item.overwriteSHA256 : nil))
+            steps.append(DirectoryTransferStep(id: item.id, kind: kind, relativePath: item.path,
+                source: FilePath.join(tree.source, item.path), destination: destination,
+                version: FileVersionHint(item.entry), overwriteSHA256: choice == .overwrite ? item.overwriteSHA256 : nil,
+                targetVersion: choice == .overwrite ? item.existing.map(FileVersionHint.init) : nil))
         }
-        return (steps, items.count - steps.count)
+        return (steps, tree.items.count - steps.count)
     }
 }
 
@@ -190,15 +239,28 @@ struct DirectoryTargetNames: Sendable {
     }
 }
 
-struct DirectoryTransferStep: Sendable {
-    enum Kind: Sendable { case existingDirectory, createDirectory, file }
-    let id = UUID()
+struct DirectoryTransferStep: Codable, Sendable {
+    enum Kind: String, Codable, Sendable { case existingDirectory, createDirectory, file }
+    let id: UUID
     let kind: Kind
     let relativePath: String
     let source: String
     let destination: String
     let version: FileVersionHint
     let overwriteSHA256: String?
+    let targetVersion: FileVersionHint?
+
+    init(id: UUID = UUID(), kind: Kind, relativePath: String, source: String, destination: String,
+         version: FileVersionHint, overwriteSHA256: String?, targetVersion: FileVersionHint? = nil) {
+        self.id = id
+        self.kind = kind
+        self.relativePath = relativePath
+        self.source = source
+        self.destination = destination
+        self.version = version
+        self.overwriteSHA256 = overwriteSHA256
+        self.targetVersion = targetVersion
+    }
 }
 
 struct DirectoryTransferRun: Sendable {

@@ -139,6 +139,12 @@ struct ConsoleCommands: Commands {
             Button(L("全局命令面板…")) { lifecycle.openGlobalCommandPalette() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .accessibilityIdentifier("menu-open-palette")
+            Button(L("文件管理…")) {
+                let selected = lifecycle.workspace.remoteWorkflow.active ?? lifecycle.workspace
+                selected.fileBrowser.open(selected)
+            }
+            .disabled(lifecycle.workspace.remoteWorkflow.busy || lifecycle.workspace.remoteWorkflow.needsReselection)
+            .accessibilityIdentifier("menu-independent-files")
             Button(L("Base64 文件…")) { actions?.openBinaryFile() }
             Button(L("有序文件批处理…")) { actions?.openOrderedSFTPBatch() }
                 .accessibilityIdentifier("menu-open-binary-file")

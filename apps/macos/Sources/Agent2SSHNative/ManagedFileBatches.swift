@@ -42,6 +42,11 @@ final class ManagedFileBatchRun {
     private var abandoned = false
     private(set) var pausingFiles: Set<UUID> = []
     private(set) var cancelRequested = false
+    @ObservationIgnored private weak var recovery: DirectoryQueueRecovery?
+    @ObservationIgnored private var checkpoint: DirectoryQueueProgress?
+    @ObservationIgnored private var restored = false
+    @ObservationIgnored private var closed = false
+    @ObservationIgnored private var reservedSlots = 0
 
     init(plan: ManagedFileBatchPlan, concurrency: Int) {
         self.plan = plan
@@ -49,16 +54,67 @@ final class ManagedFileBatchRun {
         self.rows = plan.files.map { ManagedFileRow(unit: $0) }
     }
 
+    func bindRecovery(_ recovery: DirectoryQueueRecovery, checkpoint: DirectoryQueueProgress?) {
+        self.recovery = recovery
+        self.checkpoint = checkpoint
+    }
+
+    func restore(_ checked: CheckedManagedDirectory) {
+        restored = true
+        reservedSlots = checked.reservedSlots
+        createdDirectories = checked.progress.directoriesCompleted
+        cancelRequested = checked.progress.cancelled
+        for index in rows.indices {
+            if let receipt = checked.receipts[rows[index].id] {
+                rows[index].transfer = receipt
+                rows[index].state = ManagedFileState(rawValue: receipt.status) ?? .unknown
+            } else {
+                switch checked.progress[index] {
+                case .waiting: rows[index].state = .waiting
+                case .sent, .unknown: rows[index].state = .unknown
+                case .succeeded: rows[index].state = .succeeded
+                case .cancelled: rows[index].state = .cancelled
+                }
+            }
+        }
+    }
+
+    func storageFailed(_ failure: any Error) {
+        error = failure.localizedDescription
+        abandoned = true
+    }
+
+    private func persist(_ change: (inout DirectoryQueueProgress) -> Void) throws {
+        guard var checkpoint, let recovery else { return }
+        change(&checkpoint)
+        do {
+            try recovery.save(checkpoint)
+            self.checkpoint = checkpoint
+        } catch {
+            storageFailed(error)
+            throw error
+        }
+    }
+
+    private func persistState(_ state: DirectoryQueueProgress.State, at index: Int) {
+        guard checkpoint?[index] != state else { return }
+        try? persist { $0[index] = state }
+    }
+
+    private var recoveryBlocked: Bool {
+        restored ? reservedSlots >= concurrency : hasUnknown
+    }
+
     var completed: Int { rows.filter { $0.state == .succeeded }.count + createdDirectories }
     var activeCount: Int { rows.filter { $0.state == .running || $0.state == .submitting }.count }
     var hasUnknown: Bool { rows.contains { $0.state == .unknown } }
     var hasPending: Bool {
-        (!cancelRequested && createdDirectories < plan.directories.count) || rows.contains { [.waiting, .failed, .paused].contains($0.state) }
+        !cancelRequested && (createdDirectories < plan.directories.count || rows.contains { [.waiting, .failed, .paused].contains($0.state) })
     }
-    var canContinue: Bool { !running && !reconciling && hasPending && !hasUnknown && !abandoned }
+    var canContinue: Bool { !running && !reconciling && hasPending && !recoveryBlocked && !abandoned }
 
     func start(workspace: Workspace) {
-        guard !running, !reconciling, !abandoned, !hasUnknown, hasPending,
+        guard canContinue,
               workspace.available, workspace.hostRevision == plan.revision else { return }
         for index in rows.indices where rows[index].state == .paused || rows[index].state == .failed {
             rows[index].state = .waiting
@@ -69,6 +125,10 @@ final class ManagedFileBatchRun {
     }
 
     private func launch(workspace: Workspace) {
+        if checkpoint?.paused == true {
+            do { try persist { $0.paused = false } }
+            catch { return }
+        }
         pauseRequested = false
         cancelRequested = false
         error = nil
@@ -82,7 +142,7 @@ final class ManagedFileBatchRun {
     }
 
     func resumeFile(_ id: UUID, workspace: Workspace) {
-        guard !abandoned, !hasUnknown, !reconciling, !pauseRequested, !cancelRequested, workspace.available, workspace.hostRevision == plan.revision,
+        guard !abandoned, !recoveryBlocked, !reconciling, !pauseRequested, !cancelRequested, workspace.available, workspace.hostRevision == plan.revision,
               let index = rows.firstIndex(where: { $0.id == id && [.paused, .failed].contains($0.state) }) else { return }
         pausingFiles.remove(id)
         rows[index].state = .waiting
@@ -93,22 +153,39 @@ final class ManagedFileBatchRun {
     func pause() {
         guard running else { return }
         pauseRequested = true
+        try? persist { $0.paused = true }
     }
 
     func cancelRemaining() {
         cancelRequested = true
-        for index in rows.indices where rows[index].state == .waiting {
-            rows[index].state = .cancelled
+        let remaining = rows.indices.filter { rows[$0].state == .waiting }
+        try? persist {
+            $0.cancelled = true
+            for index in remaining { $0[index] = .cancelled }
         }
+        for index in remaining { rows[index].state = .cancelled }
     }
 
     func stopScheduling() {
+        closed = true
         abandoned = true
+        if !running && !reconciling { recovery?.release(plan.id) }
+    }
+
+    private func removeCompletedCheckpoint() {
+        guard !abandoned, !hasPending, !hasUnknown, activeCount == 0,
+              let checkpoint, checkpoint.unresolved == 0, let recovery else { return }
+        do {
+            try recovery.discard(plan.id)
+            self.checkpoint = nil
+        } catch { storageFailed(error) }
     }
 
     private func execute(workspace: Workspace) async {
         defer {
             running = false
+            removeCompletedCheckpoint()
+            if closed { recovery?.release(plan.id) }
             workspace.refreshBatchDestination(plan)
         }
         do {
@@ -117,17 +194,21 @@ final class ManagedFileBatchRun {
             // directory response is never blindly retried as an exclusive mkdir.
             while createdDirectories < plan.directories.count {
                 guard !pauseRequested, !cancelRequested, !abandoned, workspace.hostRevision == plan.revision else { return }
-                if try await createNextDirectory(workspace: workspace) { createdDirectories += 1 }
-                else { return }
+                guard try await createNextDirectory(workspace: workspace) else { return }
+                createdDirectories += 1
+                try persist {
+                    $0.directoriesCompleted = createdDirectories
+                    $0.directorySent = false
+                }
             }
-            while !pauseRequested && !cancelRequested && !abandoned && !hasUnknown,
+            while !pauseRequested && !cancelRequested && !abandoned && !recoveryBlocked,
                   workspace.hostRevision == plan.revision,
                   let first = rows.firstIndex(where: { $0.state == .waiting }) {
                 let size = ManagedFileBatchPlan.dispatchGroupSize
                 let start = first / size * size
                 let group = start ..< min(start + size, rows.count)
                 dispatchGroup = first / size + 1
-                let workers = (0..<min(concurrency, group.count)).map { _ in
+                let workers = (0..<min(concurrency - reservedSlots, group.count)).map { _ in
                     Task { @MainActor in await worker(group: group, workspace: workspace) }
                 }
                 for worker in workers { await worker.value }
@@ -148,12 +229,17 @@ final class ManagedFileBatchRun {
             do {
                 try await workspace.verifySharedHostRoutes(plan.routes, revision: plan.revision)
                 if pauseRequested || cancelRequested || abandoned { return false }
+                try persist {
+                    $0.serviceInstance = workspace.directoryQueueInstance
+                    $0.directorySent = true
+                }
                 try await ManagedFilePlanner.createDirectory(workspace: workspace, endpoint: plan.destination,
                     path: plan.directories[createdDirectories], revision: plan.revision)
                 return true
             } catch let failure as DaemonError {
                 guard failure.kind == .response, failure.status == 429, waits < 3,
                       let delay = failure.sftpRetryAfterSecs, (1...300).contains(delay) else { throw failure }
+                try persist { $0.directorySent = false }
                 waits += 1
                 if try await !waitForRateLimit(delay, workspace: workspace) { return false }
             }
@@ -173,7 +259,7 @@ final class ManagedFileBatchRun {
     }
 
     private func worker(group: Range<Int>, workspace: Workspace) async {
-        while !pauseRequested && !cancelRequested && !abandoned && !hasUnknown && workspace.hostRevision == plan.revision {
+        while !pauseRequested && !cancelRequested && !abandoned && !recoveryBlocked && workspace.hostRevision == plan.revision {
             guard let index = group.first(where: { rows[$0].state == .waiting }) else { return }
             let previous = rows[index].transfer
             rows[index].state = .submitting
@@ -189,7 +275,7 @@ final class ManagedFileBatchRun {
                     pausingFiles.remove(unit.id)
                     continue
                 }
-                let row = try await dispatch(unit: unit, previous: previous, workspace: workspace)
+                let row = try await dispatch(unit: unit, previous: previous, index: index, workspace: workspace)
                 apply(row, at: index)
                 await observe(index: index, workspace: workspace)
             } catch {
@@ -217,7 +303,7 @@ final class ManagedFileBatchRun {
         }
     }
 
-    private func dispatch(unit: ManagedFileUnit, previous: ManagedTransfer?,
+    private func dispatch(unit: ManagedFileUnit, previous: ManagedTransfer?, index: Int,
                           workspace: Workspace) async throws -> ManagedTransfer {
         var waits = 0
         while true {
@@ -225,17 +311,27 @@ final class ManagedFileBatchRun {
                 throw CancellationError()
             }
             do {
+                let wasSent = checkpoint?[index] == .sent
+                try persist {
+                    $0.serviceInstance = workspace.directoryQueueInstance
+                    $0[index] = .sent
+                }
+                let transfer: ManagedTransfer
                 if let previous, previous.id == unit.id, previous.canResume {
-                    return try await workspace.sharedPost(ManagedTransfer.self,
+                    transfer = try await workspace.sharedPost(ManagedTransfer.self,
                         "/transfers/\(unit.id.uuidString)/resume", capability: "sftp.managed_transfers",
                         revision: plan.revision, timeout: 600)
+                } else {
+                    do {
+                        transfer = try await workspace.sharedPost(ManagedTransfer.self, "/transfers",
+                            capability: "sftp.managed_transfers", revision: plan.revision, body: unit.request, timeout: 600)
+                    } catch let failure as DaemonError where !wasSent && failure.kind == .response &&
+                        failure.status == 429 && failure.sftpRetryAfterSecs != nil {
+                        try persist { $0[index] = .waiting }
+                        throw failure
+                    }
                 }
-                let transfer = try await workspace.sharedPost(ManagedTransfer.self, "/transfers",
-                    capability: "sftp.managed_transfers", revision: plan.revision, body: unit.request, timeout: 600)
-                if workspace.remoteServiceName != nil && (transfer.id != unit.id || transfer.host != unit.request.host
-                    || transfer.operation.path != unit.request.path
-                    || transfer.operation.destinationHost != unit.request.destinationHost
-                    || transfer.operation.destinationPath != unit.request.destinationPath) {
+                if !Self.matches(transfer, unit: unit) {
                     throw DaemonError(message: L("无法核对服务返回的传输回执。"), kind: .resultUnknown)
                 }
                 return transfer
@@ -255,11 +351,23 @@ final class ManagedFileBatchRun {
         }
     }
 
+    static func matches(_ receipt: ManagedTransfer, unit: ManagedFileUnit) -> Bool {
+        let request = unit.request
+        return receipt.id == unit.id && receipt.host == request.host && receipt.terminalId == nil &&
+            receipt.operation.operation == request.operation &&
+            Data(receipt.operation.path.utf8) == Data(request.path.utf8) &&
+            receipt.operation.localPath.map { Data($0.utf8) } == request.localPath.map { Data($0.utf8) } &&
+            receipt.operation.destinationHost == request.destinationHost &&
+            receipt.operation.destinationPath.map { Data($0.utf8) } == request.destinationPath.map { Data($0.utf8) }
+    }
+
     private func recover(id: UUID, workspace: Workspace) async -> ManagedTransfer? {
+        guard let unit = rows.first(where: { $0.id == id })?.unit else { return nil }
         for _ in 0..<8 {
             guard workspace.hostRevision == plan.revision, !abandoned else { return nil }
             if let row = try? await workspace.sharedGet(ManagedTransfer.self, "/transfers/\(id.uuidString)",
-                capability: "sftp.managed_transfers", revision: plan.revision) { return row }
+                capability: "sftp.managed_transfers", revision: plan.revision),
+               Self.matches(row, unit: unit) { return row }
             try? await Task.sleep(for: .milliseconds(500))
         }
         return nil
@@ -299,14 +407,26 @@ final class ManagedFileBatchRun {
     }
 
     private func apply(_ transfer: ManagedTransfer, at index: Int) {
+        guard Self.matches(transfer, unit: rows[index].unit) else {
+            markUnknown(index: index, error: DaemonError(message: L("无法核对服务返回的传输回执。")))
+            return
+        }
         rows[index].transfer = transfer
         rows[index].state = ManagedFileState(rawValue: transfer.status) ?? .unknown
         rows[index].error = transfer.error
+        switch rows[index].state {
+        case .succeeded: persistState(.succeeded, at: index)
+        case .unknown: persistState(.unknown, at: index)
+        case .cancelled: persistState(.cancelled, at: index)
+        default: break
+        }
         if rows[index].state != .running { pausingFiles.remove(transfer.id) }
     }
 
     private func markUnknown(index: Int, error: any Error) {
+        if restored && rows[index].state != .unknown { reservedSlots += 1 }
         rows[index].state = .unknown
+        persistState(.unknown, at: index)
         rows[index].error = error.localizedDescription
         // There may still be an active channel: do not release this slot to
         // dispatch another file and exceed the chosen concurrency.
@@ -315,10 +435,15 @@ final class ManagedFileBatchRun {
     func reconcile(workspace: Workspace) async {
         guard hasUnknown, !running, !reconciling, workspace.hostRevision == plan.revision else { return }
         reconciling = true
-        defer { reconciling = false }
+        defer {
+            reconciling = false
+            removeCompletedCheckpoint()
+            if closed { recovery?.release(plan.id) }
+        }
         for index in rows.indices where rows[index].state == .unknown {
             if let row = await recover(id: rows[index].id, workspace: workspace) {
                 apply(row, at: index)
+                if rows[index].state != .unknown { reservedSlots = max(0, reservedSlots - 1) }
                 if rows[index].state == .running {
                     running = true
                     await observe(index: index, workspace: workspace)
@@ -332,20 +457,52 @@ final class ManagedFileBatchRun {
 @MainActor @Observable
 final class ManagedFileBatches {
     private(set) var runs: [ManagedFileBatchRun] = []
+    let recovery = ManagedDirectoryRecovery()
 
     @discardableResult
     func start(_ plan: ManagedFileBatchPlan, concurrency: Int, workspace: Workspace) -> ManagedFileBatchRun {
         if let previous = runs.first(where: { $0.plan.id == plan.id }) { return previous }
         let run = ManagedFileBatchRun(plan: plan, concurrency: concurrency)
+        guard plan.preview == nil else {
+            run.storageFailed(DirectoryQueueIssue.stale)
+            return run
+        }
         runs.insert(run, at: 0)
-        run.start(workspace: workspace)
+        do {
+            guard workspace.matchesDirectoryQueueProfile else { throw DirectoryQueueIssue.stale }
+            if plan.itemCount > 0 {
+                let recovery = workspace.directoryQueueRecovery
+                let checkpoint = try recovery.start(id: plan.id, plan: .managed(
+                    SavedManagedDirectory(plan, concurrency: concurrency)),
+                    serviceInstance: workspace.directoryQueueInstance)
+                run.bindRecovery(recovery, checkpoint: checkpoint)
+            }
+            run.start(workspace: workspace)
+        } catch { run.storageFailed(error) }
         return run
     }
 
-    func remove(_ run: ManagedFileBatchRun) {
-        guard !run.running, !run.reconciling else { return }
-        runs.removeAll { $0 === run }
+    func restore(_ checked: CheckedManagedDirectory, concurrency: Int, workspace: Workspace) {
+        let plan = checked.plan
+        let store = workspace.directoryQueueRecovery
+        guard workspace.hostRevision == plan.revision, store.activate(plan.id) else { return }
+        let run = ManagedFileBatchRun(plan: plan, concurrency: concurrency)
+        run.bindRecovery(store, checkpoint: checked.progress)
+        run.restore(checked)
+        runs.insert(run, at: 0)
+        run.start(workspace: workspace)
     }
 
-    func stopScheduling() { runs.forEach { $0.stopScheduling() } }
+    func remove(_ run: ManagedFileBatchRun, workspace: Workspace) {
+        guard !run.running, !run.reconciling else { return }
+        do {
+            try workspace.directoryQueueRecovery.discard(run.plan.id)
+            runs.removeAll { $0 === run }
+        } catch { run.storageFailed(error) }
+    }
+
+    func stopScheduling() {
+        runs.forEach { $0.stopScheduling() }
+        runs.removeAll()
+    }
 }

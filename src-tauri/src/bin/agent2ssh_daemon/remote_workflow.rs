@@ -22,6 +22,7 @@ use super::{err, require_admin, AppState, AuthContext, ErrorBody, APPROVAL_INSTA
 
 #[path = "remote_workflow/advanced.rs"]
 mod advanced;
+pub(super) const APPROVAL_REWRITE_CAPABILITY: &str = "remote.workflow.approval_rewrite";
 pub(super) const ADVANCED_CAPABILITY: &str = "remote.workflow.advanced";
 
 #[path = "remote_workflow/non_file.rs"]
@@ -33,6 +34,8 @@ pub(super) mod management;
 #[cfg(unix)]
 #[path = "remote_workflow/container_pty.rs"]
 pub(super) mod container_pty;
+#[path = "remote_workflow/file_link.rs"]
+pub(super) mod file_link;
 #[path = "remote_workflow/service_management.rs"]
 pub(super) mod service_management;
 const CONTAINER_HEADER: &str = "x-agent2ssh-container-target";
@@ -284,6 +287,7 @@ pub(super) async fn access(
         "service_management": auth.scope.is_none(),
         "service_settings": auth.scope.is_none(),
         "managed_exchange_tree": auth.scope.is_none(),
+        "managed_batch_preview": auth.scope.is_none(),
         "advanced": auth.scope.is_none(),
     })))
 }
@@ -330,6 +334,8 @@ pub(super) async fn bind(
     let file_extensions = [
         "sftp.terminal.client_stream",
         "sftp.terminal.client_stream_recovery",
+        "sftp.terminal.client_directory",
+        "sftp.browser.attach",
         "sftp.terminal.advanced",
         "sftp.terminal.editor",
     ]
@@ -354,6 +360,8 @@ pub(super) async fn bind(
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
         "managed_exchange_tree": target.scope.is_none() && permissions["advanced"] == true && permissions["managed_exchange_tree"] == true
             && has_capability(&health, "sftp.managed_exchange_tree"),
+        "managed_batch_preview": target.scope.is_none() && permissions["advanced"] == true
+            && permissions["managed_batch_preview"] == true && has_capability(&health, "sftp.managed_batch_preview"),
         "health": health,
         "hosts": hosts,
         "routes": permissions["routes"],
@@ -453,21 +461,31 @@ pub(super) async fn require_binding(
                 )
                 .into_response();
             };
-            let inputs = state.terminal_inputs.lock().await;
-            if !id
-                .as_ref()
-                .and_then(|id| inputs.get(id))
-                .is_some_and(|endpoint| {
-                    reqwest::Url::parse(&format!(
-                        "http://localhost/?{}",
-                        host.to_str().unwrap_or_default()
-                    ))
-                    .ok()
-                    .and_then(|url| url.query_pairs().next().map(|(_, host)| host.into_owned()))
-                    .as_deref()
-                        == Some(&endpoint.host)
-                })
-            {
+            let requested = reqwest::Url::parse(&format!(
+                "http://localhost/?{}",
+                host.to_str().unwrap_or_default()
+            ))
+            .ok()
+            .and_then(|url| url.query_pairs().next().map(|(_, h)| h.into_owned()));
+            let bound = match (id, requested) {
+                (Some(id), Some(name)) => {
+                    let terminal = state
+                        .terminal_inputs
+                        .lock()
+                        .await
+                        .get(&id)
+                        .is_some_and(|item| item.host == name);
+                    terminal
+                        || state
+                            .file_links
+                            .lock()
+                            .await
+                            .get(&id)
+                            .is_some_and(|item| item.files.profile.name == name)
+                }
+                _ => false,
+            };
+            if !bound {
                 return err(
                     StatusCode::GONE,
                     "The selected terminal attachment is unavailable",
@@ -628,7 +646,7 @@ fn file_command(kind: &Files, body: &Value) -> Result<String, Failure> {
     let path = instruction_field(body, "path")?;
     let verb = match (kind, instruction_field(body, "operation")?) {
         (Files::Operation, "list") => "ls",
-        (Files::Operation, "read") => "read",
+        (Files::Operation, "read" | "directory_fingerprint") => "read",
         (Files::Operation, "mkdir") => "mkdir",
         (Files::Operation, "rename") => {
             return Ok(format!(
@@ -1011,7 +1029,17 @@ pub(super) async fn terminal(
             "Command-scoped registrations cannot open an interactive terminal",
         ));
     }
-    let endpoint = if container.is_some() {
+    let endpoint = if uri.path().ends_with("/sftp-attachment") {
+        non_file::require_unrestricted(&target.scope)?;
+        if container.is_some() || !headers.contains_key(super::TERMINAL_ROUTE_HEADER) {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Choose a bound SSH file target",
+            ));
+        }
+        select_host(&target.hosts(instance).await?, &host)?;
+        "/remote-service/sftp-attachment"
+    } else if container.is_some() {
         non_file::require_unrestricted(&target.scope)?;
         if !service_management::trusted_transport(&target) {
             return Err(err(

@@ -3,6 +3,12 @@ import Testing
 @testable import Agent2SSHNative
 
 @Suite struct DirectoryTransferTests {
+    @Test func managedRemoteModificationTimeUsesSecondsNotFloatingPointBits() throws {
+        let json = Data(#"{"name":"item","file_type":"file","size":5,"modified_unix":1798353610}"#.utf8)
+        let entry = try Daemon.decode(RemoteFilePage.Entry.self, from: json)
+        #expect(entry.fileEntry.modifiedUnix == 1_798_353_610.0)
+    }
+
     @Test func localListingKeepsThePhysicalParentThroughPreviewAndCreation() throws {
         let name = "m9-directory-" + UUID().uuidString
         let folder = "/tmp/" + name

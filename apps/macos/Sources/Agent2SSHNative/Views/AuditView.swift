@@ -36,6 +36,7 @@ struct AuditView: View {
     /// The insertion the user has confirmed and which is waiting for the terminal
     /// page to be on screen. Frozen: the pane, its identity and the exact text.
     @State private var pendingInsertion: AuditInsertion?
+    @State private var pendingQuickTerminal: QuickTerminalPlan?
 
     /// A confirmed insertion, frozen at the moment the user agreed.
     ///
@@ -109,7 +110,9 @@ struct AuditView: View {
                 }
                 if let entry = detailEntry(matches) {
                     Divider()
-                    if let insertion = pendingInsertion {
+                    if let plan = pendingQuickTerminal {
+                        quickTerminalConfirm(plan)
+                    } else if let insertion = pendingInsertion {
                         insertionConfirm(insertion)
                     }
                     detail(entry)
@@ -124,6 +127,7 @@ struct AuditView: View {
             }
         }
         .onChange(of: prefill?.id) { _, _ in _ = applyPrefillIfNeeded() }
+        .onChange(of: detailID) { _, _ in pendingQuickTerminal = nil }
         .onChange(of: matches.map(\.id)) { _, _ in pruneSelection(matches) }
         .onChange(of: localFilters) { _, _ in
             display.reset()
@@ -906,6 +910,7 @@ struct AuditView: View {
     ///    visibility, focus, connection and the input method, and never appends
     ///    a line terminator.
     private func insertIntoTerminal(_ entry: AuditEntry) {
+        pendingQuickTerminal = nil
         let replay = AuditReplay.of(entry)
         guard let text = replay.insertableText else {
             copyNotice = replay.refusal
@@ -1110,6 +1115,40 @@ struct AuditView: View {
         }
     }
 
+    private func quickTerminalConfirm(_ plan: QuickTerminalPlan) -> some View {
+        let current = workspace.isCurrentAuditQuickTerminal(plan)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(L("核对快捷终端预填")).font(.headline)
+            Text((plan.service ?? L("本地服务")) + " / " + plan.route.host.name + " · " + plan.route.host.address)
+                .accessibilityIdentifier("audit-quick-terminal-target")
+            ScrollView {
+                Text(plan.command).font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("audit-quick-terminal-command")
+            }
+            .frame(maxHeight: 90)
+            Text(current ? L("确认后打开终端并预填此命令。") : L("服务或目标已变化，请重新选择。"))
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button(L("取消")) { pendingQuickTerminal = nil }
+                    .accessibilityIdentifier("audit-quick-terminal-cancel")
+                Button(L("确认并预填")) {
+                    guard workspace.isCurrentAuditQuickTerminal(plan) else { return }
+                    pendingQuickTerminal = nil
+                    workspace.openQuickTerminal(host: plan.route.host.name, command: plan.command)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!current)
+                .accessibilityIdentifier("audit-quick-terminal-confirm")
+            }
+        }
+        .padding(12)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("audit-quick-terminal-confirm-panel")
+    }
+
     private func detail(_ entry: AuditEntry) -> some View {
         let replay = AuditReplay.of(entry)
         return ScrollView {
@@ -1155,6 +1194,14 @@ struct AuditView: View {
                     Spacer()
                 }
                 .buttonStyle(.borderless).font(.caption)
+                Button(L("在快捷终端预填…")) {
+                    pendingInsertion = nil
+                    pendingQuickTerminal = workspace.prepareAuditQuickTerminal(entry)
+                }
+                .buttonStyle(.link)
+                .disabled(workspace.prepareAuditQuickTerminal(entry) == nil)
+                .help(replay.refusal ?? workspace.quickTerminalHelp(host: entry.host))
+                .accessibilityIdentifier("audit-quick-terminal")
                 if let refusal = replay.refusal {
                     Text(refusal).font(.caption2).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

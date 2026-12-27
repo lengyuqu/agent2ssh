@@ -43,6 +43,7 @@ struct ApprovalPanel: View {
     var openAudit: ((String, String?) -> Void)? = nil
     var onFold: (() -> Void)? = nil
     @State private var remoteDecision = ApprovalNotificationReview()
+    @State private var rewritePlan: ApprovalRewritePlan?
     @State private var resolvedExpanded = false
     @State private var gateMenu = false
     /// Display-only filter. It never changes the pending count the badge shows,
@@ -211,6 +212,9 @@ struct ApprovalPanel: View {
                     } catch { workspace.noteError(error.localizedDescription) }
                 }
             }, cancel: remoteDecision.cancel)
+        }
+        .sheet(item: $rewritePlan) { plan in
+            ApprovalRewriteEditor(workspace: workspace, plan: plan) { rewritePlan = nil }
         }
         .onChange(of: workspace.instanceToken) { _, _ in
             remoteDecision.cancel()
@@ -690,12 +694,24 @@ struct ApprovalPanel: View {
                 if request.context?.riskDetails?.riskUnclassified == true { Text(L("当前命令语言未经过风险分类")) }
             }.font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             if status == "pending" {
+                Button(L("打开快捷终端")) {
+                    if workspace.canOpenApprovalQuickTerminal(request) {
+                        workspace.openQuickTerminal(host: request.host, command: nil)
+                    }
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                .disabled(!workspace.canOpenApprovalQuickTerminal(request))
+                .help(workspace.quickTerminalHelp(host: request.host))
+                .accessibilityIdentifier("approval-quick-terminal-\(request.id)")
                 decisionButtons(request)
+                approvalDraftActions(request)
             } else {
                 // Decision, delivery and execution result are three separate
                 // facts. An approval only ever settles the first one.
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(ReviewLabels.decision(status)).font(.caption.weight(.medium))
+                    Text(ReviewLabels.decision(status == "approved" && request.rewrittenCommand != nil ? "approved_rewritten" : status))
+                        .font(.caption.weight(.medium))
                         .accessibilityIdentifier("approval-decision")
                     if status == "approved" || status == "approved_rewritten" {
                         Text(L("已提交决定 · 等待执行结果"))
@@ -720,6 +736,29 @@ struct ApprovalPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("approval-card-\(request.id)")
+    }
+
+    private func approvalDraftActions(_ request: Approval) -> some View {
+        let plan = workspace.approvalRewritePlan(request)
+        return HStack {
+            if request.context?.rewritable == true {
+                Button(L("改写命令…")) {
+                    rewritePlan = workspace.approvalRewritePlan(request)
+                }
+                .disabled(plan == nil)
+                .accessibilityIdentifier("approval-rewrite-open")
+                .help(workspace.approvalRewriteSupported ? "" : L("当前服务无法提交审批改写。"))
+            }
+            Button(L("预填到执行窗口…")) {
+                Task { await workspace.openApprovalInExecution(request) }
+            }
+            .disabled(!workspace.available)
+            .accessibilityIdentifier("approval-prefill-execution")
+        }
+        .buttonStyle(.borderless)
+        .font(.caption)
     }
 
     private func decide(_ request: Approval, _ decision: ApprovalNotificationDecision) {

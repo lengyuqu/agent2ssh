@@ -44,6 +44,7 @@ enum Operation {
         size: Option<u64>,
         expected_route: ExpectedRoute,
         expected_version: Option<VersionHint>,
+        directory_plan: Option<DirectoryPlan>,
     },
     Status,
     Pause,
@@ -63,6 +64,25 @@ enum Operation {
         sha256: Option<String>,
     },
     Verify,
+}
+
+/// A directory preview pins the reviewed parent and the overwritten
+/// destination. The Mac path and local filesystem metadata stay on the Mac.
+#[derive(Deserialize)]
+struct DirectoryPlan {
+    overwrite_hash: Option<String>,
+}
+
+impl DirectoryPlan {
+    fn check(&self, destination: &DestinationVersion) -> Result<()> {
+        match (&self.overwrite_hash, destination) {
+            (None, DestinationVersion::Missing) => Ok(()),
+            (Some(expected), DestinationVersion::Existing { sha256, .. }) if sha256 == expected => {
+                Ok(())
+            }
+            _ => anyhow::bail!("directory destination changed since preview"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -314,6 +334,7 @@ pub(crate) async fn handle(
             size,
             expected_route,
             expected_version,
+            directory_plan,
         } = request.operation
         {
             if record.started.is_some() {
@@ -366,8 +387,16 @@ pub(crate) async fn handle(
                     if let Some(expected) = expected_version {
                         expected.check(source_stat(sftp, Path::new(&canonical))?)?;
                     }
-                    let (canonical, total, contents) =
-                        begin(sftp, id, direction, &path, size, replace, &slot.track)?;
+                    let (canonical, total, contents) = begin(
+                        sftp,
+                        id,
+                        direction,
+                        &path,
+                        size,
+                        replace,
+                        &slot.track,
+                        directory_plan.as_ref(),
+                    )?;
                     let durable = if let Some((host_key, connection)) = binding {
                         let saved = match &contents {
                             Contents::Upload {
@@ -546,6 +575,7 @@ pub(crate) async fn handle(
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
 }
 
+#[allow(clippy::too_many_arguments)]
 fn begin(
     sftp: &Sftp,
     id: Uuid,
@@ -554,13 +584,27 @@ fn begin(
     size: Option<u64>,
     replace: bool,
     track: &Transfer,
+    plan: Option<&DirectoryPlan>,
 ) -> Result<(String, u64, Contents)> {
     let (parent, canonical) = canonical_path(sftp, path)?;
+    if let Some(plan) = plan {
+        ensure!(
+            canonical == path,
+            "directory location changed since preview"
+        );
+        ensure!(
+            plan.overwrite_hash.is_some() == (direction == Direction::Upload && replace),
+            "upload replacement requires the reviewed destination digest"
+        );
+    }
     let target = Path::new(&canonical);
     match direction {
         Direction::Upload => {
             let total = size.context("upload size is required")?;
             let destination = remote_destination_version(sftp, target, replace, track)?;
+            if let Some(plan) = plan {
+                plan.check(&destination)?;
+            }
             check_cancelled(track)?;
             let stage = format!(
                 "{}/.agent2ssh-client-{id}.part",

@@ -190,7 +190,10 @@ def review(local, peer, prefix):
             assert all(row["id"] != card["id"] for row in request(local, "/approvals"))
             assert card["host"] == "poc"
             path = prefix + f"/approvals/{card['id']}/{decision}"
-            request(local, path, {"command": "echo rewritten"}, status=400)
+            invalid = {"command": "echo rewritten"}
+            if decision == "approve":
+                invalid["force"] = True
+            request(local, path, invalid, status=400)
             assert request(local, path, method="POST")["ok"]
             pending.result(timeout=15)
             assert peer.markers().count(marker) == (1 if decision == "approve" else 0)

@@ -589,6 +589,7 @@ struct ManagedTransfersView: View {
             if let readError { Text(readError).font(.caption).foregroundStyle(.orange) }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
+                    ManagedDirectoryRecoveryView(workspace: workspace)
                     ForEach(workspace.managedFileBatches.runs, id: \.plan.id) { run in
                         ManagedFileBatchCard(workspace: workspace, run: run)
                         Divider()
@@ -633,58 +634,16 @@ struct ManagedTransfersView: View {
     }
 
     private func batchPreview(_ plan: ManagedFileBatchPlan) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(plan.isExchange ? L("跨主机复制") : L("并行传输")).font(.headline)
-            Text(plan.source.title + " · " + plan.sourceDirectory)
-                .font(.caption.monospaced()).textSelection(.enabled)
-            Text("→ " + plan.destination.title + " · " + plan.destinationDirectory)
-                .font(.caption.monospaced()).textSelection(.enabled)
-            Text(L("\(plan.files.count) 个文件，\(plan.directories.count) 个目录")).font(.caption)
-            if plan.dispatchGroupCount > 1 {
-                Text(L("文件将分成 \(plan.dispatchGroupCount) 批，每批最多 32 个。"))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if workspace.remoteServiceName != nil {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 4) {
-                        ForEach(plan.directories.indices, id: \.self) { index in
-                            Label(plan.directories[index], systemImage: "folder")
-                                .font(.caption.monospaced()).textSelection(.enabled)
-                        }
-                        ForEach(plan.files) { file in
-                            Text(file.request.path + " → " + (file.request.destinationPath ?? ""))
-                                .font(.caption.monospaced()).textSelection(.enabled)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: 80)
-                Button(L("取消")) { remotePlan = nil }
-            }
-            if !plan.replacements.isEmpty {
-                Text(L("将覆盖 \(plan.replacements.count) 个目标文件"))
-                    .font(.caption.weight(.semibold)).foregroundStyle(.orange)
-                ScrollView {
-                    VStack(alignment: .leading) {
-                        ForEach(plan.replacements) { Text($0.relativePath).font(.caption.monospaced()) }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: 80)
-            }
-            Picker(L("并发数"), selection: $parallelism) {
-                ForEach(1...3, id: \.self) { Text(String($0)).tag($0) }
-            }.pickerStyle(.segmented)
-            Button(plan.replacements.isEmpty ? L("开始批次") : L("确认覆盖并开始")) {
+        ManagedBatchPreviewSection(workspace: workspace, plan: plan, parallelism: $parallelism,
+            cancel: {
+                if remotePlan != nil { remotePlan = nil }
+                else { batchSubmitted = true }
+            }, start: { confirmed in
                 batchSubmitted = true
                 remotePlan = nil
-                workspace.managedFileBatches.start(plan, concurrency: parallelism, workspace: workspace)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(plan.revision != workspace.hostRevision || !workspace.available ||
-                !plan.routes.allSatisfy { route in
-                    workspace.sharedHostRoute(route.host.name).map(RemoteEditorRoutePayload.init)
-                        == RemoteEditorRoutePayload(route: route)
-                })
-            .accessibilityIdentifier("managed-batch-start")
-            Divider()
-        }
+                workspace.managedFileBatches.start(confirmed, concurrency: parallelism, workspace: workspace)
+            })
+            .id(plan.id)
     }
 
     private func transferRow(_ row: ManagedTransfer) -> some View {
@@ -796,6 +755,175 @@ struct ManagedTransfersView: View {
     }
 }
 
+private struct ManagedBatchPreviewSection: View {
+    let workspace: Workspace
+    let plan: ManagedFileBatchPlan
+    @Binding var parallelism: Int
+    let cancel: () -> Void
+    let start: (ManagedFileBatchPlan) -> Void
+
+    @State private var choices: [Int: DirectoryTransferPreview.Decision] = [:]
+    @State private var pending: Task<Void, Never>?
+    @State private var error: String?
+
+    private var conflicts: [DirectoryTransferPreview.Conflict] { plan.preview?.tree.conflicts ?? [] }
+    private var hasUnboundOverwrite: Bool { plan.replacements.contains { $0.request.directoryCopy?.overwriteHash == nil } }
+    private var current: Bool {
+        plan.revision == workspace.hostRevision && workspace.available && plan.routes.allSatisfy { route in
+            workspace.sharedHostRoute(route.host.name).map(RemoteEditorRoutePayload.init) == RemoteEditorRoutePayload(route: route)
+        }
+    }
+
+    var body: some View {
+        let resolution = try? plan.preview?.tree.resolve(choices).steps
+        let fileCount = resolution?.filter { $0.kind == .file }.count ?? plan.files.count
+        let directoryCount = resolution?.filter { $0.kind == .createDirectory }.count ?? plan.directories.count
+        let replacements = resolution?.filter { $0.overwriteSHA256 != nil }.count ?? plan.replacements.count
+        let batches = (fileCount + ManagedFileBatchPlan.dispatchGroupSize - 1) / ManagedFileBatchPlan.dispatchGroupSize
+        VStack(alignment: .leading, spacing: 8) {
+            Text(plan.isSameHostCopy ? L("同主机复制") : plan.isExchange ? L("跨主机复制") : L("并行传输")).font(.headline)
+            Text(plan.source.title + " · " + plan.sourceDirectory)
+                .font(.caption.monospaced()).textSelection(.enabled)
+            Text("→ " + plan.destination.title + " · " + plan.destinationDirectory)
+                .font(.caption.monospaced()).textSelection(.enabled)
+            Text(L("\(fileCount) 个文件，\(directoryCount) 个目录")).font(.caption)
+            if batches > 1 {
+                Text(L("文件将分成 \(batches) 批，每批最多 32 个。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !conflicts.isEmpty { conflictList }
+            if hasUnboundOverwrite {
+                Text(L("升级服务后可覆盖普通文件。现在可跳过或保留两份。"))
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if let resolution, !resolution.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        ForEach(resolution, id: \.id) { step in
+                            Label(step.relativePath + " → " + step.destination,
+                                  systemImage: step.kind == .file ? "doc" : "folder")
+                                .font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 80)
+            }
+            if replacements > 0 {
+                Text(L("将覆盖 \(replacements) 个目标文件"))
+                    .font(.caption.weight(.semibold)).foregroundStyle(.orange)
+            }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                    .accessibilityIdentifier("managed-batch-preview-error")
+            }
+            Picker(L("并发数"), selection: $parallelism) {
+                ForEach(1...3, id: \.self) { Text(String($0)).tag($0) }
+            }.pickerStyle(.segmented).disabled(pending != nil)
+            HStack {
+                Button(L("取消")) {
+                    pending?.cancel()
+                    cancel()
+                }
+                .accessibilityIdentifier("managed-batch-preview-cancel")
+                if pending != nil { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(replacements == 0 ? L("开始批次") : L("确认覆盖并开始"), action: confirm)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!current || pending != nil || hasUnboundOverwrite || fileCount + directoryCount == 0)
+                    .accessibilityIdentifier("managed-batch-start")
+            }
+            Divider()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("managed-batch-preview")
+        .onDisappear { pending?.cancel() }
+    }
+
+    private var conflictList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                bulk(.skip, id: "skip", title: L("全部跳过"))
+                bulk(.overwrite, id: "overwrite", title: L("覆盖可覆盖项"))
+                bulk(.keepBoth, id: "keep-both", title: L("为可复制项保留两份"))
+            }
+            if plan.preview?.bindsVersions == false, conflicts.contains(where: { $0.source == .regular && $0.destination == .regular }) {
+                Text(L("升级服务后可覆盖普通文件。现在可跳过或保留两份。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(conflicts) { conflict in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(conflict.path).textSelection(.enabled)
+                                if let path = conflict.destinationPath {
+                                    Text(path).font(.caption.monospaced()).textSelection(.enabled)
+                                }
+                                if let destination = conflict.destination, conflict.source == .regular || conflict.source == .directory {
+                                    Text(L("源：\(kind(conflict.source)) · 目标：\(kind(destination))"))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Text(L("源符号链接与特殊文件会跳过")).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if conflict.options.count > 1 {
+                                Picker(L("处理 \(conflict.path)"), selection: Binding(
+                                    get: { choices[conflict.id, default: .skip] },
+                                    set: { choices[conflict.id] = $0 })) {
+                                    ForEach(conflict.options, id: \.self) { decision in
+                                        Text(decision.title).tag(decision)
+                                    }
+                                }
+                                .labelsHidden().fixedSize()
+                                .accessibilityLabel(L("处理 \(conflict.path)"))
+                                .accessibilityIdentifier("managed-batch-conflict-\(conflict.id)")
+                            } else {
+                                Text(L("跳过")).accessibilityIdentifier("managed-batch-conflict-\(conflict.id)")
+                            }
+                        }
+                    }
+                }
+            }.frame(maxHeight: 180)
+        }.disabled(pending != nil)
+    }
+
+    private func bulk(_ decision: DirectoryTransferPreview.Decision, id: String, title: String) -> some View {
+        Button(title) {
+            for conflict in conflicts where conflict.options.contains(decision) { choices[conflict.id] = decision }
+        }
+        .disabled(!conflicts.contains { $0.options.contains(decision) })
+        .accessibilityIdentifier("managed-batch-all-" + id)
+    }
+
+    private func kind(_ type: FileEntry.Kind) -> String {
+        switch type {
+        case .directory: L("目录")
+        case .regular: L("文件")
+        case .symlink: L("符号链接")
+        case .other: L("其他")
+        }
+    }
+
+    private func confirm() {
+        guard pending == nil, current, !hasUnboundOverwrite else { return }
+        let decisions = choices
+        error = nil
+        pending = Task { @MainActor in
+            defer { pending = nil }
+            do {
+                let confirmed = try await ManagedFilePlanner.confirm(workspace: workspace, plan: plan, choices: decisions)
+                try Task.checkCancellation()
+                guard current, confirmed.itemCount > 0 else { return }
+                start(confirmed)
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
 private struct ManagedFileBatchCard: View {
     let workspace: Workspace
     let run: ManagedFileBatchRun
@@ -803,7 +931,7 @@ private struct ManagedFileBatchCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Label(run.plan.isExchange ? L("跨主机复制") : L("并行传输"), systemImage: "square.stack.3d.up")
+                Label(run.plan.isSameHostCopy ? L("同主机复制") : run.plan.isExchange ? L("跨主机复制") : L("并行传输"), systemImage: "square.stack.3d.up")
                     .font(.headline)
                 Spacer()
                 if run.running {
@@ -823,7 +951,7 @@ private struct ManagedFileBatchCard: View {
                             .disabled(workspace.hostRevision != run.plan.revision || !workspace.available)
                             .accessibilityIdentifier("managed-batch-continue")
                     }
-                    Button(L("移除记录")) { workspace.managedFileBatches.remove(run) }
+                    Button(L("移除记录")) { workspace.managedFileBatches.remove(run, workspace: workspace) }
                         .disabled(run.reconciling)
                 }
             }

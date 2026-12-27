@@ -321,24 +321,6 @@ struct MainWindow: View {
             } message: { plan in
                 Text(plan.previewText)
             }
-            // The execution workbench's draft is not replaced behind the user's
-            // back. A prefill that would discard an unsent command asks first, and
-            // cancelling leaves both the command and the target exactly as they were.
-            .confirmationDialog(
-                L("用这条命令替换未提交的草稿？"),
-                isPresented: Binding(get: { workspace.execution.model?.pendingPrefill?.needsConfirmation == true },
-                                     set: { if !$0 { workspace.execution.model?.cancelPrefill() } }),
-                presenting: workspace.execution.model?.pendingPrefill) { prefill in
-                Button(L("替换草稿")) { workspace.execution.model?.applyPrefill(prefill) }
-                Button(L("保留原草稿"), role: .cancel) { workspace.execution.model?.cancelPrefill() }
-            } message: { prefill in
-                // The target is named in full, including when it could not be
-                // mapped: "a local command on poc" is exactly the confusion this
-                // dialog exists to prevent, so the two halves are never summarised
-                // into one line.
-                Text(Self.prefillMessage(prefill,
-                                         current: workspace.execution.model?.singleTarget))
-            }
     }
 
     private var observedChrome: some View {
@@ -725,7 +707,15 @@ struct MainWindow: View {
             workspace.sessions.navigate(to: destination)
             workspace.activitySection = .sessions
             page = .activity
+        case .independentFiles:
+            let selected = workspace.remoteWorkflow.active ?? workspace
+            selected.fileBrowser.open(selected)
         case .openFiles:
+            let selected = workspace.remoteWorkflow.active ?? workspace
+            if selected.terminal?.canUseFiles != true || selected !== workspace {
+                selected.fileBrowser.open(selected)
+                return
+            }
             page = .terminal
             workspace.tabs.displayed = true
             layout.set(.files, shown: true)

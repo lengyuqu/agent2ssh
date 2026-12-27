@@ -12,6 +12,8 @@ struct Checkpoint {
     route: [u8; 32],
     destination_route: [u8; 32],
     operation: Operation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory_copy: Option<directory_copy::DirectoryCopy>,
     remote: bool,
     attempt: u32,
     bytes: u64,
@@ -69,6 +71,7 @@ impl ExchangeStage {
                 .destination_route
                 .context("missing exchange destination")?,
             operation: record.operation.clone(),
+            directory_copy: record.transfer.directory_copy.get().cloned(),
             remote: record.remote,
             attempt: record.attempt,
             bytes: record.transfer.bytes.load(Ordering::Relaxed),
@@ -136,7 +139,10 @@ impl TransferRegistry {
                 source: point.route,
                 destination: Some(point.destination_route),
             };
-            let Ok(fingerprint) = point.operation.receipt_identity(routes) else {
+            let Ok(fingerprint) = point
+                .operation
+                .managed_receipt_identity(routes, point.directory_copy.as_ref())
+            else {
                 continue;
             };
             if !receipt.matches_checkpoint(point.owner, fingerprint) {
@@ -148,6 +154,9 @@ impl TransferRegistry {
                 id,
                 ..Default::default()
             };
+            if let Some(preview) = point.directory_copy {
+                let _ = transfer.directory_copy.set(preview);
+            }
             let stage = Arc::new(ExchangeStage {
                 directory: path,
                 digest: Mutex::new(point.digest.clone()),

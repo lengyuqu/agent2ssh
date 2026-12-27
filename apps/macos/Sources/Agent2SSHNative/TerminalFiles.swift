@@ -343,6 +343,16 @@ final class TerminalFiles {
     private(set) var canPreview = false
     private(set) var directoryPreview: DirectoryTransferPreview?
     private(set) var directoryRun: DirectoryTransferRun?
+    private(set) var directoryQueueStore: DirectoryQueueRecovery?
+    private(set) var directoryQueueChecking: Set<UUID> = []
+    private(set) var directoryQueueChecked: Set<UUID> = []
+    private(set) var directoryQueueErrors: [UUID: String] = [:]
+    @ObservationIgnored private var directoryQueueHost: String?
+    @ObservationIgnored private var directoryQueueRoute: String?
+    @ObservationIgnored private var directoryQueueInstance: String?
+    @ObservationIgnored private var verifyDirectoryQueueRoute: (@MainActor () async throws -> String)?
+    @ObservationIgnored private var directoryCheckpoint: DirectoryQueueProgress?
+    @ObservationIgnored private var detachDirectoryQueue = false
     private(set) var canMergeDirectories = false
     private var hostKey: String?
     var canContinueDirectory: Bool {
@@ -374,7 +384,7 @@ final class TerminalFiles {
     func bind(_ api: any TerminalFileTransport, hostKey: String? = nil) {
         self.api = api
         self.hostKey = hostKey
-        canMergeDirectories = api.supportsDirectoryCopy && (api as? TerminalFileAPI)?.remoteHost == nil
+        canMergeDirectories = api.supportsDirectoryCopy
         connected = true
         sessionID = api.terminal
         revision = api.revision
@@ -386,6 +396,11 @@ final class TerminalFiles {
     func disconnect() {
         connected = false
         directoryPreview = nil
+        directoryQueueChecked.removeAll()
+        if directoryCheckpoint != nil {
+            if running { detachDirectoryQueue = true }
+            else { releaseDirectoryQueue() }
+        }
         recoveryPresented = false
         recoveryRows = []
         recoveryLoading = false
@@ -445,7 +460,8 @@ final class TerminalFiles {
         }
     }
 
-    func plan(_ side: FileSide, entries: [FileEntry]? = nil, source: String? = nil) throws -> FileTransferPlan {
+    func plan(_ side: FileSide, entries: [FileEntry]? = nil, source: String? = nil,
+              managedPreview: Bool = false) throws -> FileTransferPlan {
         let selected = entries ?? browser(side).selected
         let target = browser(side.other)
         guard connected, browser(side).settled, target.settled, !selected.isEmpty else {
@@ -456,7 +472,7 @@ final class TerminalFiles {
         }
         var replacing = Set<Data>()
         var destinationVersions: [Data: FileVersionHint] = [:]
-        for entry in selected {
+        for entry in selected where !managedPreview {
             guard let existing = target.entries.first(where: { $0.id == entry.id }) else { continue }
             guard existing.kind == .regular, entry.kind == .regular else {
                 if canMergeDirectories && selected.contains(where: \.isDirectory) { continue }
@@ -483,7 +499,7 @@ final class TerminalFiles {
     /// Validates a dropped payload against the *current* pane state and then
     /// uses the existing `plan` route, so overwrite confirmation, conflict
     /// handling, resumable transfers and the serial queue are shared verbatim.
-    func planDrop(_ payload: FileDragPayload, targetSide: FileSide) throws -> FileTransferPlan {
+    func planDrop(_ payload: FileDragPayload, targetSide: FileSide, managedPreview: Bool = false) throws -> FileTransferPlan {
         let source = payload.side
         let gate = FileDropEvaluator.Context(
             payload: payload,
@@ -502,7 +518,7 @@ final class TerminalFiles {
         case .rejected(let message):
             throw DaemonError(message: message)
         case .accepted(let side, let entries):
-            return try plan(side, entries: entries)
+            return try plan(side, entries: entries, managedPreview: managedPreview)
         }
     }
 
@@ -623,6 +639,11 @@ final class TerminalFiles {
     /// folding the strip must never cancel work.
     func dismissTask(_ id: UUID) {
         guard task?.id == id, task?.isRunning != true else { return }
+        if let checkpoint = directoryCheckpoint {
+            do { try directoryQueueStore?.discard(checkpoint.id) }
+            catch { report(error); return }
+            directoryCheckpoint = nil
+        }
         task = nil
         directoryRun = nil
     }
@@ -894,6 +915,8 @@ final class TerminalFiles {
     func cancelTransfer() {
         guard transferring, !stopping else { return }
         stopping = true
+        do { try saveDirectoryProgress { $0.paused = true } }
+        catch { report(error) }
         rateWait?.cancel()
         if var current = task, let active = current.activeFileID,
            let index = current.files.firstIndex(where: { $0.id == active }) {
@@ -915,6 +938,11 @@ final class TerminalFiles {
     }
 
     // MARK: - Ordinary directory transfer
+
+    func previewBrowserTransfer(_ plan: FileTransferPlan, host: String) {
+        guard let api, connected, canMergeDirectories, !running, !plan.entries.isEmpty else { return }
+        prepareDirectory(plan, host: host, api: api)
+    }
 
     private func prepareDirectory(_ plan: FileTransferPlan, host: String, api: any TerminalFileTransport) {
         transferring = true
@@ -965,12 +993,23 @@ final class TerminalFiles {
                          destination: step.destination, fileName: step.relativePath,
                          resumeCapable: api.supportsResume, replace: step.overwriteSHA256 != nil,
                          revision: api.revision, terminal: api.terminal, knownSize: step.version.size,
-                         sourceVersion: step.version)
+                         sourceVersion: step.version, destinationVersion: step.targetVersion)
         }
         let transfer = TransferTask(id: UUID(), direction: preview.plan.direction, host: preview.host,
             fileName: names.count == 1 ? names[0] : L("\(names[0]) 等 \(names.count) 项"),
             destination: preview.plan.destination, itemCount: result.steps.count, files: files,
             directoryRemaining: result.steps.count)
+        if !result.steps.isEmpty, let store = directoryQueueStore, store.profile != nil {
+            do {
+                guard let hostKey, !hostKey.isEmpty, let directoryQueueRoute,
+                      directoryQueueHost == preview.host else { throw DirectoryQueueIssue.stale }
+                let saved = SavedTerminalDirectory(host: preview.host, routeDigest: directoryQueueRoute,
+                    hostKey: hostKey, name: transfer.fileName, direction: transfer.direction,
+                    destination: transfer.destination, steps: result.steps, skipped: result.skipped)
+                directoryCheckpoint = try store.start(id: transfer.id, plan: .terminal(saved),
+                    serviceInstance: directoryQueueInstance)
+            } catch { report(error); return }
+        }
         task = transfer
         directoryRun = DirectoryTransferRun(taskID: transfer.id, direction: transfer.direction,
             destination: transfer.destination, steps: result.steps, skipped: result.skipped,
@@ -989,6 +1028,10 @@ final class TerminalFiles {
 
     private func runDirectory(_ api: any TerminalFileTransport, checking: Bool) {
         guard let run = directoryRun, task?.id == run.taskID else { return }
+        if directoryCheckpoint?.paused == true {
+            do { try saveDirectoryProgress { $0.paused = false } }
+            catch { report(error); return }
+        }
         transferring = true
         task?.directoryRunning = true
         task?.batchFailure = nil
@@ -1012,13 +1055,28 @@ final class TerminalFiles {
                     item = step.relativePath
                     try self.requireTransfer()
                     self.status = "\(run.direction == .local ? L("上传") : L("下载")) \(index + 1)/\(run.steps.count) · \(item)"
-                    try await self.runDirectoryStep(step, direction: run.direction, api: api)
+                    switch self.directoryCheckpoint?[index] {
+                    case .succeeded, .unknown, .cancelled: break
+                    default:
+                        try await self.runDirectoryStep(step, direction: run.direction, index: index, api: api)
+                        try self.saveDirectoryProgress { $0[index] = .succeeded }
+                    }
                     self.directoryRun?.next = index + 1
                     self.directoryRun?.attempted = false
                     self.directoryRun?.mkdirUnconfirmed = false
                     self.task?.directoryRemaining = run.steps.count - index - 1
                 }
-                self.status = L("已传输 \(run.steps.count) 项，跳过 \(run.skipped) 项")
+                if let checkpoint = self.directoryCheckpoint {
+                    if checkpoint.unresolved == 0 {
+                        try self.directoryQueueStore?.discard(checkpoint.id)
+                        self.directoryCheckpoint = nil
+                    } else {
+                        self.detachDirectoryQueue = true
+                    }
+                    self.status = L("已完成 \(checkpoint.completed)/\(run.steps.count) 项 · \(checkpoint.unresolved) 项待核对")
+                } else {
+                    self.status = L("已传输 \(run.steps.count) 项，跳过 \(run.skipped) 项")
+                }
             } catch {
                 throw DaemonError(message: L("\(item) · \(error.localizedDescription)"),
                                   kind: (error as? DaemonError)?.kind ?? .diagnostic)
@@ -1026,7 +1084,7 @@ final class TerminalFiles {
         }
     }
 
-    private func runDirectoryStep(_ step: DirectoryTransferStep, direction: FileSide,
+    private func runDirectoryStep(_ step: DirectoryTransferStep, direction: FileSide, index: Int,
                                   api: any TerminalFileTransport) async throws {
         let target = direction.other
         if step.kind == .existingDirectory || (step.kind == .createDirectory && directoryRun?.mkdirUnconfirmed == true) {
@@ -1039,30 +1097,45 @@ final class TerminalFiles {
             if step.kind == .existingDirectory {
                 throw DaemonError(message: L("目标目录已变化：\(step.destination)"))
             }
+            if directoryCheckpoint?[index] == .sent { throw DirectoryQueueIssue.uncertainDirectory }
         }
         if step.kind == .createDirectory {
             try await transferStep {
                 do {
+                    try saveDirectoryProgress { $0[index] = .sent }
                     try await Self.apply(target, FileRequest(operation: .mkdir, path: step.destination,
                                          directoryCopy: DirectoryCopyCondition(source: nil, overwriteHash: nil)), api)
-                } catch let error as DaemonError where error.kind == .resultUnknown {
-                    directoryRun?.mkdirUnconfirmed = true
+                } catch let error as DaemonError {
+                    if error.kind == .resultUnknown {
+                        directoryRun?.mkdirUnconfirmed = true
+                    } else if error.status == 429 && error.sftpRetryAfterSecs != nil {
+                        try saveDirectoryProgress { $0[index] = .waiting }
+                    }
                     throw error
                 }
             }
             return
         }
 
-        if directoryRun?.attempted == true, try await reconcileDirectoryFile(step, api: api) { return }
+        if directoryRun?.attempted == true || directoryCheckpoint?[index] == .sent,
+           try await reconcileDirectoryFile(step, api: api) { return }
         // The daemon rechecks these paths and pinned overwrite contents at the
         // filesystem write boundary, after authorization has completed.
         try await transferStep {
+            let previouslySent = directoryCheckpoint?[index] == .sent
+            try saveDirectoryProgress { $0[index] = .sent }
             directoryRun?.attempted = true
-            try await copyFile(direction: direction, from: step.source, to: step.destination,
+            do {
+                try await copyFile(direction: direction, from: step.source, to: step.destination,
                                fileName: step.relativePath, replace: step.overwriteSHA256 != nil,
                                resumeCapable: api.supportsResume, api: api, reuse: step.id,
                                directoryCopy: DirectoryCopyCondition(source: step.version,
                                                                     overwriteHash: step.overwriteSHA256))
+            } catch let failure as DaemonError where !previouslySent && failure.kind == .response &&
+                failure.status == 429 && failure.sftpRetryAfterSecs != nil {
+                try saveDirectoryProgress { $0[index] = .waiting }
+                throw failure
+            }
         }
     }
 
@@ -1081,7 +1154,8 @@ final class TerminalFiles {
             throw DaemonError(message: L("上次传输尚未结算，请稍后再次核对。"))
         case .unknown:
             throw DaemonError(message: L("无法确认上次写入，请先核对目标文件。"), kind: .resultUnknown)
-        case nil where task?.files[index].state == .unconfirmed:
+        case nil where task?.files[index].state == .unconfirmed ||
+            (directoryCheckpoint != nil && task?.files[index].state != .waiting):
             throw DaemonError(message: L("无法确认上次写入，请先核对目标文件。"), kind: .resultUnknown)
         case .failed, .paused, nil:
             task?.files[index].state = .resuming
@@ -1188,6 +1262,7 @@ final class TerminalFiles {
             // pre-copy failures (such as directoryPlan or mkdir).
             transferring = false
             task?.directoryRunning = false
+            if detachDirectoryQueue { releaseDirectoryQueue() }
             stopping = false
             progress = nil
             transferID = nil
@@ -1490,5 +1565,187 @@ enum LocalFiles {
         default:
             throw CocoaError(.featureUnsupported)
         }
+    }
+}
+
+extension TerminalFiles {
+    var savedDirectoryQueues: [SavedDirectoryQueue] {
+        directoryQueueStore?.saved.filter {
+            if case let .terminal(saved) = $0.record.plan { return saved.host == directoryQueueHost }
+            return false
+        } ?? []
+    }
+
+    var canCheckDirectoryQueue: Bool {
+        connected && canMergeDirectories && !running && (directoryRun?.remaining ?? 0) == 0 && directoryPreview == nil &&
+            hostKey != nil && directoryQueueRoute != nil
+    }
+
+    func bindDirectoryRecovery(_ store: DirectoryQueueRecovery, host: String, routeDigest: String?,
+                               instance: String?, verify: @escaping @MainActor () async throws -> String) {
+        directoryQueueStore = store
+        directoryQueueHost = host
+        directoryQueueRoute = routeDigest
+        directoryQueueInstance = instance
+        verifyDirectoryQueueRoute = verify
+        directoryQueueChecked.removeAll()
+    }
+
+    func inspectDirectoryQueue(_ id: UUID, continuing: Bool = false) async {
+        guard canCheckDirectoryQueue, let api, let store = directoryQueueStore,
+              let queue = savedDirectoryQueues.first(where: { $0.id == id }),
+              case let .terminal(saved) = queue.record.plan,
+              directoryQueueChecking.insert(id).inserted else { return }
+        defer { directoryQueueChecking.remove(id) }
+        directoryQueueChecked.remove(id)
+        directoryQueueErrors[id] = nil
+        do {
+            guard let verifyDirectoryQueueRoute, saved.hostKey == hostKey,
+                  saved.routeDigest == directoryQueueRoute,
+                  try await verifyDirectoryQueueRoute() == saved.routeDigest else { throw DirectoryQueueIssue.stale }
+
+            var checkpoint = queue.progress
+            var target = try directoryQueueTarget(saved, api: api)
+            var liveReceipt = false
+            for (index, step) in saved.steps.enumerated() where [.sent, .unknown].contains(checkpoint[index]) {
+                if step.kind == .createDirectory {
+                    guard try await target.entry(step.destination)?.isDirectory == true else {
+                        throw DirectoryQueueIssue.uncertainDirectory
+                    }
+                    try await target.requireDirectory(step.destination)
+                    checkpoint[index] = .succeeded
+                    continue
+                }
+                let receipt = try await api.directoryReceipt(step.id)
+                switch receipt?.status {
+                case .succeeded: checkpoint[index] = .succeeded
+                case .running, .active: liveReceipt = true
+                case .paused, .failed: checkpoint[index] = .sent
+                case .unknown, nil: checkpoint[index] = .unknown
+                }
+            }
+            guard connected, sessionID == api.terminal, revision == api.revision,
+                  store.saved.contains(where: { $0.id == id }) else { throw DirectoryQueueIssue.stale }
+            try store.save(checkpoint)
+            if liveReceipt {
+                directoryQueueErrors[id] = L("仍有传输需要核对，请稍后重试。")
+                return
+            }
+            let indices = saved.steps.indices.filter { checkpoint[$0] == .waiting || checkpoint[$0] == .sent }
+            if indices.isEmpty {
+                if checkpoint.unresolved == 0 { try store.discard(id) }
+                else { directoryQueueErrors[id] = L("没有可继续的项目，请核对待确认的文件。") }
+                return
+            }
+            try await verifyDirectoryQueuePaths(saved, progress: checkpoint, target: &target, api: api)
+            guard canCheckDirectoryQueue, sessionID == api.terminal, revision == api.revision,
+                  try await verifyDirectoryQueueRoute() == saved.routeDigest, canCheckDirectoryQueue,
+                  sessionID == api.terminal else { throw DirectoryQueueIssue.stale }
+            directoryQueueChecked.insert(id)
+            if continuing && store.activate(id) {
+                restoreDirectoryQueue(saved, progress: checkpoint, api: api)
+            }
+        } catch { directoryQueueErrors[id] = error.localizedDescription }
+    }
+
+    func discardDirectoryQueue(_ id: UUID) {
+        guard !directoryQueueChecking.contains(id), savedDirectoryQueues.contains(where: { $0.id == id }) else { return }
+        do {
+            try directoryQueueStore?.discard(id)
+            directoryQueueChecked.remove(id)
+            directoryQueueErrors[id] = nil
+        } catch { directoryQueueErrors[id] = error.localizedDescription }
+    }
+
+    private func directoryQueueTarget(_ saved: SavedTerminalDirectory,
+                                      api: any TerminalFileTransport) throws -> DirectoryQueuePathInspection {
+        let side = saved.direction.other
+        let names = try side == .local ? DirectoryQueuePathInspection.localNames(saved.destination)
+            : DirectoryTargetNames(local: false)
+        return DirectoryQueuePathInspection(keys: names) { path in
+            try await Self.list(side, path, api)
+        }
+    }
+
+    private func verifyDirectoryQueuePaths(_ saved: SavedTerminalDirectory,
+                                           progress: DirectoryQueueProgress,
+                                           target: inout DirectoryQueuePathInspection,
+                                           api: any TerminalFileTransport) async throws {
+        var source = DirectoryQueuePathInspection { path in
+            try await Self.list(saved.direction, path, api)
+        }
+        try await target.requireDirectory(saved.destination)
+        var pendingDirectories = Set<Data>()
+        for (index, step) in saved.steps.enumerated() {
+            let state = progress[index]
+            let parentPending = pendingDirectories.contains(Data(FilePath.parent(step.destination).utf8))
+            switch (step.kind, state) {
+            case (.file, .succeeded), (_, .unknown), (_, .cancelled): continue
+            case (_, .succeeded), (.existingDirectory, _):
+                try await target.requireDirectory(step.destination)
+            case (.createDirectory, _):
+                if !parentPending, try await target.entry(step.destination) != nil { throw DirectoryQueueIssue.stale }
+                pendingDirectories.insert(Data(step.destination.utf8))
+            case (.file, _):
+                guard let actual = try await source.entry(step.source), actual.kind == .regular,
+                      FileVersionHint(actual) == step.version else { throw DirectoryQueueIssue.stale }
+                if parentPending { continue }
+                let existing = try await target.entry(step.destination)
+                if let hash = step.overwriteSHA256 {
+                    guard existing?.kind == .regular else { throw DirectoryQueueIssue.stale }
+                    let current: String?
+                    if saved.direction.other == .local {
+                        current = try await Task.detached { try DirectoryLocalFingerprint.read(step.destination) }.value
+                    } else {
+                        current = try await api.run(FileRequest(operation: .directoryFingerprint, path: step.destination)).sha256
+                    }
+                    guard current == hash else { throw DirectoryQueueIssue.stale }
+                } else if existing != nil {
+                    throw DirectoryQueueIssue.stale
+                }
+            }
+        }
+    }
+
+    private func restoreDirectoryQueue(_ saved: SavedTerminalDirectory,
+                                       progress: DirectoryQueueProgress, api: any TerminalFileTransport) {
+        directoryCheckpoint = progress
+        let files = saved.steps.enumerated().compactMap { index, step -> TransferFile? in
+            guard step.kind == .file else { return nil }
+            var file = TransferFile(id: step.id, direction: saved.direction, source: step.source,
+                destination: step.destination, fileName: step.relativePath, resumeCapable: api.supportsResume,
+                replace: step.overwriteSHA256 != nil, revision: api.revision, terminal: api.terminal,
+                knownSize: step.version.size, sourceVersion: step.version, destinationVersion: step.targetVersion)
+            switch progress[index] {
+            case .succeeded: file.state = .done
+            case .unknown: file.state = .unconfirmed
+            case .sent: file.state = .resuming
+            case .cancelled: file.state = .cancelled
+            case .waiting: break
+            }
+            return file
+        }
+        task = TransferTask(id: progress.id, direction: saved.direction, host: saved.host,
+            fileName: saved.name, destination: saved.destination, itemCount: saved.steps.count,
+            files: files, directoryRemaining: saved.steps.count - progress.completed)
+        directoryRun = DirectoryTransferRun(taskID: progress.id, direction: saved.direction,
+            destination: saved.destination, steps: saved.steps, skipped: saved.skipped,
+            hostKey: saved.hostKey, terminal: api.terminal)
+        runDirectory(api, checking: false)
+    }
+
+    private func saveDirectoryProgress(_ change: (inout DirectoryQueueProgress) -> Void) throws {
+        guard var checkpoint = directoryCheckpoint, let store = directoryQueueStore else { return }
+        change(&checkpoint)
+        try store.save(checkpoint)
+        directoryCheckpoint = checkpoint
+    }
+
+    private func releaseDirectoryQueue() {
+        detachDirectoryQueue = false
+        guard let checkpoint = directoryCheckpoint else { return }
+        directoryCheckpoint = nil
+        directoryRun = nil
+        directoryQueueStore?.release(checkpoint.id)
     }
 }

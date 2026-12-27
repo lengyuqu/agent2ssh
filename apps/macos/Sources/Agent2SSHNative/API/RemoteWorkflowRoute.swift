@@ -20,6 +20,7 @@ struct RemoteWorkflowBinding: Decodable, Sendable {
     var advanced: Bool? = nil
     var containerTerminal: Bool? = nil
     var managedExchangeTree: Bool? = nil
+    var managedBatchPreview: Bool? = nil
     var terminalBoundRoute: Bool? = nil
     var fileExtensions: [String]? = nil
     var approvalRecoveryOrigin: String? = nil

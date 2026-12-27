@@ -2740,7 +2740,12 @@ fn parse_route_table(daemon: &str) -> RouteTable {
 /// Unknown modules must fail the same checks as an unknown top-level handler.
 fn handler_item<'a>(daemon: &'a str, handler: &str) -> Option<&'a str> {
     let (source, signature) =
-        if let Some(name) = handler.strip_prefix("remote_workflow::service_management::") {
+        if let Some(name) = handler.strip_prefix("remote_workflow::file_link::") {
+            (
+                include_str!("../src/bin/agent2ssh_daemon/remote_workflow/file_link.rs"),
+                format!("\npub(crate) async fn {name}("),
+            )
+        } else if let Some(name) = handler.strip_prefix("remote_workflow::service_management::") {
             (
                 include_str!("../src/bin/agent2ssh_daemon/remote_workflow/service_management.rs"),
                 format!("\npub(crate) async fn {name}("),

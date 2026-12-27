@@ -2120,6 +2120,146 @@ paths:
           content:
             text/plain:
               schema: { type: string }
+  /remote-service/sftp-attachment:
+    get:
+      summary: Open an independent SFTP attachment on a bound service
+      description: >
+        Requires sftp.browser.attach and the frozen SSH route as base64 JSON.
+        The WebSocket keeps a file-only connection open. Its files message
+        identifies the attachment id, host and host_key. No shell or PTY is
+        requested. Use that id on the existing SFTP attachment operations.
+        Each operation is authorized separately. Close the socket to release it.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string }
+        - name: host
+          in: query
+          required: true
+          schema: { type: string }
+        - name: X-Agent2SSH-Terminal-Route
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        "101":
+          description: Upgraded to a file attachment control socket.
+        "400":
+          description: Missing or invalid file target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires unrestricted management access and an open gate.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Stale host route, service or registration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "423":
+          description: The execution gate is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Session limit reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Configuration unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The selected peer is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /remote-workflow/{alias}/{registry}/{instance}/sftp-attachment:
+    get:
+      summary: Proxy an independent SFTP attachment
+      description: >
+        Requires sftp.browser.attach and the frozen SSH route as base64 JSON.
+        The WebSocket keeps a file-only connection open. Its files message
+        identifies the attachment id, host and host_key. No shell or PTY is
+        requested. Use that id on the existing SFTP attachment operations.
+        Each operation is authorized separately. Close the socket to release it.
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string }
+        - name: registry
+          in: path
+          required: true
+          schema: { type: string }
+        - name: instance
+          in: path
+          required: true
+          schema: { type: string }
+        - name: host
+          in: query
+          required: true
+          schema: { type: string }
+        - name: X-Agent2SSH-Terminal-Route
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        "101":
+          description: Upgraded to a file attachment control socket.
+        "400":
+          description: Missing or invalid file target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires unrestricted management access and an open gate.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Stale host route, service or registration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "423":
+          description: The execution gate is paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Session limit reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Configuration unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The selected peer is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /remote-service/container-terminal:
     get:
       summary: Attach to a rediscovered container on a bound Unix peer
@@ -5279,6 +5419,11 @@ paths:
         approval policies and mode. Advanced file access includes SFTP batch receipts and the selected identity’s managed exchanges.
         With remote.workflow.non_file and an unrestricted binding, this also supports
         the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
+        With remote.workflow.approval_rewrite supported at both ends, an unrestricted
+        registration may send a single command field to approve a rewritable
+        request. Reject has no body. Recheck an uncertain response before taking
+        another action. With sftp.managed_batch_preview the selected peer also
+        supports read-only action fingerprint on sftp/file for directory previews.
         Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
         for snippet runs. Existing operation policies, gates and confirmation requirements apply.
         Use the original operation's request and response shapes. For terminal file
@@ -5394,6 +5539,11 @@ paths:
         pause and resume for SSH-to-SSH exchanges. Both SSH routes must match.
         With remote.workflow.non_file and an unrestricted binding, this also supports
         the selected approval, audit, tunnel, broadcast, session, playbook and snippet operations.
+        With remote.workflow.approval_rewrite supported at both ends, an unrestricted
+        registration may send a single command field to approve a rewritable
+        request. Reject has no body. Recheck an uncertain response before taking
+        another action. With sftp.managed_batch_preview the selected peer also
+        supports read-only action fingerprint on sftp/file for directory previews.
         Use frozen expected_route for opening a PTY and running a playbook, and expected_routes
         for snippet runs. Existing operation policies, gates and confirmation requirements apply.
         Use the original operation's request and response shapes. For terminal file
@@ -5827,6 +5977,11 @@ paths:
               properties:
                 operation: { type: string, enum: [begin, status, pause, resume, recover, upload_chunk, download_chunk, finish, verify] }
                 recoverable: { type: boolean, default: false }
+                directory_plan:
+                  type: object
+                  description: With sftp.terminal.client_directory, freeze the canonical parent. A replacement upload must carry the reviewed destination SHA-256.
+                  properties:
+                    overwrite_hash: { type: string }
                 expected_version:
                   type: object
                   properties:
@@ -12556,7 +12711,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
     post:
       summary: Start a verified resumable managed transfer
-      description: Returns immediately after authorization and reservation. Durable receipts retain 24 hours of dispatch evidence. A matching sidecar allows explicit retry of an interrupted ID; completed IDs cannot republish. With sftp.managed_exchange, exchange stages a verified source file privately and publishes it to a different authorized host. Progress reports phase downloading or uploading. Explicit resume is available while the daemon retains the exchange staging; an unavailable or ambiguous previous exchange is never replayed.
+      description: Returns immediately after authorization and reservation. Durable receipts retain 24 hours of dispatch evidence. A matching sidecar allows explicit retry of an interrupted ID; completed IDs cannot republish. With sftp.managed_exchange, exchange stages a verified source file privately and publishes it to an authorized SSH destination. With sftp.managed_exchange_same_host the same alias may be used for two different paths. Progress reports phase downloading or uploading. Explicit resume is available while the daemon retains the exchange staging; an unavailable or ambiguous previous exchange is never replayed.
       requestBody:
         required: true
         content:
@@ -12569,7 +12724,27 @@ paths:
                 operation: { type: string, enum: [upload, download, exchange] }
                 path: { type: string, description: "Remote file path; the source path for exchange." }
                 local_path: { type: string, description: "Required for upload or download." }
-                destination_host: { type: string, description: "Required for exchange; a different configured SSH host." }
+                destination_host: { type: string, description: "Required for exchange. Same alias requires sftp.managed_exchange_same_host and different paths." }
+                expected_routes:
+                  type: array
+                  description: Selected source and destination SSH routes in order. Supply one route per distinct host for a bound exchange or reviewed upload or download.
+                  items: { $ref: "#/components/schemas/ExpectedExecRoute" }
+                directory_copy:
+                  type: object
+                  description: With sftp.managed_batch_preview, carry the reviewed source and the overwritten file's observed destination and hash. Recheck before dispatch and on resume.
+                  required: [source]
+                  properties:
+                    overwrite_hash: { type: string }
+                    source:
+                      type: object
+                      properties:
+                        size: { type: integer, format: int64 }
+                        modified_unix: { type: number }
+                    destination:
+                      type: object
+                      properties:
+                        size: { type: integer, format: int64 }
+                        modified_unix: { type: number }
                 destination_path: { type: string, description: "Required for exchange; absolute destination file path." }
                 transfer_id: { type: string, format: uuid }
                 replace: { type: boolean }

@@ -17,6 +17,34 @@ enum ManagedFileEndpoint: Sendable {
     }
 }
 
+enum ManagedFileCopyLocation {
+    static let sameHostCapability = "sftp.managed_exchange_same_host"
+
+    static func sameHost(_ source: ManagedFileEndpoint, _ destination: ManagedFileEndpoint) -> Bool {
+        guard let from = source.route, let to = destination.route else { return false }
+        return from.host.name == to.host.name
+    }
+
+    static func routes(_ source: ManagedFileEndpoint, _ destination: ManagedFileEndpoint) -> [SharedHostRoute] {
+        if let from = source.route, let to = destination.route,
+           RemoteEditorRoutePayload(route: from) == RemoteEditorRoutePayload(route: to) { return [from] }
+        return [source.route, destination.route].compactMap { $0 }
+    }
+
+    static func validateSameHostPaths(source: String, entries: [FileEntry], destination: String) throws {
+        guard !source.utf8.elementsEqual(destination.utf8) else {
+            throw DaemonError(message: L("源和目标是同一个目录。"))
+        }
+        for entry in entries where entry.isDirectory {
+            let directory = FilePath.join(source, entry.name)
+            guard !destination.utf8.elementsEqual(directory.utf8),
+                  !destination.utf8.starts(with: (directory + "/").utf8) else {
+                throw DaemonError(message: L("不能将目录复制到自身或其子目录。"))
+            }
+        }
+    }
+}
+
 struct ManagedFileBatchSource: Sendable {
     let endpoint: ManagedFileEndpoint
     let directory: String
@@ -33,7 +61,7 @@ struct ManagedFileUnit: Identifiable, Sendable {
 
 struct ManagedFileBatchPlan: Identifiable, Sendable {
     static let dispatchGroupSize = 32
-    let id = UUID()
+    let id: UUID
     let source: ManagedFileEndpoint
     let sourceDirectory: String
     let destination: ManagedFileEndpoint
@@ -41,14 +69,35 @@ struct ManagedFileBatchPlan: Identifiable, Sendable {
     let revision: UUID
     let directories: [String]
     let files: [ManagedFileUnit]
+    let preview: ManagedFileBatchPreview?
 
-    var routes: [SharedHostRoute] { [source.route, destination.route].compactMap { $0 } }
+    init(id: UUID = UUID(), source: ManagedFileEndpoint, sourceDirectory: String, destination: ManagedFileEndpoint,
+         destinationDirectory: String, revision: UUID, directories: [String], files: [ManagedFileUnit],
+         preview: ManagedFileBatchPreview? = nil) {
+        self.id = id
+        self.source = source
+        self.sourceDirectory = sourceDirectory
+        self.destination = destination
+        self.destinationDirectory = destinationDirectory
+        self.revision = revision
+        self.directories = directories
+        self.files = files
+        self.preview = preview
+    }
+
+    var routes: [SharedHostRoute] { ManagedFileCopyLocation.routes(source, destination) }
+    var isSameHostCopy: Bool { ManagedFileCopyLocation.sameHost(source, destination) }
     var replacements: [ManagedFileUnit] { files.filter { $0.request.replace } }
     var isExchange: Bool { source.route != nil && destination.route != nil }
     var itemCount: Int { directories.count + files.count }
     var dispatchGroupCount: Int {
         (files.count + Self.dispatchGroupSize - 1) / Self.dispatchGroupSize
     }
+}
+
+struct ManagedFileBatchPreview: Sendable {
+    let tree: DirectoryTransferPreview.Tree
+    let bindsVersions: Bool
 }
 
 private struct RemoteFileListRequest: Encodable, Sendable {
@@ -60,7 +109,7 @@ private struct RemoteFileListRequest: Encodable, Sendable {
     let source = "native"
 }
 
-private struct RemoteFilePage: Decodable, Sendable {
+struct RemoteFilePage: Decodable, Sendable {
     struct Entry: Decodable, Sendable {
         let name: String
         let fileType: String
@@ -75,7 +124,7 @@ private struct RemoteFilePage: Decodable, Sendable {
             case "symlink": kind = .symlink
             default: kind = .other
             }
-            return FileEntry(name: name, kind: kind, size: size, modifiedUnix: modifiedUnix.map(Double.init))
+            return FileEntry(name: name, kind: kind, size: size, modifiedUnix: modifiedUnix.map { Double($0) })
         }
     }
     let offset: Int
@@ -88,11 +137,12 @@ private struct ResolveRemotePath: Encodable, Sendable {
     let host: String
     let path: String
     let expectedRoute: RemoteEditorRoutePayload?
-    let action = "resolve"
+    var action = "resolve"
     let source = "native"
 }
 
 private struct ResolvedRemotePath: Decodable, Sendable { let path: String }
+private struct ManagedFileFingerprint: Decodable, Sendable { let sha256: String }
 
 private struct ExclusiveRemoteDirectory: Encodable, Sendable {
     let host: String
@@ -107,6 +157,7 @@ private struct ExclusiveRemoteDirectory: Encodable, Sendable {
 @MainActor
 enum ManagedFilePlanner {
     static let remoteTreeCapability = "sftp.managed_exchange_tree"
+    static let previewCapability = "sftp.managed_batch_preview"
 
     static func list(workspace: Workspace, endpoint: ManagedFileEndpoint,
                      path: String, revision: UUID, resolve: Bool = false) async throws -> FileListing {
@@ -114,11 +165,11 @@ enum ManagedFilePlanner {
         case .local:
             return try await Task.detached { try LocalFiles.list(path) }.value
         case let .remote(route):
-            let bound = workspace.remoteServiceName.map { _ in RemoteEditorRoutePayload(route: route) }
+            let bound = RemoteEditorRoutePayload(route: route)
             let directory: String
             if resolve || !path.hasPrefix("/") {
                 let result = try await workspace.sharedPost(ResolvedRemotePath.self, "/sftp/file",
-                    capability: bound == nil ? "sftp.file_ops" : remoteTreeCapability, revision: revision,
+                    capability: workspace.remoteServiceName == nil ? "sftp.file_ops" : remoteTreeCapability, revision: revision,
                     body: ResolveRemotePath(host: route.host.name, path: path, expectedRoute: bound), timeout: 60)
                 directory = result.path
             } else {
@@ -131,7 +182,7 @@ enum ManagedFilePlanner {
             repeat {
                 try Task.checkCancellation()
                 let page = try await workspace.sharedPost(RemoteFilePage.self, "/sftp/entries",
-                    capability: bound == nil ? "sftp.metadata" : remoteTreeCapability, revision: revision,
+                    capability: workspace.remoteServiceName == nil ? "sftp.metadata" : remoteTreeCapability, revision: revision,
                     body: RemoteFileListRequest(host: route.host.name, path: directory,
                                                offset: entries.count, expectedRoute: bound),
                     timeout: 60)
@@ -158,93 +209,193 @@ enum ManagedFilePlanner {
         guard !source.entries.isEmpty, source.entries.allSatisfy(\.transferable) else {
             throw DaemonError(message: L("请选择普通文件或目录。符号链接与特殊文件不参与传输。"))
         }
-        let routes = [source.endpoint.route, destination.route].compactMap { $0 }
+        guard source.endpoint.route != nil || destination.route != nil,
+              workspace.remoteServiceName == nil || (source.endpoint.route != nil && destination.route != nil) else {
+            throw DaemonError(message: L("请选择远端传输目标。"))
+        }
+        let sameHost = ManagedFileCopyLocation.sameHost(source.endpoint, destination)
+        guard !sameHost || workspace.supportsShared(ManagedFileCopyLocation.sameHostCapability) else {
+            throw DaemonError(message: L("请更新所选服务以支持同主机复制。"))
+        }
+        let routes = ManagedFileCopyLocation.routes(source.endpoint, destination)
         try await workspace.verifySharedHostRoutes(routes, revision: source.revision)
         let from = try await list(workspace: workspace, endpoint: source.endpoint, path: source.directory,
                                   revision: source.revision, resolve: true)
         let to = try await list(workspace: workspace, endpoint: destination, path: destinationPath,
                                 revision: source.revision, resolve: true)
-        var directories: [String] = []
-        var files: [ManagedFileUnit] = []
-        var selectedIds = Set<Data>()
-        let pinDestination = workspace.supportsShared(remoteTreeCapability)
-        for chosen in source.entries {
-            guard selectedIds.insert(chosen.id).inserted,
-                  let entry = from.entries.first(where: { $0.id == chosen.id && $0.kind == chosen.kind }) else {
-                throw DaemonError(message: L("目录内容已变化，请重新预览。"))
-            }
-            let existing = to.entries.first { $0.id == chosen.id }
-            if let existing, !(entry.kind == .regular && existing.kind == .regular) {
-                throw DaemonError(message: L("目标已有同名项目「\(entry.name)」。请先另选目录或更名。"))
-            }
-            if entry.isDirectory {
-                let mkdirCapability = workspace.remoteServiceName == nil ? "sftp.mkdir_exclusive" : remoteTreeCapability
-                guard destination.route == nil || workspace.supportsShared(mkdirCapability) else {
-                    throw DaemonError(message: L("当前服务不支持并行创建目录。"))
-                }
-                var pending: [(String, Int)] = [(entry.name, 0)]
-                var index = 0
-                while index < pending.count {
-                    try Task.checkCancellation()
-                    let (relative, depth) = pending[index]
-                    index += 1
-                    guard depth < 64 else { throw DaemonError(message: L("目录深度超过 64 层。")) }
-                    directories.append(FilePath.join(to.path, relative))
-                    let children = try await list(workspace: workspace, endpoint: source.endpoint,
-                        path: FilePath.join(from.path, relative), revision: source.revision)
-                    for child in children.entries {
-                        guard child.transferable, FilePath.validName(child.name) else {
-                            throw DaemonError(message: L("目录包含符号链接或特殊文件「\(child.name)」。"))
-                        }
-                        let next = FilePath.join(relative, child.name)
-                        if child.isDirectory { pending.append((next, depth + 1)) }
-                        else { files.append(try unit(source.endpoint, from.path, destination, to.path, next, child.size, replace: false)) }
-                        guard pending.count + files.count <= 10_000 else {
-                            throw DaemonError(message: L("单个目录最多传输 10,000 项。"))
-                        }
-                    }
-                }
-            } else {
-                files.append(try unit(source.endpoint, from.path, destination, to.path, entry.name,
-                    entry.size, replace: existing != nil,
-                    expectedDestination: pinDestination ? existing.map(ManagedTransferRequest.DestinationHint.init) : nil))
-            }
-            guard directories.count + files.count <= 10_000 else {
-                throw DaemonError(message: L("单个批次最多传输 10,000 项。"))
-            }
+        if sameHost {
+            try ManagedFileCopyLocation.validateSameHostPaths(source: from.path, entries: source.entries, destination: to.path)
         }
-        try await workspace.verifySharedHostRoutes(routes, revision: source.revision)
-        return ManagedFileBatchPlan(source: source.endpoint, sourceDirectory: from.path,
+        var names = DirectoryTargetNames(local: destination.route == nil)
+        if names.local {
+            let url = URL(fileURLWithPath: to.path, isDirectory: true)
+            names.caseSensitive = try url.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+                .volumeSupportsCaseSensitiveNames ?? false
+        }
+        let bindsVersions = workspace.supportsShared(previewCapability)
+        let tree = try await DirectoryTransferPreview.buildTree(source: from.path, destination: to.path, side: .local,
+            selected: source.entries, targetNames: names, matchSelectedVersion: true, allowOverwrite: bindsVersions,
+            list: { side, path in
+                if side == .local, path.utf8.elementsEqual(from.path.utf8) { return from }
+                if side == .remote, path.utf8.elementsEqual(to.path.utf8) { return to }
+                return try await list(workspace: workspace, endpoint: side == .local ? source.endpoint : destination,
+                                      path: path, revision: source.revision, resolve: true)
+            }, fingerprint: { _, path in
+                try await fingerprint(workspace: workspace, endpoint: destination, path: path, revision: source.revision)
+            })
+        let preview = ManagedFileBatchPreview(tree: tree, bindsVersions: bindsVersions)
+        let draft = ManagedFileBatchPlan(source: source.endpoint, sourceDirectory: from.path,
             destination: destination, destinationDirectory: to.path, revision: source.revision,
-            directories: directories, files: files)
+            directories: [], files: [], preview: preview)
+        let steps = try tree.resolve([:]).steps
+        try checkDirectoryCapability(steps, plan: draft, workspace: workspace)
+        try await workspace.verifySharedHostRoutes(routes, revision: source.revision)
+        return resolved(draft, steps: steps, bindsVersions: bindsVersions, preview: preview)
     }
 
-    private static func unit(_ source: ManagedFileEndpoint, _ from: String, _ destination: ManagedFileEndpoint,
-                             _ to: String, _ relative: String, _ size: UInt64?, replace: Bool,
-                             expectedDestination: ManagedTransferRequest.DestinationHint? = nil) throws -> ManagedFileUnit {
-        let sourcePath = FilePath.join(from, relative)
-        let destinationPath = FilePath.join(to, relative)
-        let request: ManagedTransferRequest
-        switch (source, destination) {
-        case let (.local, .remote(route)):
-            request = ManagedTransferRequest(host: route.host.name, operation: "upload", path: destinationPath,
-                localPath: sourcePath, transferId: UUID(), replace: replace)
-        case let (.remote(route), .local):
-            request = ManagedTransferRequest(host: route.host.name, operation: "download", path: sourcePath,
-                localPath: destinationPath, transferId: UUID(), replace: replace)
-        case let (.remote(sourceRoute), .remote(destinationRoute)):
-            guard sourceRoute.host.name != destinationRoute.host.name else {
-                throw DaemonError(message: L("请选择另一台主机作为复制目标。"))
-            }
-            request = ManagedTransferRequest(host: sourceRoute.host.name, operation: "exchange", path: sourcePath,
-                localPath: nil, transferId: UUID(), replace: replace,
-                destinationHost: destinationRoute.host.name, destinationPath: destinationPath,
-                expectedRoutes: [sourceRoute, destinationRoute].map(RemoteEditorRoutePayload.init),
-                expectedDestination: expectedDestination)
-        default:
-            throw DaemonError(message: L("请选择远端传输目标。"))
+    static func confirm(workspace: Workspace, plan: ManagedFileBatchPlan,
+                        choices: [Int: DirectoryTransferPreview.Decision]) async throws -> ManagedFileBatchPlan {
+        try await workspace.verifySharedHostRoutes(plan.routes, revision: plan.revision)
+        guard let preview = plan.preview else { return plan }
+        guard !preview.bindsVersions || workspace.supportsShared(previewCapability) else {
+            throw DaemonError(message: L("目录内容已变化，请重新预览。"))
         }
-        return ManagedFileUnit(request: request, relativePath: relative, size: size)
+        let steps = try preview.tree.resolve(choices).steps
+        try checkDirectoryCapability(steps, plan: plan, workspace: workspace)
+        try await validate(steps, plan: plan, names: preview.tree.targetNames, workspace: workspace)
+        try await workspace.verifySharedHostRoutes(plan.routes, revision: plan.revision)
+        try Task.checkCancellation()
+        return resolved(plan, steps: steps, bindsVersions: preview.bindsVersions)
+    }
+
+    private static func validate(_ steps: [DirectoryTransferStep], plan: ManagedFileBatchPlan,
+                                 names: DirectoryTargetNames, workspace: Workspace) async throws {
+        var sourceEntries: [Data: [Data: FileEntry]] = [:]
+        var targetEntries: [Data: [Data: FileEntry]] = [:]
+        var plannedDirectories = Set<Data>()
+        let sourceNames = DirectoryTargetNames(local: false)
+        for step in steps {
+            try Task.checkCancellation()
+            let sourceParent = FilePath.parent(step.source)
+            let targetParent = FilePath.parent(step.destination)
+            // SFTP names can differ only by Unicode normalization. Use the
+            // physical UTF-8 path for every lookup and planned directory key.
+            let sourceKey = Data(sourceParent.utf8)
+            let targetKey = Data(targetParent.utf8)
+            if sourceEntries[sourceKey] == nil {
+                sourceEntries[sourceKey] = try await entries(workspace: workspace, endpoint: plan.source,
+                    dir: sourceParent, revision: plan.revision, names: sourceNames)
+            }
+            guard let original = sourceEntries[sourceKey]?[Data(entryName(step.source).utf8)],
+                  original.kind == (step.kind == .file ? .regular : .directory),
+                  FileVersionHint(original) == step.version else {
+                throw DaemonError(message: L("源项目已变化，请刷新目录后重新选择。") + " " + step.source)
+            }
+            let target: FileEntry?
+            if plannedDirectories.contains(Data(targetParent.utf8)) {
+                target = nil
+            } else {
+                if targetEntries[targetKey] == nil {
+                    targetEntries[targetKey] = try await entries(workspace: workspace, endpoint: plan.destination,
+                        dir: targetParent, revision: plan.revision, names: names)
+                }
+                target = targetEntries[targetKey]?[names.key(String(entryName(step.destination)))]
+            }
+
+            let unchanged: Bool
+            switch step.kind {
+            case .existingDirectory:
+                unchanged = target?.isDirectory == true && target?.id == Data(entryName(step.destination).utf8)
+            case .createDirectory:
+                unchanged = target == nil
+                plannedDirectories.insert(Data(step.destination.utf8))
+            case .file:
+                if let hash = step.overwriteSHA256, let target, target.kind == .regular,
+                   target.id == Data(entryName(step.destination).utf8),
+                   FileVersionHint(target) == step.targetVersion {
+                    unchanged = try await fingerprint(workspace: workspace, endpoint: plan.destination,
+                        path: step.destination, revision: plan.revision) == hash
+                } else {
+                    unchanged = step.overwriteSHA256 == nil && target == nil
+                }
+            }
+            guard unchanged else { throw DaemonError(message: L("目标已变化：\(step.destination)")) }
+        }
+    }
+
+    private static func entryName(_ path: String) -> Substring {
+        path.split(separator: "/").last ?? ""
+    }
+
+    private static func entries(workspace: Workspace, endpoint: ManagedFileEndpoint, dir: String,
+                                revision: UUID, names: DirectoryTargetNames) async throws -> [Data: FileEntry] {
+        let listing = try await list(workspace: workspace, endpoint: endpoint, path: dir, revision: revision, resolve: true)
+        guard listing.path.utf8.elementsEqual(dir.utf8) else {
+            throw DaemonError(message: L("目录位置已变化：\(dir)"))
+        }
+        var entries: [Data: FileEntry] = [:]
+        for item in listing.entries {
+            guard entries.updateValue(item, forKey: names.key(item.name)) == nil else {
+                throw DaemonError(message: L("目录内容已变化，请重新预览。"))
+            }
+        }
+        return entries
+    }
+
+    private static func fingerprint(workspace: Workspace, endpoint: ManagedFileEndpoint,
+                                    path: String, revision: UUID) async throws -> String {
+        switch endpoint {
+        case .local:
+            return try await Task.detached { try DirectoryLocalFingerprint.read(path) }.value
+        case let .remote(route):
+            let result = try await workspace.sharedPost(ManagedFileFingerprint.self, "/sftp/file",
+                capability: previewCapability, revision: revision,
+                body: ResolveRemotePath(host: route.host.name, path: path,
+                    expectedRoute: RemoteEditorRoutePayload(route: route), action: "fingerprint"), timeout: 600)
+            return result.sha256
+        }
+    }
+
+    private static func checkDirectoryCapability(_ steps: [DirectoryTransferStep], plan: ManagedFileBatchPlan,
+                                                 workspace: Workspace) throws {
+        let capability = workspace.remoteServiceName == nil ? "sftp.mkdir_exclusive" : remoteTreeCapability
+        if plan.destination.route != nil, steps.contains(where: { $0.kind == .createDirectory }),
+           !workspace.supportsShared(capability) {
+            throw DaemonError(message: L("当前服务不支持并行创建目录。"))
+        }
+    }
+
+    private static func resolved(_ plan: ManagedFileBatchPlan, steps: [DirectoryTransferStep], bindsVersions: Bool,
+                                 preview: ManagedFileBatchPreview? = nil) -> ManagedFileBatchPlan {
+        let directories = steps.filter { $0.kind == .createDirectory }.map(\.destination)
+        let files = steps.filter { $0.kind == .file }.map { step in
+            let replace = step.overwriteSHA256 != nil
+            let routes = plan.routes.map(RemoteEditorRoutePayload.init)
+            let guardVersion = bindsVersions ? DirectoryCopyCondition(source: step.version,
+                overwriteHash: step.overwriteSHA256, destination: step.targetVersion) : nil
+            let request: ManagedTransferRequest
+            switch (plan.source.route, plan.destination.route) {
+            case let (origin?, target?):
+                request = ManagedTransferRequest(host: origin.host.name, operation: "exchange", path: step.source,
+                    localPath: nil, transferId: step.id, replace: replace,
+                    destinationHost: target.host.name, destinationPath: step.destination,
+                    expectedRoutes: routes, directoryCopy: guardVersion)
+            case let (nil, target?):
+                request = ManagedTransferRequest(host: target.host.name, operation: "upload", path: step.destination,
+                    localPath: step.source, transferId: step.id, replace: replace,
+                    expectedRoutes: bindsVersions ? routes : nil, directoryCopy: guardVersion)
+            case let (origin?, nil):
+                request = ManagedTransferRequest(host: origin.host.name, operation: "download", path: step.source,
+                    localPath: step.destination, transferId: step.id, replace: replace,
+                    expectedRoutes: bindsVersions ? routes : nil, directoryCopy: guardVersion)
+            case (nil, nil):
+                preconditionFailure("A managed transfer requires a remote route")
+            }
+            return ManagedFileUnit(request: request, relativePath: step.relativePath, size: step.version.size)
+        }
+        return ManagedFileBatchPlan(id: plan.id, source: plan.source, sourceDirectory: plan.sourceDirectory,
+            destination: plan.destination, destinationDirectory: plan.destinationDirectory, revision: plan.revision,
+            directories: directories, files: files, preview: preview)
     }
 
     static func createDirectory(workspace: Workspace, endpoint: ManagedFileEndpoint, path: String,
@@ -252,12 +403,12 @@ enum ManagedFilePlanner {
         switch endpoint {
         case .local:
             try await Task.detached {
-                try LocalFiles.change(FileRequest(operation: .mkdir, path: path))
+                try DirectoryLocalCreate.run(path)
             }.value
         case let .remote(route):
-            let bound = workspace.remoteServiceName.map { _ in RemoteEditorRoutePayload(route: route) }
+            let bound = RemoteEditorRoutePayload(route: route)
             let result = try await workspace.sharedPost(ExecResult.self, "/sftp/mkdir",
-                capability: bound == nil ? "sftp.mkdir_exclusive" : remoteTreeCapability, revision: revision,
+                capability: workspace.remoteServiceName == nil ? "sftp.mkdir_exclusive" : remoteTreeCapability, revision: revision,
                 body: ExclusiveRemoteDirectory(host: route.host.name, path: path, expectedRoute: bound), timeout: 600)
             guard result.exitCode == 0 else {
                 throw DaemonError(message: result.stderr.isEmpty ? L("创建目录失败。") : result.stderr)

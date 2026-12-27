@@ -217,7 +217,9 @@ final class Workspace {
     func supports(_ capability: AgentCapability) -> Bool {
         available && hostCapabilities.contains(capability.rawValue)
     }
-    var authenticating: Bool { tabs.sessions.contains { $0.isOpening } || !openingConnections.isEmpty }
+    var authenticating: Bool {
+        quickTerminal.session?.isOpening == true || tabs.sessions.contains { $0.isOpening } || !openingConnections.isEmpty
+    }
     private var openingConnections = Set<String>()
     var approvals: [Approval] { review.pending }
     private(set) var decisions = Set<String>()
@@ -227,14 +229,27 @@ final class Workspace {
     private(set) var gateChanging = false
     private(set) var gate: Gate?
     let tabs = TerminalTabs()
+    let quickTerminal = QuickTerminalWindow()
     let workRecovery = WorkRecovery()
     var recoveredSnippet: SnippetWorkDraft?
     @ObservationIgnored let execution = ExecutionCoordinator()
     @ObservationIgnored let sharedFiles = SharedFileWindows()
+    @ObservationIgnored let fileBrowser = IndependentFilesWindow()
+    var browserRecoveryScope: StreamRecoveryScope? { streamRecoveryScope }
     /// F27: remote text editor drafts owned by Workspace, so pane switches,
     /// collapsed drawers and main-window hiding never drop unsaved drafts.
     @ObservationIgnored let remoteEditors = RemoteEditorStore()
     @ObservationIgnored let managedFileBatches = ManagedFileBatches()
+    let directoryQueueRecovery = DirectoryQueueRecovery()
+
+    var directoryQueueInstance: String? { daemonHealth?.instanceId }
+
+    var matchesDirectoryQueueProfile: Bool {
+        if remoteServiceName != nil { return true }
+        guard let profile = directoryQueueRecovery.profile else { return true }
+        guard let path = daemonConfigDir else { return false }
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath().path == profile.path
+    }
     /// The single Playbooks window (PM14). One coordinator, so the menu, a host's
     /// context menu and any future entry point all focus the same window instead
     /// of opening a second editor over the same playbook.
@@ -388,6 +403,7 @@ final class Workspace {
         workspace.remoteAllowsTerminal = binding.terminal
         workspace.remoteContainerPTY = binding.containerTerminal == true
         workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
+        workspace.remoteApprovalRewriteProxy = hostCapabilities.contains("remote.workflow.approval_rewrite")
         try workspace.adoptRemote(binding)
         let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
         let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
@@ -425,6 +441,7 @@ final class Workspace {
         configureRemoteOperations(binding.nonFile == true)
         configureRemoteManagement(binding.management == true, sensitive: binding.privateManagement == true, health: binding.health)
         remoteExchangeTreeAllowed = binding.managedExchangeTree == true
+        remoteBatchPreviewAllowed = binding.managedBatchPreview == true
         configureAdvancedWorkflow(binding.advanced == true)
         configureRemoteServiceManagement(binding.serviceManagement == true,
                                          trusted: binding.trustedServiceManagement == true, health: binding.health)
@@ -433,6 +450,8 @@ final class Workspace {
     }
 
     private var remoteExchangeTreeAllowed = false
+    private var remoteBatchPreviewAllowed = false
+    private var remoteApprovalRewriteProxy = false
 
     private func configureAdvancedWorkflow(_ permitted: Bool) {
         let capabilities = Set(daemonHealth?.capabilities ?? [])
@@ -440,14 +459,17 @@ final class Workspace {
             "remote.workflow.advanced", "sftp.content", "sftp.content.bound_route",
             "sftp.batch", "sftp.batch.bound_route", "sftp.batch.stop_on_error",
         ]
-        let transfers: Set<String> = ["sftp.managed_transfers", "sftp.managed_exchange"]
+        let transfers: Set<String> = ["sftp.managed_transfers", "sftp.managed_exchange",
+                                      ManagedFileCopyLocation.sameHostCapability]
         let tree = "sftp.managed_exchange_tree"
-        var refreshed = hostCapabilities.subtracting(filesAndExecution.union(transfers).union([tree]))
+        let preview = ManagedFilePlanner.previewCapability
+        var refreshed = hostCapabilities.subtracting(filesAndExecution.union(transfers).union([tree, preview]))
         if permitted, capabilities.contains("remote.workflow.advanced") {
             refreshed.formUnion(capabilities.intersection(filesAndExecution))
             if capabilities.contains("remote.workflow.managed_transfers") {
                 refreshed.formUnion(capabilities.intersection(transfers))
                 if remoteExchangeTreeAllowed, capabilities.contains(tree) { refreshed.insert(tree) }
+                if remoteBatchPreviewAllowed, capabilities.contains(preview) { refreshed.insert(preview) }
             }
         }
         if refreshed != hostCapabilities { hostCapabilities = refreshed }
@@ -614,7 +636,8 @@ final class Workspace {
 
     private func adoptRemoteInventory(_ inventory: RemoteWorkflowInventory) throws {
         let latestRoutes = try inventory.hostRoutes()
-        for session in tabs.live {
+        let live = tabs.live + [quickTerminal.session].compactMap { $0 }
+        for session in live where !session.isClosed {
             let before = remoteRoutes[session.host].map(RemoteEditorRoutePayload.init)
             let after = latestRoutes[session.host].map(RemoteEditorRoutePayload.init)
             if !inventory.hosts.contains(where: session.matches) || before != after {
@@ -631,6 +654,7 @@ final class Workspace {
     func markRemoteOffline() {
         guard remoteServiceName != nil else { return }
         available = false
+        quickTerminal.session?.close()
         tabs.endAll()
     }
 
@@ -684,8 +708,10 @@ final class Workspace {
             await self?.run(lifecycleID: id, skipInitialPrepare: true, revalidate: true)
         }
         for session in tabs.live { session.probeAfterSystemChange() }
+        quickTerminal.session?.probeAfterSystemChange()
         if let remote = remoteWorkflow.active {
             for session in remote.tabs.live { session.probeAfterSystemChange() }
+            remote.quickTerminal.session?.probeAfterSystemChange()
             remote.containerTerminal?.probeAfterSystemChange()
             Task { [weak self] in await self?.remoteWorkflow.refreshActive() }
         }
@@ -818,6 +844,8 @@ final class Workspace {
     }
 
     func stop() {
+        fileBrowser.close()
+        quickTerminal.close()
         closeContainerTerminal()
         systemConnectionRecovery = nil
         if remoteServiceName != nil {
@@ -944,6 +972,7 @@ final class Workspace {
     }
 
     private func invalidateInFlight() {
+        quickTerminal.session?.close()
         if !tasks.isEmpty {
             actionError = L("服务连接已变化。正在处理的操作结果待确认，请刷新核对。")
             recovery.capture(.writeOutcomeUnknown)
@@ -1474,6 +1503,122 @@ final class Workspace {
             if self.auditRequested { self.queryAudit(self.review.auditQuery) }
         }
         return true
+    }
+
+    var approvalRewriteSupported: Bool {
+        canReviewApprovalNotifications && (remoteServiceName == nil ||
+            (remoteOperationsSupported && remoteApprovalRewriteProxy &&
+             daemonHealth?.supports("remote.workflow.approval_rewrite") == true))
+    }
+
+    func approvalRewritePlan(_ request: Approval) -> ApprovalRewritePlan? {
+        guard approvalRewriteSupported, let revision, let instance = daemonHealth?.instanceId,
+              request.context?.rewritable == true, review.pending.contains(request),
+              approvalReviewEligibility(request.id).isReady else { return nil }
+        return ApprovalRewritePlan(request: request, workspaceInstance: instanceToken,
+                                   revision: revision, daemonInstance: instance, serviceName: remoteServiceName)
+    }
+
+    private func approvalReviewEligibility(_ id: String, now: Date = .now) -> ApprovalEligibility {
+        let row = review.approvals.first { $0.id == id }.map { $0.withStatus(review.status(of: $0)) }
+        return ApprovalEligibility.of(id: id, in: row.map { [$0] } ?? [],
+                                      busy: decisions.union(checkingApprovals),
+                                      uncertain: uncertainApprovals, now: now)
+    }
+
+    private func owns(_ plan: ApprovalRewritePlan) -> Bool {
+        instanceToken == plan.workspaceInstance && revision == plan.revision &&
+            daemonHealth?.instanceId == plan.daemonInstance && remoteServiceName == plan.serviceName
+    }
+
+    func canRecheckApprovalRewrite(_ plan: ApprovalRewritePlan) -> Bool {
+        owns(plan) && available && uncertainApprovals.contains(plan.request.id) &&
+            !checkingApprovals.contains(plan.request.id)
+    }
+
+    func approvalRewriteRefusal(_ plan: ApprovalRewritePlan, now: Date = .now) -> String? {
+        guard owns(plan) else { return L("审批所属服务已变化，请重新打开该请求。") }
+        guard approvalRewriteSupported else { return L("当前服务无法提交审批改写。") }
+        let eligibility = approvalReviewEligibility(plan.request.id, now: now)
+        guard eligibility.isReady else { return eligibility.message }
+        guard review.pending.contains(plan.request) else {
+            return L("审批内容或状态已变化，请重新核对。")
+        }
+        return nil
+    }
+
+    func submitApprovalRewrite(_ plan: ApprovalRewritePlan, draft: String) async throws {
+        guard let command = plan.replacement(draft) else {
+            throw DaemonError(message: L("请输入不同于原文的非空命令。"))
+        }
+        if let refusal = approvalRewriteRefusal(plan) { throw DaemonError(message: refusal) }
+        guard let daemon else { throw DaemonError(message: L("当前服务无法提交审批改写。")) }
+        let id = plan.request.id
+        guard decisions.insert(id).inserted else { throw DaemonError(message: ApprovalEligibility.busy.message) }
+        defer {
+            if owns(plan) {
+                decisions.remove(id)
+                refreshApprovals()
+                if auditRequested { queryAudit(review.auditQuery) }
+            }
+        }
+
+        let (health, rows) = try await notificationApprovalSnapshot(revision: plan.revision)
+        let eligibility = ApprovalEligibility.of(id: id, in: rows)
+        guard eligibility.isReady else { throw DaemonError(message: eligibility.message) }
+        guard owns(plan), approvalRewriteSupported,
+              let current = rows.first(where: { $0.id == id }), let instance = health.instanceId,
+              plan.matches(current, workspaceInstance: instanceToken, revision: plan.revision,
+                           daemonInstance: instance) else {
+            throw DaemonError(message: L("审批内容或状态已变化，请重新核对。"))
+        }
+
+        do {
+            let result = try await daemon.submitApproval(id, approve: true, revision: plan.revision,
+                                                         expectedInstance: plan.daemonInstance,
+                                                         rewrite: ApprovalRewriteBody(command: command))
+            guard owns(plan), result.ok else {
+                throw DaemonError(message: L("服务未确认审批改写。"), kind: .resultUnknown)
+            }
+            review.markDecided(id, status: "approved_rewritten")
+            noteAction(L("已提交批准决定，执行结果可在审计中查看。"))
+        } catch let error as DaemonError where error.kind == .resultUnknown {
+            if owns(plan) {
+                uncertainApprovals.insert(id)
+                recovery.capture(.writeOutcomeUnknown, status: error.status)
+            }
+            throw error
+        }
+    }
+
+    /// Resolve an approval's target within this workbench's service.
+    private func approvalPrefillTarget(_ request: Approval) -> SingleTarget? {
+        guard available else { return nil }
+        let catalog = execution.model?.localEnvironments ?? localEnvironments
+        let mapping = AuditTargetMapping.of(host: request.host, hosts: hosts, environments: catalog)
+        guard let target = mapping.target, target.hostField == request.host else { return nil }
+        if remoteServiceName != nil {
+            if target.isLocal, !supportsShared("remote.workflow.advanced") { return nil }
+            if case .host(let alias) = target, sharedHostRoute(alias) == nil { return nil }
+        }
+        return target
+    }
+
+    func approvalExecutionPrefill(_ request: Approval) async -> (target: SingleTarget, command: String)? {
+        let instance = instanceToken
+        let frozenRevision = revision
+        if request.host.hasPrefix("local:") { await refreshLocalEnvironments() }
+        guard instanceToken == instance, revision == frozenRevision,
+              review.pending.contains(request), let target = approvalPrefillTarget(request) else { return nil }
+        return (target, request.command)
+    }
+
+    func openApprovalInExecution(_ request: Approval) async {
+        guard let prefill = await approvalExecutionPrefill(request) else {
+            noteError(L("当前服务无法定位审批的执行目标。"))
+            return
+        }
+        execution.launch(target: prefill.target, command: prefill.command)
     }
 
     var canReviewApprovalNotifications: Bool {
@@ -2093,6 +2238,7 @@ final class Workspace {
     }
 
     func configureWorkRecovery(profile: URL?, remoteKey: String? = nil) {
+        directoryQueueRecovery.configure(profile: profile, remoteKey: remoteKey)
         workRecovery.configure(profile: profile, remoteKey: remoteKey, approvalOrigin: remoteApprovalRecoveryOrigin)
         workRecovery.observe(.approvalPolicy) { [weak self] in
             guard let self, remoteServiceName == nil || remoteApprovalRecoveryOrigin != nil else { return nil }
@@ -2172,6 +2318,69 @@ final class Workspace {
         } finished: { _ in }
     }
 
+    private func quickTerminalRoute(_ host: String) -> SharedHostRoute? {
+        guard available, remoteAllowsTerminal, hostCapabilities.contains("terminal.bound_route"),
+              daemon != nil, revision != nil, remoteWorkflow.active == nil, !remoteWorkflow.busy,
+              quickTerminal.session == nil, host != "local", !host.hasPrefix("local:"),
+              let route = sharedHostRoute(host),
+              route.host.initCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+        else { return nil }
+        return route
+    }
+
+    func canOpenQuickTerminal(host: String) -> Bool { quickTerminalRoute(host) != nil }
+
+    func quickTerminalHelp(host: String) -> String {
+        if available && !hostCapabilities.contains("terminal.bound_route") {
+            return L("当前 daemon 不支持这项功能。更新 daemon 后可用，其他功能不受影响。")
+        }
+        if let command = hosts.first(where: { $0.name == host })?.initCommand,
+           !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return L("此主机配置了登录后自动执行命令。请使用主终端连接。")
+        }
+        if quickTerminal.session != nil { return L("请先关闭或移入已打开的快捷终端。") }
+        return L("快捷终端使用当前服务中的 SSH 主机。")
+    }
+
+    func canOpenApprovalQuickTerminal(_ request: Approval) -> Bool {
+        guard approvals.contains(request), let route = quickTerminalRoute(request.host) else { return false }
+        return request.context?.hostAddress.map { $0 == route.host.host } ?? true
+    }
+
+    func prepareAuditQuickTerminal(_ entry: AuditEntry) -> QuickTerminalPlan? {
+        guard let route = quickTerminalRoute(entry.host),
+              let command = AuditReplay.of(entry).insertableText,
+              QuickTerminalPlan.prepare(command) != nil
+        else { return nil }
+        return QuickTerminalPlan(route: route, command: command, instance: instanceToken,
+                                 revision: hostRevision, service: remoteServiceName)
+    }
+
+    func isCurrentAuditQuickTerminal(_ plan: QuickTerminalPlan) -> Bool {
+        instanceToken == plan.instance && hostRevision == plan.revision
+            && remoteServiceName == plan.service
+            && quickTerminalRoute(plan.route.host.name).map(RemoteEditorRoutePayload.init)
+                == RemoteEditorRoutePayload(route: plan.route)
+    }
+
+    func openQuickTerminal(host: String, command: String?) {
+        guard let route = quickTerminalRoute(host), let daemon, let revision else { return }
+        let prefill = command.flatMap(QuickTerminalPlan.prepare)
+        guard command == nil || prefill != nil else { return }
+        let session = tabs.makeQuickTerminal(for: route.host)
+        session.prepareQuickPrefill(prefill)
+        quickTerminal.open(session, workspace: self)
+        startTerminal(session, on: daemon, revision: revision, restoredRoute: RemoteEditorRoutePayload(route: route))
+    }
+
+    func moveQuickTerminalToTabs() {
+        guard available, let session = quickTerminal.takeLiveSession() else { return }
+        tabs.adoptQuickTerminal(session)
+        selectTerminal(session)
+        mainPageRequest = .terminal
+        broadcastLiveDidChange()
+    }
+
     func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil) {
         if let reopening, reopening.recoveryIntent != nil {
             reconnectRestoredPane(reopening)
@@ -2209,6 +2418,14 @@ final class Workspace {
     private func startTerminal(_ session: TerminalSession, on daemon: Daemon, revision: UUID,
                                restoredRoute: RemoteEditorRoutePayload? = nil) {
         session.recoveryRouteDigest = sharedHostRoute(session.host).map(FileDraftRecord.routeSHA256)
+        let recoveryHost = session.host
+        session.files.bindDirectoryRecovery(directoryQueueRecovery, host: recoveryHost,
+            routeDigest: session.recoveryRouteDigest, instance: directoryQueueInstance) { [weak self] in
+            guard let self, self.hostRevision == revision, self.matchesDirectoryQueueProfile,
+                  let route = self.sharedHostRoute(recoveryHost) else { throw DirectoryQueueIssue.stale }
+            try await self.verifySharedHostRoutes([route], revision: revision, strict: true)
+            return FileDraftRecord.routeSHA256(route)
+        }
         session.recoveryRemoteInstance = remoteServiceName == nil ? nil : daemonHealth?.instanceId
         session.view.activatePane = { [weak self, weak session] in
             guard let self, let session, tabs.focusFromView(session) else { return }
@@ -2257,6 +2474,7 @@ final class Workspace {
         for session in tabs.sessions {
             session.view.highlightRules = current
         }
+        quickTerminal.session?.view.highlightRules = current
     }
 
     /// Re-reads everything a configuration write (snapshot restore, template
@@ -2866,6 +3084,7 @@ final class Workspace {
     /// `~/.ssh/config` must not gain or lose that entry because of this one.
     func refreshBatchDestination(_ plan: ManagedFileBatchPlan) {
         guard hostRevision == plan.revision else { return }
+        fileBrowser.completed(plan)
         for session in tabs.sessions {
             switch plan.destination {
             case .local:
