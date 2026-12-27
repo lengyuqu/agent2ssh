@@ -80,11 +80,12 @@ function Start-Isolated([string]$binary, [string[]]$arguments, [switch]$redirect
 function Invoke-Cli([string[]]$arguments) {
     $process = Start-Isolated $cli $arguments -redirect
     try {
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
         Check ($process.WaitForExit(25000)) "CLI timed out [$arguments]"
-        Check ($process.ExitCode -eq 0) "CLI failed [$arguments] $($stderr.GetAwaiter().GetResult())"
-        $stdout.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) {
+            $stderr = $process.StandardError.ReadToEndAsync()
+            $details = if ($stderr.Wait(1000)) { $stderr.Result } else { 'diagnostic unavailable' }
+            throw "CLI failed [$arguments] $details"
+        }
     } finally {
         if (!$process.HasExited) { $process.Kill() }
         $process.Dispose()
