@@ -212,6 +212,12 @@ struct LayoutWindowPolicy: Equatable, Sendable {
         preference && !narrow
     }
 
+    /// A module shortcut can temporarily reveal a hidden sidebar without
+    /// changing the user's pinned layout. A wide window uses the dock instead.
+    func sidebarOverlay(preference: Bool, requested: Bool, navigating: Bool) -> Bool {
+        narrow && ((preference && requested) || navigating)
+    }
+
     func canDockApproval(sidebarDocked: Bool) -> Bool {
         if width < Self.approvalDockAlone { return false }
         if sidebarDocked && width < Self.approvalDockWithSidebar { return false }

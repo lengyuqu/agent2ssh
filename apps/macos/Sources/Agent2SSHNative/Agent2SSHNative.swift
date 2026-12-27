@@ -215,7 +215,8 @@ struct MainWindow: View {
     /// At a narrow width the sidebar can only be an overlay, and only because
     /// the user asked for it — never because a new approval arrived.
     private var sidebarOverlayShown: Bool {
-        windowPolicy.narrow && ((layout.visible(.side) && overlays.sidebarOverlayRequested) || navigationHosts)
+        windowPolicy.sidebarOverlay(preference: layout.visible(.side),
+                                    requested: overlays.sidebarOverlayRequested, navigating: navigationHosts)
     }
 
     /// The approval panel takes a grid column only when there is room for both

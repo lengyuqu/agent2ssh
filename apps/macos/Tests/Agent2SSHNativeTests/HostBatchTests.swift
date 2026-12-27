@@ -252,7 +252,11 @@ struct HostBatchTests {
         // Selection is a set of aliases, never indices.
         #expect(source.contains("private var selection = Set<String>()"))
         // Shift-click extends through the rendered section only.
-        #expect(source.contains("selection.formUnion(section[range].map(\\.name))"))
+        #expect(source.contains("HostDirectory.range(from: anchor, through: host.name, in: section)"))
+        #expect(source.contains("selection.formUnion(names)"))
+        let displayed = ["db10", "db2", "db1"].map { Host(name: $0, host: "127.0.0.1") }
+        #expect(HostDirectory.range(from: "db1", through: "db10", in: displayed) == ["db10", "db2", "db1"])
+        #expect(HostDirectory.range(from: "hidden", through: "db1", in: displayed) == nil)
         // The confirmation is a sheet with a default-cancel action.
         #expect(source.contains("HostBatchDeleteSheet("))
     }

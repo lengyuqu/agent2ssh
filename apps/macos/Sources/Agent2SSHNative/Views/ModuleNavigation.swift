@@ -36,7 +36,7 @@ enum NavigationModule: String, CaseIterable, Identifiable {
         case .sync: L("同步")
         case .config: L("配置快照")
         case .containers: L("容器")
-        case .residentSessions: L("常驻会话")
+        case .residentSessions: L("常驻 Shell")
         }
     }
 
