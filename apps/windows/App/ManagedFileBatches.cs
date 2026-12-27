@@ -21,7 +21,9 @@ internal sealed record ManagedFileEndpoint(bool IsRemote, SharedHostRoute? Route
 /// <summary>The frozen selection a batch starts from: both endpoints, the source directory and
 /// the exact entries the user selected. Nothing here is re-read from the panel later.</summary>
 internal sealed record ManagedFileBatchSource(ManagedFileEndpoint Endpoint, string Directory,
-    TerminalFileEntry[] Entries, Guid Revision, string DaemonInstance);
+    TerminalFileEntry[] Entries, Guid Revision, string DaemonInstance, ManagedFileSourceGroup[]? PickedGroups = null);
+
+internal sealed record ManagedFileSourceGroup(string Directory, TerminalFileEntry[] Entries);
 
 /// <summary>One regular file of a managed batch: its own durable transfer_id, direction and
 /// frozen paths. Its request is built once and sent verbatim; a resumed row reuses the id.</summary>
@@ -34,7 +36,8 @@ internal sealed class ManagedFileBatchPlan
 {
     internal ManagedFileBatchPlan(ManagedFileEndpoint source, string sourceDirectory,
         ManagedFileEndpoint destination, string destinationDirectory, Guid revision, string daemonInstance,
-        string[] directories, ManagedFileUnit[] files, ManagedCopyPreview? preview = null)
+        string[] directories, ManagedFileUnit[] files, ManagedCopyPreview? preview = null,
+        ManagedFileSourceGroup[]? pickedGroups = null)
     {
         Source = source;
         SourceDirectory = sourceDirectory;
@@ -45,6 +48,7 @@ internal sealed class ManagedFileBatchPlan
         Directories = directories;
         Files = files;
         Preview = preview;
+        PickedGroups = pickedGroups;
     }
 
     internal Guid Id { get; } = Guid.NewGuid();
@@ -59,6 +63,7 @@ internal sealed class ManagedFileBatchPlan
     internal string[] Directories { get; }
     internal ManagedFileUnit[] Files { get; }
     internal ManagedCopyPreview? Preview { get; }
+    internal ManagedFileSourceGroup[]? PickedGroups { get; }
     internal SharedHostRoute[] Routes => ManagedFilePlanner.Routes(Source, Destination);
     internal bool IsExchange => Source.IsRemote && Destination.IsRemote;
     internal bool IsSameHost => ManagedFilePlanner.SameHost(Source, Destination);
@@ -245,28 +250,44 @@ internal static class ManagedFilePlanner
         bool bindsVersions = api.Supports(PreviewCapability);
         var routes = Routes(source.Endpoint, destination);
         await api.VerifyRoutesAsync(routes, source.Revision, ct);
-        var from = await ListAsync(api, source.Endpoint, source.Directory, source.Revision, ct);
+        var groups = source.PickedGroups ?? [new(source.Directory, source.Entries)];
+        if (source.PickedGroups != null && (source.Endpoint.IsRemote || groups.Length == 0 ||
+            groups.Any(group => group.Entries.Length == 0 || group.Entries.Any(entry => !entry.Regular)) ||
+            !groups.SelectMany(group => group.Entries).SequenceEqual(source.Entries)))
+            throw new IOException("本机文件选择已变化，请重新选择。");
         var to = await ListAsync(api, destination, destinationPath, source.Revision, ct);
-        if (sameHost)
+        var roots = new Dictionary<string, string>(StringComparer.Ordinal);
+        var selections = new List<TerminalFileEntry>();
+        var verifiedGroups = new List<ManagedFileSourceGroup>();
+        foreach (var group in groups)
         {
-            if (from.Path == to.Path) throw new IOException("源和目标是同一个目录。");
-            foreach (var choice in source.Entries.Where(item => item.Directory))
+            var from = source.PickedGroups == null
+                ? await ListAsync(api, source.Endpoint, group.Directory, source.Revision, ct)
+                : await ExactList(api, source.Endpoint, group.Directory, source.Revision, ct);
+            if (sameHost)
             {
-                string root = WindowsTerminalFiles.Join(true, from.Path, choice.Name);
-                if (to.Path == root || to.Path.StartsWith(root + "/", StringComparison.Ordinal))
-                    throw new IOException("不能将目录复制到自身或其子目录。");
+                if (from.Path == to.Path) throw new IOException("源和目标是同一个目录。");
+                foreach (var choice in group.Entries.Where(item => item.Directory))
+                {
+                    string root = WindowsTerminalFiles.Join(true, from.Path, choice.Name);
+                    if (to.Path == root || to.Path.StartsWith(root + "/", StringComparison.Ordinal))
+                        throw new IOException("不能将目录复制到自身或其子目录。");
+                }
             }
-        }
-        var sourceEntries = from.Entries.ToDictionary(item => item.Name, StringComparer.Ordinal);
-        var selectedNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var chosen in source.Entries)
-        {
-            // Terminal listings carry the directory's stat size. Paged SFTP
-            // entries omit it. Only regular-file byte sizes can be compared.
-            if (!selectedNames.Add(chosen.Name) || !sourceEntries.TryGetValue(chosen.Name, out var entry) ||
-                chosen.Kind != entry.Kind || (chosen.Regular && chosen.Size != null && chosen.Size != entry.Size) ||
-                (chosen.ModifiedUnix != null && chosen.ModifiedUnix != entry.ModifiedUnix))
-                throw new IOException("源目录内容已变化，请刷新后重新选择。");
+            var sourceEntries = from.Entries.ToDictionary(item => item.Name, StringComparer.Ordinal);
+            foreach (var chosen in group.Entries)
+            {
+                if (!roots.TryAdd(chosen.Name, from.Path))
+                    throw new IOException($"所选项目重名，请分开选择：{chosen.Name}");
+                // Terminal listings carry the directory's stat size. Paged SFTP
+                // entries omit it. Only regular-file byte sizes can be compared.
+                if (!sourceEntries.TryGetValue(chosen.Name, out var entry) ||
+                    chosen.Kind != entry.Kind || (chosen.Regular && chosen.Size != null && chosen.Size != entry.Size) ||
+                    (chosen.ModifiedUnix != null && chosen.ModifiedUnix != entry.ModifiedUnix))
+                    throw new IOException("源目录内容已变化，请刷新后重新选择。");
+                selections.Add(entry);
+            }
+            verifiedGroups.Add(new(from.Path, group.Entries));
         }
 
         var compare = destination.IsRemote ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
@@ -294,7 +315,8 @@ internal static class ManagedFilePlanner
                 if (!item.Transferable)
                     throw new IOException($"目录包含符号链接或特殊文件「{item.Name}」。");
                 string relative = relativeParent.Length == 0 ? item.Name : relativeParent + "/" + item.Name;
-                string origin = WindowsTerminalFiles.Join(source.Endpoint.IsRemote, sourceParent, item.Name);
+                string origin = WindowsTerminalFiles.Join(source.Endpoint.IsRemote,
+                    depth == 0 ? roots[item.Name] : sourceParent, item.Name);
                 targetEntries.TryGetValue(item.Name, out var target);
                 if (target != null && !target.Transferable)
                     throw new IOException($"目标已有同名项目「{relative}」，该项目是链接或特殊文件。");
@@ -340,11 +362,11 @@ internal static class ManagedFilePlanner
             }
         }
 
-        await Walk(source.Entries.Select(item => sourceEntries[item.Name]).ToArray(), from.Path, to.Path,
-            to.Entries, "", null, 0);
+        string sourceDirectory = verifiedGroups[0].Directory;
+        await Walk(selections.ToArray(), sourceDirectory, to.Path, to.Entries, "", null, 0);
         var preview = new ManagedCopyPreview(bindsVersions, steps.ToArray(), conflicts.ToArray());
-        var plan = new ManagedFileBatchPlan(source.Endpoint, from.Path, destination, to.Path, source.Revision,
-            source.DaemonInstance, [], [], preview);
+        var plan = new ManagedFileBatchPlan(source.Endpoint, sourceDirectory, destination, to.Path, source.Revision,
+            source.DaemonInstance, [], [], preview, source.PickedGroups != null ? verifiedGroups.ToArray() : null);
         await api.VerifyRoutesAsync(routes, source.Revision, ct);
         return Resolve(api, plan, new Dictionary<int, ManagedConflictChoice>(), keepPreview: true);
     }
@@ -490,7 +512,8 @@ internal static class ManagedFilePlanner
         if (plan.Destination.IsRemote && directories.Count > 0 && !api.Supports("sftp.mkdir_exclusive"))
             throw new IOException("当前服务不支持并行创建目录。");
         return new(plan.Source, plan.SourceDirectory, plan.Destination, plan.DestinationDirectory,
-            plan.Revision, plan.DaemonInstance, directories.ToArray(), files.ToArray(), keepPreview ? preview : null);
+            plan.Revision, plan.DaemonInstance, directories.ToArray(), files.ToArray(), keepPreview ? preview : null,
+            plan.PickedGroups);
     }
 }
 

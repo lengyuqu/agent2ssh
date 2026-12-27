@@ -12,7 +12,7 @@ using Windows.System;
 
 namespace Agent2SSHNative;
 
-internal sealed class IndependentFilesPane
+internal sealed partial class IndependentFilesPane
 {
     private sealed record HostChoice(string Label, ManagedFileEndpoint Endpoint, DaemonClient? Client);
 
@@ -78,9 +78,10 @@ internal sealed class IndependentFilesPane
         Add(new TextBlock { Text = heading, FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         Add(endpoint);
         Add(address);
-        Add(path);
-        Add(IndependentFilesWindow.Bar(go, up, refresh, search, sort));
-        Add(IndependentFilesWindow.Bar(open, preview, mkdir, rename, delete, lookup));
+        Add(FilePathControls());
+        Add(WrapControls(go, up, refresh, pickFiles));
+        Add(FileFilterControls());
+        Add(WrapControls(open, preview, mkdir, rename, delete, lookup));
         Add(status);
         Add(rows, fills: true);
         endpoint.ItemsSource = new[] { active };
@@ -115,12 +116,12 @@ internal sealed class IndependentFilesPane
         go.Click += async (_, _) => await Navigate(path.Text);
         up.Click += async (_, _) => await Load(WindowsTerminalFiles.Parent(active.Endpoint.IsRemote, browser.Path));
         refresh.Click += async (_, _) => await Refresh();
-        search.TextChanged += (_, _) => ShowEntries();
+        search.TextChanged += (_, _) => ViewChanged();
         sort.SelectionChanged += (_, _) =>
         {
             if (sort.SelectedIndex < 0) return;
             browser.Sort = new((FileSortKey)(sort.SelectedIndex / 2), sort.SelectedIndex % 2 == 1);
-            ShowEntries();
+            ViewChanged();
         };
         rows.SelectionChanged += (_, _) =>
         {
@@ -282,14 +283,12 @@ internal sealed class IndependentFilesPane
         var selected = preserveSelection ? Selected : [];
         painting = true;
         rows.Items.Clear();
-        foreach (var entry in browser.Visible(search.Text, showHidden: true))
+        foreach (var entry in browser.Visible(search.Text, showHidden: true).Where(FileTypeMatches))
         {
-            var cells = IndependentFilesWindow.Bar(new TextBlock
-            {
-                Text = entry.Name, Width = 240, TextTrimming = TextTrimming.CharacterEllipsis
-            }, new TextBlock { Text = entry.Detail, Width = 76 }, new TextBlock { Text = entry.ModifiedDisplay });
+            var cells = FileRowCells(entry);
             var item = Id(new ListViewItem { Content = cells, Tag = entry }, "Entry:" + entry.Name);
             AutomationProperties.SetName(item, entry.Name);
+            BindDragRow(cells, item, entry);
             rows.Items.Add(item);
             if (selected.Contains(entry)) rows.SelectedItems.Add(item);
         }
@@ -326,6 +325,7 @@ internal sealed class IndependentFilesPane
             selected.All(item => item.Transferable);
         lookup.Visibility = pendingReceipt == null ? Visibility.Collapsed : Visibility.Visible;
         lookup.IsEnabled = pendingReceipt != null && !activeChange;
+        UpdateFileChoiceButtons();
         window.UpdateCopyButtons();
     }
 
