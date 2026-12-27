@@ -617,10 +617,12 @@ final class Workspace {
     func refreshRemoteWorkflow() async throws {
         guard remoteServiceName != nil, let daemon, let revision else { return }
         let current = try await daemon.get(Health.self, "/health", revision: revision)
+        guard self.revision == revision, !Task.isCancelled else { throw CancellationError() }
         guard current.instanceId == daemonHealth?.instanceId else {
             throw DaemonError(message: L("远程服务身份已变化。请重新选择。"), code: "remote_instance_changed")
         }
         let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: revision)
+        guard self.revision == revision, !Task.isCancelled else { throw CancellationError() }
         try adoptRemoteInventory(inventory)
         available = true
         configureRemoteOperations(inventory.nonFile == true)
@@ -651,11 +653,13 @@ final class Workspace {
         hostsLoaded = true
     }
 
-    func markRemoteOffline() {
+    func markRemoteOffline(preserveTerminals: Bool) {
         guard remoteServiceName != nil else { return }
         available = false
-        quickTerminal.session?.close()
-        tabs.endAll()
+        if !preserveTerminals {
+            quickTerminal.session?.close()
+            tabs.endAll()
+        }
     }
 
     func start() {
@@ -937,7 +941,7 @@ final class Workspace {
                     if eventStreamOnline { review.markGap() }
                     eventStreamOnline = false
                     eventError = error.localizedDescription
-                    if systemConnectionNeedsCheck { systemConnectionRecovery?.reconnect() }
+                    systemConnectionRecovery?.reconnect()
                     recovery.capture(.eventStreamDisconnected, status: (error as? DaemonError)?.status)
                 }
             }
