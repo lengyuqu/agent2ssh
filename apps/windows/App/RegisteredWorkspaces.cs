@@ -68,7 +68,7 @@ public sealed partial class MainWindow
         if (registeredManagement is { } existing) return existing;
         RegisteredManagementWindow? window = null;
         window = new RegisteredManagementWindow(this, (target, tool, args) =>
-            NavigateRegistered(target, tool, args, () => window == registeredManagement && window?.NavigationCurrent(target) == true));
+            NavigateRegistered(target, tool, args, () => window == registeredManagement && window?.NavigationCurrent(target) == true, returnWindow: window));
         window.Closed += (_, _) => { if (window == registeredManagement) registeredManagement = null; };
         return registeredManagement = window;
     }
@@ -99,6 +99,7 @@ public sealed partial class MainWindow
     {
         CloseRegisteredNotificationsForExit();
         registeredCredentials?.ForceClose();
+        registeredTunnels?.Close();
         registeredTeam?.ForceClose();
         registeredSync?.ForceClose();
         registeredPalette?.ForceClose();
@@ -108,7 +109,8 @@ public sealed partial class MainWindow
     }
 
     private async Task<string?> NavigateRegistered(RegisteredConnectionBinding target, string tool, string arguments,
-        Func<bool> callerCurrent, RegisteredPaletteWindow? originatingPalette = null)
+        Func<bool> callerCurrent, RegisteredPaletteWindow? originatingPalette = null,
+        Window? returnWindow = null, ExpectedExecRoute? expectedRoute = null)
     {
         const string stale = "登记服务或来源选择已变化，请刷新后重试。";
         if (registeredNavigating || locatingRegisteredHost) return "正在定位另一项登记服务操作，请稍后重试。";
@@ -137,7 +139,21 @@ public sealed partial class MainWindow
                     if (originatingPalette != null && host.Length != 0 &&
                         (fresh.Find(host)?.Route is not { } route || !originatingPalette.NavigationRouteCurrent(target, host, route)))
                         return "所选 SSH 主机路由已变化，请从命令面板重新选择。";
-                    return ConnectionsWindow().ShowDirectory(source, fresh, tool, host);
+                    if (expectedRoute != null && (fresh.Find(host)?.Route is not { } observed ||
+                        !RegisteredConnectionOperation.SameRoute(expectedRoute, observed))) return stale;
+                    var from = returnWindow ?? originatingPalette;
+                    Func<bool>? stillSelected = from switch
+                    {
+                        RegisteredPaletteWindow palette => palette.CaptureDirectoryOrigin(),
+                        RegisteredManagementWindow management => management.CaptureDirectoryOrigin(),
+                        _ => null
+                    };
+                    return ConnectionsWindow().ShowDirectory(source, fresh, tool, host,
+                        from == null ? null : () => ReturnTo(from, () => Current() && (stillSelected?.Invoke() ?? true)));
+                case "tunnels":
+                    var live = await source.OpenRegisteredActivity(bound.Alias, bound.Registry, ct);
+                    if (!Current() || !bound.SameTarget(live.Binding.Target)) return stale;
+                    return TunnelWorkspace().Present(live, null);
                 case "keys":
                     return await KeysWorkspace().ShowInventory(source, bound,
                         RegisteredLink.Field(arguments, "name"), Current, ct);

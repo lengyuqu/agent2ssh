@@ -48,6 +48,7 @@ internal sealed partial class RegisteredManagementWindow : Window
         (Button("SSH 同步", "Sync"), "sync"),
         (Button("远程 Doctor", "Doctor"), "ssh_doctor"),
         (Button("配置快照", "Snapshots"), "snapshots"),
+        (Button("隧道", "Tunnels"), "tunnels"),
         (Button("容器", "Containers"), "containers"),
         (Button("审批策略", "Policies"), "policies"),
         (Button("常驻 Shell", "Resident"), "resident"),

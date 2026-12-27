@@ -15,6 +15,24 @@ internal sealed partial class RegisteredManagementWindow
         var source = broker ?? throw new DaemonInstanceChangedException();
         var rows = await source.ReadRegisteredProxies(target, lifetime.Token);
         if (!NavigationCurrent(target.Connection)) throw new DaemonInstanceChangedException();
+        PaintProxyRows(source, target, rows, id, host);
+    }
+
+    private Func<bool>? proxySelection;
+
+    internal Func<bool> CaptureDirectoryOrigin()
+    {
+        var origin = current;
+        var selected = hosts.SelectedItem;
+        var sectionAtStart = section;
+        var check = section == "proxies" ? proxySelection : null;
+        return () => !closed && ReferenceEquals(origin, current) && sectionAtStart == section &&
+            Equals(selected, hosts.SelectedItem) && (check?.Invoke() ?? true);
+    }
+
+    private void PaintProxyRows(DaemonClient source, RegisteredManagementBinding target, HostProxy[] rows,
+        string? id, string? host)
+    {
         var list = Id(new ListView { ItemsSource = rows, MinHeight = 110, MaxHeight = 180,
             SelectionMode = ListViewSelectionMode.Single }, "ProxyList");
         var references = Id(new ComboBox { Header = "直接使用该代理的主机", MinWidth = 210 }, "ProxyHosts");
@@ -24,6 +42,7 @@ internal sealed partial class RegisteredManagementWindow
         var remove = Button("删除代理…", "ProxyRemove");
         pane.Children.Add(new TextBlock { Text = rows.Length == 0 ? "登记服务未配置代理" : "登记服务代理" });
         pane.Children.Add(list);
+        proxySelection = null;
         pane.Children.Add(Bar(add, edit, remove));
         pane.Children.Add(Bar(references, connection));
         add.IsEnabled = target.CanWriteProxies;
@@ -49,6 +68,8 @@ internal sealed partial class RegisteredManagementWindow
                 if (!NavigationCurrent(target.Connection) ||
                     RegisteredManagementModel.FindProxy(currentProxies, fresh.Hosts, proxy.Id, selected) != proxy)
                     throw new DaemonInstanceChangedException();
+                proxySelection = () => list.SelectedItem is HostProxy p && p == proxy &&
+                    Equals(references.SelectedItem, selected);
                 await Route(fresh, "connections", JsonSerializer.Serialize(new { host = selected }));
             });
         };

@@ -94,7 +94,8 @@ public sealed partial class MainWindow
         {
             var target = ConnectionsWindow();
             bool Valid() => StillCurrent() && target == registeredConnections;
-            var failure = await target.LocateAsync(source, alias, revision, localId, peerId, host, Valid);
+            var failure = await target.LocateAsync(source, alias, revision, localId, peerId, host, Valid,
+                () => ReturnTo(origin, Valid));
             if (!Valid()) return stale;
             if (failure != null) return failure;
             target.Activate();

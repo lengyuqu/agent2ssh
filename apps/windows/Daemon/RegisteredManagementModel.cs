@@ -39,7 +39,7 @@ internal sealed record RegisteredManagementBinding(RegisteredConnectionBinding C
         "connections" when !Connection.CanReadStatus => Unsupported,
         "recordings" when !Settings || !Trusted || !Both(SettingsCapability) => Unsupported,
         "snapshots" when !Settings || !Both(SettingsCapability) || !PeerSupports("config.snapshots") => Unsupported,
-        "activity" when !CanResident => Unsupported,
+        "activity" or "tunnels" when !CanResident => Unsupported,
         "containers" when !ServiceManagement || !Both("remote.workflow.service_management") ||
             !PeerSupports("containers.discover") => Unsupported,
         "ssh_sftp_ls" when !Files || !PeerSupports("sftp.terminal") => Unsupported,
@@ -70,7 +70,7 @@ internal static class RegisteredManagementModel
     internal const string MenuId = "MenuRegisteredManagement";
 
     internal static bool Delegated(string tool) => tool is "keys" or "connections" or "recordings" or
-        "snapshots" or "activity" or "containers" or "ssh_sftp_ls" or "palette" or "team" or "templates" or "sync" or "ssh_doctor" or "credentials" or "prompts";
+        "snapshots" or "activity" or "tunnels" or "containers" or "ssh_sftp_ls" or "palette" or "team" or "templates" or "sync" or "ssh_doctor" or "credentials" or "prompts";
 
     internal static string? WebDavBlock(DesktopWebDavConfigView view, RegisteredWebDavAction action)
     {

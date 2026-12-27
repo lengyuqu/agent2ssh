@@ -297,7 +297,8 @@ internal sealed partial class RegisteredKeysWindow : Window
         using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         request.CancelAfter(TimeSpan.FromSeconds(115));
         locateRead = request;
-        bool OwnsLocation() => !closed && locateRead == request && expanded &&
+        bool returned = false;
+        bool OwnsLocation() => !closed && (returned || locateRead == request) && expanded &&
             Equals(services.SelectedItem, binding.Alias) && ReferenceEquals(inventory, shown) &&
             ReferenceEquals(keys.SelectedItem, key);
         bool Current() => OwnsLocation() && !request.IsCancellationRequested && source == owner.RegisteredSettingsSource;
@@ -322,6 +323,7 @@ internal sealed partial class RegisteredKeysWindow : Window
                 SetText(result, problem);
                 return;
             }
+            returned = true;
             SetText(result, $"已在登记服务「{binding.Alias}」定位主机「{host.Name}」。");
         }
         catch (Exception error)
