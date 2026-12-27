@@ -20,6 +20,7 @@ try
     ExecutionInputTests.Verify();
     RegisteredSettingsTests.Verify();
     ApprovalRewriteTests.Verify();
+    ApprovalInteractionTests.Verify();
     IndependentFilesTests.Verify();
     Console.WriteLine("PASS independent file selection, operation binding and preview checks");
     DirectoryMergeTests.Verify();

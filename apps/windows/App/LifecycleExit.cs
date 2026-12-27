@@ -198,6 +198,16 @@ public sealed partial class MainWindow
                     environmentEditor.ExitSourceLabel, 1, ExitImpact.ResultUnknown, "请在原服务重新读取环境配置，核对写入结果。");
         }
 
+        if (IndependentEditorState is { } editor)
+        {
+            if (editor.Dirty)
+                Add(ExitSubject.IndependentEditorDraft, "file-draft:" + editor.Target, editor.Target, 1,
+                    ExitImpact.UnsavedDraft, "退出将放弃尚未保存的文件内容。");
+            if (editor.Unknown)
+                Add(ExitSubject.InflightOrUnknownOperation, "file-write:" + editor.Target, editor.Target, 1,
+                    ExitImpact.ResultUnknown, "保存结果未确认，请在原文件所在位置核对。");
+        }
+
         if (HasIndependentFilesUnknown)
             Add(ExitSubject.InflightOrUnknownOperation, "independent-file-write", "独立文件管理", 1,
                 ExitImpact.ResultUnknown, "文件操作的回执尚未确认，请先在原主机核对结果。");
@@ -463,6 +473,12 @@ public sealed partial class MainWindow
 
     private bool ChildWriteBlocksExit()
     {
+        if (IndependentEditorState is { Writing: true })
+        {
+            SetExitStatusText("独立文件编辑器正在保存，请等待本次写入结束后再退出。");
+            ActivateIndependentEditor();
+            return true;
+        }
         if (HasIndependentFilesWork)
         {
             SetExitStatusText("独立文件窗口仍有操作，请完成确认或等当前请求返回后再退出。");

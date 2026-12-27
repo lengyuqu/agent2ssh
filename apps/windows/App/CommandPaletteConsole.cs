@@ -500,6 +500,7 @@ public sealed partial class MainWindow
             case "nav-policy-preview": OpenApprovalPolicies(true); break;
             case "nav-topology": OpenTopology(); break;
             case "nav-approvals": ShowApprovals(this, new RoutedEventArgs()); break;
+            case "nav-approval-review": OpenApprovalKeyboardReview(); break;
             case "nav-management": ShowManagement(this, new RoutedEventArgs()); break;
             case "nav-audit":
                 ShowActivity(this, new RoutedEventArgs());

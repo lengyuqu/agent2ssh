@@ -5,7 +5,7 @@ Run on the interactive Windows desktop with pwsh -STA -File review-b4-hosts.ps1
 Starts two loopback-only Docker OpenSSH fixtures and one isolated daemon.
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$B5Cross, [switch]$B6Cross, [switch]$B7Cross, [switch]$B8Cross, [switch]$B9Cross, [switch]$B10Cross)
+param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$B5Cross, [switch]$B6Cross, [switch]$B7Cross, [switch]$B8Cross, [switch]$B9Cross, [switch]$B10Cross, [switch]$B11Cross)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -336,6 +336,16 @@ default_host_per_minute = 1000
 default_tag_per_minute = 1000
 '@ | Set-Content -LiteralPath (Join-Path $config 'execution_limits.toml') -Encoding utf8
     }
+    if ($B11Cross) {
+        @'
+[[policies]]
+name = "Windows B11 review test"
+hosts = ["stage-worker"]
+command_pattern = "echo B11_LINK_*"
+requires_approval = true
+ttl_secs = 60
+'@ | Set-Content -LiteralPath (Join-Path $config 'approval_policies.toml') -Encoding utf8NoBOM
+    }
     $daemonStarted = $true
     Invoke-Cli @('daemon', 'start')
     Wait-Until { (Invoke-RestMethod "$daemonUrl/health" -NoProxy -TimeoutSec 2).ok } 'Isolated daemon did not become healthy'
@@ -344,6 +354,10 @@ default_tag_per_minute = 1000
     Start-App
     Ensure-Sidebar
     Wait-Until { (Host-Row 'prod-api') -and (Visible 'HostGroup-alpha') } 'Initial fixture inventory did not render'
+    if ($B11Cross) {
+        & "$PSScriptRoot/review-b11-cross.ps1"
+        return
+    }
     if ($B10Cross) {
         & "$PSScriptRoot/review-b10-cross.ps1"
         return

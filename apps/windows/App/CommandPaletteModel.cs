@@ -84,6 +84,7 @@ internal static class CommandPaletteModel
         new("nav-policy-preview", "策略匹配测试", "预览审批条件，不执行命令", "页面", "approval preview check test 策略匹配 测试"),
         new("nav-topology", "连接拓扑", "查看主机、跳板、代理与隧道关系", "页面", "topology graph 连接拓扑 跳板"),
         new("nav-approvals", "审批", "打开审批侧栏，定位待审批请求", "页面", "approval 审批 待审批 侧栏"),
+        new("nav-approval-review", "键盘复核审批", "在待审批列表用上下键选择，Enter 查看请求", "工具", "approval keyboard review 审批复核 键盘审批 改写草稿 脱敏复制"),
         new("nav-management", "管理", "凭据、密钥、分组、代理、信任、片段、录制、诊断、帮助、Agent 集成", "页面", "management 管理 凭据 密钥 分组 代理"),
         new("nav-audit", "审计", "活动 → 审计记录", "页面", "audit 审计 记录"),
         new("nav-tunnels", "隧道", "活动 → 隧道（端口转发）", "页面", "tunnel forward 隧道 端口转发"),
@@ -96,7 +97,7 @@ internal static class CommandPaletteModel
         new("nav-playbook-runs", "剧本运行记录", "活动 → 任务 → 剧本运行", "页面", "playbook runs jobs 剧本 后台 任务 状态"),
         new("nav-file-batch", "远程文件批处理", "打开文件面板，选中远端文件后使用「共享…」菜单", "工具", "sftp batch 文件 批处理 远程 共享"),
         new("nav-files", "SFTP 目录合并", "打开当前 SSH 文件面板，选择目录后预览合并上传或下载", "工具", "sftp directory merge 文件 同名目录 冲突 目录合并"),
-        new("nav-independent-files", "独立文件管理", "双栏浏览本机与 SSH 目录，预览后再复制", "工具", "sftp files two panes 双栏文件管理 同机复制 跨主机 免终端"),
+        new("nav-independent-files", "独立文件管理", "双栏浏览与编辑本机或 SSH 文件，拖放后先预览", "工具", "sftp files two panes edit drag drop 双栏文件管理 编辑文件 文本编辑 分类筛选 拖放 同机复制 跨主机 免终端"),
         new("nav-containers", "容器", "查看本机或已登记服务的运行时和容器", "页面", "container containers remote 容器 远程容器 docker wslc k8s 运行时"),
         new("nav-snippets", "命令片段", "管理命令片段，选择单机或多主机预览", "页面", "snippet 片段 命令 多主机"),
         new("nav-recording", "终端录制", "管理 → 终端录制与回放", "页面", "recording 录制 回放"),
@@ -128,7 +129,7 @@ internal static class CommandPaletteModel
         "nav-sessions", "nav-containers", "nav-snippets", "nav-recording", "nav-diagnostics", "nav-help",
         "nav-agent", "open-execution", "open-playbooks", "layout-standard", "layout-compact", "layout-focus",
         "nav-occupancy", "nav-connections", "nav-jobs", "nav-transfers", "nav-playbook-runs", "nav-files",
-        "nav-file-batch", "nav-independent-files", "nav-registered-settings", "open-execution-input", "open-execution-single",
+        "nav-file-batch", "nav-independent-files", "nav-approval-review", "nav-registered-settings", "open-execution-input", "open-execution-single",
         "open-execution-batch", "open-execution-ping", "open-execution-local"
     ];
 
@@ -298,7 +299,8 @@ internal static class CommandPaletteModel
             int score = 0;
             if (text.Length > 0)
             {
-                if (entry.Title.StartsWith(text, StringComparison.OrdinalIgnoreCase)) score = 3;
+                if (entry.Title.Equals(text, StringComparison.OrdinalIgnoreCase)) score = 4;
+                else if (entry.Title.StartsWith(text, StringComparison.OrdinalIgnoreCase)) score = 3;
                 else if (entry.Title.Contains(text, StringComparison.OrdinalIgnoreCase)) score = 2;
                 else if (entry.Keywords.Contains(text, StringComparison.OrdinalIgnoreCase)) score = 1;
             }

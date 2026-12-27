@@ -26,6 +26,7 @@ internal enum ExitSubject
     LocalEnvironmentDraft,
     RemoteEnvironmentDraft,
     TunnelBatchDraft,
+    IndependentEditorDraft,
     InflightOrUnknownOperation,
     ChildExclusiveOperation,
     ObservationWindow
@@ -87,6 +88,7 @@ internal static class ExitImpactInfo
         ExitSubject.LocalEnvironmentDraft => "本机环境未保存草稿",
         ExitSubject.RemoteEnvironmentDraft => "登记服务环境未保存草稿",
         ExitSubject.TunnelBatchDraft => "未提交的隧道规则",
+        ExitSubject.IndependentEditorDraft => "独立文件编辑草稿",
         ExitSubject.InflightOrUnknownOperation => "在途提交及结果未知操作",
         ExitSubject.ChildExclusiveOperation => "子窗口独占操作（不可重复执行）",
         _ => "仅观察窗口"

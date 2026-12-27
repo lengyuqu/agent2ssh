@@ -55,7 +55,7 @@ internal static class LifecycleTests
             ExitSubject.SnippetExecution, ExitSubject.PlaybookExecution, ExitSubject.PlaybookDraft,
             ExitSubject.ApprovalPolicyDraft, ExitSubject.LocalEnvironmentDraft, ExitSubject.InflightOrUnknownOperation,
             ExitSubject.ChildExclusiveOperation, ExitSubject.ObservationWindow,
-            ExitSubject.RemoteEnvironmentDraft, ExitSubject.TunnelBatchDraft
+            ExitSubject.RemoteEnvironmentDraft, ExitSubject.TunnelBatchDraft, ExitSubject.IndependentEditorDraft
         };
         foreach (var subject in required)
             Check(!string.IsNullOrWhiteSpace(subject.Title()), $"subject title {subject}");
@@ -74,6 +74,14 @@ internal static class LifecycleTests
         var empty = LifecycleCollector.Build([], "inst-1");
         Check(!empty.RequiresConfirmation, "idle snapshot needs no confirmation");
         Check(empty.FormatSummary().Contains("共享 daemon 将继续运行"), "idle summary states daemon keeps running");
+        var editor = LifecycleCollector.Build([
+            new ExitStateItem(ExitSubject.IndependentEditorDraft, "file-draft:peer", "peer · draft.txt", 1,
+                ExitImpact.UnsavedDraft, "退出将放弃草稿"),
+            new ExitStateItem(ExitSubject.InflightOrUnknownOperation, "file-write:peer", "peer · draft.txt", 1,
+                ExitImpact.ResultUnknown, "请核对回执")], "inst-1");
+        Check(editor.RequiresConfirmation && editor.FormatSummary().Contains("独立文件编辑草稿") &&
+            editor.FormatSummary().Contains("peer · draft.txt") && editor.FormatSummary().Contains("请核对回执"),
+            "file editor distinguishes a dirty draft from an unknown save");
 
         var pending = LifecycleCollector.Build([
             new ExitStateItem(ExitSubject.RemoteEnvironmentDraft, "peer", "登记服务「peer」执行环境", 1,
