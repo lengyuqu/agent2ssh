@@ -33,6 +33,7 @@ class State:
         self.rules = {}
         self.upstream = None
         self.semantic_trace = False
+        self.count_terminal_frames = False
 
     @staticmethod
     def _normalize(spec):
@@ -95,6 +96,43 @@ class State:
 
 
 STATE = State()
+
+
+class TerminalFrameCounter:
+    """Count client binary frames without unmasking or retaining their payload."""
+
+    def __init__(self, path):
+        self.path = path
+        self.header = bytearray()
+        self.remaining = 0
+        self.binary_message = False
+
+    def observe(self, data):
+        offset = 0
+        while offset < len(data):
+            if self.remaining:
+                skipped = min(self.remaining, len(data) - offset)
+                offset += skipped
+                self.remaining -= skipped
+                continue
+
+            self.header.append(data[offset])
+            offset += 1
+            if len(self.header) < 2:
+                continue
+            kind = self.header[0] & 0x0f
+            length = self.header[1] & 0x7f
+            size_bytes = 2 if length == 126 else 8 if length == 127 else 0
+            mask_bytes = 4 if self.header[1] & 0x80 else 0
+            if len(self.header) < 2 + size_bytes + mask_bytes:
+                continue
+
+            self.remaining = int.from_bytes(self.header[2:2 + size_bytes], 'big') if size_bytes else length
+            if kind in (1, 2):
+                self.binary_message = kind == 2
+            if self.binary_message and kind in (0, 2) and self.remaining:
+                STATE.record('WS', self.path, self.remaining, '', {'mode': 'pass'}, 'terminal-binary-input')
+            self.header.clear()
 
 
 def force_reset(handler):
@@ -242,13 +280,18 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             return
 
-        def pipe(src, dst):
+        path = self.path.split("?", 1)[0]
+        counter = TerminalFrameCounter(path) if STATE.count_terminal_frames and path.endswith('/terminal') else None
+
+        def pipe(src, dst, observer=None):
             try:
                 while True:
                     data = src.recv(65536)
                     if not data:
                         break
                     dst.sendall(data)
+                    if observer is not None:
+                        observer.observe(data)
             except OSError:
                 pass
             try:
@@ -257,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
 
         client = self.connection
-        thread = threading.Thread(target=pipe, args=(client, upstream), daemon=True)
+        thread = threading.Thread(target=pipe, args=(client, upstream, counter), daemon=True)
         thread.start()
         pipe(upstream, client)
         thread.join(timeout=5)
@@ -380,8 +423,11 @@ def main():
     parser.add_argument("--control", type=int, required=True)
     parser.add_argument("--semantic-trace", action="store_true",
                         help="identify file reads, snippet previews and WebSocket opens without retaining request bodies")
+    parser.add_argument("--count-terminal-frames", action="store_true",
+                        help="count forwarded client terminal binary frames without retaining input bytes")
     args = parser.parse_args()
     STATE.semantic_trace = args.semantic_trace
+    STATE.count_terminal_frames = args.count_terminal_frames
     host, port = args.upstream.rsplit(":", 1)
     STATE.set_upstream(host, int(port))
 
