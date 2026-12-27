@@ -88,13 +88,13 @@ internal sealed record ForwardSaveResult(ForwardRule Rule, bool AutoStart);
 
 internal sealed partial class DaemonClient
 {
-    internal Task<ForwardControlReport> ForwardControl(string action, Guid[] ids, CancellationToken ct) =>
+    internal Task<ForwardControlReport> ForwardControl(string action, Guid[] ids, CancellationToken ct, Guid? expectedInstance = null) =>
         Manage<ForwardControlReport>(HttpMethod.Post, "forwards/control",
-            new ForwardControlRequest(action, Ids: ids), ct);
+            new ForwardControlRequest(action, Ids: ids), ct, workflowInstance: expectedInstance);
 
-    internal Task<ForwardSaveResult> SaveCurrentForward(ForwardRule rule, bool autoStart, CancellationToken ct) =>
+    internal Task<ForwardSaveResult> SaveCurrentForward(ForwardRule rule, bool autoStart, CancellationToken ct, Guid? expectedInstance = null) =>
         Manage<ForwardSaveResult>(HttpMethod.Post, "forwards/control",
-            new ForwardControlRequest("save_current", Rule: rule, AutoStart: autoStart), ct);
+            new ForwardControlRequest("save_current", Rule: rule, AutoStart: autoStart), ct, workflowInstance: expectedInstance);
 }
 
 internal sealed record NetcattyRequest(string Path,
