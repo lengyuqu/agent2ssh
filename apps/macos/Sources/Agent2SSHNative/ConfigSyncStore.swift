@@ -14,9 +14,14 @@ protocol ConfigSyncService: AnyObject {
     func applyTemplate(id: String) async throws -> ConfigTemplateApplyResponse
     func exportTeamConfig() async throws -> Data
     func previewTeamImport(_ bundle: Data) async throws -> TeamConfigImportPreview
+    var registeredTeamConfigTarget: RemotePaletteScope? { get }
     func importTeamConfig(_ bundle: Data) async throws -> TeamConfigImportResult
     func sshSyncDiff() async throws -> SshSyncDiff
     func sshSyncExport() async throws -> SshSyncExportResult
+}
+
+extension ConfigSyncService {
+    var registeredTeamConfigTarget: RemotePaletteScope? { nil }
 }
 
 /// A confirmation frozen against one daemon instance and one concrete object.
@@ -158,6 +163,8 @@ final class ConfigSyncStore {
     private(set) var transportNotice: String?
     private(set) var transportError: String?
     private(set) var importPreview: TeamConfigImportPreview?
+    private(set) var importPreviewID: UUID?
+    private(set) var importTarget: RemotePaletteScope?
     private(set) var importSourceName: String?
     private(set) var importDigest: String?
     private(set) var importResult: TeamConfigImportResult?
@@ -220,12 +227,8 @@ final class ConfigSyncStore {
         lastTemplateApply = nil
         transportNotice = nil
         transportError = nil
-        importPreview = nil
-        importSourceName = nil
-        importDigest = nil
+        clearImportPreview()
         importResult = nil
-        importSourceURL = nil
-        importData = nil
         sshDiff = nil
         sshDiffLoaded = false
         sshDiffLoading = false
@@ -288,7 +291,7 @@ final class ConfigSyncStore {
             templatesLoaded = true
             templatesError = nil
             if let plan = pendingConfirmation, let template = plan.template,
-               !rows.contains(where: { $0.id == template.id }) {
+               !rows.contains(template) {
                 pendingConfirmation = nil
                 setError(for: plan, L("模板列表已变化，旧确认已失效，未发送请求。请重新选择。"))
             }
@@ -357,7 +360,7 @@ final class ConfigSyncStore {
 
     func beginApplyTemplate(_ template: ConfigTemplateInfo) {
         guard supportsTemplates, bound, busyAction == nil, pendingConfirmation == nil else { return }
-        guard templates.contains(where: { $0.id == template.id }) else {
+        guard templates.contains(template) else {
             templateError = L("模板「\(template.name)」不在当前列表中，请刷新后再试。")
             return
         }
@@ -411,7 +414,7 @@ final class ConfigSyncStore {
                 setError(for: plan, L("当前 daemon 不支持配置模板，未发送请求。"))
                 return false
             }
-            guard templates.contains(where: { $0.id == template.id }) else {
+            guard templates.contains(template) else {
                 setError(for: plan, L("模板列表已变化，旧确认已失效，未发送请求。请刷新后重新选择。"))
                 return false
             }
@@ -566,26 +569,31 @@ final class ConfigSyncStore {
 
     // MARK: - Import
 
-    func previewImport(at url: URL) async {
-        guard bound, let service, let current = begin(.previewImport) else { return }
+    func previewImport(at url: URL, target: RemotePaletteScope? = nil) async {
+        guard let service, target == service.registeredTeamConfigTarget,
+              let current = begin(.previewImport) else { return }
         transportNotice = nil
         transportError = nil
-        importPreview = nil
-        importSourceName = nil
-        importDigest = nil
+        clearImportPreview()
         importResult = nil
-        importSourceURL = nil
-        importData = nil
         defer { finish(current, .previewImport) }
         do {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let data = try Data(contentsOf: url)
+            let data = try readImportFile(at: url)
             let hostCount = try TeamConfigExportSafety.validateImport(data)
+            if target != nil {
+                do {
+                    try TeamConfigExportSafety.validate(data)
+                } catch {
+                    throw TeamConfigExportSafety.UnsafeExport(
+                        reason: L("登记服务仅接受不含凭据的团队配置包。请选择由团队配置导出生成的文件。"))
+                }
+            }
             let digest = P3Digest.sha256(data)
             let preview = try await service.previewTeamImport(data)
-            guard current == epoch else { return }
+            guard current == epoch, target == service.registeredTeamConfigTarget else { return }
             importPreview = preview
+            importPreviewID = UUID()
+            importTarget = target
             importSourceName = url.lastPathComponent
             importDigest = digest
             importSourceURL = url
@@ -606,47 +614,49 @@ final class ConfigSyncStore {
         }
     }
 
-    func cancelImportPreview() {
-        guard busyAction == nil else { return }
-        importPreview = nil
-        importSourceName = nil
-        importDigest = nil
-        importSourceURL = nil
-        importData = nil
+    func cancelImportPreview(id: UUID? = nil) {
+        guard busyAction == nil, id == nil || id == importPreviewID else { return }
+        clearImportPreview()
         transportNotice = L("已取消导入预览，未写入任何配置。")
         transportError = nil
     }
 
     @discardableResult
-    func confirmImport() async -> Bool {
-        guard busyAction == nil else { return false }
-        guard let url = importSourceURL, let digest = importDigest,
-              let frozen = importData, importPreview != nil else { return false }
-        guard bound, let service else {
-            transportError = L("daemon 未连接，未发送导入请求。")
-            return false
-        }
-        // The confirmation must correspond to the bytes that were previewed.
-        let currentData: Data
-        do {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            currentData = try Data(contentsOf: url)
-        } catch {
-            clearImportPreview()
-            transportError = L("无法重新读取导入文件：\(error.localizedDescription)。旧预览已作废，未写入任何配置。请重新选择并预览。")
-            return false
-        }
-        guard P3Digest.sha256(currentData) == digest else {
-            clearImportPreview()
-            transportError = L("导入文件在预览后发生变化，旧预览已作废，未写入任何配置。请重新选择文件并预览。")
-            return false
-        }
+    func confirmImport(id: UUID? = nil) async -> Bool {
+        guard busyAction == nil, pendingConfirmation == nil,
+              let preview = importPreview, let previewID = importPreviewID,
+              id == nil || id == previewID,
+              let url = importSourceURL, let digest = importDigest, let frozen = importData else { return false }
+        guard let service, importTarget == service.registeredTeamConfigTarget else { return false }
+        let target = importTarget
         guard let current = begin(.importConfig) else { return false }
         transportNotice = nil
         transportError = nil
         importResult = nil
         defer { finish(current, .importConfig) }
+
+        guard importFileMatches(at: url, digest: digest) else { return false }
+        if let target {
+            do {
+                let latest = try await service.previewTeamImport(frozen)
+                guard current == epoch, !Task.isCancelled,
+                      target == service.registeredTeamConfigTarget else { return false }
+                guard latest == preview else {
+                    clearImportPreview()
+                    transportError = L("登记服务的导入预览已变化。请重新选择文件并核对预览。")
+                    return false
+                }
+                guard importFileMatches(at: url, digest: digest) else { return false }
+            } catch {
+                guard current == epoch, target == service.registeredTeamConfigTarget else { return false }
+                let failure = P3RequestFailure.classify(error)
+                transportError = failure.isUnknown
+                    ? L("读取导入预览时连接中断，未写入任何配置，请重试。")
+                    : failure.message(context: L("读取导入预览"))
+                return false
+            }
+        }
+
         do {
             let result = try await service.importTeamConfig(frozen)
             guard current == epoch else { return true }
@@ -671,8 +681,27 @@ final class ConfigSyncStore {
         return true
     }
 
+    private func importFileMatches(at url: URL, digest: String) -> Bool {
+        do {
+            if P3Digest.sha256(try readImportFile(at: url)) == digest { return true }
+            transportError = L("导入文件在预览后发生变化，旧预览已作废，未写入任何配置。请重新选择文件并预览。")
+        } catch {
+            transportError = L("无法重新读取导入文件：\(error.localizedDescription)。旧预览已作废，未写入任何配置。请重新选择并预览。")
+        }
+        clearImportPreview()
+        return false
+    }
+
+    private func readImportFile(at url: URL) throws -> Data {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try Data(contentsOf: url)
+    }
+
     private func clearImportPreview() {
         importPreview = nil
+        importPreviewID = nil
+        importTarget = nil
         importSourceName = nil
         importDigest = nil
         importSourceURL = nil

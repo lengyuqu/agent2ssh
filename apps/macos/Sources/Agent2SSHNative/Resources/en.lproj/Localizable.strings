@@ -5186,3 +5186,7 @@
 "连接状态未知" = "Connection status is unknown";
 "预览上传…" = "Preview upload…";
 "预览下载…" = "Preview download…";
+"导入将写入登记服务「%@」。" = "Import will write to the registered service “%@”.";
+"在此 Mac 选择或保存文件。导入会更新所选登记服务的配置。" = "Choose or save files on this Mac. Import updates the selected registered service.";
+"登记服务仅接受不含凭据的团队配置包。请选择由团队配置导出生成的文件。" = "Registered services accept team config bundles without credentials. Choose a file created by team config export.";
+"登记服务的导入预览已变化。请重新选择文件并核对预览。" = "The import preview for the registered service has changed. Select the file again and review the preview.";

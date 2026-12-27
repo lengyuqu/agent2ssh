@@ -259,8 +259,9 @@ private struct SnapshotSectionView: View {
 
 // MARK: - Templates
 
-private struct TemplateSectionView: View {
+struct TemplateSectionView: View {
     let store: ConfigSyncStore
+    var onSelectedService = false
 
     var body: some View {
         if !store.supportsTemplates {
@@ -285,6 +286,10 @@ private struct TemplateSectionView: View {
                     NoticeLine(text: store.templateNotice, error: false, identifier: "config-template-notice")
                     NoticeLine(text: store.templateError, error: true, identifier: "config-template-error")
                     NoticeLine(text: store.templatesError, error: true, identifier: "config-template-list-error")
+                    if onSelectedService {
+                        NoticeLine(text: store.snapshotNotice, error: false, identifier: "config-template-rollback-notice")
+                        NoticeLine(text: store.snapshotError, error: true, identifier: "config-template-rollback-error")
+                    }
 
                     if let applied = store.lastTemplateApply {
                         GroupBox {
@@ -349,10 +354,13 @@ private struct TemplateSectionView: View {
 
 // MARK: - Team export / import
 
-private struct TransportSectionView: View {
+struct TransportSectionView: View {
     let store: ConfigSyncStore
+    var workspace: Workspace? = nil
 
     var body: some View {
+        let target = workspace?.registeredTeamConfigTarget
+        let epoch = store.epoch
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 GroupBox {
@@ -364,8 +372,10 @@ private struct TransportSectionView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Button(L("导出配置…")) {
                             Task {
-                                guard let payload = await store.exportConfig() else { return }
-                                saveExport(payload)
+                                guard isCurrent(target, epoch: epoch),
+                                      let payload = await store.exportConfig(),
+                                      isCurrent(target, epoch: epoch) else { return }
+                                saveExport(payload, target: target, epoch: epoch)
                             }
                         }
                         .disabled(store.busyAction != nil)
@@ -382,14 +392,15 @@ private struct TransportSectionView: View {
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Button(L("选择文件并预览…")) {
-                            chooseImport()
+                            chooseImport(target: target, epoch: epoch)
                         }
                         .disabled(store.busyAction != nil)
                         .accessibilityIdentifier("config-import-choose")
 
-                        if let preview = store.importPreview {
+                        if let preview = store.importPreview, let id = store.importPreviewID,
+                           store.importTarget == target {
                             Divider()
-                            previewView(preview)
+                            previewView(preview, id: id, target: target, epoch: epoch)
                         }
                         if let result = store.importResult {
                             Divider()
@@ -405,7 +416,8 @@ private struct TransportSectionView: View {
         }
     }
 
-    @ViewBuilder private func previewView(_ preview: TeamConfigImportPreview) -> some View {
+    @ViewBuilder private func previewView(_ preview: TeamConfigImportPreview, id: UUID,
+                                         target: RemotePaletteScope?, epoch: UUID) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(L("导入预览")).font(.callout.weight(.semibold))
@@ -415,6 +427,11 @@ private struct TransportSectionView: View {
                 Spacer()
             }
             .accessibilityIdentifier("config-import-preview")
+            if let service = target?.service {
+                Text(L("导入将写入登记服务「\(service)」。"))
+                    .font(.caption.weight(.medium))
+                    .accessibilityIdentifier("remote-team-import-target")
+            }
             Text(preview.summary)
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
@@ -433,12 +450,18 @@ private struct TransportSectionView: View {
             changeRow(L("剧本变化"), preview.playbooksChange, identifier: "config-import-playbooks-change")
             HStack(spacing: 8) {
                 Button(L("确认导入")) {
-                    Task { await store.confirmImport() }
+                    Task {
+                        guard isCurrent(target, epoch: epoch) else { return }
+                        await store.confirmImport(id: id)
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(store.busyAction != nil)
                 .accessibilityIdentifier("config-import-confirm")
-                Button(L("取消预览")) { store.cancelImportPreview() }
+                Button(L("取消预览")) {
+                    guard isCurrent(target, epoch: epoch) else { return }
+                    store.cancelImportPreview(id: id)
+                }
                     .disabled(store.busyAction != nil)
                     .accessibilityIdentifier("config-import-cancel")
             }
@@ -487,22 +510,35 @@ private struct TransportSectionView: View {
         }
     }
 
-    private func chooseImport() {
+    private func isCurrent(_ target: RemotePaletteScope?, epoch: UUID) -> Bool {
+        guard store.epoch == epoch else { return false }
+        guard let workspace else { return target == nil }
+        return target != nil && target == workspace.registeredTeamConfigTarget
+    }
+
+    private func chooseImport(target: RemotePaletteScope?, epoch: UUID) {
+        guard isCurrent(target, epoch: epoch) else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.message = L("选择 Agent2SSH 团队配置导出文件（JSON）")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await store.previewImport(at: url) }
+        Task {
+            guard isCurrent(target, epoch: epoch) else { return }
+            await store.previewImport(at: url, target: target)
+        }
     }
 
-    private func saveExport(_ payload: ConfigExportPayload) {
+    private func saveExport(_ payload: ConfigExportPayload, target: RemotePaletteScope?, epoch: UUID) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "agent2ssh-team-config.json"
-        panel.message = L("保存团队配置导出（不含密码、私钥与 known_hosts）")
-        guard panel.runModal() == .OK, let url = panel.url else {
+        let message = L("保存团队配置导出（不含密码、私钥与 known_hosts）")
+        panel.message = workspace?.settingsConfirmation(message) ?? message
+        let response = panel.runModal()
+        guard isCurrent(target, epoch: epoch) else { return }
+        guard response == .OK, let url = panel.url else {
             store.noteExportCancelled()
             return
         }
