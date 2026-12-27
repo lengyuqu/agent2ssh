@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import pwd
 import re
 import runpy
 import shlex
@@ -42,10 +43,20 @@ def run_probe(driver, *args, env=None):
     return json.loads(subprocess.check_output([driver, *args], env=env, text=True, timeout=15))
 
 
+def system_keychain_environment():
+    # The isolated daemon must keep its fixture home. Only the scoped security
+    # subprocess needs the logged-in user's real Keychain search path.
+    env = dict(os.environ)
+    env.pop("CFFIXED_USER_HOME", None)
+    env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
+    return env
+
+
 def safe_security(operation, service):
     require(SERVICE.fullmatch(service), "Invalid synthetic credential service")
     return subprocess.run([SECURITY, operation, "-a", KEYCHAIN_ACCOUNT, "-s", service],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6).returncode
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6,
+                          env=system_keychain_environment()).returncode
 
 
 def security_proxy(journal, args):
@@ -65,7 +76,7 @@ def security_proxy(journal, args):
     elif operation != "find-generic-password" or args[5:] != ["-w"] or not marker.is_file():
         return 44
     try:
-        return subprocess.run([SECURITY, *args], timeout=8).returncode
+        return subprocess.run([SECURITY, *args], timeout=8, env=system_keychain_environment()).returncode
     except subprocess.TimeoutExpired:
         return 44
 
