@@ -1226,18 +1226,23 @@ struct TerminalFilesView: View {
     }
 
     private func prepareTransfer(_ side: FileSide, entries: [FileEntry]? = nil, managed: Bool = false) {
-        do { dispatchTransfer(try files.plan(side, entries: entries), managed: managed) }
+        let preview = managed || useParallelTransfers
+        do { dispatchTransfer(try files.plan(side, entries: entries, managedPreview: preview), managed: preview) }
         catch { files.report(error) }
+    }
+
+    private var useParallelTransfers: Bool {
+        workspace.remoteServiceName == nil && parallelTransfers && workspace.supportsShared("sftp.managed_transfers")
     }
 
     /// A drop already has a validated source and destination. The receiving
     /// column must never be used as the source of a second plan.
     private func dispatchTransfer(_ plan: FileTransferPlan, managed: Bool = false) {
         guard !preparingManagedBatch else { return }
-        if !managed, files.canMergeDirectories, plan.entries.contains(where: \.isDirectory) {
-            files.transfer(plan, host: session.host)
-        } else if workspace.remoteServiceName == nil && (managed || (parallelTransfers && workspace.supportsShared("sftp.managed_transfers"))) {
+        if managed {
             prepareManaged(plan)
+        } else if files.canMergeDirectories, plan.entries.contains(where: \.isDirectory) {
+            files.transfer(plan, host: session.host)
         } else if plan.replacing.isEmpty {
             files.transfer(plan, host: session.host)
         } else {
@@ -1254,8 +1259,8 @@ struct TerminalFilesView: View {
             return
         }
         do {
-            let plan = try files.planDrop(payload, targetSide: targetSide)
-            dispatchTransfer(plan)
+            let plan = try files.planDrop(payload, targetSide: targetSide, managedPreview: useParallelTransfers)
+            dispatchTransfer(plan, managed: useParallelTransfers)
         } catch {
             files.note(error.localizedDescription)
         }

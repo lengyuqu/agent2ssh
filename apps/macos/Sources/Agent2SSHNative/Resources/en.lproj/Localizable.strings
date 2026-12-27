@@ -4916,3 +4916,5 @@
 "选择远程服务后检查版本。" = "Select a remote service to check its version.";
 "定位远程服务的版本诊断" = "Open version diagnostics for a remote service";
 "符号链接" = "Symbolic link";
+
+"升级服务后可覆盖普通文件。现在可跳过或保留两份。" = "Update the service to replace regular files. You can skip or keep both copies now.";
