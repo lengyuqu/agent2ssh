@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Agent2SSHNative;
@@ -36,6 +37,13 @@ public sealed partial class ExecutionWindow
     private void PingFilterChanged(object sender, RoutedEventArgs e)
     {
         if (ready && !closed) PaintPingRows();
+    }
+
+    private void PingResultContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs e)
+    {
+        if (e.InRecycleQueue || e.Item is not PingNavigationRow row) return;
+        AutomationProperties.SetAutomationId(e.ItemContainer, $"PingResult:{row.Host}");
+        AutomationProperties.SetName(e.ItemContainer, row.Label);
     }
 
     private void PingResultSelectionChanged(object sender, SelectionChangedEventArgs e)

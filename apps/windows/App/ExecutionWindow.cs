@@ -578,7 +578,8 @@ public sealed partial class ExecutionWindow : Window
         if (running == null && !ping && !boundRoutes && (batch || !local))
             ResultStatus.Text = "当前 daemon 不支持绑定 SSH 目标，请升级 daemon；本地执行仍可用。";
         PreviewButton.IsEnabled = !ping && !remoteCaptureRunning && commandValid && (batch ? batchRoutesValid : targetValid && inputValid);
-        SingleResults.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
+        SingleResults.Visibility = batch || ping ? Visibility.Collapsed : Visibility.Visible;
+        PingList.Visibility = ping ? Visibility.Visible : Visibility.Collapsed;
         BatchResultsPanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
         int hidden = batchSelection.Count - BatchTargets.SelectedItems.Count;
         BatchSelectionNote.Text = $"已选 {batchSelection.Count} 台" + (hidden > 0 ? $"（{hidden} 台被筛选隐藏）" : "");
