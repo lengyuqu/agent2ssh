@@ -7,7 +7,7 @@ struct M1403ManagedKeyReferencesTests {
     private let keyPath = "/service/keys/fixture"
     private let symlink = "/service/links/work"
 
-    private func host(_ alias: String, path: String) -> Host {
+    private func host(_ alias: String, path: String) -> Agent2SSHNative.Host {
         Host(name: alias, host: "127.0.0.1", keyPath: path)
     }
 
