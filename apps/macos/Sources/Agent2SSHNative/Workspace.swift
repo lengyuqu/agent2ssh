@@ -3203,13 +3203,14 @@ final class Workspace {
             guard target.matches(self), request.hostName == target.hostName, request.port == target.port else {
                 throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
             }
+            _ = try await daemon.verifyReviewBinding(revision: revision)
             let current = try await daemon.get([Host].self, "/hosts", revision: revision)
             guard target.matches(hosts: current), target.matches(self) else {
                 throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
             }
         }
         return try await daemon.post(SystemTrustResult.self, "/known-hosts/system/forget",
-                                     body: request, revision: revision)
+                                     body: request, revision: revision, bindLocalInstance: target != nil)
     }
 
     private func readHosts(from daemon: Daemon, revision: UUID) async throws -> [Host] {

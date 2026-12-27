@@ -197,6 +197,7 @@ struct RemoteWorkflowView: View {
             workspace.terminal?.focus()
         }
         .onChange(of: page) { _, page in
+            paletteTerminalRequest = nil
             navigatingHosts = false
             workspace.tabs.displayed = page == .terminal
             if page == .terminal { workspace.terminal?.focus() }
@@ -224,7 +225,6 @@ struct RemoteWorkflowView: View {
         .onChange(of: navigationBlocked) { _, blocked in
             if blocked { paletteTerminalRequest = nil }
         }
-        .onChange(of: page) { _, _ in paletteTerminalRequest = nil }
         .focusedSceneValue(\.moduleNavigation, moduleNavigation)
         .onReceive(NotificationCenter.default.publisher(for: ModuleNavigationRequest.notification)) { notice in
             guard let request = notice.object as? ModuleNavigationRequest,
