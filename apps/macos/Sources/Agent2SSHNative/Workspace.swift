@@ -115,6 +115,38 @@ final class Workspace {
     var canForgetSystemTrust: Bool { available && hostCapabilities.contains("known-hosts.system-forget") }
     var selected: String?
     var searchFocus = UUID()
+
+    // A child window may outlive the service that produced its inspection.
+    // Keep presentation local to that exact workspace, even for equal aliases.
+    @ObservationIgnored private weak var parentWorkflow: RemoteWorkflowStore?
+    struct HostReveal: Equatable {
+        let id = UUID()
+        let alias: String
+        let openTerminal: Bool
+    }
+    private(set) var hostReveal: HostReveal?
+
+    var isPresentedService: Bool {
+        if remoteServiceName == nil {
+            return !remoteWorkflow.busy && remoteWorkflow.active == nil
+        }
+        guard let parentWorkflow else { return false }
+        return parentWorkflow.active === self && !parentWorkflow.busy && !parentWorkflow.needsReselection
+    }
+
+    /// Callers revalidate their snapshot before this synchronous handoff.
+    @discardableResult
+    func navigateToInspectedHost(_ alias: String, openTerminal: Bool) -> Bool {
+        guard isPresentedService, hosts.contains(where: { $0.name == alias }) else { return false }
+        if openTerminal {
+            guard available, remoteAllowsTerminal, sharedHostRoute(alias) != nil else { return false }
+            tabs.displayed = true
+            self.openTerminal(for: alias)
+        }
+        selected = alias
+        hostReveal = HostReveal(alias: alias, openTerminal: openTerminal)
+        return true
+    }
     /// Set by any entry point that starts a tunnel for a host; `MainWindow`
     /// presents it and clears it, so the host menu and the system menu share one
     /// sheet instead of each owning their own.
@@ -401,6 +433,7 @@ final class Workspace {
         let workspace = Workspace(daemon: client)
         workspace.remoteEditors.inheritRecovery(remoteEditors.recovery)
         workspace.remoteServiceName = alias
+        workspace.parentWorkflow = remoteWorkflow
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
         workspace.remoteContainerPTY = binding.containerTerminal == true
