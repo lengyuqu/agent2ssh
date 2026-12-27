@@ -28,7 +28,8 @@ internal sealed class RegisteredTopologyGraph
     private readonly Dictionary<TopologyId, ToggleButton> buttons = [];
     private TopologyGraph rendered = TopologyGraph.Empty;
     private TopologyLayout layout = TopologyModel.Layout(TopologyGraph.Empty);
-    private bool followFit = true;
+    private bool followFit = true, paintingSelection;
+    private TopologyId? selection;
 
     internal FrameworkElement View { get; }
 
@@ -78,7 +79,10 @@ internal sealed class RegisteredTopologyGraph
 
     internal void Select(TopologyId? selected)
     {
+        selection = selected;
+        paintingSelection = true;
         foreach (var pair in buttons) pair.Value.IsChecked = pair.Key == selected;
+        paintingSelection = false;
     }
 
     private void DrawNode(TopologyNode node)
@@ -101,11 +105,11 @@ internal sealed class RegisteredTopologyGraph
         var point = layout.Positions[node.Id];
         Canvas.SetLeft(button, point.X);
         Canvas.SetTop(button, point.Y);
-        button.Click += (_, _) =>
+        button.Checked += (_, _) =>
         {
-            select(node.Id);
-            button.IsChecked = true;
+            if (!paintingSelection && selection != node.Id) select(node.Id);
         };
+        button.Click += (_, _) => { if (selection == node.Id) button.IsChecked = true; };
         buttons.Add(node.Id, button);
         surface.Children.Add(button);
     }

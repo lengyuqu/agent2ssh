@@ -143,7 +143,11 @@ internal sealed partial class RegisteredActivityWindow
         var message = selected.Kind switch
         {
             TopologyKind.Host when displayed.Connections.Find(selected.Key)?.Route == null => "该主机缺少已核对的完整 SSH 路径。",
-            TopologyKind.Host => RegisteredTerminalTarget.Refusal(displayed.Binding.Target),
+            TopologyKind.Host => string.Join(" ", new[] {
+                RegisteredTerminalTarget.Refusal(displayed.Binding.Target),
+                RegisteredOverviewNavigation.CanPrefill(displayed.Binding.Target) ? null :
+                    "预填执行需要两端 daemon 支持绑定 SSH 路径。"
+            }.OfType<string>()),
             TopologyKind.Proxy when RegisteredOverviewNavigation.Capture(displayed, "proxy", selected) == null =>
                 "代理目录不可读或 ID 无法唯一定位。",
             TopologyKind.Endpoint or TopologyKind.Tunnel when
@@ -151,7 +155,7 @@ internal sealed partial class RegisteredActivityWindow
                 "端点关联的完整隧道规则不可读或无法唯一定位。",
             _ => null
         };
-        return message == null ? "" : "\n" + message;
+        return string.IsNullOrEmpty(message) ? "" : "\n" + message;
     }
 
     private void PaintViewControls()

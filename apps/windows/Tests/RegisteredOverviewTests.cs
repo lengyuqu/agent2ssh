@@ -8,7 +8,7 @@ internal static class RegisteredOverviewTests
     internal static void Verify()
     {
         var capabilities = new[] { RegisteredConnectionBinding.Workflow, RegisteredConnectionBinding.ManagementCapability,
-            RegisteredActivityBinding.NonFileCapability, "terminal.bound_route" };
+            RegisteredActivityBinding.NonFileCapability, "terminal.bound_route", "exec.bound_routes" };
         var local = new MonitorHealth(true, "0.6.0", 101, "broker", Guid.NewGuid(), 10, true, true, true, capabilities);
         var peer = local with { Pid = 202, ConfigDir = "peer", InstanceId = Guid.NewGuid() };
         var registry = new MonitorRegistry(new('1', 64), [new("office")]);
@@ -100,6 +100,11 @@ internal static class RegisteredOverviewTests
         Check(RegisteredOverviewNavigation.Capture(Snapshot(binding with { Target = binding.Target with
             { Terminal = false } }, host, route, [proxy], [rule]), "terminal", hostId) == null,
             "terminal permission disables the action");
+        Check(RegisteredOverviewNavigation.Capture(original, "execute", hostId) != null &&
+            RegisteredOverviewNavigation.Capture(Snapshot(binding with { Target = binding.Target with
+            { Peer = peer with { Capabilities = capabilities.Where(value => value != "exec.bound_routes").ToArray() } } },
+                host, route, [proxy], [rule]), "execute", hostId) == null,
+            "execution prefill requires bound SSH route capability");
     }
 
     private static void Check(bool condition, string message)

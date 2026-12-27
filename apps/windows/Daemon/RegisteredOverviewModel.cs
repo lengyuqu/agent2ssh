@@ -141,7 +141,8 @@ internal sealed record RegisteredOverviewNavigation(RegisteredActivitySnapshot S
         {
             "locate" or "terminal" or "focus" or "execute" when node is { Kind: TopologyKind.Host } host =>
                 snapshot.Connections.Find(host.Key)?.Route != null &&
-                (action is not ("terminal" or "focus") || RegisteredTerminalTarget.Refusal(binding) == null),
+                (action is not ("terminal" or "focus") || RegisteredTerminalTarget.Refusal(binding) == null) &&
+                (action != "execute" || CanPrefill(binding)),
             "proxy" when node is { Kind: TopologyKind.Proxy } => snapshot.ProxyRead.Value != null,
             "tunnels" when node is null or { Kind: TopologyKind.Endpoint or TopologyKind.Tunnel } => snapshot.ForwardRead.Value != null,
             "hosts" when node == null => true,
@@ -174,6 +175,10 @@ internal sealed record RegisteredOverviewNavigation(RegisteredActivitySnapshot S
     internal static bool SameHost(RegisteredConnectionRow? original, RegisteredConnectionRow? current) =>
         original is { Route: { } before } && current is { Route: { } after } &&
         !original.Host.ChangesConnection(current.Host) && RegisteredConnectionOperation.SameRoute(before, after);
+
+    internal static bool CanPrefill(RegisteredConnectionBinding binding) =>
+        binding.Local.Capabilities?.Contains("exec.bound_routes") == true &&
+        binding.Peer.Capabilities?.Contains("exec.bound_routes") == true;
 
     internal bool MatchesTunnels(ForwardRule[] current) =>
         Related?.Endpoint is { } endpoint ? endpoint.Matches(Snapshot.Binding.Target.Peer.InstanceId, current) :
