@@ -170,7 +170,8 @@ struct ActivityView: View {
     /// the row, and while the row's details are collapsed. All four are handled;
     /// the highlight fades out without pulling the user away from the event.
     private func reveal(_ request: LocateRequest) {
-        guard let workspace, let id = request.eventID else { return }
+        guard let id = request.eventID else { return }
+        guard let workspace else { return }
         if registeredEventsOnly && (!workspace.isPresentedService || !workspace.remoteEventsSupported) {
             workspace.finishLocate(.staleInstance)
             return
