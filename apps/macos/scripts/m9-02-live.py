@@ -10,7 +10,10 @@ from pathlib import Path
 from urllib.error import HTTPError
 from uuid import uuid4
 
-from sftp_smoke import Terminal, assert_status, fixture, wait
+import runpy
+
+sftp = runpy.run_path(str(Path(__file__).with_name("sftp-smoke.py")))
+Terminal, assert_status, fixture, wait = (sftp[k] for k in ("Terminal", "assert_status", "fixture", "wait"))
 
 
 def digest(path):
