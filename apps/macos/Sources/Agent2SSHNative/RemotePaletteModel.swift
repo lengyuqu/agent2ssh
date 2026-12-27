@@ -181,7 +181,7 @@ enum RemotePaletteModel {
                 guard host != nil else { return .disabled(missingHost) }
             case .createResident(let environment):
                 if let environment, environment != "local",
-                   !workspace.localEnvironments.environment(id: environment)?.isSelectable != true {
+                   workspace.localEnvironments.environment(id: environment)?.isSelectable != true {
                     return .disabled(L("请先从当前服务加载并核对常驻环境。"))
                 }
             case .persistent, .resident: break
