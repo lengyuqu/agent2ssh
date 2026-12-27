@@ -6715,10 +6715,19 @@ paths:
                         detail: { type: string }
         "401":
           description: Missing or invalid bearer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "403":
           description: Requires an unrestricted admin token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "500":
           description: The management worker could not complete the check.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /events/stream:
     get:
       summary: Subscribe to daemon events
