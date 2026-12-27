@@ -43,17 +43,7 @@ final class QuickTerminalWindow: NSObject, NSWindowDelegate {
 
     func confirmClosing(closeLabel: String = L("结束快捷终端")) -> Bool {
         guard let session, !session.isClosed else { return true }
-        let summary = CloseProtectionSummary(sessionTitles: [session.title], sessionAddress: session.address,
-                                             activeTransfers: session.files.transferring ? 1 : 0,
-                                             broadcastInFlight: false, executionInFlight: false,
-                                             playbookDirty: false)
-        let content = TerminalClosePrompt.message(for: summary, quitting: false)
-        let alert = NSAlert()
-        alert.messageText = content.title
-        alert.informativeText = content.detail
-        alert.addButton(withTitle: L("取消")).keyEquivalent = "\r"
-        alert.addButton(withTitle: closeLabel).keyEquivalent = ""
-        return alert.runModal() == .alertSecondButtonReturn
+        return TerminalClosePrompt.confirm([session], quitting: false, closeLabel: closeLabel)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { confirmClosing() }
