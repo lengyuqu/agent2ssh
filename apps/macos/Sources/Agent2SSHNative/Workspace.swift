@@ -4334,7 +4334,7 @@ extension Workspace: ConfigSyncService {
     }
 
     var registeredSyncToolsTarget: RegisteredSyncToolsTarget? {
-        guard supportsExtendedSettings, let remoteServiceName else { return nil }
+        guard supportsExtendedSettings, let remoteServiceName, let hostRevision else { return nil }
         return .init(serviceName: remoteServiceName, instance: instanceToken, hostRevision: hostRevision)
     }
 
