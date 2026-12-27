@@ -408,7 +408,8 @@ public sealed partial class MainWindow
         var hostBox = new ComboBox
         {
             Header = "目标主机", ItemsSource = targets.Select(host => host.Name).ToArray(), MinWidth = 240,
-            SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch
+            SelectedIndex = Math.Max(0, Array.FindIndex(targets, host => host.Name != sourceHostName)),
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
         AutomationProperties.SetAutomationId(hostBox, "CrossHostHost");
         AutomationProperties.SetName(hostBox, "目标主机");
@@ -564,7 +565,7 @@ public sealed partial class MainWindow
         dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot,
-            Title = "复制到其他主机",
+            Title = sourceClient.Supports(ManagedFilePlanner.SameHostCapability) ? "复制到 SSH 目录" : "复制到其他主机",
             PrimaryButtonText = "预览",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
@@ -732,10 +733,11 @@ public sealed partial class MainWindow
         if (!isCurrent()) return "源、目标或服务已变化，请重新预览。";
 
         var preview = plan.Preview ?? throw new IOException("缺少传输预览。");
+        string title = plan.IsExchange ? plan.Title : $"{plan.Title} · {(plan.Destination.IsRemote ? "上传" : "下载")}";
         var summary = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 13,
-            Text = $"{plan.Title}\n源：{plan.Source.Title} · {plan.SourceDirectory}\n" +
+            Text = $"{title}\n源：{plan.Source.Title} · {plan.SourceDirectory}\n" +
                 $"目标：{plan.Destination.Title} · {plan.DestinationDirectory}\n" +
                 $"{preview.Steps.Count(step => step.Entry.Regular)} 个文件，" +
                 $"{preview.Steps.Count(step => step.Entry.Directory)} 个目录" +

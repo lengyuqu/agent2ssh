@@ -81,8 +81,33 @@ internal static class Program
             if (expected != revision) throw new DaemonInstanceChangedException();
             return await client.ListRemoteTerminalFiles(host, path, ct);
         }
+        public Task<TerminalFileListing> ListRemoteDirectoryAsync(SharedHostRoute route, string path, Guid expected,
+            CancellationToken ct) => expected == revision
+            ? client.ListRemoteTerminalFiles(route.Host.Name, path, ct, route.Expectation)
+            : throw new DaemonInstanceChangedException();
+
+        public Task<string> FingerprintAsync(SharedHostRoute route, string path, Guid expected,
+            CancellationToken ct) => expected == revision ? client.ManagedRemoteFingerprint(route, path, ct)
+            : throw new DaemonInstanceChangedException();
     }
 
+
+    private static async Task<ManagedFileBatchPlan> ReviewedPlan(IManagedFilePlannerApi api,
+        ManagedFileBatchSource source, ManagedFileEndpoint destination, string directory, CancellationToken ct)
+    {
+        var preview = await ManagedFilePlanner.BuildAsync(api, source, destination, directory, ct);
+        return await ManagedFilePlanner.ConfirmAsync(api, preview, new Dictionary<int, ManagedConflictChoice>(), ct);
+    }
+
+    private static async Task<ManagedFileBatchPlan> ApproveOverwrite(IManagedFilePlannerApi api,
+        ManagedFileBatchPlan preview, string name)
+    {
+        var conflicts = preview.Preview!.Conflicts;
+        int index = Array.FindIndex(conflicts, conflict => conflict.RelativePath == name && conflict.CanReplace);
+        if (index < 0) throw new IOException($"Expected a version-bound overwrite for {name}");
+        return await ManagedFilePlanner.ConfirmAsync(api, preview,
+            new Dictionary<int, ManagedConflictChoice> { [index] = ManagedConflictChoice.Replace }, CancellationToken.None);
+    }
     private sealed class LiveBatchHost : IManagedFileBatchHost
     {
         private readonly Func<DaemonClient?> current;
@@ -156,7 +181,7 @@ internal static class Program
             if (endpoint.IsRemote)
             {
                 var route = endpoint.Route ?? throw new IOException("缺少目标主机路由。");
-                await client.MkdirExclusive(route.Host.Name, path, ct);
+                await client.MkdirExclusive(route.Host.Name, path, ct, route.Expectation);
             }
             else
             {
@@ -372,11 +397,11 @@ internal static class Program
             WritePayload(Path.Combine(tree, "树 目录", "嵌套 中文.bin"), 1200 * 1024, 300 + concurrency);
             WritePayload(Path.Combine(tree, "树 目录", "空 文件.bin"), 0, 0);
             Directory.CreateDirectory(Path.Combine(tree, "树 目录", "内层 空目录"));
-            var entries = new[] { new TerminalFileEntry(batchDirectory, "directory", null, 1700000000) };
+            var entries = new[] { new TerminalFileEntry(batchDirectory, "directory", null, null) };
             var source = new ManagedFileBatchSource(ManagedFileEndpoint.Local, localRoot, entries, revision,
                 daemonInstance);
             var planner = new LivePlannerApi(client, revision);
-            var plan = await ManagedFilePlanner.BuildAsync(planner, source, ManagedFileEndpoint.Remote(routeA),
+            var plan = await ReviewedPlan(planner, source, ManagedFileEndpoint.Remote(routeA),
                 env.RemoteRoot, CancellationToken.None);
             Check(plan.Files.Length == 4 && plan.Directories.Length == 3,
                 $"upload c={concurrency} plan: 4 files + 3 directories (got {plan.Files.Length}/{plan.Directories.Length})");
@@ -423,11 +448,11 @@ internal static class Program
     {
         string localDestination = Path.Combine(env.Work, "down-" + NewToken());
         Directory.CreateDirectory(localDestination);
-        var entries = new[] { new TerminalFileEntry(uploaded.BatchDirectory, "directory", null, 1700000000) };
+        var entries = new[] { new TerminalFileEntry(uploaded.BatchDirectory, "directory", null, null) };
         var source = new ManagedFileBatchSource(ManagedFileEndpoint.Remote(routeA), env.RemoteRoot, entries, revision,
             daemonInstance);
         var planner = new LivePlannerApi(client, revision);
-        var plan = await ManagedFilePlanner.BuildAsync(planner, source, ManagedFileEndpoint.Local, localDestination,
+        var plan = await ReviewedPlan(planner, source, ManagedFileEndpoint.Local, localDestination,
             CancellationToken.None);
         Check(plan.Files.Length == 4 && plan.Directories.Length == 3,
             $"download plan: 4 files + 3 directories (got {plan.Files.Length}/{plan.Directories.Length})");
@@ -523,12 +548,12 @@ internal static class Program
         // into fresh directories or expect replace explicitly.
         var existing = await RemoteStat(client, route.Host.Name, remoteDirectory + "/" + name);
         var source = new ManagedFileBatchSource(ManagedFileEndpoint.Local, localRoot,
-            [new TerminalFileEntry(name, "regular", (ulong)content.Length, 1700000000)], revision, daemonInstance);
+            [new TerminalFileEntry(name, "regular", (ulong)content.Length, null)], revision, daemonInstance);
         var planner = new LivePlannerApi(client, revision);
-        var plan = await ManagedFilePlanner.BuildAsync(planner, source, ManagedFileEndpoint.Remote(route),
+        var preview = await ManagedFilePlanner.BuildAsync(planner, source, ManagedFileEndpoint.Remote(route),
             remoteDirectory, CancellationToken.None);
-        if (existing && plan.Files.Single().Request.Replace != true)
-            throw new IOException($"seed target unexpectedly not marked replace: {name}");
+        var plan = existing ? await ApproveOverwrite(planner, preview, name)
+            : await ManagedFilePlanner.ConfirmAsync(planner, preview, new Dictionary<int, ManagedConflictChoice>(), CancellationToken.None);
         var host = new LiveBatchHost(client, () => client, revision);
         var (run, _) = await RunAndSample(client, plan, 1, host);
         if (!run.Rows.All(row => row.State == ManagedFileState.Succeeded))
@@ -559,8 +584,8 @@ internal static class Program
         WritePayload(Path.Combine(localSeedRoot, sourceName, "空 文件.txt"), 0, 0);
         WritePayload(Path.Combine(localSeedRoot, sourceName, "大 文件.bin"), 800 * 1024, 77);
         var seedSource = new ManagedFileBatchSource(ManagedFileEndpoint.Local, localSeedRoot,
-            [new TerminalFileEntry(sourceName, "directory", null, 1700000000)], revision, daemonInstance);
-        var seedPlan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision), seedSource,
+            [new TerminalFileEntry(sourceName, "directory", null, null)], revision, daemonInstance);
+        var seedPlan = await ReviewedPlan(new LivePlannerApi(client, revision), seedSource,
             ManagedFileEndpoint.Remote(routeA), env.RemoteRoot, CancellationToken.None);
         var (seedRun, _) = await RunAndSample(client, seedPlan, 1, new LiveBatchHost(client, () => client, revision));
         Check(seedRun.Rows.All(row => row.State == ManagedFileState.Succeeded),
@@ -575,19 +600,20 @@ internal static class Program
         // A → B exchange, recursive directory + multiple files + explicit overwrite.
         var exchangeSource = new ManagedFileBatchSource(ManagedFileEndpoint.Remote(routeA), sourceDirectory,
             [
-                new TerminalFileEntry("普通 文件.txt", "regular", 64, 1700000000),
-                new TerminalFileEntry("同名 文件.txt", "regular", 15, 1700000000),
-                new TerminalFileEntry("目录 树", "directory", null, 1700000000),
-                new TerminalFileEntry("空 文件.txt", "regular", 0, 1700000000),
-                new TerminalFileEntry("大 文件.bin", "regular", 800 * 1024, 1700000000)
+                new TerminalFileEntry("普通 文件.txt", "regular", null, null),
+                new TerminalFileEntry("同名 文件.txt", "regular", null, null),
+                new TerminalFileEntry("目录 树", "directory", null, null),
+                new TerminalFileEntry("空 文件.txt", "regular", 0, null),
+                new TerminalFileEntry("大 文件.bin", "regular", 800 * 1024, null)
             ], revision, daemonInstance);
         var planner = new LivePlannerApi(client, revision);
-        var plan = await ManagedFilePlanner.BuildAsync(planner, exchangeSource, ManagedFileEndpoint.Remote(routeB),
+        var preview = await ManagedFilePlanner.BuildAsync(planner, exchangeSource, ManagedFileEndpoint.Remote(routeB),
             targetDirectory, CancellationToken.None);
-        Check(plan.IsExchange && plan.Files.Length == 5 && plan.Directories.Length == 2,
-            $"exchange A→B plan: 5 files + 2 dirs (got {plan.Files.Length}/{plan.Directories.Length})");
-        Check(plan.Replacements.Length == 1 && plan.Replacements[0].RelativePath == "同名 文件.txt",
+        Check(preview.IsExchange && preview.Files.Length == 4 && preview.Directories.Length == 2,
+            "exchange A→B previews four runnable files, two dirs and one skipped conflict");
+        Check(preview.Preview!.Conflicts.Single() is { RelativePath: "同名 文件.txt", CanReplace: true },
             "exchange A→B reports exactly the conflicting file for explicit overwrite");
+        var plan = await ApproveOverwrite(planner, preview, "同名 文件.txt");
         var exchangeHost = new LiveBatchHost(client, () => client, revision);
         var (exchangeRun, stats) = await RunAndSample(client, plan, 2, exchangeHost);
         Check(exchangeRun.Rows.All(row => row.State == ManagedFileState.Succeeded) && exchangeRun.Error == null,
@@ -616,14 +642,14 @@ internal static class Program
 
         // Cancel overwrite: a plan with an explicit replacement is never dispatched if not confirmed.
         var cancelSource = new ManagedFileBatchSource(ManagedFileEndpoint.Remote(routeA), sourceDirectory,
-            [new TerminalFileEntry("同名 文件.txt", "regular", 15, 1700000000)], revision, daemonInstance);
+            [new TerminalFileEntry("同名 文件.txt", "regular", null, null)], revision, daemonInstance);
+        int postsBeforeCancel = ProxyCount(env, "POST", "/transfers");
         var cancelPlan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision), cancelSource,
             ManagedFileEndpoint.Remote(routeB), targetDirectory, CancellationToken.None);
-        Check(cancelPlan.Replacements.Length == 1, "cancel-overwrite preview still marks the conflict");
+        Check(cancelPlan.Preview!.Conflicts.Length == 1, "cancel-overwrite preview still marks the conflict");
         await Task.Delay(300);
-        var listedNow = await client.Transfers(CancellationToken.None);
-        Check(!listedNow.Transfers.Any(item => cancelPlan.Files.Any(unit => unit.Id == item.TransferId)),
-            "cancelled overwrite never created a daemon transfer for its frozen id");
+        Check(ProxyCount(env, "POST", "/transfers") == postsBeforeCancel,
+            "cancelled overwrite never dispatched a transfer POST");
         Check(await RemoteSha256(client, env.HostB, targetDirectory + "/同名 文件.txt") == replacedHash,
             "cancelled overwrite left the destination file unchanged");
 
@@ -635,14 +661,15 @@ internal static class Program
         string originalAHash = await RemoteSha256(client, env.HostA, reverseTarget + "/同名 文件.txt");
         var reverseSource = new ManagedFileBatchSource(ManagedFileEndpoint.Remote(routeB), targetDirectory,
             [
-                new TerminalFileEntry("同名 文件.txt", "regular", 15, 1700000000),
-                new TerminalFileEntry("普通 文件.txt", "regular", 64, 1700000000),
-                new TerminalFileEntry("目录 树", "directory", null, 1700000000)
+                new TerminalFileEntry("同名 文件.txt", "regular", null, null),
+                new TerminalFileEntry("普通 文件.txt", "regular", null, null),
+                new TerminalFileEntry("目录 树", "directory", null, null)
             ], revision, daemonInstance);
-        var reversePlan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision), reverseSource,
+        var reversePreview = await ManagedFilePlanner.BuildAsync(planner, reverseSource,
             ManagedFileEndpoint.Remote(routeA), reverseTarget, CancellationToken.None);
-        Check(reversePlan.IsExchange && reversePlan.Replacements.Length == 1,
+        Check(reversePreview.IsExchange && reversePreview.Preview!.Conflicts.Length == 1,
             "exchange B→A plan marks the same-named destination conflict");
+        var reversePlan = await ApproveOverwrite(planner, reversePreview, "同名 文件.txt");
         var (reverseRun, reverseStats) = await RunAndSample(client, reversePlan, 1,
             new LiveBatchHost(client, () => client, revision));
         Check(reverseRun.Rows.All(row => row.State == ManagedFileState.Succeeded) && reverseRun.Error == null,
@@ -665,9 +692,10 @@ internal static class Program
         // blocked by the policy too), then put a policy on live-b and reject the pending card.
         string beforeRejectHash = await RemoteSha256(client, env.HostB, targetDirectory + "/普通 文件.txt");
         var rejectSource = new ManagedFileBatchSource(ManagedFileEndpoint.Remote(routeA), sourceDirectory,
-            [new TerminalFileEntry("普通 文件.txt", "regular", 64, 1700000000)], revision, daemonInstance);
-        var rejectPlan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision), rejectSource,
+            [new TerminalFileEntry("普通 文件.txt", "regular", null, null)], revision, daemonInstance);
+        var rejectPreview = await ManagedFilePlanner.BuildAsync(planner, rejectSource,
             ManagedFileEndpoint.Remote(routeB), targetDirectory, CancellationToken.None);
+        var rejectPlan = await ApproveOverwrite(planner, rejectPreview, "普通 文件.txt");
         await PutPolicies(env,
             "[{\"name\":\"live-require-b\",\"hosts\":[\"live-b\"],\"requires_approval\":true}]");
         var rejectHost = new LiveBatchHost(client, () => client, revision);
@@ -704,9 +732,10 @@ internal static class Program
 
         // Connection route change: edit host A between preview and dispatch.
         var routeSource = new ManagedFileBatchSource(ManagedFileEndpoint.Remote(routeA), sourceDirectory,
-            [new TerminalFileEntry("普通 文件.txt", "regular", 64, 1700000000)], revision, daemonInstance);
-        var routePlan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision), routeSource,
+            [new TerminalFileEntry("普通 文件.txt", "regular", null, null)], revision, daemonInstance);
+        var routePreview = await ManagedFilePlanner.BuildAsync(planner, routeSource,
             ManagedFileEndpoint.Remote(routeB), targetDirectory, CancellationToken.None);
+        var routePlan = await ApproveOverwrite(planner, routePreview, "普通 文件.txt");
         var hostsBefore = await client.Hosts(CancellationToken.None);
         var originalA = hostsBefore.First(host => host.Name == env.HostA);
         var modifiedA = originalA with { Port = (originalA.Port ?? 22) + 1 };
@@ -745,9 +774,9 @@ internal static class Program
         string localRoot = Path.Combine(env.Work, "fault-src-" + token);
         WritePayload(Path.Combine(localRoot, name), 2 * 1024 * 1024, 4242);
         string sourceHash = Sha256File(Path.Combine(localRoot, name));
-        var seedPlan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision),
+        var seedPlan = await ReviewedPlan(new LivePlannerApi(client, revision),
             new ManagedFileBatchSource(ManagedFileEndpoint.Local, localRoot,
-                [new TerminalFileEntry(name, "regular", 2UL * 1024 * 1024, 1700000000)], revision, daemonInstance),
+                [new TerminalFileEntry(name, "regular", 2UL * 1024 * 1024, null)], revision, daemonInstance),
             ManagedFileEndpoint.Remote(routeA), env.RemoteRoot, CancellationToken.None);
         var (seedRun, _) = await RunAndSample(client, seedPlan, 1, new LiveBatchHost(client, () => client, revision));
         Check(seedRun.Rows.All(row => row.State == ManagedFileState.Succeeded), "fault fixture uploaded to host A");
@@ -759,10 +788,12 @@ internal static class Program
         string originalHash = await RemoteSha256(client, env.HostB, targetDirectory + "/" + name);
 
         var exchangeSource = new ManagedFileBatchSource(ManagedFileEndpoint.Remote(routeA), env.RemoteRoot,
-            [new TerminalFileEntry(name, "regular", 2UL * 1024 * 1024, 1700000000)], revision, daemonInstance);
-        var plan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision), exchangeSource,
+            [new TerminalFileEntry(name, "regular", 2UL * 1024 * 1024, null)], revision, daemonInstance);
+        var planner = new LivePlannerApi(client, revision);
+        var preview = await ManagedFilePlanner.BuildAsync(planner, exchangeSource,
             ManagedFileEndpoint.Remote(routeB), targetDirectory, CancellationToken.None);
-        Check(plan.Replacements.Length == 1, "fault plan explicitly replaces the existing destination file");
+        var plan = await ApproveOverwrite(planner, preview, name);
+        Check(plan.Files.Single().Request.Replace, "fault plan explicitly replaces the existing destination file");
         await RelayPost(env.RelayCtrlB, "/open");
         var host = new LiveBatchHost(client, () => client, revision);
         var run = new ManagedFileBatchRun(plan, 1);
@@ -835,12 +866,12 @@ internal static class Program
         {
             string name = $"proof-{tag}-{i}.bin";
             WritePayload(Path.Combine(root, name), 4096, i + 21);
-            return new TerminalFileEntry(name, "regular", 4096, 1700000000);
+            return new TerminalFileEntry(name, "regular", 4096, null);
         }).ToArray();
         var planner = new LivePlannerApi(client, revision);
         var source = new ManagedFileBatchSource(ManagedFileEndpoint.Local, root, entries, revision, instance);
         var target = ManagedFileEndpoint.Remote(route);
-        var plan = await ManagedFilePlanner.BuildAsync(planner, source, target, env.RemoteRoot, CancellationToken.None);
+        var plan = await ReviewedPlan(planner, source, target, env.RemoteRoot, CancellationToken.None);
         var original = route.Host;
         var changed = original with { Port = (original.Port ?? 22) + 1 };
         int checks = 0;
@@ -869,8 +900,8 @@ internal static class Program
 
         string extra = $"bound-{tag}.bin";
         WritePayload(Path.Combine(root, extra), 4096, 45);
-        var single = source with { Entries = [new TerminalFileEntry(extra, "regular", 4096, 1700000000)] };
-        var startPlan = await ManagedFilePlanner.BuildAsync(planner, single, target, env.RemoteRoot, CancellationToken.None);
+        var single = source with { Entries = [new TerminalFileEntry(extra, "regular", 4096, null)] };
+        var startPlan = await ReviewedPlan(planner, single, target, env.RemoteRoot, CancellationToken.None);
         DaemonClient? bound = client;
         var binding = new LiveBatchHost(client, () => bound, revision) { AfterPost = () => bound = null };
         var uncertain = new ManagedFileBatchRun(startPlan, 1);
@@ -904,8 +935,8 @@ internal static class Program
         string dir = $"empty-{tag}";
         Directory.CreateDirectory(Path.Combine(root, dir));
         var empty = new ManagedFileBatchSource(ManagedFileEndpoint.Local, root,
-            [new TerminalFileEntry(dir, "directory", null, 1700000000)], revision, instance);
-        var mkdir = await ManagedFilePlanner.BuildAsync(planner, empty, target, env.RemoteRoot, CancellationToken.None);
+            [new TerminalFileEntry(dir, "directory", null, null)], revision, instance);
+        var mkdir = await ReviewedPlan(planner, empty, target, env.RemoteRoot, CancellationToken.None);
         await ProxyCall(env, "reset", new { rules = true });
         await ProxyCall(env, "set", new { rules = new Dictionary<string, object>
         {
@@ -934,9 +965,9 @@ internal static class Program
         string localRoot = Path.Combine(env.Work, "lost-" + token);
         WritePayload(Path.Combine(localRoot, lostName), 700 * 1024, 515);
         string lostHash = Sha256File(Path.Combine(localRoot, lostName));
-        var lostPlan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision),
+        var lostPlan = await ReviewedPlan(new LivePlannerApi(client, revision),
             new ManagedFileBatchSource(ManagedFileEndpoint.Local, localRoot,
-                [new TerminalFileEntry(lostName, "regular", 700UL * 1024, 1700000000)], revision, daemonInstance),
+                [new TerminalFileEntry(lostName, "regular", 700UL * 1024, null)], revision, daemonInstance),
             ManagedFileEndpoint.Remote(routeA), env.RemoteRoot, CancellationToken.None);
         await ProxyCall(env, "set", new { rules = new Dictionary<string, object>
         {
@@ -961,9 +992,9 @@ internal static class Program
         string dupName = $"dup-{token}.bin";
         string dupRoot = Path.Combine(env.Work, "dup-" + token);
         WritePayload(Path.Combine(dupRoot, dupName), 128 * 1024, 616);
-        var dupPlan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision),
+        var dupPlan = await ReviewedPlan(new LivePlannerApi(client, revision),
             new ManagedFileBatchSource(ManagedFileEndpoint.Local, dupRoot,
-                [new TerminalFileEntry(dupName, "regular", 128UL * 1024, 1700000000)], revision, daemonInstance),
+                [new TerminalFileEntry(dupName, "regular", 128UL * 1024, null)], revision, daemonInstance),
             ManagedFileEndpoint.Remote(routeA), env.RemoteRoot, CancellationToken.None);
         await ProxyCall(env, "set", new { rules = new Dictionary<string, object>
         {
@@ -983,9 +1014,9 @@ internal static class Program
         string unknownName = $"unknown-{token}.bin";
         string unknownRoot = Path.Combine(env.Work, "unknown-" + token);
         WritePayload(Path.Combine(unknownRoot, unknownName), 64 * 1024, 717);
-        var unknownPlan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision),
+        var unknownPlan = await ReviewedPlan(new LivePlannerApi(client, revision),
             new ManagedFileBatchSource(ManagedFileEndpoint.Local, unknownRoot,
-                [new TerminalFileEntry(unknownName, "regular", 64UL * 1024, 1700000000)], revision, daemonInstance),
+                [new TerminalFileEntry(unknownName, "regular", 64UL * 1024, null)], revision, daemonInstance),
             ManagedFileEndpoint.Remote(routeA), env.RemoteRoot, CancellationToken.None);
         await ProxyCall(env, "set", new { rules = new Dictionary<string, object>
         {
@@ -1017,9 +1048,9 @@ internal static class Program
         string rateName = $"rate-{token}.bin";
         string rateRoot = Path.Combine(env.Work, "rate-" + token);
         WritePayload(Path.Combine(rateRoot, rateName), 64 * 1024, 818);
-        var ratePlan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision),
+        var ratePlan = await ReviewedPlan(new LivePlannerApi(client, revision),
             new ManagedFileBatchSource(ManagedFileEndpoint.Local, rateRoot,
-                [new TerminalFileEntry(rateName, "regular", 64UL * 1024, 1700000000)], revision, daemonInstance),
+                [new TerminalFileEntry(rateName, "regular", 64UL * 1024, null)], revision, daemonInstance),
             ManagedFileEndpoint.Remote(routeA), env.RemoteRoot, CancellationToken.None);
         await ProxyCall(env, "set", new { rules = new Dictionary<string, object>
         {
@@ -1077,7 +1108,7 @@ internal static class Program
             try
             {
                 await ManagedFilePlanner.BuildAsync(oldPlanner, new ManagedFileBatchSource(ManagedFileEndpoint.Local,
-                    root, [new TerminalFileEntry("tree", "directory", null, 1700000000)], revision, daemonInstance),
+                    root, [new TerminalFileEntry("tree", "directory", null, null)], revision, daemonInstance),
                     ManagedFileEndpoint.Remote(routeA), env.RemoteRoot, CancellationToken.None);
             }
             catch (IOException error) { errorText = error.Message; }
@@ -1101,9 +1132,9 @@ internal static class Program
         string name = $"restart-{token}.bin";
         string localRoot = Path.Combine(env.Work, "restart-" + token);
         WritePayload(Path.Combine(localRoot, name), 2 * 1024 * 1024, 919);
-        var plan = await ManagedFilePlanner.BuildAsync(new LivePlannerApi(client, revision),
+        var plan = await ReviewedPlan(new LivePlannerApi(client, revision),
             new ManagedFileBatchSource(ManagedFileEndpoint.Local, localRoot,
-                [new TerminalFileEntry(name, "regular", 2UL * 1024 * 1024, 1700000000)], revision, daemonInstance),
+                [new TerminalFileEntry(name, "regular", 2UL * 1024 * 1024, null)], revision, daemonInstance),
             ManagedFileEndpoint.Remote(routeA), env.RemoteRoot, CancellationToken.None);
         await ProxyCall(env, "reset", new { rules = true });
         var host = new LiveBatchHost(client, () => env.CurrentClient, revision);
@@ -1174,6 +1205,128 @@ internal static class Program
         catch (Exception) { return false; }
     }
 
+    private static async Task SameHostCopy(LiveEnv env, DaemonClient client, SharedHostRoute routeA,
+        SharedHostRoute routeB, Guid revision, string daemonInstance)
+    {
+        var ct = CancellationToken.None;
+        string name = "b10-" + NewToken();
+        string root = $"{env.RemoteRoot}/{name}";
+        string from = $"{root}/from";
+        string to = $"{root}/to";
+        string other = $"{env.RemoteRoot}/{name}-other";
+        var planner = new LivePlannerApi(client, revision);
+        var origin = ManagedFileEndpoint.Remote(routeA);
+        var peer = ManagedFileEndpoint.Remote(routeB);
+
+        string local = Path.Combine(env.Work, name);
+        var names = new[] { "keep.txt", "skip.txt", "replace.txt", "tree" };
+        Directory.CreateDirectory(Path.Combine(local, "tree", "empty"));
+        foreach (var file in names.Take(3)) File.WriteAllText(Path.Combine(local, file), $"new content {file}");
+        File.WriteAllText(Path.Combine(local, "tree", "child.txt"), "nested content");
+        await client.MkdirExclusive(env.HostA, root, ct);
+        await client.MkdirExclusive(env.HostA, from, ct);
+        await client.MkdirExclusive(env.HostA, to, ct);
+        await client.MkdirExclusive(env.HostA, to + "/tree", ct);
+        await client.MkdirExclusive(env.HostB, other, ct);
+
+        var upload = new ManagedFileBatchSource(ManagedFileEndpoint.Local, local,
+            WindowsTerminalFiles.List(local).Entries, revision, daemonInstance);
+        var seeded = await ReviewedPlan(planner, upload, origin, from, ct);
+        var (seed, _) = await RunAndSample(client, seeded, 2, new LiveBatchHost(client, () => client, revision));
+        Check(seed.Rows.All(row => row.State == ManagedFileState.Succeeded), "bound local-to-SSH seeding succeeded");
+        foreach (var file in names.Take(3))
+            await UploadOne(env, client, routeA, revision, daemonInstance, to, file, Encoding.UTF8.GetBytes($"old {file}"));
+        string keepHash = await RemoteSha256(client, env.HostA, to + "/keep.txt");
+        string skipHash = await RemoteSha256(client, env.HostA, to + "/skip.txt");
+        string beforeOverwrite = await RemoteSha256(client, env.HostA, to + "/replace.txt");
+
+        var files = await client.ListRemoteTerminalFiles(env.HostA, from, ct, routeA.Expectation);
+        var source = new ManagedFileBatchSource(origin, files.Path, files.Entries, revision, daemonInstance);
+        int starts = ProxyCount(env, "POST", "/transfers");
+        int mkdirs = ProxyCount(env, "POST", "/sftp/mkdir");
+        async Task Refused(string destination, string reason)
+        {
+            try { await ManagedFilePlanner.BuildAsync(planner, source, origin, destination, ct); }
+            catch (IOException error) when (error.Message.Contains(reason, StringComparison.Ordinal))
+            {
+                Check(true, $"same-host read-only rejection {destination}: {reason}");
+                return;
+            }
+            Check(false, $"same-host rejection missing {reason} for {destination}");
+        }
+        await Refused(from + "/../from", "同一个目录");
+        await Refused(from + "/tree/empty", "自身或其子目录");
+
+        var draft = await ManagedFilePlanner.BuildAsync(planner, source, origin, to, ct);
+        Check(draft.Preview!.Conflicts.Length == 3 && draft.Preview.Steps.Any(step => step.ReusedDirectory) &&
+            draft.Directories.SequenceEqual([to + "/tree/empty"]), "same-host preview reports three conflicts, reuses directory and includes empty child");
+        Check(ProxyCount(env, "POST", "/transfers") == starts && ProxyCount(env, "POST", "/sftp/mkdir") == mkdirs &&
+            !await RemoteStat(client, env.HostA, to + "/tree/empty"), "cancelled preview and rejections caused zero transfer and mkdir writes");
+
+        var original = (await client.Hosts(ct)).Single(host => host.Name == env.HostA);
+        var changed = original with { Port = (original.Port ?? 22) + 1 };
+        await client.SaveHost(original, changed, null, null, ct);
+        try
+        {
+            bool rejected = false;
+            try { await ManagedFilePlanner.ConfirmAsync(planner, draft, new Dictionary<int, ManagedConflictChoice>(), ct); }
+            catch (IOException error) when (error.Message.Contains("配置已变化", StringComparison.Ordinal)) { rejected = true; }
+            Check(rejected && ProxyCount(env, "POST", "/transfers") == starts &&
+                ProxyCount(env, "POST", "/sftp/mkdir") == mkdirs, "changed route refused at confirmation without writes");
+        }
+        finally { await client.SaveHost(changed, original, null, null, ct); }
+
+        var choices = draft.Preview.Conflicts.Select((conflict, index) => (conflict, index)).ToDictionary(
+            row => row.index, row => row.conflict.RelativePath switch
+            {
+                "keep.txt" => ManagedConflictChoice.KeepBoth,
+                "replace.txt" => ManagedConflictChoice.Replace,
+                _ => ManagedConflictChoice.Skip
+            });
+        var plan = await ManagedFilePlanner.ConfirmAsync(planner, draft, choices, ct);
+        Check(plan.Files.Length == 3 && plan.Files.All(file => file.Request.ExpectedRoutes?.Length == 1) &&
+            plan.Files.Single(file => file.RelativePath == "replace.txt").Request.DirectoryCopy?.OverwriteHash == beforeOverwrite,
+            "confirmation freezes three transfer IDs and an explicit versioned overwrite");
+        string requestPath = "/transfers";
+        await ProxyCall(env, "set", new { rules = new Dictionary<string, object>
+        {
+            [requestPath] = new { mode = "exact", method = "POST", times = 1 }
+        }});
+        var (run, _) = await RunAndSample(client, plan, 2, new LiveBatchHost(client, () => client, revision));
+        Check(run.Rows.All(row => row.State == ManagedFileState.Succeeded), $"same-host queue finished after dropped start reply: {string.Join("; ", run.Rows.Select(row => $"{row.State}/{row.Error}"))}");
+        Check(ProxyCount(env, "POST", requestPath) == starts + plan.Files.Length &&
+            ProxyCount(env, "POST", "/sftp/mkdir") == mkdirs + 1,
+            "one POST per confirmed ID, one empty-directory mkdir, no lost-reply replay");
+        Check(await RemoteStat(client, env.HostA, to + "/tree/empty") &&
+            await RemoteSha256(client, env.HostA, to + "/keep.txt") == keepHash &&
+            await RemoteSha256(client, env.HostA, to + "/skip.txt") == skipHash,
+            "empty directory created and original keep/skip files preserved");
+        foreach (var file in plan.Files)
+        {
+            string hash = await RemoteSha256(client, env.HostA, file.Request.Path);
+            string actual = await RemoteSha256(client, env.HostA, file.Request.DestinationPath!);
+            var receipt = await client.TransferStatus(file.Id, ct);
+            Check(hash == actual && receipt.Status == "succeeded" && receipt.TransferId == file.Id && receipt.Sha256 == hash,
+                $"same-host receipt and destination SHA-256 match for {file.RelativePath}");
+        }
+        await ProxyCall(env, "reset", new { rules = true });
+
+        var cross = await ReviewedPlan(planner, source, peer, other, ct);
+        var (crossRun, _) = await RunAndSample(client, cross, 2, new LiveBatchHost(client, () => client, revision));
+        Check(crossRun.Rows.All(row => row.State == ManagedFileState.Succeeded) &&
+            cross.Files.All(file => file.Request.ExpectedRoutes?.Length == 2) &&
+            await RemoteSha256(client, env.HostA, from + "/replace.txt") ==
+                await RemoteSha256(client, env.HostB, other + "/replace.txt"),
+            "cross-host exchange preserved distinct routes and content");
+        string localTarget = Path.Combine(env.Work, name + "-download");
+        Directory.CreateDirectory(localTarget);
+        var download = await ReviewedPlan(planner, source, ManagedFileEndpoint.Local, localTarget, ct);
+        var (downloadRun, _) = await RunAndSample(client, download, 2, new LiveBatchHost(client, () => client, revision));
+        Check(downloadRun.Rows.All(row => row.State == ManagedFileState.Succeeded) &&
+            File.Exists(Path.Combine(localTarget, "tree", "child.txt")) &&
+            Sha256File(Path.Combine(localTarget, "replace.txt")) == await RemoteSha256(client, env.HostA, from + "/replace.txt"),
+            "bound SSH-to-local download succeeded with canonical local paths");
+    }
     private static async Task<int> Main(string[] args)
     {
         if (args.Length < 1) throw new ArgumentException("package directory required");
@@ -1221,14 +1374,19 @@ internal static class Program
             var revision = Guid.NewGuid();
             string daemonInstance = $"{client.Endpoint.AbsoluteUri.TrimEnd('/')}#pid={client.Pid}";
 
-            var uploaded = await ParallelUpload(env, client, routeA, revision, daemonInstance);
-            await ParallelDownload(env, client, routeA, revision, daemonInstance, uploaded);
-            await CrossHostCopy(env, client, routeA, routeB, revision, daemonInstance);
-            await FaultCutAndResume(env, client, routeA, routeB, revision, daemonInstance);
-            await ConcurrentLostReplies(env, client, routeA, revision, daemonInstance);
-            await LostReplyAndUnknown(env, client, routeA, revision, daemonInstance);
-            await OldCapability(env, client, routeA, revision, daemonInstance);
-            await DaemonRestart(env, client, routeA, revision, daemonInstance);
+            if (args.Contains("--b10", StringComparer.Ordinal))
+                await SameHostCopy(env, client, routeA, routeB, revision, daemonInstance);
+            else
+            {
+                var uploaded = await ParallelUpload(env, client, routeA, revision, daemonInstance);
+                await ParallelDownload(env, client, routeA, revision, daemonInstance, uploaded);
+                await CrossHostCopy(env, client, routeA, routeB, revision, daemonInstance);
+                await FaultCutAndResume(env, client, routeA, routeB, revision, daemonInstance);
+                await ConcurrentLostReplies(env, client, routeA, revision, daemonInstance);
+                await LostReplyAndUnknown(env, client, routeA, revision, daemonInstance);
+                await OldCapability(env, client, routeA, revision, daemonInstance);
+                await DaemonRestart(env, client, routeA, revision, daemonInstance);
+            }
 
             if (!string.IsNullOrEmpty(env.EvidenceDir))
             {
