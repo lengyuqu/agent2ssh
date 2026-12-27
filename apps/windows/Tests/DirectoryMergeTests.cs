@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Text.Json;
 using System.Threading.Tasks;
 
@@ -14,6 +15,7 @@ internal static class DirectoryMergeTests
         VerifyTrees().GetAwaiter().GetResult();
         VerifyDownloadNames().GetAwaiter().GetResult();
         VerifyLocalPathsAndWire();
+        VerifyRecovery();
     }
 
     private static async Task VerifyTrees()
@@ -116,6 +118,59 @@ internal static class DirectoryMergeTests
             "exact snake-case condition is sent to daemon");
         using var ordinary = JsonDocument.Parse(JsonSerializer.Serialize(file.CopyRequest(), DaemonClient.ReviewJson));
         Check(!ordinary.RootElement.TryGetProperty("directory_copy", out _), "ordinary serial transfers remain wire-compatible");
+    }
+
+    private static void VerifyRecovery()
+    {
+        var binding = new FileTransferBinding(1, Guid.NewGuid(), "fixture", "http://127.0.0.1:1/", 42);
+        var file = new TransferFile(Guid.NewGuid(), binding, true, @"C:\fixture\source.txt", "/target.txt",
+            "target.txt", true, true, 12, 0, "target.txt", directoryChild: true);
+        var receipt = new ManagedTransfer
+        {
+            TransferId = file.Id,
+            TerminalId = binding.TerminalId,
+            Host = binding.Host,
+            Operation = new() { Operation = "upload", Path = file.RemotePath, LocalPath = file.LocalPath },
+            Status = "running"
+        };
+        var empty = new TerminalTransferLookup(null, null, false);
+        file.BeginAttempt(false);
+        file.State = TransferFileState.Failed;
+        DirectoryMergeRecovery.ApplyReceipt(file, empty);
+        Check(file.State == TransferFileState.Unconfirmed && !file.CanContinue, "missing receipt after a dispatch freezes the file");
+        DirectoryMergeRecovery.ApplyReceipt(file, new(receipt, null, false));
+        Check(file.State == TransferFileState.Unconfirmed && !file.CanContinue, "running receipt waits instead of repeating the request");
+        DirectoryMergeRecovery.ApplyReceipt(file, new(receipt with { Status = "paused" }, null, false));
+        Check(file.CanContinue && file.CopyRequest().TransferId == receipt.TransferId, "confirmed cancellation permits resume with the original id");
+        DirectoryMergeRecovery.ApplyReceipt(file, new(null, "failed", false));
+        Check(file.CanContinue && file.CopyRequest().TransferId == receipt.TransferId, "durable confirmed failure can be retried");
+        DirectoryMergeRecovery.ApplyReceipt(file, new(receipt with { TerminalId = Guid.NewGuid(), Status = "succeeded" }, null, false));
+        Check(file.State == TransferFileState.Unconfirmed, "success from another terminal cannot complete the row");
+        DirectoryMergeRecovery.ApplyReceipt(file, new(receipt with { Status = "succeeded", Bytes = 12 }, null, false));
+        Check(DirectoryMergeRecovery.IsFinalized(file) && !file.CanContinue && file.Bytes == 12, "a matching success receipt closes the row without dispatch");
+        DirectoryMergeRecovery.ApplyReceipt(file, empty);
+        Check(DirectoryMergeRecovery.IsFinalized(file), "expired or absent later receipt does not reopen a completed row");
+        Exception[] refused = [new TerminalFileRateLimitException(60, "limit"),
+            new DaemonApiException("paused", HttpStatusCode.Locked), new DaemonApiException("refused", HttpStatusCode.Forbidden)];
+        foreach (var error in refused)
+        {
+            file.Restart();
+            Guid id = file.Id;
+            file.BeginAttempt(false);
+            DirectoryMergeRecovery.RecordCopyRejection(file, error);
+            Check(file.Attempts == 0 && file.CopyRequest().TransferId == id, "known preflight refusal permits retry without a receipt");
+        }
+        Exception[] ambiguous = [new ManagementResultUnknownException(new IOException("lost reply")),
+            new DaemonApiException("worker error", HttpStatusCode.BadRequest)];
+        foreach (var error in ambiguous)
+        {
+            file.Restart();
+            file.BeginAttempt(false);
+            DirectoryMergeRecovery.RecordCopyRejection(file, error);
+            DirectoryMergeRecovery.ApplyReceipt(file, empty);
+            Check(file.Attempts == 1 && file.State == TransferFileState.Unconfirmed && !file.CanContinue,
+                "lost replies and worker failures with no receipt cannot repeat the copy");
+        }
     }
 
     private static TerminalFileEntry Entry(string name, string kind = "regular") => new(name, kind, kind == "regular" ? 7ul : null, 40);
