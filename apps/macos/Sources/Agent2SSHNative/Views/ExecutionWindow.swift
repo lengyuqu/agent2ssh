@@ -169,6 +169,17 @@ struct ExecutionWindow: View {
         .background(NativeAppColors.canvas)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("execution-window")
+        .alert(L("用这条命令替换未提交的草稿？"),
+               isPresented: Binding(get: { model.pendingPrefill?.needsConfirmation == true },
+                                    set: { if !$0 { model.cancelPrefill() } }),
+               presenting: model.pendingPrefill) { prefill in
+            Button(L("替换草稿")) { model.applyPrefill(prefill) }
+                .accessibilityIdentifier("exec-prefill-replace")
+            Button(L("保留原草稿"), role: .cancel) { model.cancelPrefill() }
+                .accessibilityIdentifier("exec-prefill-keep")
+        } message: { prefill in
+            Text(MainWindow.prefillMessage(prefill, current: model.singleTarget))
+        }
         .onAppear {
             model.sync(hosts: workspace.hosts, groups: workspace.hostGroups)
             model.observeApprovals(workspace.approvals)
