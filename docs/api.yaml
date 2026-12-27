@@ -1292,8 +1292,12 @@ components:
 
     VersionCompatibility:
       type: object
-      required: [local_version, compatible, message]
+      required: [local_version, compatible, message, status]
       properties:
+        status:
+          type: string
+          enum: [matching_protocol, minor_difference, major_mismatch, invalid_remote_version, unknown_remote_version]
+          description: Machine-readable result shared by native clients, CLI and MCP. Older services may omit this field.
         local_version:  { type: string }
         remote_version: { type: string, nullable: true, description: "Absent when the remote daemon did not answer /health" }
         compatible:     { type: boolean }

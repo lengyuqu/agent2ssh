@@ -4181,7 +4181,7 @@ async fn async_main() -> Result<()> {
                                 "connected": d.connected,
                             });
                             if let Some(c) = compat {
-                                info["version_compatibility"] = c;
+                                info["version_compatibility"] = serde_json::to_value(c)?;
                             }
                             if let Some(ref scope) = d.scope {
                                 info["scope"] = serde_json::to_value(scope).unwrap_or_default();
