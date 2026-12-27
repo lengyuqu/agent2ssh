@@ -87,7 +87,8 @@ struct ManagedFileBatchesLiveTests {
         for (index, name) in names.enumerated() { _ = try file(source.appending(path: name), seed: UInt8(index + 1)) }
         let entries = try LocalFiles.list(source.path).entries
         let from = ManagedFileBatchSource(endpoint: .local, directory: source.path, entries: entries, revision: revision)
-        let plan = try await ManagedFilePlanner.build(workspace: workspace, source: from, destination: .remote(route), destinationPath: remote.path)
+        let preview = try await ManagedFilePlanner.build(workspace: workspace, source: from, destination: .remote(route), destinationPath: remote.path)
+        let plan = try await ManagedFilePlanner.confirm(workspace: workspace, plan: preview, choices: [:])
         #expect(plan.files.count == 3 && plan.directories.count == 1)
         let run = workspace.managedFileBatches.start(plan, concurrency: 3, workspace: workspace)
         let ids = Set(plan.files.map(\.id))
@@ -109,9 +110,10 @@ struct ManagedFileBatchesLiveTests {
         }
 
         let remoteEntries = try await ManagedFilePlanner.list(workspace: workspace, endpoint: .remote(route), path: remote.path, revision: revision)
-        let downloadPlan = try await ManagedFilePlanner.build(workspace: workspace,
+        let downloadPreview = try await ManagedFilePlanner.build(workspace: workspace,
             source: ManagedFileBatchSource(endpoint: .remote(route), directory: remote.path, entries: remoteEntries.entries, revision: revision),
             destination: .local, destinationPath: download.path)
+        let downloadPlan = try await ManagedFilePlanner.confirm(workspace: workspace, plan: downloadPreview, choices: [:])
         let downloadRun = workspace.managedFileBatches.start(downloadPlan, concurrency: 2, workspace: workspace)
         let downloadIDs = Set(downloadPlan.files.map(\.id))
         try await until("actual two simultaneous downloads") {
@@ -161,7 +163,9 @@ struct ManagedFileBatchesLiveTests {
         try original.write(to: destination.appending(path: "copy.bin"))
         let entries = try await ManagedFilePlanner.list(workspace: workspace, endpoint: .remote(fromRoute), path: source.path, revision: revision)
         let from = ManagedFileBatchSource(endpoint: .remote(fromRoute), directory: source.path, entries: entries.entries, revision: revision)
-        let plan = try await ManagedFilePlanner.build(workspace: workspace, source: from, destination: .remote(toRoute), destinationPath: destination.path)
+        let preview = try await ManagedFilePlanner.build(workspace: workspace, source: from, destination: .remote(toRoute), destinationPath: destination.path)
+        let replace = try #require(preview.preview?.tree.conflicts.first { $0.path == "copy.bin" })
+        let plan = try await ManagedFilePlanner.confirm(workspace: workspace, plan: preview, choices: [replace.id: .overwrite])
         #expect(plan.isExchange && plan.replacements.count == 1 && plan.files.count == 2)
         let copyID = try #require(plan.files.first { $0.relativePath == "copy.bin" }?.id)
         let run = workspace.managedFileBatches.start(plan, concurrency: 2, workspace: workspace)

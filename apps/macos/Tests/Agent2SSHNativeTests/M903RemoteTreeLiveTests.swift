@@ -38,8 +38,9 @@ struct M903RemoteTreeLiveTests {
             path: source, revision: revision, resolve: true)
         let selection = ManagedFileBatchSource(endpoint: .remote(origin), directory: from.path,
             entries: from.entries, revision: revision)
-        let plan = try await ManagedFilePlanner.build(workspace: selected, source: selection,
+        let preview = try await ManagedFilePlanner.build(workspace: selected, source: selection,
             destination: .remote(target), destinationPath: destination)
+        let plan = try await ManagedFilePlanner.confirm(workspace: selected, plan: preview, choices: [:])
         #expect(plan.files.count == 35)
         #expect(plan.directories.count == 2)
         #expect(plan.dispatchGroupCount == 2)
@@ -68,8 +69,9 @@ struct M903RemoteTreeLiveTests {
         let cancelledDestination = URL(fileURLWithPath: destination).deletingLastPathComponent()
             .appending(path: "cancelled-tree")
         try FileManager.default.createDirectory(at: cancelledDestination, withIntermediateDirectories: false)
-        let cancelledPlan = try await ManagedFilePlanner.build(workspace: selected, source: selection,
+        let cancelledPreview = try await ManagedFilePlanner.build(workspace: selected, source: selection,
             destination: .remote(target), destinationPath: cancelledDestination.path)
+        let cancelledPlan = try await ManagedFilePlanner.confirm(workspace: selected, plan: cancelledPreview, choices: [:])
         let cancelled = selected.managedFileBatches.start(cancelledPlan, concurrency: 1, workspace: selected)
         try await until { cancelled.activeCount == 1 }
         cancelled.cancelRemaining()
@@ -80,14 +82,12 @@ struct M903RemoteTreeLiveTests {
             capability: "sftp.managed_transfers", revision: revision)
         #expect(history.transfers.allSatisfy { !cancelledIDs.contains($0.id) })
 
-        // Planning the tree again refuses the existing top-level directory.
-        do {
-            _ = try await ManagedFilePlanner.build(workspace: selected, source: selection,
-                destination: .remote(target), destinationPath: destination)
-            Issue.record("Plan should refuse the same-name destination directory")
-        } catch {
-            #expect(error.localizedDescription.contains("中文 目录"))
-        }
+        let repeated = try await ManagedFilePlanner.build(workspace: selected, source: selection,
+            destination: .remote(target), destinationPath: destination)
+        #expect(repeated.preview?.tree.conflicts.count == 35)
+        let skipped = try await ManagedFilePlanner.confirm(workspace: selected, plan: repeated, choices: [:])
+        #expect(skipped.itemCount == 0)
+
     }
 
     private func until(timeout: Double = 15, _ condition: () -> Bool) async throws {
