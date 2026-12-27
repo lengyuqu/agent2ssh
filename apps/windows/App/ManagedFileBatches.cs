@@ -295,7 +295,7 @@ internal static class ManagedFilePlanner
             {
                 ct.ThrowIfCancellationRequested();
                 if (steps.Count >= ItemLimit) throw new IOException($"单个批次最多传输 {ItemLimit:N0} 项。");
-                if (OperatingSystem.IsWindows() && item.Name.Contains('\'))
+                if (OperatingSystem.IsWindows() && item.Name.Contains('\\'))
                     throw new IOException($"文件名无法用于托管传输：{item.Name}");
                 if (!item.Transferable)
                     throw new IOException($"目录包含符号链接或特殊文件「{item.Name}」。");
