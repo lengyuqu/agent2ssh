@@ -70,6 +70,8 @@ pub struct WebhookConfigView {
     #[serde(flatten)]
     pub config: WebhookConfig,
     pub revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_configured: Option<bool>,
 }
 
 /// In-memory latest-result view returned by `GET /webhook/status`.
@@ -131,6 +133,7 @@ pub fn webhook_config_view(config: &WebhookConfig) -> WebhookConfigView {
     WebhookConfigView {
         revision: webhook_config_revision(config),
         config: config.clone(),
+        secret_configured: None,
     }
 }
 

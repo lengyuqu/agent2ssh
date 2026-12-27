@@ -199,8 +199,16 @@ def protocol(gateway, first, second, legacy, relay, dav, webhook):
     send("/highlight/rules/delete", "POST", {"keyword": highlight["keyword"], "force": True})
 
     signature = secrets.token_urlsafe(18)
-    saved = send("/webhook/config", "PUT", {"url": webhook.url, "secret": signature, "events": []})
+    original = send("/webhook/config")
+    body = {"url": webhook.url, "secret": signature, "events": []}
+    saved = send("/webhook/config", "PUT", body | {"expected_revision": original["revision"]})
     assert saved["secret_configured"] and signature not in json.dumps(saved)
+    assert signature not in json.dumps(send("/webhook/config"))
+    assert send("/webhook/config", "PUT", body | {"expected_revision": original["revision"]}, 409)["code"] == "webhook_config_changed"
+    retained = send("/webhook/config", "PUT", {
+        "url": webhook.url, "retain_secret": True, "events": [], "expected_revision": saved["revision"],
+    })
+    assert retained == saved
     assert gateway.request(b + "/webhook/config")["url"] != webhook.url
     assert send("/webhook/test", "POST", {"expected_revision": "stale"}, 409)["code"] == "webhook_config_changed"
     assert not webhook.snapshot()

@@ -4833,3 +4833,4 @@
 "此设置需要 HTTPS 或回环连接。" = "This setting requires HTTPS or a loopback connection.";
 "远程服务设置" = "Remote Service Settings";
 "快照存放在所选服务的配置目录中。恢复前会自动创建一份回退快照。" = "Snapshots are stored in the selected service’s configuration directory. A rollback snapshot is created before a restore.";
+"Webhook 配置已被其他客户端更改。请核对后重新保存。" = "Another client changed the Webhook configuration. Review it before saving again.";
