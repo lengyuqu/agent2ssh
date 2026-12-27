@@ -62,7 +62,7 @@ function Go-Directory([string]$side,[string]$dir,[string]$marker) {
     Invoke-Ui "$($prefix)Go"
     Wait-Until { (Ui "$($prefix)Entry:$marker" -popup) -and (Ui "$($prefix)Go" -popup).Current.IsEnabled } "$side did not show $marker in $dir" 30
 }
-function Open-Copy([string]$side,[string]$name) {
+function Open-Copy([string]$side,[string]$name,[string]$leftDirectory = $src) {
     $button = if ($side -eq 'Left') { 'IndependentFilesCopyLeftToRight' } else { 'IndependentFilesCopyRightToLeft' }
     $rowId = "IndependentFiles$($side)Entry:$name"
     Wait-Until { $null -ne (Ui $rowId -popup) } "Missing source item $name" 25
@@ -72,7 +72,7 @@ function Open-Copy([string]$side,[string]$name) {
     Wait-Until { (Ui ManagedBatchSummary) -and (Visible PrimaryButton) } "No transfer preview for $name" 30
     $summary = (Ui ManagedBatchSummary).Current.HelpText
     if (!$summary) { $summary = Label ManagedBatchSummary }
-    Check ($summary.Contains($src) -and $summary.Contains($dst)) 'Preview did not carry the two directory paths'
+    Check ($summary.Contains($leftDirectory) -and $summary.Contains($dst)) 'Preview did not carry the two directory paths'
 }
 function Confirm-Copy([int]$expected,[string]$name) {
     Check (@(Transfers).Count -eq ($expected-1)) 'Preview submitted work before confirmation'
@@ -130,6 +130,69 @@ $null = On-Fixture $right @('test','!','-e',"$src/three.txt")
 Check (@(Transfers).Count -eq 3) 'Unexpected extra task'
 Both-Idle
 Pass 'Both directions matched original bytes on separate SSH fixtures with no PTY'
+
+# Exercise the two local/remote directions via the very same transfer preview.
+# Include an empty directory and an existing file. The original must remain
+# byte-identical after choosing Keep Both.
+$localFolder = [IO.Directory]::CreateDirectory((Join-Path $temp 'copy-local')).FullName
+$sample = Join-Path $localFolder 'four.txt'
+[IO.File]::WriteAllText($sample, "B10 中文 $runId", [Text.UTF8Encoding]::new($false))
+$digest = (Get-FileHash -LiteralPath $sample).Hash.ToLowerInvariant()
+$null = [IO.Directory]::CreateDirectory((Join-Path $localFolder 'tree/empty'))
+[IO.File]::WriteAllText((Join-Path $localFolder 'tree/item.txt'), 'nested item')
+$nestedHash = (Get-FileHash -LiteralPath (Join-Path $localFolder 'tree/item.txt')).Hash.ToLowerInvariant()
+Select-Endpoint Left 本机
+Go-Directory Left $localFolder four.txt
+Open-Copy Left four.txt 'copy-local'
+Confirm-Copy 4 four.txt
+Verify-File $right "$dst/four.txt" $digest
+Open-Copy Left tree 'copy-local'
+Confirm-Copy 5 tree
+Verify-File $right "$dst/tree/item.txt" $nestedHash
+$null = On-Fixture $right @('test','-d',"$dst/tree/empty")
+Pass 'Local upload and recursive upload preserved a nested file and empty directory'
+Open-Copy Right three.txt 'copy-local'
+Confirm-Copy 6 three.txt
+$original = Join-Path $localFolder 'three.txt'
+Check ((Get-FileHash -LiteralPath $original).Hash -eq $hash3) 'Download did not match the remote source'
+[IO.File]::WriteAllText($original,'preserve local')
+function Choose-Conflict([string]$action) {
+    $combo = Ui ManagedConflict_0
+    Check ($null -ne $combo) 'No conflict choice for an existing file'
+    $expand = $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $expand.Expand()
+    Wait-Until { (Item-ByName $combo $action) -or (Item-ByName $window $action) } "Missing choice: $action"
+    $copyChoice = Item-ByName $combo $action
+    if (!$copyChoice) { $copyChoice = Item-ByName $window $action }
+    $copyChoice.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    try { $expand.Collapse() } catch [InvalidOperationException],[Windows.Automation.ElementNotAvailableException] {}
+}
+Open-Copy Right three.txt 'copy-local'
+Choose-Conflict '保留两份'
+Confirm-Copy 7 three.txt
+Check ([IO.File]::ReadAllText($original) -ceq 'preserve local') 'Keep Both overwrote the original file'
+Check ((Get-FileHash -LiteralPath (Join-Path $localFolder 'three (1).txt')).Hash -eq $hash3) 'Keep Both copy is incorrect'
+Pass 'Download and Keep Both preserved both the existing local bytes and the remote bytes'
+Open-Copy Right three.txt 'copy-local'
+Invoke-Ui PrimaryButton
+Wait-Until { !(Visible ManagedBatchSummary) } 'Default conflict selection did not finish'
+Check (@(Transfers).Count -eq 7 -and [IO.File]::ReadAllText($original) -ceq 'preserve local') 'Default skip wrote a file'
+Open-Copy Right three.txt 'copy-local'
+Choose-Conflict '覆盖'
+$stamp = [IO.File]::GetLastWriteTimeUtc($original)
+[IO.File]::WriteAllText($original,'modified local')
+[IO.File]::SetLastWriteTimeUtc($original,$stamp)
+Invoke-Ui PrimaryButton
+Wait-Until { (Ui ManagementDialogMessage).Current.HelpText -like '*目标已变化*' } 'Changed target with same size and date was not rejected'
+Check (@(Transfers).Count -eq 7 -and [IO.File]::ReadAllText($original) -ceq 'modified local') 'Stale overwrite changed its destination'
+Invoke-Ui CloseButton
+Wait-Until { !(Visible ManagedBatchSummary) } 'Stale plan did not close'
+Pass 'Default skip and same-size, same-time target drift both caused zero writes'
+Open-Copy Right three.txt 'copy-local'
+Choose-Conflict '覆盖'
+Confirm-Copy 8 three.txt
+Check ((Get-FileHash -LiteralPath $original).Hash -eq $hash3) 'Confirmed overwrite did not publish expected bytes'
+Pass 'One newly reviewed overwrite published the intended file'
 Close-Tool IndependentFilesLeftEndpoint
 Choose-Navigation '返回终端页' 'nav-terminal'
 Ensure-Sidebar
