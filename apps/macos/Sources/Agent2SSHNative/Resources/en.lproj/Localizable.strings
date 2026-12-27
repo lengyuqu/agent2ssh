@@ -5089,3 +5089,8 @@
 "已显示全部主机以定位关联隧道。" = "Showing all hosts to reveal the related tunnels.";
 "对所选的 %@ 条可见隧道执行操作？" = "Run this action on %@ selected visible tunnels?";
 "可见规则或服务已变化，请重新选择。" = "The visible rules or service changed. Select the tunnels again.";
+"正在确认连接状态…" = "Checking connection status…";
+"服务离线，连接状态未知。" = "Service offline. Connection status is unknown.";
+"查看连接状态需要完整登记和管理员令牌。" = "Connection status requires an unrestricted registration and administrator token.";
+"连接状态需要两端 daemon 支持远程管理。" = "Connection status requires remote management support on both daemons.";
+"暂时无法读取连接状态。" = "Connection status is temporarily unavailable.";

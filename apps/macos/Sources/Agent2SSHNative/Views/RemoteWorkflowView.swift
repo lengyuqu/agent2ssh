@@ -120,7 +120,7 @@ struct RemoteWorkflowView: View {
         let matches = query.isEmpty ? workspace.hosts : workspace.hosts.filter {
             $0.name.localizedCaseInsensitiveContains(query) || $0.address.localizedCaseInsensitiveContains(query)
         }
-        return hostSortOrder.sorted(matches)
+        return hostSortOrder.sorted(matches, connectionRanks: workspace.remoteConnectionState.statuses.mapValues(\.rank))
     }
 
     var body: some View {
@@ -410,37 +410,48 @@ struct RemoteWorkflowView: View {
     }
 
     private var hosts: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let connectionState = workspace.remoteConnectionState
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 TextField(L("搜索主机"), text: $hostQuery)
                     .focused($searching)
                     .accessibilityIdentifier("remote-workflow-host-search")
-                HostSortMenu(order: $hostSortOrder, identifier: "remote-workflow-host-sort",
-                             showsConnectionStatus: false)
+                HostSortMenu(order: $hostSortOrder, identifier: "remote-workflow-host-sort")
             }
             .padding(6)
+            if let summary = connectionState.summary {
+                Text(summary)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .accessibilityIdentifier("remote-workflow-host-status-summary")
+            }
             ScrollViewReader { reader in
                 List(shownHosts) { host in
                     let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)
                     HStack(spacing: 6) {
-                        Button {
-                            workspace.selected = host.name
-                            if workspace.remoteAllowsTerminal {
-                                page = .terminal
-                                workspace.openTerminal(for: host.name)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Button {
+                                workspace.selected = host.name
+                                if workspace.remoteAllowsTerminal {
+                                    page = .terminal
+                                    workspace.openTerminal(for: host.name)
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(host.name)
+                                        .fontWeight(workspace.selected == host.name ? .semibold : .regular)
+                                    Text(host.address).font(.caption).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(host.name)
-                                    .fontWeight(workspace.selected == host.name ? .semibold : .regular)
-                                Text(host.address).font(.caption).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .disabled(!workspace.available)
+                            .accessibilityIdentifier("remote-workflow-host-\(host.name)")
+                            Text(connectionState.statuses[host.name]?.title ?? L("状态未知"))
+                                .font(.caption).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("remote-workflow-host-status-\(host.name)")
                         }
-                        .buttonStyle(.plain)
-                        .disabled(!workspace.available)
-                        .accessibilityIdentifier("remote-workflow-host-\(host.name)")
                         Button(L("打开文件管理"), systemImage: "folder") {
                             workspace.fileBrowser.open(workspace, target: filesTarget)
                         }
