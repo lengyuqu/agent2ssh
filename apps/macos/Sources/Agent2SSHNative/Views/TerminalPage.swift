@@ -328,6 +328,8 @@ private struct TerminalTabBar: View {
     let search: () -> Void
     let newTab: () -> Void
     @State private var renaming: TerminalTab?
+    @State private var tabDrag = TerminalTabDrag()
+    @State private var dropTarget: UUID?
 
     private var density: LayoutDensity { layout.mode.density }
     private var rowHeight: CGFloat { density.tabHeight + 4 }
@@ -356,6 +358,8 @@ private struct TerminalTabBar: View {
         .sheet(item: $renaming, onDismiss: { workspace.terminal?.focus() }) { tab in
             TabTitleEditor(tab: tab)
         }
+        .onDisappear(perform: cancelTabDrag)
+        .onChange(of: workspace.isPresentedService) { _, _ in cancelTabDrag() }
     }
 
     private var newTerminalMenu: some View {
@@ -476,6 +480,9 @@ private struct TerminalTabBar: View {
             Menu {
                 Button(L("命名当前标签页…")) { renaming = workspace.tabs.currentTab }
                     .accessibilityIdentifier("rename-current-tab")
+                if let current = workspace.tabs.currentTab {
+                    tabMoveActions(for: current, showUnavailable: true)
+                }
                 Divider()
                 // PM17: one command to several already-connected terminals.
                 // A sheet, not a resident toolbar, and not a keyboard mode.
@@ -628,6 +635,7 @@ private struct TerminalTabBar: View {
                                                    fallback: active ? Color.white : Color.white.opacity(0.78)))
             .accessibilityIdentifier("tab-\(tab.originHost)-\(tab.originNumber)")
             .accessibilityAddTraits(active ? [.isSelected] : [])
+            .accessibilityActions { tabMoveActions(for: tab, showUnavailable: false) }
             Button {
                 workspace.requestCloseTab(tab)
             } label: {
@@ -644,17 +652,91 @@ private struct TerminalTabBar: View {
                            : Color.white.opacity(0.055),
                     in: UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8))
         .overlay(alignment: .top) {
-            if active { Capsule().fill(NativeAppColors.sidebarAccent).frame(height: 2).padding(.horizontal, 10) }
+            if dropTarget == tab.id || active {
+                Capsule().fill(NativeAppColors.sidebarAccent)
+                    .frame(height: dropTarget == tab.id ? 3 : 2).padding(.horizontal, 10)
+                    .allowsHitTesting(false)
+            }
         }
+        .contentShape(Rectangle())
         .help("\(tab.address) · \(tab.active.status)")
+        .onDrag { startTabDrag(tab) }
+        .onDrop(of: [TerminalTabDropDelegate.itemType], delegate: TerminalTabDropDelegate(
+            target: tab.id, hovered: $dropTarget,
+            apply: { [tabDrag, workspace, id = tab.id] data in
+                tabDrag.drop(data, onto: id, tabs: workspace.tabs, instance: workspace.instanceToken,
+                             presented: workspace.isPresentedService)
+            }))
         .contextMenu {
             if workspace.hosts.contains(where: tab.active.matches) {
                 Button(L("为 \(tab.active.host) 新建标签页")) { workspace.openTerminal(for: tab.active.host, newTab: true) }
             }
             Button(L("命名标签页…")) { renaming = tab }
+            tabMoveActions(for: tab, showUnavailable: true)
             Divider()
             Button(L("关闭此标签页")) { workspace.requestCloseTab(tab) }
         }
+    }
+
+    private func startTabDrag(_ tab: TerminalTab) -> NSItemProvider {
+        let provider = NSItemProvider()
+        guard workspace.isPresentedService, workspace.tabs.displayed, workspace.tabs.tabs.count > 1,
+              workspace.tabs.tabs.contains(where: { $0 === tab }) else { return provider }
+        let data = tabDrag.begin(tab.id, instance: workspace.instanceToken)
+        provider.registerDataRepresentation(forTypeIdentifier: TerminalTabDropDelegate.itemType,
+                                             visibility: .ownProcess) { completion in
+            completion(data, nil)
+            return nil
+        }
+        return provider
+    }
+
+    private func cancelTabDrag() {
+        tabDrag.cancel()
+        dropTarget = nil
+    }
+
+    private func tabMoveActions(for tab: TerminalTab, showUnavailable: Bool) -> some View {
+        ForEach(TerminalTabMoveDirection.allCases, id: \.self) { direction in
+            let left = direction == .left
+            let enabled = workspace.isPresentedService && workspace.tabs.displayed
+                && workspace.tabs.moveTarget(for: tab.id, by: direction) != nil
+            if enabled || showUnavailable {
+                Button(left ? L("向左移动标签页") : L("向右移动标签页"),
+                       systemImage: left ? "arrow.left" : "arrow.right") {
+                    guard workspace.isPresentedService,
+                          let target = workspace.tabs.moveTarget(for: tab.id, by: direction) else { return }
+                    workspace.tabs.move(tab.id, onto: target)
+                }
+                .disabled(!enabled)
+                .accessibilityIdentifier("tab-move-\(left ? "left" : "right")-\(tab.originHost)-\(tab.originNumber)")
+            }
+        }
+    }
+}
+
+private struct TerminalTabDropDelegate: DropDelegate {
+    static let itemType = "com.agent2ssh.native.terminal-tab"
+    let target: UUID
+    @Binding var hovered: UUID?
+    let apply: @MainActor @Sendable (Data) -> Void
+
+    func dropEntered(info: DropInfo) { hovered = target }
+
+    func dropExited(info: DropInfo) {
+        if hovered == target { hovered = nil }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        hovered = nil
+        guard let provider = info.itemProviders(for: [Self.itemType]).first else { return false }
+        provider.loadDataRepresentation(forTypeIdentifier: Self.itemType) { [apply] data, _ in
+            guard let data else { return }
+            Task { @MainActor in apply(data) }
+        }
+        return true
     }
 }
 
