@@ -1,8 +1,9 @@
 #requires -Version 7.3
 <# pwsh -STA -File review-b10-files.ps1 -Package <integrated directory> -OutputDirectory <evidence>
-   -FixtureOnly verifies the bound daemon protocol without opening desktop windows. #>
+   -FixtureOnly verifies the bound daemon protocol without opening desktop windows.
+   -DefaultLimits keeps the daemon default request limits instead of the high-volume fixture limits. #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$FixtureOnly)
+param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$FixtureOnly, [switch]$DefaultLimits)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -195,6 +196,18 @@ try {
     $a = Fixture a
     $b = Fixture b
     WriteHosts @($a.profile, $b.profile)
+    if (!$DefaultLimits) {
+        @'
+enabled = true
+window_secs = 60
+default_source_per_minute = 1000
+default_host_per_minute = 1000
+default_tag_per_minute = 1000
+default_source_max_sessions = 16
+default_host_max_sessions = 16
+default_tag_max_sessions = 16
+'@ | Set-Content -LiteralPath (Join-Path $cfg 'execution_limits.toml') -Encoding utf8NoBOM
+    }
     'local-fixture' | Set-Content -LiteralPath (Join-Path $homeDir 'local.txt') -NoNewline
     $start = Spawn $cli @('daemon','start') $isolated
     Check ($start.WaitForExit(20000) -and $start.ExitCode -eq 0) 'Isolated daemon start failed.'

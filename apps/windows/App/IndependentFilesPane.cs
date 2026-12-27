@@ -89,13 +89,14 @@ internal sealed class IndependentFilesPane
 
         endpoint.SelectionChanged += async (_, _) =>
         {
-            if (painting || endpoint.SelectedItem is not HostChoice choice) return;
+            if (painting || endpoint.SelectedItem is not HostChoice choice || choice == active) return;
             Switch(choice);
             await Load(browser.Draft);
         };
         path.TextChanged += (_, _) =>
         {
-            if (painting) return;
+            // A WinUI TextChanged can arrive after ShowPath returns.
+            if (painting || string.Equals(path.Text, browser.Draft, StringComparison.Ordinal)) return;
             StopRead();
             browser.SetDraft(path.Text);
             status.Text = "按 Enter 或点击「前往」读取目录。";
