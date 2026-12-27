@@ -36,6 +36,7 @@ enum PaletteGroup: String, CaseIterable, Identifiable, Comparable, Sendable {
 
 enum PaletteDestination: Equatable {
     case module(NavigationModule)
+    case remote(RemotePaletteRequest)
     case page(ConsolePage)
     case activity(TunnelSection)
     case settings(SettingsSection)
@@ -635,7 +636,10 @@ enum PaletteModel {
     /// navigation/prefill: there is intentionally no approve, reject, delete,
     /// reset-config or execute-item destination in this enum.
     @MainActor
-    static func commands(for workspace: Workspace) -> [PaletteCommand] {
+    static func commands(for workspace: Workspace, query: String = "") -> [PaletteCommand] {
+        if workspace.remoteServiceName != nil {
+            return RemotePaletteModel.commands(for: workspace, query: query)
+        }
         let navigation = NavigationModule.shortcuts.map { module in
             PaletteCommand(id: "module:\(module.id)", group: .pages, title: module.title,
                            detail: L("打开当前服务中的模块"), shortcut: module.shortcutHint,
@@ -644,9 +648,6 @@ enum PaletteModel {
                                ? .enabled : .disabled(L("当前服务不提供此模块")),
                            destination: .module(module))
         }
-        // The ordinary palette contains local settings and action prefills.
-        // A remote window only exposes destinations bound to that service.
-        if workspace.remoteServiceName != nil { return navigation }
         var items = navigation
         let online = workspace.available
         let offlineReason = L("本地 daemon 离线或尚未就绪")
@@ -971,6 +972,9 @@ enum PaletteModel {
     /// disabled entry shows why instead of navigating to an empty page.
     @MainActor
     static func mcpCommands(query: String, workspace: Workspace? = nil) -> [PaletteCommand] {
+        if let workspace, workspace.remoteServiceName != nil {
+            return RemotePaletteModel.mcpCommands(query: query, workspace: workspace)
+        }
         let entries = McpPaletteDirectory.entries
         let request = McpDestinationRequest(query: query, entries: entries)
         let matches = request.map { [$0.entry] } ?? PaletteSearch.mcpResults(entries, query: query)

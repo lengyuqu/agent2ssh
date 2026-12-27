@@ -391,6 +391,10 @@ struct MainWindow: View {
         .onChange(of: workspace.remoteWorkflow.active?.instanceToken) { _, _ in
             closeCommandPalette(restoreFocus: false)
         }
+        .onChange(of: workspace.remoteWorkflow.busy || workspace.remoteWorkflow.needsReselection
+                  || servicePickerOpen) { _, blocked in
+            if blocked { closeCommandPalette(restoreFocus: false) }
+        }
         .overlay {
             if commandPaletteOpen, let scope = paletteNavigationScope {
                 CommandPalette(workspace: scope.workspace, mcpDirectory: commandPaletteMCPDirectory,
@@ -696,6 +700,7 @@ struct MainWindow: View {
               ModuleNavigationInput.allowsNavigation() else { return }
         let scope = workspace.remoteWorkflow.active.map { ModuleNavigationScope.current($0, onTerminal: $0.tabs.displayed) }
             ?? navigationScope
+        guard scope.workspace.isPresentedService, scope.workspace.pendingSnippet == nil else { return }
         paletteNavigationScope = scope
         scope.workspace.isCommandPaletteOpen = true
         paletteFocusReturn = CommandPaletteFocusReturn(window: window)
@@ -736,6 +741,14 @@ struct MainWindow: View {
     /// returned to the original surface. Every branch is navigation or a
     /// pre-fill through an existing confirmation-protected entry point.
     private func runPaletteCommand(_ destination: PaletteDestination) {
+        if case let .remote(request) = destination {
+            guard let source = paletteNavigationScope?.workspace,
+                  request.availability(in: source).isEnabled,
+                  ModuleNavigationInput.allowsNavigation() else { return }
+            closeCommandPalette(restoreFocus: false)
+            NotificationCenter.default.post(name: RemotePaletteRequest.notification, object: request)
+            return
+        }
         if case let .module(module) = destination {
             let scope = paletteNavigationScope
             closeCommandPalette(restoreFocus: false)
@@ -892,7 +905,7 @@ struct MainWindow: View {
             workspace.splitTerminal(direction)
         case .refresh:
             workspace.refresh()
-        case .module:
+        case .module, .remote:
             break
         }
     }

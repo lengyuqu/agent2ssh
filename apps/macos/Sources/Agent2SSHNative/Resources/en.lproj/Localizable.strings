@@ -5076,3 +5076,13 @@
 "%@ 条关联隧道已无法定位。" = "Related tunnels no longer located: %@.";
 "拓扑目标" = "Topology Destination";
 "当前远程服务不支持连通性检查。" = "This registered service does not support connectivity checks.";
+
+// Registered service command palette
+"当前远程服务离线或尚未就绪。" = "The selected remote service is offline or not ready.";
+"请先处理当前执行草稿，再从命令面板切换主机。" = "Finish or clear the current execution draft before switching hosts from the command palette.";
+"预填主机执行：%@" = "Prepare command for %@";
+"打开主机文件：%@" = "Open files on %@";
+"定位后台任务：%@" = "Find background task %@";
+"打开片段预览：%@" = "Preview snippet %@";
+"请先选择当前远程服务中的主机。" = "Select a host from the current remote service first.";
+"当前远程服务的命令面板没有此 MCP 工具的入口。" = "This MCP tool has no command palette action for the current remote service.";

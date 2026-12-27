@@ -31,10 +31,9 @@ struct CommandPalette: View {
 
     private var commands: [PaletteCommand] {
         if let mcpQuery {
-            guard workspace.remoteServiceName == nil else { return [] }
             return PaletteModel.mcpCommands(query: mcpQuery, workspace: workspace)
         }
-        return PaletteSearch.filter(PaletteModel.commands(for: workspace), query: state.query)
+        return PaletteSearch.filter(PaletteModel.commands(for: workspace, query: state.query), query: state.query)
     }
 
     private func grouped(_ results: [PaletteCommand]) -> [(PaletteGroup, [PaletteCommand])] {
@@ -244,7 +243,7 @@ struct CommandPalette: View {
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            if mcpQuery != nil {
+            if mcpQuery != nil, workspace.remoteServiceName == nil {
                 Button(L("工具组…")) { showMcpGroups.toggle() }
                     .font(.caption)
                     .accessibilityIdentifier("palette-mcp-groups")
@@ -314,6 +313,7 @@ struct CommandPalette: View {
     }
 
     private func choose(_ command: PaletteCommand) {
+        guard workspace.isPresentedService, ModuleNavigationInput.allowsNavigation() else { return }
         guard state.openedRevision == workspace.hostRevision,
               commands.contains(command) else {
             state.syncRevision(workspace.hostRevision)
