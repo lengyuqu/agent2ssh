@@ -46,11 +46,12 @@ public sealed partial class RecordingWindow : Window
         openWindows.Clear();
     }
 
-    internal RecordingWindow(RecordingInfo info, string body)
+    internal RecordingWindow(RecordingInfo info, string body, string? serviceAlias = null)
     {
         InitializeComponent();
         openWindows.Add(this);
-        Title = $"回放 · {info.Host}";
+        var source = serviceAlias == null ? "" : $"登记服务「{serviceAlias}」 · ";
+        Title = $"回放 · {source}{info.Host}";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
         AppWindow.TitleBar.ButtonForegroundColor = Colors.White;
@@ -71,7 +72,7 @@ public sealed partial class RecordingWindow : Window
         surface.Frame = vt.Frame(true);
         Host.Children.Add(surface);
 
-        RecordingLabel.Text = $"{info.Host} · {info.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
+        RecordingLabel.Text = $"{source}{info.Host} · {info.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
         Metadata.Text = $"{RecordingInfo.FormatDuration(info.DurationSeconds)} · {info.Width}×{info.Height} · " +
             $"{ForwardMetrics(info.SizeBytes)} · {frames.Count} 帧";
         TotalLabel.Text = RecordingInfo.FormatDuration(CastModel.Total(frames));
