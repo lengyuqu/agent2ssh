@@ -41,6 +41,8 @@ internal sealed partial class RegisteredFilesWindow : Window
     private readonly Button upload = Button("上传…", "Upload");
     private readonly Button download = Button("下载…", "Download");
     private readonly Button batch = Button("预填批处理…", "Batch");
+    private readonly Button sshHome = Button("SSH 主目录", "RemoteHome");
+    private readonly Button clearTransferTarget = Button("解除传输定位", "ClearTransferTarget");
     private readonly CheckBox parallel = Id(new CheckBox { Content = "最多三个文件并行" }, "Parallel");
     private DaemonClient? source;
     private RegisteredFilesInventory? inventory;
@@ -48,6 +50,7 @@ internal sealed partial class RegisteredFilesWindow : Window
     private RegisteredFilesLink? link;
     private ContentDialog? prompt;
     private RegisteredFilesPrefill? pendingOpen;
+    private RegisteredFilesPrefill? transferTarget;
     private bool loaded, loading, bindingControls, closed;
 
     internal bool Busy => loading || prompt != null || queue.Busy;
@@ -71,7 +74,7 @@ internal sealed partial class RegisteredFilesWindow : Window
         Grid.SetColumn(remote.Root, 1);
         panes.Children.Add(remote.Root);
         Add(panes, new GridLength(2, GridUnitType.Star));
-        Add(Bar(upload, download, batch, parallel));
+        Add(Bar(upload, download, batch, parallel, sshHome, clearTransferTarget));
         Add(BuildQueue(), new GridLength(1, GridUnitType.Star));
         Add(status);
         Add(Bar(close));
@@ -95,18 +98,32 @@ internal sealed partial class RegisteredFilesWindow : Window
             var prefill = pendingOpen;
             if (await Perform(ct => Connect(prefill?.Directory ?? ".", ct)) != null) return;
             pendingOpen = null;
-            if (prefill?.Paths is not { Length: > 0 } paths) return;
-            if (prefill.TransferNavigation)
+            if (prefill is { TransferNavigation: true } destination)
             {
-                remote.SelectName(paths[0][(paths[0].LastIndexOf('/') + 1)..]);
-                SetStatus($"已定位远端路径 {paths[0]}。请选择传输项目并核对复制预览中的目标。");
+                transferTarget = destination with { Directory = destination.Directory == "." ? remote.Listing?.Path : destination.Directory };
+                if (destination.Paths is [var path])
+                {
+                    var name = path[(path.LastIndexOf('/') + 1)..];
+                    bool found = remote.SelectName(name);
+                    SetStatus(destination.Upload ? $"上传目标为 {path}。请选择一个同名的本机文件。"
+                        : found ? $"已选中下载来源 {path}。请核对复制预览。" : $"此目录中没有 {path}。请核对文件名或解除定位。");
+                }
+                else SetStatus($"已定位 SSH 目录 {remote.Listing?.Path}。请选择传输项目并核对复制预览。");
+                Paint();
             }
-            else await OpenBatch(paths);
+            else if (prefill?.Paths is { Length: > 0 } paths) await OpenBatch(paths);
         };
         close.Click += (_, _) => Close();
         upload.Click += async (_, _) => await PrepareCopy(true);
         download.Click += async (_, _) => await PrepareCopy(false);
         batch.Click += async (_, _) => await OpenBatch(SelectedBatchPaths());
+        sshHome.Click += async (_, _) => await Perform(ct => ReadPane(remote, ".", ct));
+        clearTransferTarget.Click += (_, _) =>
+        {
+            transferTarget = null;
+            SetStatus("已解除传输定位。请重新选择文件和目标目录。");
+            Paint();
+        };
         WirePane(local);
         WirePane(remote);
         root.Loaded += async (_, _) =>
@@ -292,6 +309,12 @@ internal sealed partial class RegisteredFilesWindow : Window
             await Perform(ct => ReadPane(pane, pane.Path.Text, ct));
         };
         pane.Entries.SelectionChanged += (_, _) => Paint();
+        pane.Entries.KeyDown += async (_, args) =>
+        {
+            if (args.Key != VirtualKey.F5 || pane.Listing == null) return;
+            args.Handled = true;
+            await Perform(ct => ReadPane(pane, pane.Listing.Path, ct));
+        };
         pane.Entries.DoubleTapped += async (_, _) =>
         {
             if (pane.Listing != null && pane.Selected is [{ Directory: true } entry])
@@ -324,6 +347,7 @@ internal sealed partial class RegisteredFilesWindow : Window
         link?.Dispose();
         link = null;
         target = null;
+        transferTarget = null;
         remote.Show(null);
     }
 
@@ -341,8 +365,11 @@ internal sealed partial class RegisteredFilesWindow : Window
         local.Enable(!loading && prompt == null);
         remote.Enable(connected);
         bool canStream = canWrite && target?.Inventory.CanStream == true && local.Listing != null && remote.Listing != null;
-        upload.IsEnabled = canStream && local.Selected.Length > 0;
-        download.IsEnabled = canStream && remote.Selected.Length > 0;
+        upload.IsEnabled = canStream && local.Selected.Length > 0 && AllowsTransfer(true, remote.Listing!.Path, local.Selected);
+        download.IsEnabled = canStream && remote.Selected.Length > 0 && AllowsTransfer(false, remote.Listing!.Path, remote.Selected);
+        sshHome.IsEnabled = connected;
+        clearTransferTarget.Visibility = transferTarget == null ? Visibility.Collapsed : Visibility.Visible;
+        clearTransferTarget.IsEnabled = configurable;
         parallel.IsEnabled = configurable && !queue.Busy;
         batch.IsEnabled = canWrite && target?.Inventory.CanBatch == true && remote.Selected.Length is > 0 and <= 32;
         destination.Text = target?.Label ?? inventory?.Binding.Label ?? "";
@@ -350,6 +377,9 @@ internal sealed partial class RegisteredFilesWindow : Window
     }
 
     private void SetStatus(string text) => status.Text = text;
+
+    private bool AllowsTransfer(bool isUpload, string directory, TerminalFileEntry[] entries) =>
+        transferTarget == null || transferTarget.AllowsTransfer(isUpload, directory, entries);
 
     private sealed record HostChoice(HostEntry Host)
     {
@@ -401,11 +431,12 @@ internal sealed partial class RegisteredFilesWindow : Window
             Parent.IsEnabled = enabled && Listing != null;
         }
 
-        internal void SelectName(string name)
+        internal bool SelectName(string name)
         {
-            if (Entries.Items.OfType<EntryItem>().FirstOrDefault(item => item.Entry.Name == name) is not { } selected) return;
+            if (Entries.Items.OfType<EntryItem>().FirstOrDefault(item => item.Entry.Name == name) is not { } selected) return false;
             Entries.SelectedItem = selected;
             Entries.ScrollIntoView(selected);
+            return selected.Entry.Regular;
         }
 
         private sealed record EntryItem(TerminalFileEntry Entry)

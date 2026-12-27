@@ -32,7 +32,7 @@ internal sealed partial class RegisteredPaletteOperation
                 {
                     string host = Required("Host"), path = FilePath();
                     await Recheck(ct, [host]);
-                    var failure = await window.NavigateTransfer(scope.Binding, tool.Name, host, path);
+                    var failure = await window.NavigateFiles(scope.Binding, tool.Name, host, path);
                     if (failure != null) throw new InvalidDataException(failure);
                     status.Text = "已带入登记服务、SSH 主机和远端路径，请在传输窗口继续选择。";
                 });
@@ -195,6 +195,16 @@ internal sealed partial class RegisteredPaletteOperation
 
     private void DirectoryForm()
     {
+        if (scope.Has("sftp.browser.attach"))
+            ActionButton("打开登记文件窗口…", "Browse", async ct =>
+            {
+                string host = Required("Host");
+                string path = Optional("Path") == null ? "." : FilePath();
+                await Recheck(ct, [host]);
+                var failure = await window.NavigateFiles(scope.Binding, tool.Name, host, path);
+                if (failure != null) throw new InvalidDataException(failure);
+                status.Text = "已带入登记服务、SSH 主机和目录。请在文件窗口连接。";
+            });
         var offset = Text("Offset", "目录条目位移", "0");
         Text("Count", "每页条目数", "100");
         Text("Filter", "文件名过滤");

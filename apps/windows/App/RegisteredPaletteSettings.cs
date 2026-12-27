@@ -164,7 +164,7 @@ internal sealed partial class RegisteredPaletteOperation
 
     private void AuditForm()
     {
-        Text("Host", "主机别名（可选）", target.Host ?? "");
+        Text("Host", "主机别名（可选）", target.Host ?? "", readOnly: target.Host != null);
         Text("Agent", "Agent（可选）");
         Text("Decision", "决定（可选）");
         Text("Search", "关键词");
@@ -176,7 +176,7 @@ internal sealed partial class RegisteredPaletteOperation
             if (!AuditExportData.TryDate(Value("Since"), false, out var start) ||
                 !AuditExportData.TryDate(Value("Until"), true, out var end) || start > end)
                 throw new InvalidDataException("请核对起止日期。");
-            return new(Value("Host"), Value("Agent"), Value("Decision"), Value("Search"), start, end, Number("Limit", 1, 10000));
+            return new(Value("Host"), Value("Agent"), Value("Decision"), Value("Search"), start, end, Number("Limit", 1, 5000));
         }
         ActionButton("查询记录", "Read", ct => Inspect(RegisteredPaletteCall.Get(Filter().Path()), ct));
         if (tool.Name != "ssh_audit_export") return;
