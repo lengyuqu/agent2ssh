@@ -22,6 +22,8 @@ func until<T>(_ label: String, timeout: Double = 8, _ read: () -> T?) -> T {
         RunLoop.current.run(until: Date().addingTimeInterval(0.06))
     }
     _ = find { node in
+        if attribute(node, kAXRoleAttribute) as? String == kAXButtonRole,
+           let title = attribute(node, kAXTitleAttribute) as? String, !title.isEmpty { print("Button", title.prefix(40)) }
         if let value = attribute(node, kAXIdentifierAttribute) as? String,
            ["approval", "host-", "selected-", "independent-", "exec-", "remote-", "playbook", "topology", "related-", "page-", "activity-", "settings-", "proxy-", "key-", "tunnel", "palette-", "snippet-"].contains(where: value.hasPrefix) {
             print("AX", value, attribute(node, kAXRoleAttribute) as? String ?? "")
@@ -167,6 +169,7 @@ func setText(_ id: String, _ value: String) {
 }
 
 func labeled(_ title: String, in root: AXUIElement = app) {
+    print("Choose", title)
     let item = until(title) {
         find(root: root) { node in
             let role = attribute(node, kAXRoleAttribute) as? String

@@ -64,6 +64,17 @@ func tunnelCases(_ remote: Bool, locate: Bool) {
         let row = "tunnel-row-" + rule.id.uuidString
         if rule.host == "poc-b" { _ = wait(row) } else { gone(row) }
     }
+    if phase.hasSuffix("-batch") {
+        tap("tunnel-batch")
+        labeled("全选可见规则")
+        settleUI(0.65)
+        tap("tunnel-batch")
+        labeled("停止所选")
+        print("Confirm visible batch")
+        settleUI(0.6)
+        labeled("停止所选")
+        _ = until("two listeners stopped") { byID("tunnel-running-count").map(readText)?.contains("0 个监听中") == true ? true : nil }
+    }
     if locate {
         tap("tunnel-locate-host-" + first.id.uuidString)
         checkedHost("poc-b", remote: remote)
@@ -79,12 +90,47 @@ setbuf(stdout, nil)
 AXUIElementSetMessagingTimeout(app, 1.5)
 _ = wait("host-row-poc")
 settleUI(0.6)
-let remote = phase.hasPrefix("remote-") || ["state", "palette", "snippet", "mcp-files"].contains(phase)
+let remote = phase.hasPrefix("remote-") || ["state", "palette", "snippet", "mcp-files", "approval", "task", "mcp-exec"].contains(phase)
 if remote { usePeer() }
 
 switch phase {
-case "tunnels", "remote-tunnels", "tunnels-locate", "remote-tunnels-locate":
+case "tunnels-batch", "remote-tunnels-batch", "tunnels", "remote-tunnels", "tunnels-locate", "remote-tunnels-locate":
     tunnelCases(remote, locate: phase.hasSuffix("-locate"))
+case "scope":
+    tap("remote-workflow-picker")
+    tap("remote-workflow-select-scoped")
+    _ = wait("remote-workflow-host-poc")
+    _ = wait("remote-workflow-host-status-summary")
+    text("remote-workflow-host-status-poc", is: "状态未知")
+    ensureAbsent("remote-workflow-host-poc-b")
+    key(35, [.maskCommand, .maskShift])
+    setText("palette-search", "poc-b")
+    ensureAbsent("palette-row-host-locate:poc-b")
+    key(53)
+    tap("remote-workflow-local")
+    _ = wait("host-row-poc-b")
+case "approval":
+    let id = try String(contentsOf: bundle.deletingLastPathComponent().appending(path: "approval-id"), encoding: .utf8)
+    palette(id, "approval:" + id)
+    _ = wait("approval-card-" + id)
+    ensureAbsent("approval-notification-confirm")
+case "task":
+    let id = try String(contentsOf: bundle.deletingLastPathComponent().appending(path: "task-id"), encoding: .utf8)
+    palette(">ssh_task_status " + id, "mcp:ssh_task_status")
+    _ = wait("shared-task-" + id)
+    _ = wait("shared-task-output")
+case "mcp-exec":
+    palette(">ssh_exec poc-b", "mcp:ssh_exec")
+    text("exec-single-target", is: "poc-b")
+    _ = wait("remote-workflow-execution-source")
+    setText("exec-command", "echo UNSENT >> events")
+    bringMainForward()
+    key(35, [.maskCommand, .maskShift])
+    setText("palette-search", "poc exec")
+    _ = wait("palette-row-host-execution:poc")
+    key(53)
+    text("exec-command", is: "echo UNSENT >> events")
+    text("exec-single-target", is: "poc-b")
 case "state":
     text("remote-workflow-host-status-poc-b", is: "已保持连接")
     text("remote-workflow-host-status-poc", is: "未建立保持连接")
@@ -118,12 +164,25 @@ case "proxy", "remote-proxy":
         labeled("代理", in: wait("remote-management-section"))
     } else { chooseSetting("proxies") }
     _ = wait("proxy-edit-fixture-proxy")
+    let group = "proxy-locate-host-fixture-proxy-"
+    _ = wait("proxy-locate-host-different-poc")
+    ensureAbsent(group + "poc")
+    ensureAbsent(group + "z6")
+    tap(group + "expand")
+    _ = wait(group + "z6")
+    tap(group + "expand")
+    gone(group + "z6")
+    tap(group + "poc-b")
+    checkedHost("poc-b", remote: remote)
 case "key", "remote-key":
     if remote {
         tap("remote-workflow-management")
         tap("remote-management-keys")
     } else { chooseSetting("keys") }
     _ = wait("key-details-fixture-key")
+    ensureAbsent("key-locate-host-fixture-key-poc")
+    tap("key-locate-host-fixture-key-poc-b")
+    checkedHost("poc-b", remote: remote)
 default:
     fail("Unknown case")
 }

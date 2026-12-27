@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Real native host references and remote palette using disposable SSH services."""
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 import json
 from pathlib import Path
 import runpy
@@ -9,8 +11,13 @@ import shutil
 FIXTURE = runpy.run_path(str(Path(__file__).resolve().with_name("phase12-live.py")))
 
 
+APPROVAL = runpy.run_path(str(Path(__file__).with_name("m11-01-live.py")))
+
+
 def setup(case, endpoints):
     local, beta, peer, remote_beta = endpoints
+    if case == "approval":
+        APPROVAL["setup"](peer)
     for owner, other in [(local, beta), (peer, remote_beta)]:
         config = owner.profile / "hosts.json"
         hosts = json.loads(config.read_text())
@@ -42,6 +49,14 @@ def check(case, endpoints):
         rows = service.request("/forwards")
         assert len(rows) == 3
         (root / "rules.json").write_text(json.dumps(rows))
+    if case == "scope":
+        with (local.profile / "remotes.toml").open("a") as file:
+            file.write(f'\n[[remotes]]\nalias = "scoped"\nurl = "{peer.url}"\ntoken = "{peer._token}"\n'
+                       '[remotes.scope]\nallowed_hosts = ["poc"]\n')
+    if case == "task":
+        task = peer.request("/tasks", {"host": "poc", "command": "echo PHASE13-PEER",
+                                      "request_id": str(uuid4())})
+        (root / "task-id").write_text(task["task_id"])
     if case == "state":
         local.request("/connections/poc/connect", {})
         peer.request("/connections/poc-b/connect", {})
@@ -51,7 +66,27 @@ def check(case, endpoints):
         peer.request("/snippets", {"name": "fetch-demo", "command": "echo SHOULD_NOT_RUN >> events"})
     before = [service.request("/forwards") for service in (local, peer)]
     configs = [(endpoint.profile / "hosts.json").read_bytes() for endpoint in (local, peer)]
-    yield
+    if case == "approval":
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            row, future, read = APPROVAL["queue"](pool, peer, "M11_UNTOUCHED")
+            (root / "approval-id").write_text(row["id"])
+            try:
+                yield
+                assert read()["status"] == "pending" and not future.done()
+            finally:
+                if read()["status"] == "pending":
+                    APPROVAL["post"](peer, "/approvals/" + row["id"] + "/reject", {})
+    else:
+        yield
+    if case == "task":
+        assert len(peer.request("/tasks")["tasks"]) == 1
+        assert not local.request("/tasks")["tasks"]
+    if case.endswith("-batch"):
+        states = {row["id"]: row["state"] for row in service.request("/forwards/stats")}
+        assert len(states) == 3
+        for row in rows:
+            assert states[row["id"]] == ("active" if row["host"] == "poc" else "stopped"), states
+        print("PASS batch stopped exactly the two visible listeners")
     assert before == [service.request("/forwards") for service in (local, peer)]
     assert configs == [(endpoint.profile / "hosts.json").read_bytes() for endpoint in (local, peer)]
     print("PASS unchanged host configuration and tunnel rules", case, flush=True)
