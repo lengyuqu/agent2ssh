@@ -99,6 +99,25 @@ final class TerminalTabs {
         activate(tab.active, in: tab)
     }
 
+    /// Place the source at the target's original index, preserving both tabs and their panes.
+    @discardableResult
+    func move(_ source: UUID, onto target: UUID) -> Bool {
+        guard displayed, source != target,
+              let from = tabs.firstIndex(where: { $0.id == source }),
+              let to = tabs.firstIndex(where: { $0.id == target }) else { return false }
+        var reordered = tabs
+        let tab = reordered.remove(at: from)
+        reordered.insert(tab, at: to)
+        tabs = reordered
+        return true
+    }
+
+    func moveTarget(for source: UUID, by direction: TerminalTabMoveDirection) -> UUID? {
+        guard let index = tabs.firstIndex(where: { $0.id == source }) else { return nil }
+        let target = index + direction.rawValue
+        return tabs.indices.contains(target) ? tabs[target].id : nil
+    }
+
     /// The callback from an AppKit terminal must never switch tabs or pages.
     func focusFromView(_ session: TerminalSession) -> Bool {
         guard displayed, let tab = currentTab, tab.visibleSessions.contains(where: { $0 === session }) else {
@@ -204,6 +223,36 @@ final class TerminalTabs {
 
     func endAll() {
         for session in sessions { session.close() }
+    }
+}
+
+enum TerminalTabMoveDirection: Int, CaseIterable {
+    case left = -1
+    case right = 1
+}
+
+/// Each rendered tab strip owns its drag state. The provider only carries a
+/// nonce, so another strip cannot apply the drop, even over the same workspace.
+@MainActor
+final class TerminalTabDrag {
+    private var pending: (nonce: Data, source: UUID, instance: UUID)?
+
+    func begin(_ source: UUID, instance: UUID) -> Data {
+        let nonce = Data(UUID().uuidString.utf8)
+        pending = (nonce, source, instance)
+        return nonce
+    }
+
+    func cancel() {
+        pending = nil
+    }
+
+    @discardableResult
+    func drop(_ nonce: Data, onto target: UUID, tabs: TerminalTabs, instance: UUID, presented: Bool) -> Bool {
+        guard let pending, pending.nonce == nonce else { return false }
+        cancel()
+        guard presented, pending.instance == instance else { return false }
+        return tabs.move(pending.source, onto: target)
     }
 }
 
