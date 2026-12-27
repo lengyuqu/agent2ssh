@@ -266,7 +266,9 @@ public sealed partial class MainWindow
         string? alias = SelectedContainerAlias;
         bool remote = alias != null;
         bool supported = connected && (remote || client!.Supports(RemoteContainerService.Discovery)) && !containersUnavailable;
-        ContainerServiceTarget.IsEnabled = connected && !containerStarting;
+        // Loading the registration list replaces the combo items. A user selection
+        // made against the outgoing list would be lost when that read finishes.
+        ContainerServiceTarget.IsEnabled = connected && !containerStarting && !containerRegistryLoading;
         ContainerServiceRefresh.IsEnabled = connected && !containerRegistryLoading && !containerStarting &&
             client!.Supports(RemoteContainerService.Workflow);
         ShowText(ContainerServiceStatus, containerRegistryNotice ?? (!connected ? "尚未连接本地 daemon。" :

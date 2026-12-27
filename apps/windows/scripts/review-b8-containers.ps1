@@ -276,6 +276,7 @@ function Selection-Item($scope, [string]$pattern) {
     }
 }
 function Select-Combo($scope, [string]$id, [string]$pattern) {
+    Write-Host "Selecting $id · $pattern"
     Until { Enabled $scope $id } "Missing combo $id"
     $combo = Find $scope $id
     $expanded = $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
@@ -374,6 +375,7 @@ try {
     Set-Text $main ContainerSearch $containerName
     Check (!(Container-Row)) 'The default local service exposed the peer container'
     Click $main ContainerServiceRefresh
+    Until { Enabled $main ContainerServiceRefresh } 'Registration refresh did not finish'
     Select-Combo $main ContainerServiceTarget $alias
     Until { Enabled $main ContainerRefresh } 'Peer container discovery did not finish'
     Select-Combo $main ContainerRuntimeFilter 'docker'
