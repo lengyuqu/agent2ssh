@@ -65,6 +65,7 @@ function Start-Isolated([string]$binary, [string[]]$arguments, [switch]$redirect
     $start.UseShellExecute = $false
     $start.WorkingDirectory = if ($dockerClient) { $temp } elseif ($binary -eq $cli) { Split-Path -Parent $cli } else { $packageRoot }
     $start.RedirectStandardOutput = $start.RedirectStandardError = $redirect.IsPresent
+    $start.RedirectStandardInput = $dockerClient.IsPresent
     $start.CreateNoWindow = $redirect.IsPresent
     foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
     if (!$dockerClient) {
@@ -191,7 +192,7 @@ try {
     Docker-Command @('image', 'inspect', '--format', '{{.Id}}', $SshdImage) | Out-Null
     $fixture = Start-Isolated $docker @('run', '--rm', '-i', '--name', $container,
         '--publish', "127.0.0.1:$($sshPort):$sshPort", '-e', 'A2S_FIXTURE_LISTEN=0.0.0.0',
-        $SshdImage, "$sshPort", '/tmp/fixture-client', 'sftp', 'b9-merge') -redirect -dockerClient
+        $SshdImage, "$sshPort", '/tmp/fixture-client', 'sftp', 'a') -redirect -dockerClient
     $ready = $fixture.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(35)).GetAwaiter().GetResult()
     Check ($ready -match '^READY (.+)$') "OpenSSH fixture did not start [$ready]"
     $user = $Matches[1]
