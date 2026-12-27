@@ -217,7 +217,9 @@ final class Workspace {
     func supports(_ capability: AgentCapability) -> Bool {
         available && hostCapabilities.contains(capability.rawValue)
     }
-    var authenticating: Bool { tabs.sessions.contains { $0.isOpening } || !openingConnections.isEmpty }
+    var authenticating: Bool {
+        quickTerminal.session?.isOpening == true || tabs.sessions.contains { $0.isOpening } || !openingConnections.isEmpty
+    }
     private var openingConnections = Set<String>()
     var approvals: [Approval] { review.pending }
     private(set) var decisions = Set<String>()
@@ -227,6 +229,7 @@ final class Workspace {
     private(set) var gateChanging = false
     private(set) var gate: Gate?
     let tabs = TerminalTabs()
+    let quickTerminal = QuickTerminalWindow()
     let workRecovery = WorkRecovery()
     var recoveredSnippet: SnippetWorkDraft?
     @ObservationIgnored let execution = ExecutionCoordinator()
@@ -633,7 +636,8 @@ final class Workspace {
 
     private func adoptRemoteInventory(_ inventory: RemoteWorkflowInventory) throws {
         let latestRoutes = try inventory.hostRoutes()
-        for session in tabs.live {
+        let live = tabs.live + [quickTerminal.session].compactMap { $0 }
+        for session in live where !session.isClosed {
             let before = remoteRoutes[session.host].map(RemoteEditorRoutePayload.init)
             let after = latestRoutes[session.host].map(RemoteEditorRoutePayload.init)
             if !inventory.hosts.contains(where: session.matches) || before != after {
@@ -650,6 +654,7 @@ final class Workspace {
     func markRemoteOffline() {
         guard remoteServiceName != nil else { return }
         available = false
+        quickTerminal.session?.close()
         tabs.endAll()
     }
 
@@ -703,8 +708,10 @@ final class Workspace {
             await self?.run(lifecycleID: id, skipInitialPrepare: true, revalidate: true)
         }
         for session in tabs.live { session.probeAfterSystemChange() }
+        quickTerminal.session?.probeAfterSystemChange()
         if let remote = remoteWorkflow.active {
             for session in remote.tabs.live { session.probeAfterSystemChange() }
+            remote.quickTerminal.session?.probeAfterSystemChange()
             remote.containerTerminal?.probeAfterSystemChange()
             Task { [weak self] in await self?.remoteWorkflow.refreshActive() }
         }
@@ -838,6 +845,7 @@ final class Workspace {
 
     func stop() {
         fileBrowser.close()
+        quickTerminal.close()
         closeContainerTerminal()
         systemConnectionRecovery = nil
         if remoteServiceName != nil {
@@ -964,6 +972,7 @@ final class Workspace {
     }
 
     private func invalidateInFlight() {
+        quickTerminal.session?.close()
         if !tasks.isEmpty {
             actionError = L("服务连接已变化。正在处理的操作结果待确认，请刷新核对。")
             recovery.capture(.writeOutcomeUnknown)
@@ -2304,6 +2313,57 @@ final class Workspace {
         } finished: { _ in }
     }
 
+    private func quickTerminalRoute(_ host: String) -> SharedHostRoute? {
+        guard available, remoteAllowsTerminal, daemon != nil, revision != nil,
+              remoteWorkflow.active == nil, !remoteWorkflow.busy,
+              quickTerminal.session == nil, host != "local", !host.hasPrefix("local:"),
+              let route = sharedHostRoute(host),
+              route.host.initCommand?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+        else { return nil }
+        return route
+    }
+
+    func canOpenQuickTerminal(host: String) -> Bool { quickTerminalRoute(host) != nil }
+
+    func canOpenApprovalQuickTerminal(_ request: Approval) -> Bool {
+        guard approvals.contains(request), let route = quickTerminalRoute(request.host) else { return false }
+        return request.context?.hostAddress.map { $0 == route.host.host } ?? true
+    }
+
+    func prepareAuditQuickTerminal(_ entry: AuditEntry) -> QuickTerminalPlan? {
+        guard let route = quickTerminalRoute(entry.host),
+              let command = AuditReplay.of(entry).insertableText,
+              QuickTerminalPlan.prepare(command) != nil
+        else { return nil }
+        return QuickTerminalPlan(route: route, command: command, instance: instanceToken,
+                                 revision: hostRevision, service: remoteServiceName)
+    }
+
+    func isCurrentAuditQuickTerminal(_ plan: QuickTerminalPlan) -> Bool {
+        instanceToken == plan.instance && hostRevision == plan.revision
+            && remoteServiceName == plan.service
+            && quickTerminalRoute(plan.route.host.name).map(RemoteEditorRoutePayload.init)
+                == RemoteEditorRoutePayload(route: plan.route)
+    }
+
+    func openQuickTerminal(host: String, command: String?) {
+        guard let route = quickTerminalRoute(host), let daemon, let revision else { return }
+        let prefill = command.flatMap(QuickTerminalPlan.prepare)
+        guard command == nil || prefill != nil else { return }
+        let session = tabs.makeQuickTerminal(for: route.host)
+        session.prepareQuickPrefill(prefill)
+        quickTerminal.open(session, workspace: self)
+        startTerminal(session, on: daemon, revision: revision, restoredRoute: RemoteEditorRoutePayload(route: route))
+    }
+
+    func moveQuickTerminalToTabs() {
+        guard available, let session = quickTerminal.takeLiveSession() else { return }
+        tabs.adoptQuickTerminal(session)
+        selectTerminal(session)
+        mainPageRequest = .terminal
+        broadcastLiveDidChange()
+    }
+
     func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil) {
         if let reopening, reopening.recoveryIntent != nil {
             reconnectRestoredPane(reopening)
@@ -2397,6 +2457,7 @@ final class Workspace {
         for session in tabs.sessions {
             session.view.highlightRules = current
         }
+        quickTerminal.session?.view.highlightRules = current
     }
 
     /// Re-reads everything a configuration write (snapshot restore, template

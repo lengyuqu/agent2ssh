@@ -4977,3 +4977,15 @@
 "请输入不同于原文的非空命令。" = "Enter a command that differs from the original.";
 "服务未确认审批改写。" = "The service did not confirm the approval rewrite.";
 "当前服务无法定位审批的执行目标。" = "The current service could not resolve the approval’s execution target.";
+"快捷终端" = "Quick Terminal";
+"打开快捷终端" = "Open Quick Terminal";
+"移入主终端" = "Move to Main Terminal";
+"结束快捷终端" = "End Quick Terminal";
+"待插入的审计命令" = "Prefilled audit command";
+"丢弃预填" = "Discard Prefill";
+"插入输入行" = "Insert into Input Line";
+"在快捷终端预填…" = "Prefill in Quick Terminal…";
+"核对快捷终端预填" = "Review Quick Terminal Prefill";
+"确认后打开终端并预填此命令。" = "Confirm to open the terminal with this command ready to insert.";
+"确认并预填" = "Confirm and Prefill";
+"服务或目标已变化，请重新选择。" = "The service or target changed. Choose the target again.";
