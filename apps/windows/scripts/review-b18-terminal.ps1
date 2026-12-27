@@ -504,7 +504,7 @@ public static class B18TerminalDesktop
         Search-Host $hostAlias
         $null = Await {
             $item = Control RegisteredPaletteTerminal
-            $item -and !$item.Current.IsEnabled -and ((Label RegisteredPaletteStatus) + $item.Current.HelpText) -match '路由|支持|daemon'
+            $item -and !$item.Current.IsEnabled -and ((Label RegisteredPaletteStatus) + (Label RegisteredPaletteHostNotice) + $item.Current.HelpText) -match '路由|支持|daemon'
         } 'Legacy peer did not clearly disable bound terminal actions.'
         Same-State $changedState (State) 'The old peer capability fixture was contacted over WebSocket.'
         Pass 'A peer without terminal.bound_route showed a refusal and received no WebSocket upgrade.'

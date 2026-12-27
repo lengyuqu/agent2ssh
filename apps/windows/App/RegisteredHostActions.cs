@@ -77,6 +77,7 @@ internal sealed partial class RegisteredPaletteWindow
         hostTerminal.Content = focus ? "聚焦主机终端" : "打开主机终端";
         var refusal = route == null ? "该主机缺少完整 SSH 路由。" : RegisteredTerminalTarget.Refusal(bound.Binding);
         hostReason.Text = refusal ?? "";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(hostTerminal, hostReason.Text);
         hostTerminal.IsEnabled = refusal == null;
         hostFiles.IsEnabled = route != null && bound.NonFile && bound.Has("sftp.browser.attach");
         preparedHost = (bound, selected, focus);
@@ -129,6 +130,7 @@ internal sealed partial class RegisteredConnectionsWindow
         terminal.Content = focusTerminal ? "聚焦主机终端" : "打开主机终端";
         string? refusal = row.Route == null ? "该主机缺少完整 SSH 路由。" : RegisteredTerminalTarget.Refusal(target);
         terminalNotice.Text = refusal ?? "";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(terminal, terminalNotice.Text);
         terminal.IsEnabled = refusal == null;
         files.IsEnabled = row.Route != null && target.Peer.Capabilities?.Contains("sftp.browser.attach") == true;
     }
