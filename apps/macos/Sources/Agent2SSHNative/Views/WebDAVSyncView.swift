@@ -53,7 +53,7 @@ struct WebDAVSyncView: View {
                     Button(L("取消"), role: .cancel) { store.cancelConfirmation(id: plan.id) }
                         .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("webdav-confirm-cancel")
-                    Button(plan.confirmTitle, role: plan.kind == .push ? nil : .destructive) {
+                    Button(plan.confirmTitle, role: plan.isDestructive ? .destructive : nil) {
                         Task {
                             guard workspace.instanceToken == instance, workspace.hostRevision == revision,
                                   workspace.isPresentedService else {
@@ -83,6 +83,7 @@ struct WebDAVSyncView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 form
+                if store.hasLocalAutoBackup { autoBackup }
                 actions
                 NoticeLineView(text: store.actionNotice, error: false, identifier: "webdav-notice")
                 NoticeLineView(text: store.actionError, error: true, identifier: "webdav-error")
@@ -174,6 +175,22 @@ struct WebDAVSyncView: View {
         }
     }
 
+    private var autoBackup: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(L("本机 WebDAV 自动备份"), isOn: Binding(
+                get: { store.autoBackupEnabled }, set: { store.setAutoBackupEnabled($0) }))
+                .disabled(!store.canToggleAutoBackup)
+                .accessibilityIdentifier("webdav-auto-backup")
+            NoticeLineView(text: store.autoBackupState.message, error: store.autoBackupState.isError,
+                           identifier: "webdav-auto-status")
+            if store.autoBackupNeedsReview {
+                Button(L("读取状态以核对上传")) { Task { await store.reviewAutoBackup() } }
+                    .disabled(store.busy != nil || store.loading)
+                    .accessibilityIdentifier("webdav-auto-review")
+            }
+        }
+    }
+
     private func savedSecretPlaceholder(saveName: String) -> String {
         let configured = saveName.contains("加密") ? store.hasSavedSyncPassword : store.hasSavedPassword
         return configured ? L("已保存，留空保留") : saveName
@@ -232,6 +249,8 @@ struct WebDAVSyncView: View {
         case .testing: return L("正在测试连接…")
         case .pulling: return L("正在下载并校验备份…")
         case .pushing: return L("正在加密并上传备份…")
+        case .enablingAutoBackup: return L("正在核对已保存的 WebDAV 目标…")
+        case .autoBackingUp: return L("正在自动备份…")
         case .restoring: return L("正在恢复云端配置…")
         }
     }

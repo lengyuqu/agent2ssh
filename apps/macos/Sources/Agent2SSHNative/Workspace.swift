@@ -513,6 +513,9 @@ final class Workspace {
         recordingPlayer.attach(self)
         configSync.onConfigChanged = { [weak self] in self?.configDidChange() }
         webdav.onConfigChanged = { [weak self] in self?.configDidChange() }
+        tunnels.onConfigurationChanged = { [weak self] revision in
+            self?.noteLocalWebDavChange(revision: revision)
+        }
         rules.onHighlightRulesChanged = { [weak self] in self?.applyHighlightRulesToTerminals() }
         clipboard.redact = { [weak self] text in
             guard let self else {
@@ -1470,7 +1473,12 @@ final class Workspace {
         integrations.bind(daemon, revision: revision, capabilities: hostCapabilities)
         if let revision {
             configSync.bind(self, revision: revision, capabilities: hostCapabilities)
-            webdav.bind(self, revision: revision, capabilities: hostCapabilities)
+            let instance = instanceToken
+            webdav.bind(self, revision: revision, capabilities: hostCapabilities,
+                        autoBackupDirectory: remoteServiceName == nil ? health.configDir : nil) { [weak self] in
+                guard let self else { return false }
+                return self.instanceToken == instance && self.isCurrentLocalWebDavBinding(revision: revision)
+            }
             recordings.bind(self, revision: revision)
             containers.bind(self, revision: revision, capabilities: hostCapabilities)
             rules.bind(self, revision: revision, capabilities: hostCapabilities)
@@ -3145,21 +3153,34 @@ final class Workspace {
         return try await daemon.post(HostGroup.self, "/host-groups", body: group, revision: revision)
     }
 
+    private func isCurrentLocalWebDavBinding(revision: UUID) -> Bool {
+        remoteServiceName == nil && available && isPresentedService
+            && daemon != nil && hostRevision == revision && self.revision == revision
+    }
+
+    private func noteLocalWebDavChange(revision: UUID) {
+        if isCurrentLocalWebDavBinding(revision: revision) { webdav.noteAutoBackupChange() }
+    }
+
     func saveProxy(_ proxy: ProxyWrite, revision: UUID?) async throws -> HostProxy {
         let (daemon, revision) = try managementService(canWriteProxies, revision: revision)
         defer { refresh([.hosts, .connections]) }
         let sensitive = remoteServiceName != nil && proxy.password != nil
         guard !sensitive || canEditCredentials else { throw Self.bindingChangedForDeletion }
-        return try await daemon.post(HostProxy.self, sensitive ? "/protected/proxies" : "/proxies",
-                                     body: proxy, revision: revision)
+        let saved = try await daemon.post(HostProxy.self, sensitive ? "/protected/proxies" : "/proxies",
+                                          body: proxy, revision: revision)
+        noteLocalWebDavChange(revision: revision)
+        return saved
     }
 
     func removeChoice(_ id: String, proxy: Bool, revision: UUID?) async throws -> Bool {
         let (daemon, revision) = try managementService(proxy ? canWriteProxies : canWriteGroups, revision: revision)
         defer { refresh([.hosts, .connections, .groups]) }
         let resource = proxy ? "proxies" : "host-groups"
-        return try await daemon.mutate(RemovedResponse.self, "/\(resource)/\(DaemonSettings.pathSegment(id))",
-                                       method: "DELETE", revision: revision).removed
+        let removed = try await daemon.mutate(RemovedResponse.self, "/\(resource)/\(DaemonSettings.pathSegment(id))",
+                                              method: "DELETE", revision: revision).removed
+        if removed && proxy { noteLocalWebDavChange(revision: revision) }
+        return removed
     }
 
     func removeKey(_ name: String, revision: UUID?) async throws {
@@ -3168,6 +3189,7 @@ final class Workspace {
             let result = try await daemon.mutate(RemovedResponse.self, "/keys/by-name/\(DaemonSettings.pathSegment(name))",
                                                  method: "DELETE", revision: revision)
             guard result.removed else { throw DaemonError(message: L("密钥未删除。")) }
+            noteLocalWebDavChange(revision: revision)
         } catch let error as DaemonError where error.kind == .resultUnknown {
             let keys = try? await managedKeys(revision: revision)
             let status = keys.map {
@@ -3230,6 +3252,7 @@ final class Workspace {
                 hosts.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 selected = saved.name
                 actionNotice = L("已保存主机 \(saved.name)。")
+                noteLocalWebDavChange(revision: revision)
             }
         } catch let error as DaemonError where error.kind == .resultUnknown {
             let refreshed = try? await readHosts(from: daemon, revision: revision)
@@ -3561,6 +3584,7 @@ final class Workspace {
                 hosts.removeAll { $0.name == host.name }
                 if selected == host.name { selected = nil }
                 actionNotice = L("已删除主机 \(host.name)。")
+                noteLocalWebDavChange(revision: revision)
             }
         } catch let error as DaemonError where error.kind == .resultUnknown {
             _ = try? await readHosts(from: daemon, revision: revision)
@@ -3577,6 +3601,7 @@ final class Workspace {
         do {
             let added = try await daemon.post([Host].self, "/hosts/import",
                                               body: url.map { HostImport(path: $0.path) }, revision: revision)
+            if !added.isEmpty { noteLocalWebDavChange(revision: revision) }
             _ = try? await readHosts(from: daemon, revision: revision)
             return added
         } catch let error as DaemonError where error.kind == .resultUnknown {
@@ -3756,12 +3781,15 @@ final class Workspace {
     func writeKey(_ write: ManagedKey.Write, revision: UUID?) async throws -> ManagedKey {
         let (daemon, revision) = try managementService(canManageKeys, revision: revision)
         do {
+            let saved: ManagedKey
             switch write {
             case let .generate(body):
-                return try await daemon.post(ManagedKey.self, "/keys/generate", body: body, revision: revision, timeout: 45)
+                saved = try await daemon.post(ManagedKey.self, "/keys/generate", body: body, revision: revision, timeout: 45)
             case let .copy(body):
-                return try await daemon.post(ManagedKey.self, "/keys/import", body: body, revision: revision)
+                saved = try await daemon.post(ManagedKey.self, "/keys/import", body: body, revision: revision)
             }
+            noteLocalWebDavChange(revision: revision)
+            return saved
         } catch let error as DaemonError where error.kind == .resultUnknown {
             let keys = try? await managedKeys(revision: revision)
             let status = keys.map {
