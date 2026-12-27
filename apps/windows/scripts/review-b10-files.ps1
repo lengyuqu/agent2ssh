@@ -206,7 +206,8 @@ try {
     Check ('sftp.batch.bound_route' -in $health.capabilities -and 'sftp.managed_exchange_tree' -in $health.capabilities) 'Independent SFTP unavailable.'
     $before = @(Api '/sessions' | Where-Object { $_ }).Count
     if ($FixtureOnly) {
-        $profile = @(Api '/hosts' | Where-Object name -EQ $a.profile.name)[0]
+        $profile = @(foreach ($hostEntry in (Api '/hosts')) { if ($hostEntry.name -ceq $a.profile.name) { $hostEntry } })[0]
+        Check ($null -ne $profile) 'Fixture SSH host missing from daemon inventory.'
         $bound = @{ host = $a.profile.name; source = 'native'; expected_route = @{ profiles = @($profile); proxies = @() } }
         $resolved = Api '/sftp/file' POST ($bound + @{ path = $folder; action = 'resolve' })
         $list = Api '/sftp/entries' POST ($bound + @{ path = $resolved.path; offset = 0; limit = 1000 })
