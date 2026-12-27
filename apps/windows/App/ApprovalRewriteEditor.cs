@@ -22,7 +22,7 @@ public sealed partial class MainWindow
 
     private async Task OpenApprovalRewrite(Approval item)
     {
-        if (closed || exiting || closeDialog || editDialogOpen || gateDialog != null ||
+        if (!ApprovalActionsAvailable ||
             review is not { SnapshotError: null, Snapshot: { ApprovalInstance: Guid instance } snapshot } connection)
             return;
         var plan = new ApprovalRewritePlan(item, instance);
@@ -210,13 +210,14 @@ public sealed partial class MainWindow
 
         editDialogOpen = true;
         refreshApprovalRewrite = Paint;
-        Paint();
+        UpdateCardActions(connection);
         try { await dialog.ShowAsync(); }
         catch (Exception ex) { ApprovalLocateStatus.Text = $"无法打开审批改写 · {ex.Message}"; }
         finally
         {
             refreshApprovalRewrite = null;
             editDialogOpen = false;
+            if (!closed) UpdateCardActions(review);
         }
     }
 }

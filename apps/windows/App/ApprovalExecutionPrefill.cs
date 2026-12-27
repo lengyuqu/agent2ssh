@@ -11,6 +11,13 @@ public sealed partial class MainWindow
 {
     private sealed record ApprovalPrefillRoute(HostEntry[] Hosts, HostProxy[] Proxies, SharedHostRoute Route);
     private bool readingApprovalPrefill;
+    private bool ApprovalActionsAvailable => !closed && !exiting && !closeDialog && !editDialogOpen &&
+        gateDialog == null && !readingApprovalPrefill && !rejectingVisibleApprovals;
+
+    private bool ApprovalPrefillStillPending(ReviewConnection connection, Approval item, Guid instance) =>
+        IsCurrentReview(connection) && !connection.Decisions.ContainsKey(item.Id) && !IsRewriteUncertain(connection, item.Id) &&
+        connection is { SnapshotError: null, Snapshot: { } current } && current.ApprovalInstance == instance &&
+        ApprovalRewritePlan.IsPending(item, DateTimeOffset.UtcNow) && ApprovalRewritePlan.HasExactRow(current, item);
 
     private async Task<ApprovalPrefillRoute> ReadApprovalPrefillRoute(ReviewConnection connection, Approval item,
         Guid instance, CancellationToken ct)
@@ -25,8 +32,7 @@ public sealed partial class MainWindow
         var hosts = await hostsTask;
         var proxies = await proxiesTask;
         var snapshot = await reviewTask;
-        if (!IsCurrentReview(connection) || !ApprovalRewritePlan.IsPending(item, DateTimeOffset.UtcNow) ||
-            !ApprovalRewritePlan.HasExactRow(snapshot, item))
+        if (!ApprovalPrefillStillPending(connection, item, instance) || !ApprovalRewritePlan.HasExactRow(snapshot, item))
             throw new InvalidOperationException("审批内容、状态或实例已变化。");
         if (ApprovalPrefillTarget.Resolve(item, hosts) == null ||
             SharedHostRoute.Create(item.Host, hosts, proxies) is not { } route ||
@@ -38,15 +44,14 @@ public sealed partial class MainWindow
 
     private async Task PrefillApprovalExecution(Approval item)
     {
-        if (closed || exiting || closeDialog || editDialogOpen || gateDialog != null || readingApprovalPrefill ||
-            review is not { SnapshotError: null, Snapshot: { ApprovalInstance: Guid instance } snapshot } connection ||
-            !ApprovalRewritePlan.IsPending(item, DateTimeOffset.UtcNow) ||
-            !ApprovalRewritePlan.HasExactRow(snapshot, item))
+        if (!ApprovalActionsAvailable || review is not { Snapshot.ApprovalInstance: Guid instance } connection ||
+            connection.Decisions.ContainsValue(WriteStage.Sending) || !ApprovalPrefillStillPending(connection, item, instance))
             return;
 
         var source = connection.Client;
         var ct = connection.Token;
         readingApprovalPrefill = true;
+        UpdateCardActions(connection);
         try
         {
             var destination = await ReadApprovalPrefillRoute(connection, item, instance, ct);
@@ -63,7 +68,7 @@ public sealed partial class MainWindow
             bool applied = false;
             void Apply(ApprovalPrefillRoute latest)
             {
-                if (!IsCurrentReview(connection) || exiting || closeDialog || !ApprovalRewritePlan.IsPending(item, DateTimeOffset.UtcNow) ||
+                if (exiting || closeDialog || !ApprovalPrefillStillPending(connection, item, instance) ||
                     ExecutionWindow.Open != current || current?.ReadApprovalPrefillInput() != input ||
                     current?.ApprovalPrefillRefusal(source) != null)
                     throw new InvalidOperationException("审批或工作台草稿已变化，请重新预填。");
@@ -95,7 +100,11 @@ public sealed partial class MainWindow
         {
             if (IsCurrentReview(connection)) ApprovalLocateStatus.Text = $"预填未完成 · {SharedCoreModel.ErrorText(ex)}";
         }
-        finally { readingApprovalPrefill = false; }
+        finally
+        {
+            readingApprovalPrefill = false;
+            if (!closed) UpdateCardActions(review);
+        }
     }
 }
 
