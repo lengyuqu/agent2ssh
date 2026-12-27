@@ -4,7 +4,7 @@ import Testing
 
 @MainActor
 struct IndependentFileLiveTests {
-    private static let fixture = ProcessInfo.processInfo.environment["AGENT2SSH_M10_02_FIXTURE"]
+    private nonisolated static let fixture = ProcessInfo.processInfo.environment["AGENT2SSH_M10_02_FIXTURE"]
 
     @Test(.enabled(if: IndependentFileLiveTests.fixture != nil))
     func filePaneUsesSelectedDaemonWithoutPTYAndRejectsExpiredTargets() async throws {
