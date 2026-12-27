@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real native host references and remote palette using disposable SSH services."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 import time
@@ -62,7 +62,7 @@ def check(case, endpoints):
         task = peer.request("/tasks", {"host": "poc", "command": "echo PHASE13-PEER",
                                       "request_id": str(uuid4())})
         (root / "task-id").write_text(task["task_id"])
-    if case in ("state", "transition"):
+    if case in ("state", "transition", "offline"):
         local.request("/connections/poc/connect", {})
         peer.request("/connections/poc-b/connect", {})
         assert {row["host"] for row in peer.request("/connections") if row["connected"]} == {"poc-b"}
@@ -71,7 +71,18 @@ def check(case, endpoints):
         peer.request("/snippets", {"name": "fetch-demo", "command": "echo SHOULD_NOT_RUN >> events"})
     before = [service.request("/forwards") for service in (local, peer)]
     configs = [(endpoint.profile / "hosts.json").read_bytes() for endpoint in (local, peer)]
-    if case == "transition":
+    if case == "offline":
+        relay_factory = runpy.run_path(str(Path(__file__).with_name("m8-05-live.py")))["start_relay"]
+        with ExitStack() as stack:
+            relay = relay_factory(stack, int(peer.addr.rsplit(":", 1)[1]),
+                                  silence_file=root / "pause-http")
+            registry = local.profile / "remotes.toml"
+            relay_url = f"http://127.0.0.1:{relay.server_address[1]}"
+            registry.write_text(registry.read_text().replace(peer.url, relay_url))
+            yield
+            assert relay.counters()["discarded_bytes"] > 0
+            print("PASS actual loopback packets discarded and original service restored")
+    elif case == "transition":
         def change():
             deadline = time.monotonic() + 26
             while not (root / "read-status").exists():

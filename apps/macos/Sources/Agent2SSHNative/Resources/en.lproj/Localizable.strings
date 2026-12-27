@@ -5102,3 +5102,5 @@
 "打开片段预览：%@" = "Preview snippet %@";
 "请先选择当前远程服务中的主机。" = "Select a host from the current remote service first.";
 "当前远程服务的命令面板没有此 MCP 工具的入口。" = "This MCP tool has no command palette action for the current remote service.";
+
+"该主机已删除或连接配置已变化，请重新选择。" = "The host was deleted or its connection settings changed. Select it again.";
