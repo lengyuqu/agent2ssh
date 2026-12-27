@@ -87,11 +87,12 @@ enum IndependentFileAPI {
     }
 
     static func localFileRoots(_ urls: [URL]) async throws -> [DirectoryTransferRoot] {
-        try await Task.detached {
+        let invalid = directoryChanged
+        return try await Task.detached {
             var directories: [Data: FileListing] = [:]
             var roots: [DirectoryTransferRoot] = []
             for url in urls {
-                guard url.isFileURL, FilePath.validName(url.lastPathComponent) else { throw directoryChanged }
+                guard url.isFileURL, FilePath.validName(url.lastPathComponent) else { throw invalid }
                 let directory = url.deletingLastPathComponent().path
                 let key = Data(directory.utf8)
                 let listing: FileListing
