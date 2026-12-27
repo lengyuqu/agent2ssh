@@ -3,21 +3,34 @@ import SwiftUI
 
 struct CredentialsView: View {
     let workspace: Workspace
-    @Bindable var layout: LayoutPreferences
+    let remoteContext: RemoteCredentialContext?
     private var store: CredentialStore { workspace.credentials }
-    private var available: Bool { workspace.available }
+    private var available: Bool {
+        guard let remoteContext else { return workspace.remoteServiceName == nil && workspace.available }
+        return workspace.remoteCredentialContext == remoteContext
+    }
     @State private var editor: Editor?
+
+    init(workspace: Workspace, layout _: LayoutPreferences) {
+        self.workspace = workspace
+        self.remoteContext = nil
+    }
+
+    init(workspace: Workspace, remoteContext: RemoteCredentialContext) {
+        self.workspace = workspace
+        self.remoteContext = remoteContext
+    }
 
     private enum Editor: Identifiable, Equatable {
         case unlock(UnlockIntent)
         case changePassword
-        case answer(AuthenticationPrompt)
+        case answer(AuthenticationPrompt, binding: UUID)
 
         var id: String {
             switch self {
             case let .unlock(intent): intent.id
             case .changePassword: "change-password"
-            case let .answer(prompt): prompt.id
+            case let .answer(prompt, _): prompt.id
             }
         }
     }
@@ -25,9 +38,14 @@ struct CredentialsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                if let remoteContext {
+                    Label(L("所选远程服务：\(remoteContext.service)"), systemImage: "server.rack")
+                        .accessibilityIdentifier("remote-credentials-target")
+                }
                 if !available {
-                    Label(L("等待本地 daemon"), systemImage: "circle.dotted")
-                } else if !store.supported {
+                    Label(remoteContext == nil ? L("等待本地 daemon") : L("登记服务的凭据管理暂不可用。"),
+                          systemImage: "circle.dotted")
+                } else if !store.canRead {
                     Label(L("当前 daemon 版本未声明凭据解锁能力。"), systemImage: "info.circle")
                     Text(L("可通过现有桌面版或 CLI 管理凭据。"))
                         .font(.callout).foregroundStyle(.secondary)
@@ -37,9 +55,10 @@ struct CredentialsView: View {
                     Divider()
                     prompts
                 }
-                if workspace.canCachePassphrase {
+                if available, remoteContext == nil ? workspace.canCachePassphrase : workspace.canCacheRegisteredPassphrase {
                     Divider()
-                    PassphraseCacheView(workspace: workspace, revision: workspace.hostRevision)
+                    PassphraseCacheView(workspace: workspace, revision: workspace.hostRevision,
+                                        remoteContext: remoteContext)
                         .id(workspace.hostRevision)
                 }
             }
@@ -59,16 +78,21 @@ struct CredentialsView: View {
                     detail: L("共享 daemon 和已打开的 SSH 会话会继续运行。请重新加载其他客户端，并保留恢复旧备份需要的原主密码。"),
                     fieldLabel: L("新主密码"), confirmation: true, submitLabel: L("更改主密码")
                 ) { store.changePassword($0) }
-            case let .answer(prompt):
+            case let .answer(prompt, binding):
+                let detail = remoteContext.map { L("所选远程服务：\($0.service)") + "\n" + prompt.promptText }
+                    ?? prompt.promptText
                 SecretEntrySheet(
-                    title: L("回答 SSH 提示"), detail: prompt.promptText, fieldLabel: L("一次性应答"),
+                    title: L("回答 SSH 提示"), detail: detail, fieldLabel: L("一次性应答"),
                     confirmation: false, submitLabel: L("发送应答")
-                ) { store.answer(prompt.nonce, value: $0) }
+                ) {
+                    guard available else { return }
+                    store.answer(prompt, value: $0, binding: binding)
+                }
             }
         }
-        .onChange(of: store.revision) { _, _ in editor = nil }
+        .onChange(of: store.bindingID) { _, _ in editor = nil }
         .onChange(of: store.pending) { _, current in
-            if case let .answer(prompt) = editor, !current.contains(prompt) {
+            if case let .answer(prompt, _) = editor, !current.contains(prompt) {
                 editor = nil
             }
         }
@@ -76,12 +100,14 @@ struct CredentialsView: View {
 
     private var activeEditor: Binding<Editor?> {
         Binding(get: {
-            guard available, store.supported else { return nil }
+            guard available, store.canRead else { return nil }
             switch editor {
-            case let .unlock(intent): return store.status?.intent == intent ? editor : nil
-            case .changePassword: return store.canChangePassword && store.status?.canRotate == true ? editor : nil
-            case let .answer(prompt):
-                return !store.promptReadFailed && store.pending.contains(prompt)
+            case let .unlock(intent):
+                return remoteContext == nil && store.canUnlock && store.status?.intent == intent ? editor : nil
+            case .changePassword:
+                return remoteContext == nil && store.canChangePassword && store.status?.canRotate == true ? editor : nil
+            case let .answer(prompt, binding):
+                return store.bindingID == binding && !store.promptReadFailed && store.pending.contains(prompt)
                     && store.answerStates[prompt.nonce] == nil ? editor : nil
             case nil: return nil
             }
@@ -114,9 +140,14 @@ struct CredentialsView: View {
                     .disabled(store.checkingStatus || store.unlocking)
                     .accessibilityIdentifier("credential-refresh")
             }
-            if store.unlocking {
+            if remoteContext != nil {
+                if let guide = store.status?.registeredRecoveryGuide {
+                    Text(guide).font(.callout).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("remote-credential-recovery")
+                }
+            } else if store.unlocking {
                 ProgressView(L("正在处理主密码…")).controlSize(.small)
-            } else if let intent = store.status?.intent {
+            } else if store.canUnlock, let intent = store.status?.intent {
                 Button(intent.title) { editor = .unlock(intent) }
                     .accessibilityIdentifier("credential-open")
             } else if store.canChangePassword, store.status?.canRotate == true {
@@ -150,9 +181,11 @@ struct CredentialsView: View {
                             Text(prompt.shortID).font(.caption.monospaced()).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 5)
-                        Button(store.answerStates[prompt.nonce]?.label ?? L("回答")) { editor = .answer(prompt) }
-                            .disabled(store.answerStates[prompt.nonce] != nil)
-                            .accessibilityIdentifier("prompt-answer-\(prompt.shortID)")
+                        Button(store.answerStates[prompt.nonce]?.label ?? L("回答")) {
+                            editor = .answer(prompt, binding: store.bindingID)
+                        }
+                        .disabled(store.answerStates[prompt.nonce] != nil)
+                        .accessibilityIdentifier("prompt-answer-\(prompt.shortID)")
                     }
                 }
             }
@@ -167,13 +200,30 @@ struct CredentialsView: View {
 private struct PassphraseCacheView: View {
     let workspace: Workspace
     let revision: UUID?
-    @State private var rememberHost: Host?
+    let remoteContext: RemoteCredentialContext?
+    @State private var selectedRegisteredHost: String?
+    @State private var rememberHost: PassphraseCacheHost?
     @State private var confirmingClear = false
     @State private var busy = false
     @State private var message: String?
 
-    private var host: Host? {
-        workspace.hosts.first { $0.name == workspace.selected && $0.canUsePath }
+    private var host: PassphraseCacheHost? {
+        let alias = remoteContext == nil ? workspace.selected : selectedRegisteredHost
+        return alias.flatMap(workspace.passphraseCacheHost)
+    }
+
+    private var current: Bool {
+        guard revision == workspace.hostRevision else { return false }
+        guard let remoteContext else { return true }
+        return workspace.remoteCredentialContext == remoteContext && workspace.canCacheRegisteredPassphrase
+    }
+
+    private var activeRememberHost: Binding<PassphraseCacheHost?> {
+        Binding(get: {
+            guard current, let rememberHost else { return nil }
+            if remoteContext != nil, rememberHost != host { return nil }
+            return rememberHost
+        }, set: { rememberHost = $0 })
     }
 
     var body: some View {
@@ -181,28 +231,48 @@ private struct PassphraseCacheView: View {
             Text(L("临时私钥口令")).font(.headline)
             Text(L("供共享 daemon 的新 SSH 认证使用，重启即清空。主机表单中的持久口令单独保存。"))
                 .font(.callout).foregroundStyle(.secondary)
-            Text(host.map { L("主机：\($0.name)") } ?? L("从左侧选中主机后可管理其临时口令。"))
-                .accessibilityIdentifier("cache-selected-host")
+            if remoteContext != nil {
+                Picker(L("选择主机"), selection: $selectedRegisteredHost) {
+                    Text(L("选择主机")).tag(String?.none)
+                    ForEach(workspace.hosts.compactMap { workspace.passphraseCacheHost($0.name) }) { host in
+                        Text(host.id).tag(Optional(host.id))
+                    }
+                }
+                .accessibilityIdentifier("remote-cache-host")
+            } else {
+                Text(host.map { L("主机：\($0.id)") } ?? L("从左侧选中主机后可管理其临时口令。"))
+                    .accessibilityIdentifier("cache-selected-host")
+            }
             HStack {
                 if let host {
                     Button(L("记忆口令…")) { rememberHost = host }
                         .accessibilityIdentifier("cache-remember")
-                    Button(L("清除这台")) { change(.forget(host: host.name), success: L("已清除「\(host.name)」的临时口令。")) }
-                        .accessibilityIdentifier("cache-forget")
+                    Button(L("清除这台")) {
+                        change(.forget(host: host.id), target: host, success: L("已清除「\(host.id)」的临时口令。"))
+                    }
+                    .accessibilityIdentifier("cache-forget")
                 }
                 Button(L("清空临时口令…")) { confirmingClear = true }
                     .accessibilityIdentifier("cache-clear")
             }
-            .disabled(busy)
+            .disabled(busy || !current)
             if let message { Text(message).font(.callout).accessibilityIdentifier("cache-message") }
         }
-        .sheet(item: $rememberHost) { host in
+        .sheet(item: activeRememberHost) { host in
+            let detail = remoteContext.map { L("所选远程服务：\($0.service)") + "\n" } ?? ""
             SecretEntrySheet(
-                title: L("为「\(host.name)」记忆口令"), detail: L("请填写其 SSH 私钥的口令。"),
+                title: L("为「\(host.id)」记忆口令"), detail: detail + L("请填写其 SSH 私钥的口令。"),
                 fieldLabel: L("私钥口令"), confirmation: false, submitLabel: L("记忆口令")
-            ) { change(.remember(host: host.name, value: $0), success: L("已记忆「\(host.name)」的临时口令，可尝试新建连接。")) }
+            ) {
+                change(.remember(host: host.id, value: $0), target: host,
+                       success: L("已记忆「\(host.id)」的临时口令，可尝试新建连接。"))
+            }
         }
-        .alert(L("清空共享 daemon 的临时口令？"), isPresented: $confirmingClear) {
+        .onChange(of: host) { _, _ in
+            if remoteContext != nil { rememberHost = nil }
+        }
+        .alert(remoteContext.map { L("清空「\($0.service)」的临时口令？") }
+               ?? L("清空共享 daemon 的临时口令？"), isPresented: $confirmingClear) {
             Button(L("取消"), role: .cancel) {}
             Button(L("清空"), role: .destructive) {
                 change(.clear, success: L("已清空 daemon 的临时口令。"))
@@ -213,20 +283,28 @@ private struct PassphraseCacheView: View {
         }
     }
 
-    private func change(_ request: Workspace.PassphraseChange, success: String) {
-        guard revision == workspace.hostRevision else { return }
+    private func change(_ request: Workspace.PassphraseChange, target: PassphraseCacheHost? = nil,
+                        success: String) {
+        guard current, !busy else { return }
+        if remoteContext != nil, let target, target != host { return }
         busy = true
         message = nil
         Task {
             defer { busy = false }
             do {
-                try await workspace.changePassphrase(request, revision: revision)
-                guard workspace.hostRevision == revision else { return }
+                if let remoteContext {
+                    try await workspace.changeRegisteredPassphrase(request, target: target, context: remoteContext)
+                } else {
+                    try await workspace.changePassphrase(request, revision: revision)
+                }
+                guard current else { return }
                 message = success
             } catch {
-                guard workspace.hostRevision == revision else { return }
+                guard current else { return }
                 if let error = error as? DaemonError, error.kind == .resultUnknown {
                     message = L("结果待确认。缓存中的口令无法查询，可用新连接核对实际认证。")
+                } else if remoteContext != nil {
+                    message = L("无法更新临时口令。请刷新登记服务，核对目标和访问权限。")
                 } else {
                     message = error.localizedDescription
                 }

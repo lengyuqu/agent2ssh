@@ -5202,3 +5202,12 @@
 "无法读取已保存的 WebDAV 配置，请刷新后重试。" = "Could not read the saved WebDAV configuration. Refresh and try again.";
 "读取状态以核对上传" = "Refresh Status to Check Upload";
 "正在核对已保存的 WebDAV 目标…" = "Checking the saved WebDAV destination…";
+"登记服务的凭据管理暂不可用。" = "Credential management is currently unavailable for this registered service.";
+"请在登记服务所在设备恢复系统钥匙串或本机密钥文件，然后刷新状态。" = "Restore the system keychain or local key file on the device running the registered service, then refresh the status.";
+"请在登记服务所在设备使用原主密码恢复已有凭据，然后刷新状态。" = "On the device running the registered service, restore the existing credentials with the original master password, then refresh the status.";
+"请在登记服务所在设备解锁凭据库，然后刷新状态。" = "Unlock the credential store on the device running the registered service, then refresh the status.";
+"请在登记服务所在设备初始化凭据库，然后刷新状态。" = "Set up the credential store on the device running the registered service, then refresh the status.";
+"清空「%@」的临时口令？" = "Clear all temporary passphrases on “%@”?";
+"无法更新临时口令。请刷新登记服务，核对目标和访问权限。" = "Could not update the temporary passphrase. Refresh the registered service, then check the target and your access.";
+"服务或主机访问已变化，请重新选择目标。" = "Service or host access has changed. Select the target again.";
+"当前无法查询登记服务的凭据状态。" = "The registered service’s credential status is currently unavailable.";

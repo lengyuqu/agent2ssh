@@ -582,7 +582,8 @@ struct RemoteWorkflowView: View {
         case .approvals: return NavigationModule.approvals.isAvailable(in: workspace)
         case .anomalies, .audit: return NavigationModule.audit.isAvailable(in: workspace)
         case .tunnels: return NavigationModule.tunnels.isAvailable(in: workspace)
-        case .credentials, .diagnostics: return false
+        case .credentials: return workspace.remoteCredentialContext != nil
+        case .diagnostics: return false
         }
     }
 
@@ -602,7 +603,10 @@ struct RemoteWorkflowView: View {
             auditPrefill = nil
             module = .audit
         case .tunnels: module = .tunnels
-        case .credentials, .diagnostics: return
+        case .credentials:
+            openRemoteManagement(.settings(.credentials))
+            return
+        case .diagnostics: return
         }
         navigateModule(ModuleNavigationRequest(module: module, scope: .init(workspace)))
     }
