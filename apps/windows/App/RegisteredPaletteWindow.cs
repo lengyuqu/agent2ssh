@@ -257,15 +257,17 @@ internal sealed class RegisteredPaletteWindow : Window
             var candidate = new RegisteredPaletteOperation(this, broker, selected, tool, target, lifetime.Token);
             await candidate.LoadInitial(timeout.Token);
             RequireBroker(broker);
-            operation = candidate;
-            root.Children.Clear();
+
             var content = new Grid { RowSpacing = 12 };
             content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            if (back.Parent is Grid parent) parent.Children.Remove(back);
             content.Children.Add(back);
             Grid.SetRow(candidate.View, 1);
             content.Children.Add(candidate.View);
+            root.Children.Clear();
             root.Children.Add(content);
+            operation = candidate;
             return null;
         }
         catch (Exception failure) { return Failure(failure); }
@@ -304,6 +306,9 @@ internal sealed class RegisteredPaletteWindow : Window
 
     private void ShowPalette()
     {
+        // Keep a single Back button, but detach it from the form being retired.
+        // WinUI does not release that parent when just removing the outer grid.
+        if (back.Parent is Grid previous) previous.Children.Remove(back);
         operation = null;
         root.Children.Clear();
         root.Children.Add(palette);

@@ -212,6 +212,7 @@ function Activate-Control($control) { $control.GetCurrentPattern([Windows.Automa
 function Click([string]$id) {
     Activate-Control (Await { $item = Control $id; if ($item -and $item.Current.IsEnabled) { $item } } "Palette control $id unavailable.")
 }
+. "$PSScriptRoot/registered-selection.ps1"
 function Select-Service([string]$alias) {
     $box = Await { $item = Control Service; if ($item -and $item.Current.IsEnabled) { $item } } 'Service picker unavailable.'
     $expand = $box.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
@@ -224,10 +225,8 @@ function Select-Service([string]$alias) {
                 }
             }
         } "Service choice $alias unavailable."
-        $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    } finally {
-        if ($expand.Current.ExpandCollapseState -eq 'Expanded') { $expand.Collapse() }
-    }
+        Select-RegisteredRow $box $item $expand $alias
+    } catch { throw }
 }
 function Text-Value([string]$id) {
     $control = Control $id

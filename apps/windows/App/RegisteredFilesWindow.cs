@@ -151,7 +151,8 @@ internal sealed partial class RegisteredFilesWindow : Window
         Close();
     }
 
-    internal async Task<string?> OpenAsync(RegisteredConnectionBinding binding, string tool, string arguments)
+    internal async Task<string?> OpenAsync(RegisteredConnectionBinding binding, string tool, string arguments,
+        ExpectedExecRoute? expectedRoute = null, Func<bool>? currentSelection = null)
     {
         if (closed || loading || prompt != null) return "登记文件窗口正在处理其他操作。";
         RegisteredFilesPrefill prefill;
@@ -161,7 +162,11 @@ internal sealed partial class RegisteredFilesWindow : Window
         {
             await Bind(binding.Alias, binding, ct);
             if (inventory?.Issue is { } issue) throw new IOException(issue);
+            if (currentSelection?.Invoke() == false) throw new DaemonInstanceChangedException();
             if (prefill.Host == null) return;
+            if (expectedRoute != null && (inventory?.Snapshot.Find(prefill.Host)?.Route is not { } actual ||
+                !RegisteredConnectionOperation.SameRoute(expectedRoute, actual)))
+                throw new IOException("文件目标路由已变化，请重新选择。");
             SelectHost(prefill.Host);
             pendingOpen = prefill;
             remote.Path.Text = prefill.Directory ?? ".";

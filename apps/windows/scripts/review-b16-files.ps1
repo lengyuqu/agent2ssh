@@ -181,6 +181,7 @@ function Set-Path([string]$side, [string]$value) {
     Click "${side}Go"
     $null = Await { (Control "${side}Go").Current.IsEnabled -and (Read-Label 'Status') -like '*已读取*' } "$side did not browse $value."
 }
+. "$PSScriptRoot/registered-selection.ps1"
 function Select-Combo([string]$id, [string]$prefix) {
     $combo = Await { $item = Control $id; if ($item -and $item.Current.IsEnabled) { $item } } "Picker $id unavailable."
     $expand = $combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
@@ -194,10 +195,8 @@ function Select-Combo([string]$id, [string]$prefix) {
                 }
             }
         } "Cannot select $prefix in $id."
-        $selected.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    } finally {
-        if ($expand.Current.ExpandCollapseState -eq 'Expanded') { $expand.Collapse() }
-    }
+        Select-RegisteredRow $combo $selected $expand $prefix -Prefix
+    } catch { throw }
 }
 function Select-Files([string]$side, [string[]]$prefixes) {
     $list = Control "${side}Entries"

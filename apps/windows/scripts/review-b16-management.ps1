@@ -188,6 +188,7 @@ function Set-Field([string]$id, [string]$text) {
     $field = Await { $item = Control $id; if ($item -and $item.Current.IsEnabled) { $item } } "Field $id unavailable."
     $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($text)
 }
+. "$PSScriptRoot/registered-selection.ps1"
 function Select-Item([string]$id, [string]$name, [switch]$Expand, [switch]$Contains) {
     $box = Await { $item = Control $id; if ($item -and $item.Current.IsEnabled) { $item } } "Selector $id unavailable."
     $pattern = if ($Expand) { $box.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern) }
@@ -200,10 +201,8 @@ function Select-Item([string]$id, [string]$name, [switch]$Expand, [switch]$Conta
                 }
             }
         } "Choice $name unavailable in $id."
-        $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    } finally {
-        if ($pattern -and $pattern.Current.ExpandCollapseState -eq 'Expanded') { $pattern.Collapse() }
-    }
+        Select-RegisteredRow $box $item $pattern $name -Contains:$Contains
+    } catch { throw }
 }
 function Dialog([string]$id) {
     Await { Windows | ForEach-Object { Find $_ "RegisteredManagement$id" } | Select-Object -First 1 } "Dialog $id did not appear."

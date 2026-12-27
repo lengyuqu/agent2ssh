@@ -18,7 +18,7 @@ public sealed partial class MainWindow
         if (registeredPalette is { } existing) return existing;
         RegisteredPaletteWindow? window = null;
         window = new RegisteredPaletteWindow(this, (target, tool, args) =>
-            NavigateRegistered(target, tool, args, () => window == registeredPalette && window?.NavigationCurrent(target) == true));
+            NavigateRegistered(target, tool, args, () => window == registeredPalette && window?.NavigationCurrent(target) == true, window));
         window.Closed += (_, _) => { if (window == registeredPalette) registeredPalette = null; };
         return registeredPalette = window;
     }
@@ -64,7 +64,7 @@ public sealed partial class MainWindow
     }
 
     private async Task<string?> NavigateRegistered(RegisteredConnectionBinding target, string tool, string arguments,
-        Func<bool> callerCurrent)
+        Func<bool> callerCurrent, RegisteredPaletteWindow? originatingPalette = null)
     {
         const string stale = "登记服务或来源选择已变化，请刷新后重试。";
         if (registeredNavigating || locatingRegisteredHost) return "正在定位另一项登记服务操作，请稍后重试。";
@@ -90,6 +90,9 @@ public sealed partial class MainWindow
                 case "ssh_connect":
                 case "ssh_disconnect":
                     string host = tool == "connections" ? RegisteredLink.Field(arguments, "host") : arguments;
+                    if (originatingPalette != null && host.Length != 0 &&
+                        (fresh.Find(host)?.Route is not { } route || !originatingPalette.NavigationRouteCurrent(target, host, route)))
+                        return "所选 SSH 主机路由已变化，请从命令面板重新选择。";
                     return ConnectionsWindow().ShowDirectory(source, fresh, tool, host);
                 case "keys":
                     return await KeysWorkspace().ShowInventory(source, bound,
@@ -105,8 +108,14 @@ public sealed partial class MainWindow
                 case "palette":
                     return await PaletteWorkspace().OpenAsync(bound, arguments);
                 case "ssh_sftp_ls":
-                case "files":
-                    return await FilesWorkspace().OpenAsync(bound, tool, arguments);
+                case "ssh_sftp_upload":
+                case "ssh_sftp_download":
+                    var requested = RegisteredFilesPrefill.Parse(tool, arguments);
+                    var expected = requested.Host == null ? null : fresh.Find(requested.Host)?.Route;
+                    if (requested.Host != null && (expected == null ||
+                        originatingPalette != null && !originatingPalette.NavigationRouteCurrent(target, requested.Host, expected)))
+                        return "文件目标路由已变化，请重新选择。";
+                    return await FilesWorkspace().OpenAsync(bound, tool, arguments, expected, Current);
                 case "management":
                 case "proxies":
                 case "policies":
