@@ -1604,21 +1604,64 @@ final class Workspace {
         return target
     }
 
-    func approvalExecutionPrefill(_ request: Approval) async -> (target: SingleTarget, command: String)? {
-        let instance = instanceToken
-        let frozenRevision = revision
-        if request.host.hasPrefix("local:") { await refreshLocalEnvironments() }
-        guard instanceToken == instance, revision == frozenRevision,
-              review.pending.contains(request), let target = approvalPrefillTarget(request) else { return nil }
-        return (target, request.command)
+    /// Keep the user's draft byte-for-byte. Whitespace-only drafts carry the
+    /// original request, including any whitespace the requester supplied.
+    static func carriedApprovalCommand(_ request: Approval, draft: String?) -> String {
+        guard let draft, !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return request.command
+        }
+        return draft
     }
 
-    func openApprovalInExecution(_ request: Approval) async {
-        guard let prefill = await approvalExecutionPrefill(request) else {
-            noteError(L("当前服务无法定位审批的执行目标。"))
-            return
+    private func approvalDraftIsCurrent(_ request: Approval, plan: ApprovalRewritePlan?) -> Bool {
+        guard available, review.pending.contains(request),
+              approvalReviewEligibility(request.id).isReady else { return false }
+        return plan.map { $0.request == request && owns($0) } ?? true
+    }
+
+    func approvalExecutionPrefill(_ request: Approval, draft: String? = nil,
+                                  plan: ApprovalRewritePlan? = nil) async
+        -> (target: SingleTarget, command: String)? {
+        let instance = instanceToken
+        let frozenRevision = revision
+        guard approvalDraftIsCurrent(request, plan: plan) else { return nil }
+        if request.host.hasPrefix("local:") { await refreshLocalEnvironments() }
+        // Tests can seed an in-memory workbench with no connection. A connected
+        // workspace also checks that the exact request still belongs to the daemon.
+        if daemon != nil {
+            guard let (_, rows) = try? await notificationApprovalSnapshot(revision: frozenRevision),
+                  rows.contains(request) else { return nil }
         }
+        guard !Task.isCancelled, instanceToken == instance, revision == frozenRevision,
+              approvalDraftIsCurrent(request, plan: plan),
+              let target = approvalPrefillTarget(request) else { return nil }
+        return (target, Self.carriedApprovalCommand(request, draft: draft))
+    }
+
+    func openApprovalInExecution(_ request: Approval, draft: String?, plan: ApprovalRewritePlan?,
+                                 sourceIsOpen: () -> Bool) async -> Bool {
+        guard let prefill = await approvalExecutionPrefill(request, draft: draft, plan: plan),
+              !Task.isCancelled, sourceIsOpen() else { return false }
         execution.launch(target: prefill.target, command: prefill.command)
+        return true
+    }
+
+    func copyApprovalCommand(_ request: Approval, draft: String? = nil, plan: ApprovalRewritePlan? = nil,
+                             sourceID: UUID, sourceIsOpen: @escaping () -> Bool = { true }) async
+        -> ClipboardCopyResult {
+        let instance = instanceToken
+        let frozenRevision = revision
+        let isCurrent = {
+            !Task.isCancelled && sourceIsOpen() && self.instanceToken == instance &&
+                self.revision == frozenRevision && self.approvalDraftIsCurrent(request, plan: plan)
+        }
+        guard isCurrent() else { return .failed(L("审批内容或状态已变化，请重新核对。")) }
+        let result = await clipboard.copy(text: Self.carriedApprovalCommand(request, draft: draft),
+                                          sourceId: sourceID) { redacted in
+            guard isCurrent() else { return false }
+            return self.clipboard.writeClipboard(redacted)
+        }
+        return isCurrent() ? result : .superseded
     }
 
     var canReviewApprovalNotifications: Bool {
@@ -1635,19 +1678,44 @@ final class Workspace {
         review.replaceApprovals(rows)
     }
 
+    func prepareApprovalListDecision(_ request: Approval,
+                                     decision: ApprovalNotificationDecision) async throws -> ApprovalNotificationPlan {
+        guard let revision, review.pending.contains(request) else {
+            throw DaemonError(message: L("审批内容或状态已变化，请重新核对。"))
+        }
+        let route = SystemNotifier.Route(kind: .approval, id: request.id, host: request.host,
+                                         revision: revision, decision: decision)
+        let plan = try await prepareApprovalNotification(route)
+        guard plan.request == request else {
+            throw DaemonError(message: L("审批内容或状态已变化，请重新核对。"))
+        }
+        return plan
+    }
+
     func prepareApprovalNotification(_ route: SystemNotifier.Route) async throws -> ApprovalNotificationPlan {
         guard let decision = route.decision, let revision = route.revision else {
             throw DaemonError(message: L("无法确认通知对应的 daemon 实例。"))
         }
+        let workspaceInstance = instanceToken
         let (request, instance) = try await verifyNotificationApproval(id: route.id, revision: revision)
-        return ApprovalNotificationPlan(request: request, revision: revision,
-                                        daemonInstance: instance, decision: decision)
+        return ApprovalNotificationPlan(request: request, revision: revision, daemonInstance: instance,
+                                        workspaceInstance: workspaceInstance, serviceName: remoteServiceName,
+                                        decision: decision)
     }
 
     func confirmApprovalNotification(_ confirmed: ApprovalNotificationPlan) async throws {
+        try await confirmApprovalReview(confirmed) { true }
+    }
+
+    func confirmApprovalReview(_ confirmed: ApprovalNotificationPlan, sourceIsOpen: () -> Bool) async throws {
+        guard confirmed.workspaceInstance == instanceToken, confirmed.serviceName == remoteServiceName else {
+            throw DaemonError(message: L("审批所属服务已变化，请重新打开该请求。"))
+        }
         let (fresh, instance) = try await verifyNotificationApproval(id: confirmed.request.id,
                                                                     revision: confirmed.revision)
-        guard confirmed.matches(fresh, revision: confirmed.revision, daemonInstance: instance),
+        try Task.checkCancellation()
+        guard sourceIsOpen(), confirmed.workspaceInstance == instanceToken,
+              confirmed.matches(fresh, revision: confirmed.revision, daemonInstance: instance),
               respond(to: fresh.id, approve: confirmed.decision.approve, confirmed: confirmed) else {
             throw DaemonError(message: L("审批内容或状态已变化，请重新核对。"))
         }
