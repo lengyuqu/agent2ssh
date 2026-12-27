@@ -116,7 +116,7 @@ struct ManagedKeysView: View {
     }
 
     private func keyRow(_ key: ManagedKey) -> some View {
-        let references = workspace.hosts.filter { key.matches(path: $0.keyPath) }.map(\.name)
+        let references = referencedHosts(for: key)
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Button {
@@ -139,8 +139,17 @@ struct ManagedKeysView: View {
                         .accessibilityIdentifier("key-delete-\(key.id)")
                 }
             }
-            Text(references.isEmpty ? L("暂无主机引用") : L("主机：\(references.joined(separator: L("、")))"))
-                .font(.caption).foregroundStyle(.secondary)
+            if choose == nil {
+                HostReferenceList(workspace: workspace, aliases: references, source: .key(key),
+                                  identifier: "key-locate-host-\(key.id)") {
+                    if workspace.remoteServiceName != nil { dismiss() }
+                }
+                .disabled(busy || !loaded)
+            } else {
+                let names = HostReferenceList.ordered(references)
+                Text(names.isEmpty ? L("暂无主机引用") : L("主机：\(names.joined(separator: L("、")))"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if selectedKey == key.id {
                 Text(key.privatePath).font(.caption.monospaced()).textSelection(.enabled)
                 if key.publicKey.isEmpty {
@@ -153,6 +162,13 @@ struct ManagedKeysView: View {
         }
     }
 
+    private func referencedHosts(for key: ManagedKey) -> [String] {
+        let remote = workspace.remoteServiceName != nil
+        return workspace.hosts.compactMap { host in
+            HostReferenceSource.keyMatches(key, path: host.keyPath, remote: remote) ? host.name : nil
+        }
+    }
+
     private func prepareDeletion(_ key: ManagedKey) {
         let revision = workspace.hostRevision
         busy = true
@@ -161,7 +177,7 @@ struct ManagedKeysView: View {
             do {
                 try await workspace.managementHosts(revision: revision)
                 guard workspace.hostRevision == revision else { return }
-                let references = workspace.hosts.filter { key.matches(path: $0.keyPath) }.map(\.name)
+                let references = HostReferenceList.ordered(referencedHosts(for: key))
                 if references.isEmpty { deleting = key }
                 else { message = L("请先修改引用此密钥的主机：\(references.joined(separator: L("、")))。") }
             } catch {
