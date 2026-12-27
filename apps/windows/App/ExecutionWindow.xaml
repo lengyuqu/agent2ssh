@@ -81,19 +81,61 @@
                     </StackPanel>
                     <TextBlock Grid.Row="2" x:Name="PolicyText" FontSize="12" Foreground="#8A99B0"
                                AutomationProperties.AutomationId="PolicyText"/>
-                    <Expander Grid.Row="3" Header="高级（标准输入、超时、输出上限、force）">
-                        <StackPanel Spacing="8" Margin="0,6,0,0">
-                            <TextBox x:Name="StdinBox" Header="标准输入（可选）" AcceptsReturn="True" TextWrapping="Wrap"
-                                     Height="64" AutomationProperties.Name="标准输入"/>
-                            <StackPanel Orientation="Horizontal" Spacing="12">
-                                <TextBox x:Name="TimeoutBox" Header="超时秒数" Width="120" PlaceholderText="默认"
-                                         AutomationProperties.Name="超时秒数"/>
-                                <TextBox x:Name="OutputLimitBox" Header="输出上限字节" Width="150" PlaceholderText="默认"
-                                         AutomationProperties.Name="输出上限字节"/>
-                                <CheckBox x:Name="ForceToggle" Content="force（跳过审批）" VerticalAlignment="Bottom"
-                                          AutomationProperties.Name="跳过审批"/>
+                    <Expander Grid.Row="3" x:Name="InputOptions" Header="高级（标准输入、超时、输出上限、force）"
+                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" AutomationProperties.AutomationId="ExecInputOptions">
+                        <ScrollViewer MaxHeight="244" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="8" Margin="0,6,8,0">
+                                <TextBox x:Name="StdinBox" Header="标准输入（可选）" AcceptsReturn="True" TextWrapping="Wrap"
+                                         Height="64" AutomationProperties.Name="标准输入" AutomationProperties.AutomationId="ExecStdinManual"/>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="StdinUseFile" Content="使用文件…" Click="UseFileStdin"
+                                            AutomationProperties.AutomationId="ExecStdinUseFile"/>
+                                    <Button x:Name="StdinClear" Content="清除标准输入" Click="ClearStdin"
+                                            AutomationProperties.AutomationId="ExecStdinClear"/>
+                                </StackPanel>
+                                <StackPanel x:Name="StdinFilePanel" Spacing="8" Visibility="Collapsed">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBox x:Name="StdinPath" Header="UTF-8 文件路径" TextChanged="StdinPathChanged"
+                                                 AutomationProperties.AutomationId="ExecStdinPath"/>
+                                        <Button x:Name="StdinLoad" Grid.Column="1" Content="加载文件" Click="LoadStdinPath"
+                                                VerticalAlignment="Bottom" AutomationProperties.AutomationId="ExecStdinLoad"/>
+                                        <Button x:Name="StdinBrowse" Grid.Column="2" Content="浏览…" Click="BrowseStdinFile"
+                                                VerticalAlignment="Bottom" AutomationProperties.AutomationId="ExecStdinBrowse"/>
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="StdinPreviewToggle" Content="预览文件" Click="ToggleStdinPreview"
+                                                AutomationProperties.AutomationId="ExecStdinPreviewToggle"/>
+                                        <Button x:Name="StdinUseManual" Content="切回手填" Click="UseManualStdin"
+                                                AutomationProperties.AutomationId="ExecStdinUseManual"/>
+                                    </StackPanel>
+                                    <TextBox x:Name="StdinPreview" Header="文件预览" IsReadOnly="True" AcceptsReturn="True"
+                                             TextWrapping="Wrap" Height="78" Visibility="Collapsed"
+                                             AutomationProperties.AutomationId="ExecStdinPreview"/>
+                                </StackPanel>
+                                <TextBlock x:Name="StdinInputNotice" TextWrapping="Wrap" Foreground="#B5C4DB"
+                                           AutomationProperties.AutomationId="ExecStdinNotice"/>
+                                <StackPanel Orientation="Horizontal" Spacing="12">
+                                    <TextBox x:Name="TimeoutBox" Header="超时秒数" Width="120" PlaceholderText="默认"
+                                             AutomationProperties.Name="超时秒数"/>
+                                    <TextBox x:Name="OutputLimitBox" Header="输出上限" Width="150" PlaceholderText="默认"
+                                             AutomationProperties.AutomationId="ExecOutputLimit"/>
+                                    <ComboBox x:Name="OutputLimitUnitBox" Header="单位" SelectedIndex="0" Width="90"
+                                              SelectionChanged="OutputUnitChanged" AutomationProperties.AutomationId="ExecOutputUnit">
+                                        <ComboBoxItem Content="字节" />
+                                        <ComboBoxItem Content="MiB" />
+                                    </ComboBox>
+                                    <CheckBox x:Name="ForceToggle" Content="force（跳过审批）" VerticalAlignment="Bottom"
+                                              AutomationProperties.Name="跳过审批"/>
+                                </StackPanel>
+                                <TextBlock x:Name="OutputLimitNotice" TextWrapping="Wrap" Foreground="#B5C4DB"
+                                           AutomationProperties.AutomationId="ExecOutputNotice"/>
                             </StackPanel>
-                        </StackPanel>
+                        </ScrollViewer>
                     </Expander>
                 </Grid>
             </PivotItem>

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -29,7 +29,7 @@ public sealed partial class ExecutionWindow : Window
     private static string? recoverableRequestId, recoverableRequestInstance;
     internal static string? RecoverableRequestFor(string identityKey) =>
         identityKey.Length > 0 && recoverableRequestInstance == identityKey ? recoverableRequestId : null;
-    private bool closed, previewing, ready;
+    private bool closed, previewing, ready, confirmingSingleBackground;
     private int previewGeneration, catalogGeneration, proxyGeneration, displayedMode = -1;
     private string? pendingPrefillText;
     private bool filteringBatch, loadingCatalog, checkingTargets;
@@ -521,6 +521,7 @@ public sealed partial class ExecutionWindow : Window
             pendingPrefillText = null;
             if (CommandInput.Text == expected) return;
         }
+        if (ReferenceEquals(sender, OutputLimitBox)) outputUnitNotice = "";
         InvalidatePreview();
     }
     private void ToggleLocal(object sender, RoutedEventArgs e)
@@ -553,19 +554,22 @@ public sealed partial class ExecutionWindow : Window
         SinglePane.IsEnabled = !batch && !ping;
         ModeTabs.IsLocked = remoteCaptureRunning;
         PaintCaptureControls(local);
+        bool container = local && captureSelection != null;
+        PaintExecutionInput(container);
+        bool inputValid = SingleInputProblem(container) == null;
         CommandInput.IsEnabled = !ping && !remoteCaptureRunning;
         bool targetValid = local ? LocalId() != null :
             SingleTarget.SelectedItem is string selectedHost && SelectedRoute(selectedHost) != null;
         bool commandValid = CommandInput.Text.Trim().Length > 0;
         bool boundRoutes = client.Supports("exec.bound_routes");
-        RunSingleButton.IsEnabled = !batch && !ping && running == null && !choosingCapture && targetValid && commandValid && (local || boundRoutes);
+        RunSingleButton.IsEnabled = !batch && !ping && running == null && !choosingCapture && inputValid && targetValid && commandValid && (local || boundRoutes);
         bool batchRoutesValid = batchSelection.Count > 0 && batchSelection.All(name => SelectedRoute(name) != null);
         if (running == null && routeProxiesLoaded && !ping &&
             (batch ? batchSelection.Count > 0 && !batchRoutesValid : !local && SingleTarget.SelectedItem is string && !targetValid))
             ResultStatus.Text = "主机的跳板或代理配置无法解析，请刷新后重新选择；未执行命令。";
         if (running == null && !ping && !boundRoutes && (batch || !local))
             ResultStatus.Text = "当前 daemon 不支持绑定 SSH 目标，请升级 daemon；本地执行仍可用。";
-        PreviewButton.IsEnabled = !ping && !remoteCaptureRunning && commandValid && (batch ? batchRoutesValid : targetValid);
+        PreviewButton.IsEnabled = !ping && !remoteCaptureRunning && commandValid && (batch ? batchRoutesValid : targetValid && inputValid);
         SingleResults.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
         BatchResultsPanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
         int hidden = batchSelection.Count - BatchTargets.SelectedItems.Count;
@@ -583,8 +587,8 @@ public sealed partial class ExecutionWindow : Window
             ? "由 daemon 托管；在活动 → 任务查看结果。" : "请升级 daemon 以绑定后台任务目标。");
         ToolTipService.SetToolTip(BackgroundBatchButton, client.Supports("exec.tasks.bound_routes")
             ? "为每台主机创建 daemon 托管任务。" : "请升级 daemon 以绑定后台任务目标。");
-        BackgroundSingleButton.IsEnabled = tasks && client.Supports("exec.tasks.bound_routes") && !local && !batch && !ping && running == null &&
-            targetValid && CommandInput.Text.Trim().Length > 0;
+        BackgroundSingleButton.IsEnabled = tasks && client.Supports("exec.tasks.bound_routes") && !local && !batch && !ping && running == null && !confirmingSingleBackground &&
+            inputValid && targetValid && commandValid;
         BackgroundBatchButton.IsEnabled = multiTasks && client.Supports("exec.tasks.bound_routes") && batch && running == null &&
             batchRoutesValid && CommandInput.Text.Trim().Length > 0;
         if (ping) return;
@@ -627,11 +631,16 @@ public sealed partial class ExecutionWindow : Window
             }
             else
             {
-                string host = LocalMode.IsChecked == true
-                    ? LocalId() ?? ""
-                    : (SingleTarget.SelectedItem as string ?? "");
+                bool local = LocalMode.IsChecked == true;
+                string host = local ? LocalId() ?? "" : (SingleTarget.SelectedItem as string ?? "");
                 if (host.Length == 0) { RiskBadge.Text = "未选择目标"; return; }
-                var service = LocalMode.IsChecked == true ? captureSelection?.Service : null;
+                var capture = local ? captureSelection : null;
+                if (!TrySingleRequest(host, command, capture != null, out var request)) return;
+                request = capture?.BindRequest(request) ?? request with { ExpectedRoute = local ? null : SelectedRoute(host)?.Expectation };
+                if (!CheckSingleRequestBody(request) ||
+                    !await VerifyStdinFile(generation, local, host, CancellationToken.None)) return;
+                if (!IsCurrentSingle(generation, local, host)) return;
+                var service = capture?.Service;
                 var check = service == null
                     ? await client.CheckRisk(command, host == "local" ? null : host, CancellationToken.None)
                     : await client.CheckRemoteContainerRisk(service, command, host, CancellationToken.None);
@@ -681,14 +690,8 @@ public sealed partial class ExecutionWindow : Window
         if (host.Length == 0) { ResultStatus.Text = "请选择目标"; return; }
         var capture = local ? captureSelection : null;
         var remote = capture?.Service;
-        if (capture != null && StdinBox.Text.Length != 0)
-        {
-            ResultStatus.Text = "容器命令捕获不支持标准输入。请清空高级选项中的标准输入。";
-            return;
-        }
+        if (!TrySingleRequest(host, command, capture != null, out var request)) return;
         int generation = previewGeneration;
-        var request = new ExecRequest(host, command, ForceToggle.IsChecked == true,
-            TimeoutSeconds(), StdinBox.Text.Length == 0 ? null : StdinBox.Text, MaxOutputBytes());
         using var cancel = running = new CancellationTokenSource();
         bool dispatched = false;
         activeRunKind = "single";
@@ -763,6 +766,8 @@ public sealed partial class ExecutionWindow : Window
             }
             if (!IsCurrentSingle(generation, local, host))
             { ResultStatus.Text = "目标已变化，未执行命令"; return; }
+            if (!CheckSingleRequestBody(request) ||
+                !await VerifyStdinFile(generation, local, host, cancel.Token)) return;
             if (remote != null)
             {
                 ResultStatus.Text = $"正在 {remote.Alias} 执行；若需要审批，请在该服务处理。";
@@ -850,9 +855,6 @@ public sealed partial class ExecutionWindow : Window
 
     private int? TimeoutSeconds() =>
         int.TryParse(TimeoutBox.Text.Trim(), out int seconds) && seconds > 0 ? seconds : null;
-
-    private int? MaxOutputBytes() =>
-        int.TryParse(OutputLimitBox.Text.Trim(), out int bytes) && bytes > 0 ? bytes : null;
 
     /// <summary>Runs the batch. Comparison is computed from these results, never re-executed.</summary>
     private async void RunBatch(object sender, RoutedEventArgs e)
@@ -1036,15 +1038,13 @@ public sealed partial class ExecutionWindow : Window
     private async Task<bool> ConfirmBackground(string title, string detail)
     {
         if (closed) return false;
+        var summary = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        AutomationProperties.SetAutomationId(summary, "ExecBackgroundSummary");
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,
             Title = title,
-            Content = new ScrollViewer
-            {
-                MaxHeight = 360,
-                Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }
-            },
+            Content = new ScrollViewer { MaxHeight = 360, Content = summary },
             PrimaryButtonText = "启动后台任务",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
@@ -1074,42 +1074,51 @@ public sealed partial class ExecutionWindow : Window
 
     private async void RunSingleBackground(object sender, RoutedEventArgs e)
     {
-        if (closed || running != null || ModeTabs.SelectedIndex != 0 || LocalMode.IsChecked == true ||
-            !client.Supports("exec.tasks.bound_routes")) return;
+        if (closed || running != null || confirmingSingleBackground || ModeTabs.SelectedIndex != 0 ||
+            LocalMode.IsChecked == true || !client.Supports("exec.tasks.bound_routes")) return;
+        confirmingSingleBackground = true;
+        BackgroundSingleButton.IsEnabled = false;
+        try { await ConfirmAndRunSingleBackground(); }
+        finally
+        {
+            confirmingSingleBackground = false;
+            if (!closed) UpdateMode();
+        }
+    }
+
+    private async Task ConfirmAndRunSingleBackground()
+    {
         if (SingleTarget.SelectedItem is not string host || !client.Supports("exec.tasks")) return;
         string command = CommandInput.Text;
         if (command.Trim().Length == 0) { RiskNotice.Text = "请输入命令"; return; }
-        bool force = ForceToggle.IsChecked == true;
-        int? timeout = TimeoutSeconds();
-        string? stdin = StdinBox.Text.Length == 0 ? null : StdinBox.Text;
-        int? maxBytes = MaxOutputBytes();
+        if (!TrySingleRequest(host, command, false, out var request)) return;
         int generation = previewGeneration;
         using var probe = new CancellationTokenSource();
         if (await PrepareBackgroundTargets([host], probe.Token) is not { } frozen) return;
         if (!IsCurrentSingle(generation, false, host)) { ReportStalePreflight(); return; }
         var route = frozen[0];
-        string detail = $"{host} · {route.Address}\n链路：{route.ChainSummary()}\n{command}\n" +
-            $"强制：{(force ? "是" : "否")} · 超时：{timeout?.ToString() ?? "默认"} 秒 · 输出上限：{maxBytes?.ToString() ?? "默认"} 字节\n" +
-            "任务由 daemon 托管；确认后只提交一次，关闭本窗口不会取消任务。";
-        if (!await ConfirmBackground("后台执行", detail) || closed) return;
-        if (!IsCurrentSingle(generation, false, host)) { ReportStalePreflight(); return; }
         var id = Guid.NewGuid().ToString("D");
+        request = request with { RequestId = id, Source = "native", ExpectedRoute = route.Expectation };
+        if (!CheckSingleRequestBody(request) || !await VerifyStdinFile(generation, false, host, probe.Token)) return;
+        string detail = $"{host} · {route.Address}\n链路：{route.ChainSummary()}\n{command}\n" +
+            $"强制：{(request.Force == true ? "是" : "否")} · 超时：{request.TimeoutSecs?.ToString() ?? "默认"} 秒\n" +
+            $"{BackgroundInputSummary(request)}\n任务由 daemon 托管；确认后只提交一次，关闭本窗口不会取消任务。";
+        if (!await ConfirmBackground("后台执行", detail) || closed || running != null) return;
+        if (!IsCurrentSingle(generation, false, host)) { ReportStalePreflight(); return; }
         using var cancel = running = new CancellationTokenSource();
         activeRunKind = "bg-single";
         activeRequestId = id;
         RiskNotice.Text = "";
         ResultStatus.Text = "正在提交后台任务…";
         UpdateMode();
+        bool submitting = false;
         try
         {
             await VerifyBackgroundRoutes(frozen, cancel.Token);
             if (!IsCurrentSingle(generation, false, host)) { ReportStalePreflight(); return; }
-            var request = new ExecRequest(host, command, force, timeout, stdin, maxBytes)
-            {
-                RequestId = id,
-                Source = "native",
-                ExpectedRoute = route.Expectation
-            };
+            if (!await VerifyStdinFile(generation, false, host, cancel.Token)) return;
+            cancel.Token.ThrowIfCancellationRequested();
+            submitting = true;
             var task = await client.StartTask(request, cancel.Token);
             lastRequestId = id;
             unconfirmedRequestId = null;
@@ -1123,6 +1132,11 @@ public sealed partial class ExecutionWindow : Window
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
+            if (!submitting)
+            {
+                if (!closed) ResultStatus.Text = "已取消，未提交后台任务。";
+                return;
+            }
             lastRequestId = id;
             unconfirmedRequestId = id;
             recoverableRequestId = id;
