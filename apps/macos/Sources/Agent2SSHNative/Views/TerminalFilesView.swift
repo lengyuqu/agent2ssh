@@ -212,6 +212,12 @@ struct TerminalFilesView: View {
         .sheet(isPresented: Bindable(files).recoveryPresented) {
             savedTransfers
         }
+        .sheet(item: Binding(get: { files.directoryPreview }, set: { preview in
+            if preview == nil { files.cancelDirectoryPreview() }
+        })) { preview in
+            DirectoryTransferPreviewView(preview: preview, confirm: files.confirmDirectoryTransfer,
+                                         cancel: files.cancelDirectoryPreview)
+        }
         .onChange(of: advancedScope) { _, current in
             if let frozen = advanced.scope, frozen != current { advanced.close() }
         }
@@ -927,7 +933,9 @@ struct TerminalFilesView: View {
     /// Continue / restart / explain. Only offered for a record that really can
     /// be continued, and never while something is already running on this pane.
     @ViewBuilder private func resumeControls(_ task: TransferTask) -> some View {
-        if !files.transferring, task.continuableCount > 0,
+        if let remaining = task.directoryRemaining {
+            directoryResumeControls(remaining)
+        } else if !files.transferring, task.continuableCount > 0,
            let file = task.files.first(where: { $0.canContinue || $0.state == .waiting }) {
             Button(task.continuableCount > 1 ? L("继续传输 \(task.continuableCount) 项") : L("继续传输")) {
                 files.continueResumable()
@@ -965,11 +973,29 @@ struct TerminalFilesView: View {
     /// stays a short, readable row — the cancel and fold controls must remain
     /// easy to see and to audit.
     @ViewBuilder private func foldedResumeButton(_ task: TransferTask) -> some View {
-        if !files.transferring, task.continuableCount > 0 {
+        if let remaining = task.directoryRemaining {
+            directoryResumeControls(remaining)
+        } else if !files.transferring, task.continuableCount > 0 {
             Button(L("继续")) { files.continueResumable() }
                 .buttonStyle(.borderless).font(.caption2)
                 .help(L("用原来的 transfer_id 继续传输"))
                 .accessibilityIdentifier("file-continue-transfer-folded")
+        }
+    }
+
+    @ViewBuilder private func directoryResumeControls(_ remaining: Int) -> some View {
+        Text(L("剩余 \(remaining) 项"))
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityIdentifier("file-directory-remaining")
+        if let status = files.status, !files.transferring {
+            Text(status)
+                .font(.caption).lineLimit(1).truncationMode(.middle).help(status)
+                .accessibilityIdentifier("file-directory-status")
+        }
+        if files.canContinueDirectory, remoteEnabled {
+            Button(L("核对并继续")) { files.continueDirectoryTransfer() }
+                .buttonStyle(.borderless).font(.caption)
+                .accessibilityIdentifier("file-directory-continue")
         }
     }
 
@@ -1208,7 +1234,9 @@ struct TerminalFilesView: View {
     /// column must never be used as the source of a second plan.
     private func dispatchTransfer(_ plan: FileTransferPlan, managed: Bool = false) {
         guard !preparingManagedBatch else { return }
-        if workspace.remoteServiceName == nil && (managed || (parallelTransfers && workspace.supportsShared("sftp.managed_transfers"))) {
+        if !managed, files.canMergeDirectories, plan.entries.contains(where: \.isDirectory) {
+            files.transfer(plan, host: session.host)
+        } else if workspace.remoteServiceName == nil && (managed || (parallelTransfers && workspace.supportsShared("sftp.managed_transfers"))) {
             prepareManaged(plan)
         } else if plan.replacing.isEmpty {
             files.transfer(plan, host: session.host)

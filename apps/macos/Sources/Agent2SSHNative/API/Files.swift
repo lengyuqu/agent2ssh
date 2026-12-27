@@ -30,7 +30,9 @@ struct FileVersionHint: Encodable, Sendable {
 }
 
 struct FileRequest: Encodable, Sendable {
-    enum Operation: String, Encodable, Sendable { case list, mkdir, rename, remove, upload, download, read }
+    enum Operation: String, Encodable, Sendable { case list, mkdir, rename, remove, upload, download, read
+        case directoryFingerprint = "directory_fingerprint"
+    }
 
     let operation: Operation
     let path: String
@@ -52,6 +54,18 @@ struct FileRequest: Encodable, Sendable {
     var maxBytes: UInt64? = nil
     var sourceVersion: FileVersionHint? = nil
     var destinationVersion: FileVersionHint? = nil
+    var directoryCopy: DirectoryCopyCondition? = nil
+}
+
+struct DirectoryCopyCondition: Encodable, Sendable {
+    let source: FileVersionHint?
+    let overwriteHash: String?
+}
+
+struct DirectoryTransferReceipt: Decodable, Sendable {
+    enum Status: String, Decodable, Sendable { case running, active, paused, failed, succeeded, unknown }
+    let status: Status
+    let bytes: UInt64?
 }
 
 struct FileResult: Decodable, Sendable {
@@ -61,6 +75,7 @@ struct FileResult: Decodable, Sendable {
     let bytes: UInt64?
     /// The offset a resumed copy continued from; zero or absent otherwise.
     let resumedFrom: UInt64?
+    var sha256: String? = nil
 }
 
 struct FileProgress: Decodable, Sendable {
@@ -106,11 +121,14 @@ protocol TerminalFileTransport: Sendable {
     func progress(_ id: UUID) async throws -> FileProgress
     func cancel(_ id: UUID) async throws
     func verify(_ id: UUID) async throws -> RemoteStreamFiles.Verification?
+    func directoryReceipt(_ id: UUID) async throws -> DirectoryTransferReceipt?
     func invalidate()
 }
 
 extension TerminalFileTransport {
     var supportsClientStream: Bool { false }
+    var supportsDirectoryCopy: Bool { capabilities.contains("sftp.terminal.directory_copy") && !supportsClientStream }
+    func directoryReceipt(_ id: UUID) async throws -> DirectoryTransferReceipt? { nil }
     func verify(_ id: UUID) async throws -> RemoteStreamFiles.Verification? { nil }
     func invalidate() {}
 }
@@ -229,6 +247,17 @@ struct TerminalFileAPI: TerminalFileTransport {
     func verify(_ id: UUID) async throws -> RemoteStreamFiles.Verification? {
         guard supportsClientStream else { return nil }
         return try await streams.verify(id, scope: streamRecovery, exchange: streamExchange)
+    }
+
+    func directoryReceipt(_ id: UUID) async throws -> DirectoryTransferReceipt? {
+        do {
+            return try await daemon.get(DirectoryTransferReceipt.self, "/transfers/\(id.uuidString)", revision: revision)
+        } catch let error as DaemonError where error.status == 404 {
+            if error.code == "transfer_result_unavailable", let status = error.transferPreviousStatus {
+                return DirectoryTransferReceipt(status: status, bytes: nil)
+            }
+            return nil
+        }
     }
 
     func invalidate() { streams.invalidate() }

@@ -54,6 +54,7 @@ struct DaemonError: LocalizedError {
     var code: String? = nil
     var hostSuggestions: [String]? = nil
     var executionFailure: ExecFailureEvidence? = nil
+    var transferPreviousStatus: DirectoryTransferReceipt.Status? = nil
 
     var errorDescription: String? {
         let detail = [status.map { "HTTP \($0)" }, message, traceId.map { L("追踪 ID \($0)") }]
@@ -503,6 +504,7 @@ actor Daemon {
                 let code: String?
                 struct Details: Decodable {
                     let hostSuggestions: Suggestions?
+                    let previousStatus: DirectoryTransferReceipt.Status?
                 }
                 struct Suggestions: Decodable {
                     let candidates: [String]
@@ -542,7 +544,7 @@ actor Daemon {
                               traceId: http.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id") ?? json?.traceId ?? traceId,
                               kind: .response, sftpRetryAfterSecs: http.statusCode == 429 ? json?.sftpRetryAfterSecs : nil,
                               code: json?.code, hostSuggestions: details?.details?.hostSuggestions?.candidates,
-                              executionFailure: evidence)
+                              executionFailure: evidence, transferPreviousStatus: details?.details?.previousStatus)
         }
     }
 
