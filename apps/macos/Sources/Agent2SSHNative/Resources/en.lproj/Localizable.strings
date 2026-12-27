@@ -4993,3 +4993,4 @@
 "此主机配置了登录后自动执行命令。请使用主终端连接。" = "This host runs a command on login. Connect from the main terminal.";
 "请先关闭或移入已打开的快捷终端。" = "Close or move the open Quick Terminal first.";
 "快捷终端使用当前服务中的 SSH 主机。" = "Quick Terminal uses SSH hosts from the selected service.";
+"通知正文不含命令或凭据。点按通知打开对应页面；审批快捷操作需要解锁，并在应用窗口中核对和确认。" = "Notifications omit commands and credentials. Click a notification to open its page. Approval shortcuts require unlocking the Mac and reviewing and confirming in the app window.";
