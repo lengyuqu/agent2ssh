@@ -20,6 +20,7 @@ try
     ExecutionInputTests.Verify();
     RegisteredSettingsTests.Verify();
     ApprovalRewriteTests.Verify();
+    IndependentFilesTests.Verify();
     DirectoryMergeTests.Verify();
     Console.WriteLine("PASS terminal directory merge plans and wire conditions");
     TerminalTransferTests.Verify();
