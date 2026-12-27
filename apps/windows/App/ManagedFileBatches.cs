@@ -261,8 +261,10 @@ internal static class ManagedFilePlanner
         var selectedNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (var chosen in source.Entries)
         {
+            // Terminal listings carry the directory's stat size. Paged SFTP
+            // entries omit it. Only regular-file byte sizes can be compared.
             if (!selectedNames.Add(chosen.Name) || !sourceEntries.TryGetValue(chosen.Name, out var entry) ||
-                chosen.Kind != entry.Kind || (chosen.Size != null && chosen.Size != entry.Size) ||
+                chosen.Kind != entry.Kind || (chosen.Regular && chosen.Size != null && chosen.Size != entry.Size) ||
                 (chosen.ModifiedUnix != null && chosen.ModifiedUnix != entry.ModifiedUnix))
                 throw new IOException("源目录内容已变化，请刷新后重新选择。");
         }

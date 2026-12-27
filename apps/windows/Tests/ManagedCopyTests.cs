@@ -75,6 +75,15 @@ internal static class ManagedCopyTests
         var ct = CancellationToken.None;
         Task<ManagedFileBatchPlan> Build(string path) => ManagedFilePlanner.BuildAsync(api, source, endpoint, path, ct);
 
+        var terminal = source with { Entries = [tree with { Size = 4096 }, entry] };
+        var fromTerminal = await ManagedFilePlanner.BuildAsync(api, terminal, endpoint, "/dst", ct);
+        Check(fromTerminal.Directories.SequenceEqual(["/dst/tree/empty"]),
+            "terminal directory stat size can be absent in the paged SFTP view");
+        await Reject(() => ManagedFilePlanner.BuildAsync(api,
+            terminal with { Entries = [entry with { Size = 8 }] }, endpoint, "/dst", ct), "源目录内容已变化");
+        await Reject(() => ManagedFilePlanner.BuildAsync(api,
+            terminal with { Entries = [tree with { ModifiedUnix = 1800000001 }] }, endpoint, "/dst", ct), "源目录内容已变化");
+
         var draft = await Build("/dst");
         Check(draft.IsSameHost && draft.Routes.Length == 1 && api.UniqueRoutes, "same host sends exactly one expected route");
         Check(draft.Files.Length == 0 && draft.Directories.SequenceEqual(["/dst/tree/empty"]),
