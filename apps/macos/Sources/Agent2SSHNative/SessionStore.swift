@@ -479,8 +479,8 @@ final class SessionStore {
 
     // MARK: - Creation and command confirmation
 
-    func navigate(to target: SessionNavigation) {
-        navigation = SessionNavigationRequest(target: target)
+    func navigate(to target: SessionNavigation, paletteScope: RemotePaletteScope? = nil) {
+        navigation = SessionNavigationRequest(target: target, paletteScope: paletteScope)
     }
 
     func consumeNavigation(_ request: SessionNavigationRequest) {

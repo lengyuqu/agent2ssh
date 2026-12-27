@@ -16,7 +16,7 @@ struct RemotePaletteScope: Equatable {
 
     @MainActor
     func matches(_ workspace: Workspace) -> Bool {
-        service != nil && workspace.isPresentedService && self == Self(workspace)
+        service != nil && revision != nil && workspace.isPresentedService && self == Self(workspace)
     }
 }
 
@@ -48,7 +48,13 @@ struct RemotePaletteHost: Equatable {
 
 struct RemotePaletteRequest: Equatable {
     static let notification = Notification.Name("Agent2SSH.remotePalette")
-    enum HostAction: Equatable { case locate, execute, files }
+    enum HostAction: Equatable { case locate, execute, files, ping, backgroundTask }
+
+    enum FileAction: Equatable {
+        case properties, read, advanced, batch
+    }
+
+    enum PlaybookSection: Hashable { case list, edit, preview, run }
 
     enum Action: Equatable {
         case module(NavigationModule)
@@ -56,6 +62,12 @@ struct RemotePaletteRequest: Equatable {
         case terminal(UUID, RemotePaletteHost)
         case approval(Approval, RemotePaletteHost?)
         case tasks(String?)
+        case transfers
+        case file(FileAction, RemotePaletteHost, path: String?)
+        case playbooks(PlaybookSection, name: String?)
+        case playbookRuns(UUID?)
+        case session(SessionNavigation, RemotePaletteHost?)
+        case containerRuntime
         case snippets
         case snippet(Snippet, RemotePaletteHost?)
         case unavailable
@@ -89,6 +101,16 @@ enum RemotePaletteModel {
                 return executionAvailability(workspace.execution.model, host: host.alias)
             case .files:
                 return IndependentFileAPI.listingAvailable(workspace) ? .enabled : unavailable
+            case .ping:
+                guard workspace.supportsShared("remote.workflow.advanced") else {
+                    return capability("remote.workflow.advanced", in: workspace)
+                }
+                return pingAvailability(workspace.execution.model, host: host.alias)
+            case .backgroundTask:
+                guard workspace.supportsShared("exec.tasks") else {
+                    return capability("exec.tasks", in: workspace)
+                }
+                return executionAvailability(workspace.execution.model, host: host.alias)
             }
         case .terminal(let id, let host):
             guard workspace.remoteAllowsTerminal, host.matches(workspace),
@@ -105,11 +127,73 @@ enum RemotePaletteModel {
             }
             return .enabled
         case .tasks(let id):
-            guard workspace.supportsShared("exec.tasks") else { return unavailable }
+            guard workspace.supportsShared("exec.tasks") else { return capability("exec.tasks", in: workspace) }
             guard id.map(McpTaskLocation.accepts) != false else {
                 return .disabled(L("请输入完整的后台任务 ID。"))
             }
             return .enabled
+        case .transfers:
+            return capability("sftp.managed_transfers", in: workspace)
+        case .file(let action, let host, let path):
+            guard workspace.available else { return offline }
+            guard host.matches(workspace) else { return changed }
+            switch action {
+            case .properties:
+                if canInspectProperties(host, in: workspace) { return .enabled }
+                guard workspace.supportsShared("sftp.batch.bound_route"),
+                      workspace.canUseIndependentFileTools else {
+                    return .disabled(L("请选择同一主机的已连接文件窗格，或使用支持绑定主机的文件批处理服务。"))
+                }
+                return .enabled
+            case .read:
+                guard path?.utf8.contains(0) != true else {
+                    return .disabled(L("远端文件路径无效。"))
+                }
+                return McpPaletteCondition.binaryFiles.availability(in: workspace)
+            case .advanced, .batch:
+                return McpPaletteCondition.orderedSFTP.availability(in: workspace)
+            }
+        case .playbooks(let section, let name):
+            guard workspace.available else { return offline }
+            guard workspace.remoteOperationsSupported else {
+                return .disabled(workspace.remoteOperationsUnavailableMessage)
+            }
+            if name?.utf8.contains(0) == true { return .disabled(L("请输入完整的剧本名称。")) }
+            if section == .edit {
+                guard workspace.canWritePlaybooks else { return capability("playbooks.write", in: workspace) }
+            }
+            if section == .run {
+                for required in ["playbooks.dry_run_expected", "playbooks.run_expected"] {
+                    if !workspace.supportsShared(required) { return capability(required, in: workspace) }
+                }
+            }
+            return .enabled
+        case .playbookRuns:
+            return capability("playbooks.runs", in: workspace)
+        case .session(let target, let host):
+            guard workspace.available else { return offline }
+            guard workspace.remoteOperationsSupported else {
+                return .disabled(workspace.remoteOperationsUnavailableMessage)
+            }
+            guard host?.matches(workspace) != false else { return changed }
+            switch target {
+            case .createPersistent:
+                guard host != nil else { return .disabled(missingHost) }
+            case .createResident(let environment):
+                if let environment, environment != "local",
+                   !workspace.localEnvironments.environment(id: environment)?.isSelectable != true {
+                    return .disabled(L("请先从当前服务加载并核对常驻环境。"))
+                }
+            case .persistent, .resident: break
+            case .occupancy: return capability("sessions.usage", in: workspace)
+            }
+            return .enabled
+        case .containerRuntime:
+            guard workspace.supportsShared("containers.discover") else {
+                return capability("containers.discover", in: workspace)
+            }
+            return workspace.remoteContainerActions ? .enabled
+                : .disabled(L("远程容器操作需要新版服务、完整管理权限及 HTTPS 或回环连接。"))
         case .snippets:
             return workspace.available && workspace.remoteOperationsSupported ? .enabled : unavailable
         case .snippet(let snippet, let host):
@@ -132,15 +216,39 @@ enum RemotePaletteModel {
         if model.mode == .single, model.singleTarget == .host(host), model.pendingPrefill == nil {
             return .enabled
         }
-        let hasSingleInput = model.singleWorkSnapshot != nil || !model.singleCommand.isEmpty
-            || !model.stdinText.isEmpty || model.stdinFileURL != nil || model.stdinFileLoading
-            || !model.reasonText.isEmpty || !model.changeIdText.isEmpty || !model.sideEffectText.isEmpty || model.force
-        guard !hasSingleInput, model.batchWorkSnapshot == nil, model.pingSelection.isEmpty,
-              model.pendingPrefill == nil, !model.singleBusy, !model.batchBusy,
-              !model.pingPhase.isActive else {
+        guard !hasExecutionDraft(model) else {
             return .disabled(L("请先处理当前执行草稿，再从命令面板切换主机。"))
         }
         return .enabled
+    }
+
+    private static func hasExecutionDraft(_ model: ExecutionModel) -> Bool {
+        model.singleWorkSnapshot != nil || !model.singleCommand.isEmpty
+            || !model.stdinText.isEmpty || model.stdinFileURL != nil || model.stdinFileLoading
+            || !model.reasonText.isEmpty || !model.changeIdText.isEmpty || !model.sideEffectText.isEmpty
+            || model.force || model.batchWorkSnapshot != nil || !model.pingSelection.isEmpty
+            || model.pingTimeoutText != "5" || model.pendingPrefill != nil || model.singleBusy
+            || model.batchBusy || model.pingPhase.isActive
+    }
+
+    static func pingAvailability(_ model: ExecutionModel?, host: String) -> PaletteAvailability {
+        guard let model else { return .enabled }
+        if model.mode == .ping, model.pingSelection == [host] { return .enabled }
+        return hasExecutionDraft(model)
+            ? .disabled(L("请先处理当前执行草稿，再从命令面板切换主机。")) : .enabled
+    }
+
+    static func canInspectProperties(_ host: RemotePaletteHost, in workspace: Workspace) -> Bool {
+        guard workspace.supportsShared("sftp.terminal.advanced"), let pane = workspace.terminal,
+              pane.host == host.alias, let profile = host.route?.host, pane.matches(profile),
+              pane.canUseFiles, pane.files.revision == workspace.hostRevision else { return false }
+        return true
+    }
+
+    private static func capability(_ name: String, in workspace: Workspace) -> PaletteAvailability {
+        guard workspace.available else { return .disabled(L("当前远程服务离线或尚未就绪。")) }
+        return workspace.supportsShared(name) ? .enabled
+            : .disabled(L("当前服务的版本或访问权限未提供 \(name) 能力。"))
     }
 
     static func commands(for workspace: Workspace, query: String) -> [PaletteCommand] {
@@ -255,18 +363,63 @@ enum RemotePaletteModel {
         return candidates.compactMap { entry in
             let route = mcpAction(tool: entry.tool, argument: input.argument, workspace: workspace)
             if input.tool == nil, PaletteSearch.mcpTerm(query).isEmpty, route.refusal == noNativeRoute { return nil }
-            return row("mcp:\(entry.tool)", .mcp, entry.tool, "\(entry.title) · \(entry.summary)",
+            let detail: String
+            switch route.action {
+            case .host(.ping, _), .host(.backgroundTask, _), .transfers, .file, .playbooks,
+                 .playbookRuns, .session, .containerRuntime, .tasks:
+                detail = "\(entry.title) · " + L("打开、定位或预填原生界面，操作须在目标界面确认。")
+            default:
+                detail = "\(entry.title) · \(entry.summary)"
+            }
+            return row("mcp:\(entry.tool)", .mcp, entry.tool, detail,
                        "puzzlepiece.extension", entry.keywords, route.action, scope, workspace, refusal: route.refusal)
         }
+    }
+
+    private static var invalidObjectID: String { L("请输入完整的对象 UUID。") }
+
+    private static func fileArgument(_ argument: String?, workspace: Workspace) -> (RemotePaletteHost, String?)? {
+        guard let argument else { return selectedHost(in: workspace).map { ($0, nil) } }
+        let aliases = workspace.hosts.map(\.name).sorted { $0.count > $1.count }
+        for alias in aliases where argument.hasPrefix(alias) {
+            let suffix = argument.dropFirst(alias.count)
+            guard suffix.isEmpty || suffix.first?.isWhitespace == true else { continue }
+            let path = suffix.drop(while: \.isWhitespace)
+            return (RemotePaletteHost(alias, workspace: workspace), path.isEmpty ? nil : String(path))
+        }
+        let alias = String(argument.prefix(while: { !$0.isWhitespace }))
+        return (RemotePaletteHost(alias, workspace: workspace), nil)
     }
 
     private static func mcpAction(tool: String, argument: String?, workspace: Workspace)
         -> (action: RemotePaletteRequest.Action, refusal: String?) {
         switch tool {
-        case "ssh_exec", "ssh_preview_exec", "ssh_sftp_ls":
+        case "ssh_exec", "ssh_preview_exec", "ssh_sftp_ls", "ssh_ping", "ssh_task_start":
             let target = argument.map { RemotePaletteHost($0, workspace: workspace) } ?? selectedHost(in: workspace)
             guard let target else { return (.unavailable, missingHost) }
-            return (.host(tool == "ssh_sftp_ls" ? .files : .execute, target), nil)
+            let action: RemotePaletteRequest.HostAction
+            switch tool {
+            case "ssh_sftp_ls": action = .files
+            case "ssh_ping": action = .ping
+            case "ssh_task_start": action = .backgroundTask
+            default: action = .execute
+            }
+            return (.host(action, target), nil)
+        case "ssh_sftp_stat", "ssh_sftp_read", "ssh_sftp_file", "ssh_sftp_batch":
+            guard let (host, path) = fileArgument(argument, workspace: workspace) else {
+                return (.unavailable, missingHost)
+            }
+            guard path?.utf8.contains(0) != true, tool != "ssh_sftp_batch" || path == nil else {
+                return (.unavailable, L("远端文件路径无效。"))
+            }
+            let action: RemotePaletteRequest.FileAction
+            switch tool {
+            case "ssh_sftp_stat": action = .properties
+            case "ssh_sftp_read": action = .read
+            case "ssh_sftp_file": action = .advanced
+            default: action = .batch
+            }
+            return (.file(action, host, path: path), nil)
         case "ssh_list_hosts":
             guard let argument else { return (.module(.hosts), nil) }
             return (.host(.locate, .init(argument, workspace: workspace)), nil)
@@ -276,8 +429,37 @@ enum RemotePaletteModel {
                 return (.unavailable, L("该待审批事项已不在当前待办中，未定位。"))
             }
             return (.approval(approval, knownHost(approval.host, in: workspace)), nil)
-        case "ssh_task_list", "ssh_task_status", "ssh_task_poll", "ssh_task_result":
+        case "ssh_task_list", "ssh_task_status", "ssh_task_poll", "ssh_task_result", "ssh_task_stop":
             return (.tasks(argument), nil)
+        case "ssh_transfer" where argument == nil:
+            return (.transfers, nil)
+        case "ssh_playbook_list":
+            return (.playbooks(.list, name: argument), nil)
+        case "ssh_playbook_save":
+            return (.playbooks(.edit, name: argument), nil)
+        case "ssh_playbook_dry_run":
+            return (.playbooks(.preview, name: argument), nil)
+        case "ssh_playbook_run":
+            return (.playbooks(.run, name: argument), nil)
+        case "ssh_playbook_status":
+            let id = argument.flatMap(UUID.init(uuidString:))
+            guard argument == nil || id != nil else { return (.unavailable, invalidObjectID) }
+            return (.playbookRuns(id), nil)
+        case "ssh_session_list", "ssh_session_read", "ssh_session_write", "ssh_session_close",
+             "resident_session_exec", "resident_session_close":
+            guard argument.map({ UUID(uuidString: $0) != nil }) != false else {
+                return (.unavailable, invalidObjectID)
+            }
+            let target: SessionNavigation = tool.hasPrefix("resident_")
+                ? .resident(id: argument) : .persistent(id: argument)
+            return (.session(target, nil), nil)
+        case "ssh_session_open":
+            let host = argument.map { RemotePaletteHost($0, workspace: workspace) } ?? selectedHost(in: workspace)
+            return (.session(.createPersistent(host: host?.alias), host), nil)
+        case "resident_session_open":
+            return (.session(.createResident(environment: argument ?? "local"), nil), nil)
+        case "containers_start_service" where argument == nil:
+            return (.containerRuntime, nil)
         case "ssh_snippet_list" where argument == nil:
             return (.snippets, nil)
         case "ssh_snippet_run":

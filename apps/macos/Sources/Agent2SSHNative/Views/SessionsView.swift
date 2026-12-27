@@ -9,6 +9,7 @@ import SwiftUI
 struct SessionsView: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
+    var paletteDraftChanged: (Bool) -> Void = { _ in }
     @State private var kind = SessionKind.persistent
     @State private var query = ""
     @State private var selected: String?
@@ -27,6 +28,11 @@ struct SessionsView: View {
 
     private var gateOpen: Bool { workspace.available && workspace.gate?.paused != true }
     private var interactionBlocked: Bool { store.busy || store.reading != nil || store.readPrompt != nil || closing != nil }
+    private var hasPaletteDraft: Bool {
+        creating || !writeLine.isEmpty || !residentCommand.isEmpty || residentTimeout != "60"
+            || !residentReason.isEmpty || !residentChangeID.isEmpty || interactionBlocked
+            || store.operationPrompt != nil
+    }
     private var canPrepare: Bool { gateOpen && !interactionBlocked && store.operationPrompt == nil }
 
     private var store: SessionStore { workspace.sessions }
@@ -125,9 +131,19 @@ struct SessionsView: View {
         .onChange(of: store.navigation, initial: true) { _, request in
             guard let request else { return }
             store.consumeNavigation(request)
+            if let scope = request.paletteScope {
+                guard scope.matches(workspace), workspace.remoteOperationsSupported,
+                      ModuleNavigationInput.allowsNavigation() else { return }
+                if hasPaletteDraft {
+                    workspace.noteAction(L("请先处理当前会话草稿，再使用命令面板导航。"))
+                    return
+                }
+            }
             navigate(request.target)
         }
+        .onChange(of: hasPaletteDraft, initial: true) { _, active in paletteDraftChanged(active) }
         .onDisappear {
+            paletteDraftChanged(false)
             clearInteraction()
             creating = false
             pendingNavigation = nil
@@ -189,21 +205,29 @@ struct SessionsView: View {
         store.load()
     }
 
+    private static func matchesID(_ stored: String, _ requested: String) -> Bool {
+        if stored == requested { return true }
+        guard let id = UUID(uuidString: requested) else { return false }
+        return UUID(uuidString: stored) == id
+    }
+
     private func locatePending() {
         switch pendingNavigation {
         case .persistent(let id?) where !store.persistentLoading:
             pendingNavigation = nil
-            if store.persistent.contains(where: { $0.id == id }) {
-                selected = id
-                store.select(id)
+            if store.persistentError == nil,
+               let row = store.persistent.first(where: { Self.matchesID($0.id, id) }) {
+                selected = row.id
+                store.select(row.id)
                 statusMessage = nil
             } else {
                 statusMessage = store.persistentError?.text ?? SessionFailure.gone.text
             }
         case .resident(let id?) where !store.residentLoading:
             pendingNavigation = nil
-            if store.resident.contains(where: { $0.id == id }) {
-                store.openDetail(id)
+            if store.residentError == nil,
+               let row = store.resident.first(where: { Self.matchesID($0.id, id) }) {
+                store.openDetail(row.id)
                 statusMessage = nil
             } else {
                 statusMessage = store.residentError?.text ?? SessionFailure.gone.text
