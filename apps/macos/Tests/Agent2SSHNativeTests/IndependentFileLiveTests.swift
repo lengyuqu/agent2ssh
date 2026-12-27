@@ -63,7 +63,7 @@ struct IndependentFileLiveTests {
         try "# Remove only the synthetic registration\n".write(
             to: root.appending(path: "local/profile/remotes.toml"), atomically: true, encoding: .utf8)
         await remotePane.perform(stale, name: "must-not-exist")
-        #expect(remotePane.error?.contains("registry") == true, "\(remotePane.error ?? "")")
+        #expect(remotePane.error?.contains("Remote service registration changed") == true && remotePane.error?.contains("409") == true, "\(remotePane.error ?? "")")
         #expect(FileManager.default.fileExists(atPath: peerRoot.appending(path: "peer-renamed").path))
         #expect(!FileManager.default.fileExists(atPath: peerRoot.appending(path: "must-not-exist").path))
     }

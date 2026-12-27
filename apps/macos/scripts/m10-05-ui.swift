@@ -14,7 +14,7 @@ guard arguments.count == 5, let pid = pid_t(arguments[1]), AXIsProcessTrusted() 
 let bundle = URL(fileURLWithPath: arguments[2]).resolvingSymlinksInPath()
 let root = URL(fileURLWithPath: arguments[3]).resolvingSymlinksInPath()
 let phase = arguments[4]
-guard root.deletingLastPathComponent().path == "/private/tmp",
+guard root.deletingLastPathComponent().resolvingSymlinksInPath().path == URL(fileURLWithPath: "/private/tmp", isDirectory: true).resolvingSymlinksInPath().path,
       root.lastPathComponent.hasPrefix("a2s-m10-05-"),
       bundle.deletingLastPathComponent().path == root.path,
       let application = NSRunningApplication(processIdentifier: pid),

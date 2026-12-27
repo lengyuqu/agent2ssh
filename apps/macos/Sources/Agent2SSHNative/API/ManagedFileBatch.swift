@@ -80,7 +80,7 @@ private struct RemoteFileListRequest: Encodable, Sendable {
     let source = "native"
 }
 
-private struct RemoteFilePage: Decodable, Sendable {
+struct RemoteFilePage: Decodable, Sendable {
     struct Entry: Decodable, Sendable {
         let name: String
         let fileType: String
@@ -95,7 +95,7 @@ private struct RemoteFilePage: Decodable, Sendable {
             case "symlink": kind = .symlink
             default: kind = .other
             }
-            return FileEntry(name: name, kind: kind, size: size, modifiedUnix: modifiedUnix.map(Double.init))
+            return FileEntry(name: name, kind: kind, size: size, modifiedUnix: modifiedUnix.map { Double($0) })
         }
     }
     let offset: Int

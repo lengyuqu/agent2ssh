@@ -18,10 +18,10 @@ struct M10DirectoryQueueLiveTests {
         let env = ProcessInfo.processInfo.environment
         let phase = try #require(env["AGENT2SSH_M10_05_PHASE"])
         let root = URL(fileURLWithPath: try #require(env["AGENT2SSH_M10_05_ROOT"]))
-        try #require(root.deletingLastPathComponent().path == "/private/tmp" &&
+        try #require(root.deletingLastPathComponent().resolvingSymlinksInPath().path == URL(fileURLWithPath: "/private/tmp", isDirectory: true).resolvingSymlinksInPath().path &&
                      root.lastPathComponent.hasPrefix("a2s-m10-05-"))
         let settings = try DaemonSettings()
-        try #require(settings.directory.path == root.appending(path: "profile").path)
+        try #require(settings.directory.resolvingSymlinksInPath().path == root.appending(path: "profile").resolvingSymlinksInPath().path)
         let daemon = Daemon(settings: settings)
         let workspace = Workspace(daemon: daemon)
         workspace.configureWorkRecovery(profile: settings.directory)
