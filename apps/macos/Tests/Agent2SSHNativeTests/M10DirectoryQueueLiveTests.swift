@@ -56,9 +56,10 @@ struct M10DirectoryQueueLiveTests {
         let route = try #require(workspace.sharedHostRoute("poc"))
         let instance = try #require(workspace.directoryQueueInstance)
         let selected = try LocalFiles.list(source.path).entries
-        let preview = try await ManagedFilePlanner.build(workspace: workspace,
+        let draft = try await ManagedFilePlanner.build(workspace: workspace,
             source: ManagedFileBatchSource(endpoint: .local, directory: source.path,
                 entries: selected, revision: revision), destination: .remote(route), destinationPath: managedTarget.path)
+        let preview = try await ManagedFilePlanner.confirm(workspace: workspace, plan: draft, choices: [:])
         let files = try names.map { name in try #require(preview.files.first(where: { $0.relativePath == name })) }
         let plan = ManagedFileBatchPlan(source: preview.source, sourceDirectory: preview.sourceDirectory,
             destination: preview.destination, destinationDirectory: preview.destinationDirectory,

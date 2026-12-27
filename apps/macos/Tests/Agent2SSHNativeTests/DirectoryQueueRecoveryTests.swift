@@ -12,6 +12,7 @@ struct DirectoryQueueRecoveryTests {
         let id = UUID()
         let request = ManagedTransferRequest(host: "fixture", operation: "upload", path: "/target/kept (1).txt",
             localPath: "/source/kept.txt", transferId: id, replace: false,
+            expectedRoutes: [RemoteEditorRoutePayload(route: route)],
             directoryCopy: DirectoryCopyCondition(source: FileVersionHint(
                 FileEntry(name: "kept.txt", kind: .regular, size: 7, modifiedUnix: 14)), overwriteHash: nil))
         let plan = ManagedFileBatchPlan(source: .local, sourceDirectory: "/source",
