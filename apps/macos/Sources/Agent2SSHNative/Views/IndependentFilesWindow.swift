@@ -177,8 +177,16 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         item?.stop()
     }
 
+    func prepareToLeave(_ workspace: Workspace) -> Bool {
+        guard let editor, editor.needsRecoveryDecision || editor.isSaving else { return true }
+        revealEditor(editor, workspace: workspace)
+        if editor.diffPresented { editor.dismissDiff() }
+        return editor.requestClose()
+    }
+
     func close() {
         dismiss()
+        if let editor, !editor.needsRecoveryDecision, !editor.isSaving { _ = editor.requestClose() }
         window?.close()
     }
 

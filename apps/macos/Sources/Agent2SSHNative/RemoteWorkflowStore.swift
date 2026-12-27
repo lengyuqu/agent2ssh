@@ -35,6 +35,7 @@ final class RemoteWorkflowStore {
         guard !busy, let registry, registry.entries.contains(entry) else { return }
         let leaving = active
         let current = leaving ?? local
+        guard current.fileBrowser.prepareToLeave(current) else { return }
         let confirmedQuickSession = current.quickTerminal.session?.id
         let confirmedFileTransfer = current.fileBrowser.transfer?.id
         if leaving != nil || current.fileBrowser.transferring {
@@ -47,6 +48,10 @@ final class RemoteWorkflowStore {
         defer { busy = false }
         do {
             let workspace = try await local.remoteWorkspace(alias: entry.alias, registry: registry.revision)
+            guard current.fileBrowser.prepareToLeave(current) else {
+                workspace.stop()
+                return
+            }
             let quickChanged = current.quickTerminal.session.map { $0.id != confirmedQuickSession } ?? false
             let newTransfer = current.fileBrowser.transfer.map { $0.id != confirmedFileTransfer } ?? false
             if (quickChanged || newTransfer), !confirmLeaving(current) {
@@ -82,7 +87,7 @@ final class RemoteWorkflowStore {
     }
 
     func returnToLocal(_ local: Workspace, confirmLeaving: (Workspace) -> Bool) {
-        guard !busy, let active, confirmLeaving(active) else { return }
+        guard !busy, let active, active.fileBrowser.prepareToLeave(active), confirmLeaving(active) else { return }
         active.stop()
         self.active = nil
         needsReselection = false
