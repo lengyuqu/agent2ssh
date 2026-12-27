@@ -2,6 +2,46 @@
 
 日常开发仍用 `scripts/build-app.sh release` 生成更新源留空的本地包。它默认使用 ad hoc 签名。`scripts/verify-release.sh` 仍能离线验签、往返解包和运行本机夹具。需要配置正式更新源时，使用独立的发行入口。
 
+## 本机 ZIP 和 DMG
+
+在完整 Git 历史中，原生构建号默认取 HEAD 可达的提交数，后继提交的构建号会递增。同一提交重打包、使用浅克隆或需要高于某个已安装构建号时，为该次构建指定 `AGENT2SSH_NATIVE_BUILD_NUMBER`。构建号必须为无前导零的正整数。关于与帮助的版本区及更新区都能核对版本、构建号和完整提交。含本地修改的构建也可运行，界面会标记本地修改。CLI 和 daemon 版本继续使用应用的发布版本。
+
+从干净工作树构建 arm64 本机包，输出目录放在工作树之外。整个流程可使用现有的本机 ad hoc 构建。
+
+```sh
+A2S_REVISION="$(git rev-parse HEAD)"
+apps/macos/scripts/build-app.sh release
+python3 -B apps/macos/scripts/package-local.py \
+  --app "$PWD/apps/macos/.build/Agent2SSH Native.app" \
+  --revision "$A2S_REVISION" --output "$A2S_NEW_OUTPUT"
+```
+
+已有候选 ZIP 时直接运行以下命令。可选的 `--sha256` 核对上游交接清单中的 ZIP 摘要。输出目录须尚未创建。
+
+```sh
+python3 -B apps/macos/scripts/package-local.py \
+  --zip "$A2S_CANDIDATE_ZIP" --sha256 "$A2S_CANDIDATE_SHA256" \
+  --revision "$A2S_REVISION" --output "$A2S_NEW_OUTPUT"
+```
+
+交接时一并提供 `Agent2SSH-Native-arm64.zip`、`Agent2SSH-Native-arm64.dmg`、`build-info.json` 和 `SHA256SUMS`。现有 ZIP 的内容逐字节保留。脚本在临时目录解包、创建和只读挂载 DMG，再复制应用，核对完整应用内容、严格签名、arm64、版本、构建号、源码提交和二进制摘要。包需来自干净源码，使用空白的原生更新配置。复跑离线验收可用 `python3 -B apps/macos/scripts/m11-06-live.py --app "$A2S_TEST_APP" --revision "$A2S_REVISION"`。
+
+接收方应先核对来源及摘要，再把挂载的应用复制到隔离目录核对。操作完成后卸载此 DMG。
+
+```sh
+cd "$A2S_NEW_OUTPUT"
+shasum -a 256 -c SHA256SUMS
+A2S_CHECK_DIR="$(mktemp -d)"
+mkdir "$A2S_CHECK_DIR/mount"
+hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$A2S_CHECK_DIR/mount" Agent2SSH-Native-arm64.dmg
+ditto "$A2S_CHECK_DIR/mount/Agent2SSH Native.app" "$A2S_CHECK_DIR/Agent2SSH Native.app"
+hdiutil detach "$A2S_CHECK_DIR/mount"
+codesign --verify --deep --strict "$A2S_CHECK_DIR/Agent2SSH Native.app"
+/usr/libexec/PlistBuddy -c 'Print :Agent2SSHSourceRevision' "$A2S_CHECK_DIR/Agent2SSH Native.app/Contents/Info.plist"
+```
+
+提交应与 `build-info.json` 的 `revision` 一致。在目标 Mac 安装前按现有退出保护关闭旧应用，保留原包以便回退，再核对更新页的已安装版本。首次启动、Finder 和 Gatekeeper 在目标 Mac 上验收。
+
 ## 正式发行输入
 
 - 发布者管理的 HTTPS `native-update.json` 地址。原生 ZIP 和清单位于同一目录。不会复用 Tauri 的更新清单。
