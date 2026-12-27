@@ -27,6 +27,7 @@ internal enum ExitSubject
     RemoteEnvironmentDraft,
     TunnelBatchDraft,
     IndependentEditorDraft,
+    RegisteredWorkspaceDraft,
     InflightOrUnknownOperation,
     ChildExclusiveOperation,
     ObservationWindow

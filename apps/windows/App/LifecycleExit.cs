@@ -216,6 +216,15 @@ public sealed partial class MainWindow
             Add(ExitSubject.InflightOrUnknownOperation, "registered-connection", "登记服务连接", 1,
                 ExitImpact.ResultUnknown, "连接操作未确认，请在原登记服务核对主机状态，不要重复提交。");
 
+        if (registeredPalette?.HasDraft == true || registeredManagement?.HasDraft == true)
+            Add(ExitSubject.RegisteredWorkspaceDraft, "registered-workspace-draft", "登记服务操作与管理", 1,
+                ExitImpact.UnsavedDraft, "退出会丢弃尚未提交的登记服务草稿。");
+
+        if (registeredPalette?.HasUnknown == true || registeredManagement?.HasUnknown == true ||
+            registeredFiles?.HasUnknown == true || RegisteredFilesWindow.HasUnknownQueue(this))
+            Add(ExitSubject.InflightOrUnknownOperation, "registered-workspace-write", "登记服务操作与传输", 1,
+                ExitImpact.ResultUnknown, "登记服务操作或传输结果未确认，请在原服务核对，不要重发。");
+
         if (WebDavQuickSyncUnknown)
             Add(ExitSubject.InflightOrUnknownOperation, "webdav-quick-sync", "WebDAV 立即同步", 1,
                 ExitImpact.ResultUnknown, "本次上传结果待确认，请先核对原 WebDAV 目标的备份状态。");
@@ -503,6 +512,15 @@ public sealed partial class MainWindow
         {
             SetExitStatusText("请先在登记服务连接窗口完成确认，或等待本次请求返回。");
             connections.Activate();
+            return true;
+        }
+        if (registeredNavigating || registeredPalette?.Busy == true || registeredManagement?.Busy == true ||
+            registeredFiles?.Busy == true || RegisteredFilesWindow.HasBusyQueue(this))
+        {
+            SetExitStatusText("登记服务操作或文件传输仍在进行，请先完成确认或等待结果。");
+            if (registeredManagement?.Busy == true) registeredManagement.Activate();
+            else if (registeredPalette?.Busy == true) registeredPalette.Activate();
+            else if (!registeredNavigating) FilesWorkspace().Activate();
             return true;
         }
         if (WebDavQuickSyncBusy)

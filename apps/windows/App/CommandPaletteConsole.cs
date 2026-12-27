@@ -530,6 +530,9 @@ public sealed partial class MainWindow
             case "nav-containers": ShowContainers(); break;
             case "nav-snippets": ShowSnippets(); break;
             case "nav-recording": OpenManagementSection(RecordingPaneIndex); break;
+            case "nav-registered-palette": OpenRegisteredPalette(); break;
+            case "nav-registered-files": OpenRegisteredFiles(); break;
+            case "nav-registered-management": OpenRegisteredManagement(); break;
             case "nav-registered-activity": OpenRegisteredActivity(); break;
             case "nav-registered-connections": OpenRegisteredConnections(); break;
             case "nav-registered-keys": OpenRegisteredKeys(); break;

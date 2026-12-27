@@ -796,7 +796,9 @@ internal static class FeatureTests
             CommandPaletteModel.RouteForTool("containers_start_service").Id);
 
         var builtIn = CommandPaletteModel.BuiltIn;
-        foreach (var (query, id) in new[] { ("登记服务活动", "nav-registered-activity"),
+        foreach (var (query, id) in new[] { ("登记服务命令面板", "nav-registered-palette"),
+            ("登记服务文件", "nav-registered-files"), ("登记服务管理", "nav-registered-management"),
+            ("登记服务活动", "nav-registered-activity"),
             ("registered activity", "nav-registered-activity"), ("登记服务拓扑", "nav-registered-activity"),
             ("登记服务概览", "nav-registered-activity"), ("活动概览", "nav-overview"),
             ("连接拓扑", "nav-topology") })
@@ -806,6 +808,14 @@ internal static class FeatureTests
                 $"B15 exact activity destination for {query}");
         }
         Console.WriteLine("PASS B15 activity and local navigation routes");
+        Equal("B16 exact link alias", "peer A ", RegisteredLink.Field("peer A ", "host"));
+        Equal("B16 key name", "Key A", RegisteredLink.Field("""{"name":"Key A"}""", "name"));
+        foreach (string invalid in new[] { "{}", """{"host":1}""", """{"host":"a","host":"b"}""", """{"id":"other"}""" })
+        {
+            try { RegisteredLink.Field(invalid, "host"); throw new InvalidDataException("accepted ambiguous registered link"); }
+            catch (FormatException) { }
+        }
+        Console.WriteLine("PASS B16 registered links and exact menu destinations");
         foreach (var (query, id) in new[] { ("登记服务连接", "nav-registered-connections"),
             ("registered connections", "nav-registered-connections"), ("登记服务密钥", "nav-registered-keys"),
             ("remote key references", "nav-registered-keys"), ("WebDAV 立即同步", "open-webdav-sync"),

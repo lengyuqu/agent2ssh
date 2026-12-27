@@ -33,7 +33,11 @@ public sealed partial class MainWindow
 
     private void OpenRegisteredKeys()
     {
-        if (!MayOpenServiceTools) return;
+        if (MayOpenServiceTools) KeysWorkspace().Activate();
+    }
+
+    private RegisteredKeysWindow KeysWorkspace()
+    {
         if (registeredKeys == null)
         {
             var window = new RegisteredKeysWindow(this, LocateRegisteredKeyHost);
@@ -43,12 +47,16 @@ public sealed partial class MainWindow
             };
             registeredKeys = window;
         }
-        registeredKeys.Activate();
+        return registeredKeys;
     }
 
     private void OpenRegisteredActivity()
     {
-        if (!MayOpenServiceTools) return;
+        if (MayOpenServiceTools) ActivityWorkspace().Activate();
+    }
+
+    private RegisteredActivityWindow ActivityWorkspace()
+    {
         if (registeredActivity == null)
         {
             var window = new RegisteredActivityWindow(this, LocateRegisteredActivityHost);
@@ -58,7 +66,7 @@ public sealed partial class MainWindow
             };
             registeredActivity = window;
         }
-        registeredActivity.Activate();
+        return registeredActivity;
     }
 
     private Task<string?> LocateRegisteredKeyHost(DaemonClient source, string alias, string revision,
@@ -78,7 +86,7 @@ public sealed partial class MainWindow
             (ReferenceEquals(origin, registeredKeys) || ReferenceEquals(origin, registeredActivity)) &&
             source == RegisteredSettingsSource && current();
         if (!StillCurrent()) return stale;
-        if (locatingRegisteredHost || registeredConnections?.Busy == true)
+        if (registeredNavigating || locatingRegisteredHost || registeredConnections?.Busy == true)
             return "登记服务连接窗口有操作进行中，请完成后再定位。";
 
         locatingRegisteredHost = true;

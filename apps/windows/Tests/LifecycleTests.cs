@@ -55,7 +55,7 @@ internal static class LifecycleTests
             ExitSubject.SnippetExecution, ExitSubject.PlaybookExecution, ExitSubject.PlaybookDraft,
             ExitSubject.ApprovalPolicyDraft, ExitSubject.LocalEnvironmentDraft, ExitSubject.InflightOrUnknownOperation,
             ExitSubject.ChildExclusiveOperation, ExitSubject.ObservationWindow,
-            ExitSubject.RemoteEnvironmentDraft, ExitSubject.TunnelBatchDraft, ExitSubject.IndependentEditorDraft
+            ExitSubject.RemoteEnvironmentDraft, ExitSubject.TunnelBatchDraft, ExitSubject.IndependentEditorDraft, ExitSubject.RegisteredWorkspaceDraft
         };
         foreach (var subject in required)
             Check(!string.IsNullOrWhiteSpace(subject.Title()), $"subject title {subject}");

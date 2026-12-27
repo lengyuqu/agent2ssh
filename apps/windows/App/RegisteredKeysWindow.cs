@@ -10,7 +10,7 @@ using Windows.Graphics;
 
 namespace Agent2SSHNative;
 
-internal sealed class RegisteredKeysWindow : Window
+internal sealed partial class RegisteredKeysWindow : Window
 {
     private const string Changed = "登记服务、daemon 实例、密钥或引用已变化。请刷新并重新选择。";
 
@@ -106,7 +106,7 @@ internal sealed class RegisteredKeysWindow : Window
             PaintKey();
         };
         close.Click += (_, _) => ForceClose();
-        root.Loaded += async (_, _) => await ListServices();
+        root.Loaded += async (_, _) => { if (services.ItemsSource == null) await ListServices(); };
         Activated += (_, args) =>
         {
             if (args.WindowActivationState != WindowActivationState.Deactivated) InvalidateChangedSource();

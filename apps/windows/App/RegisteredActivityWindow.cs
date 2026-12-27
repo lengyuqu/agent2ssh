@@ -11,7 +11,7 @@ using Windows.Graphics;
 
 namespace Agent2SSHNative;
 
-internal sealed class RegisteredActivityWindow : Window
+internal sealed partial class RegisteredActivityWindow : Window
 {
     private sealed class Selection(DaemonClient source)
     {
@@ -86,7 +86,7 @@ internal sealed class RegisteredActivityWindow : Window
             if (listed || closed) return;
             listed = true;
             timer.Start();
-            await ListServices();
+            if (registry == null) await ListServices();
         };
         Activated += (_, _) => CheckOwner();
         refreshServices.Click += async (_, _) => await ListServices();
@@ -262,13 +262,14 @@ internal sealed class RegisteredActivityWindow : Window
 
     private bool Owns(Selection current) => !closed && selection == current && owner.RegisteredBroker == current.Source;
 
-    private async Task WatchSelection(Selection current, string alias, MonitorRegistry selectedRegistry)
+    private async Task WatchSelection(Selection current, string alias, MonitorRegistry selectedRegistry,
+        RegisteredActivitySnapshot? first = null)
     {
         var ct = current.Stop.Token;
         Task? stream = null;
         try
         {
-            var initial = await current.Source.OpenRegisteredActivity(alias, selectedRegistry, ct);
+            var initial = first ?? await current.Source.OpenRegisteredActivity(alias, selectedRegistry, ct);
             if (!Owns(current)) return;
             PaintSnapshot(initial);
             stream = WatchStream(current, initial.Binding, ct);

@@ -13,7 +13,7 @@ using Windows.Graphics;
 
 namespace Agent2SSHNative;
 
-internal sealed class RegisteredSettingsWindow : Window
+internal sealed partial class RegisteredSettingsWindow : Window
 {
     private readonly MainWindow owner;
     private readonly CancellationTokenSource lifetime = new();
@@ -135,7 +135,7 @@ internal sealed class RegisteredSettingsWindow : Window
         recordingReplay.Click += async (_, _) => await Replay();
         review.Click += async (_, _) => await Acknowledge();
         close.Click += async (_, _) => await CloseWindow();
-        root.Loaded += async (_, _) => await ListServices();
+        root.Loaded += async (_, _) => { if (services.ItemsSource == null) await ListServices(); };
         AppWindow.Closing += async (_, args) =>
         {
             if (forceClose || (!Busy && !HasUnknown)) return;
@@ -420,7 +420,7 @@ internal sealed class RegisteredSettingsWindow : Window
         bool hasRecording = recordingList.SelectedItem is RecordingInfo;
         services.IsEnabled = canSwitch && services.Items.Count > 0;
         refreshServices.IsEnabled = canSwitch;
-        snapshotTab.IsEnabled = recordingTab.IsEnabled = !Busy && !HasUnknown;
+        snapshotTab.IsEnabled = recordingTab.IsEnabled = canSwitch;
         snapshotTab.IsChecked = !recordingSection;
         recordingTab.IsChecked = recordingSection;
         snapshotsPane.Visibility = recordingSection ? Visibility.Collapsed : Visibility.Visible;
@@ -433,7 +433,7 @@ internal sealed class RegisteredSettingsWindow : Window
         snapshotRestore.IsEnabled = snapshotDelete.IsEnabled = canWrite && !recordingSection && hasSnapshot;
         recordingToggle.IsEnabled = canWrite && recordingSection && data?.Config != null;
         recordingDelete.IsEnabled = canWrite && recordingSection && hasRecording;
-        recordingReplay.IsEnabled = Ready && recordingSection && hasRecording && !Busy && !replaying;
+        recordingReplay.IsEnabled = Ready && recordingSection && hasRecording && !Busy && !replaying && !listing;
         snapshotList.IsEnabled = recordingList.IsEnabled = !Busy;
         recordingState.Text = data?.Config is { } config
             ? config.Enabled ? "录制已开启，适用于新终端会话。" : "录制已关闭。" : "";

@@ -36,7 +36,7 @@ public sealed partial class MainWindow
     private bool containerRegistryLoading, containerStarting;
     private string? containerRegistryNotice;
     private int containerRegistryRead;
-    private RemoteContainerService? remoteContainerService;
+    private RemoteContainerService? remoteContainerService, linkedContainerService;
     private string? SelectedContainerAlias => (ContainerServiceTarget?.SelectedItem as ContainerServiceChoice)?.Alias;
 
     private void ResetContainers()
@@ -53,6 +53,7 @@ public sealed partial class MainWindow
         containerRead++;
         containerRegistryRead++;
         containerRegistry = null;
+        linkedContainerService = null;
         containerRegistryLoading = containerStarting = false;
         containerRegistryNotice = null;
         remoteContainerService = null;
@@ -161,6 +162,7 @@ public sealed partial class MainWindow
 
     private void ClearContainerDiscovery()
     {
+        linkedContainerService = null;
         containerRead++;
         containers = [];
         containerRuntimeInfo = null;
@@ -211,6 +213,8 @@ public sealed partial class MainWindow
                     throw new InvalidOperationException($"服务 {alias} 的登记已移除或不可读取。请刷新登记并选择可用服务。");
                 service = await source.BindContainerService(alias, registry.Revision, CancellationToken.None);
                 if (!Current()) return;
+                if (linkedContainerService is { } linked && !linked.Matches(service))
+                    throw new DaemonInstanceChangedException();
             }
             var ct = CancellationToken.None;
             var runtimes = await (service == null ? source.ContainerRuntimes(ct) : source.RemoteContainerRuntimes(service, ct));

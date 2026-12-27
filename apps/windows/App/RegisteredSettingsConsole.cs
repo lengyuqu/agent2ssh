@@ -17,13 +17,18 @@ public sealed partial class MainWindow
     internal void OpenRegisteredSettings()
     {
         if (closed || exiting || closeDialog) return;
+        SettingsWorkspace().Activate();
+    }
+
+    private RegisteredSettingsWindow SettingsWorkspace()
+    {
         if (registeredSettingsWindow == null)
         {
             var window = new RegisteredSettingsWindow(this);
             window.Closed += (_, _) => { if (registeredSettingsWindow == window) registeredSettingsWindow = null; };
             registeredSettingsWindow = window;
         }
-        registeredSettingsWindow.Activate();
+        return registeredSettingsWindow;
     }
 
     internal void CloseRegisteredSettingsForExit() => registeredSettingsWindow?.ForceClose();

@@ -12,7 +12,7 @@ using Windows.Graphics;
 
 namespace Agent2SSHNative;
 
-internal sealed class RegisteredConnectionsWindow : Window
+internal sealed partial class RegisteredConnectionsWindow : Window
 {
     private readonly MainWindow owner;
     private readonly CancellationTokenSource lifetime = new();

@@ -122,6 +122,7 @@ public sealed partial class MainWindow : Window
             topologyWindow?.Close();
             approvalPolicyWindow?.ForceClose();
             localEnvironmentEditor?.ForceClose();
+            CloseServiceWorkspaces();
             registeredActivity?.ForceClose();
             registeredKeys?.ForceClose();
             registeredConnections?.ForceClose();
