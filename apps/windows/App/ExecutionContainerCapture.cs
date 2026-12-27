@@ -63,14 +63,15 @@ public sealed partial class ExecutionWindow
         bool idle = running == null && !choosingCapture;
         bool supported = client.Supports(ContainerModel.CaptureCapability);
         bool remote = local && captureSelection?.Service != null;
-        ChooseCaptureTarget.IsEnabled = idle && supported && client.Supports(RemoteContainerService.Discovery);
+        ChooseCaptureTarget.IsEnabled = idle && !remote && supported && client.Supports(RemoteContainerService.Discovery);
         ManageLocalEnvironments.IsEnabled = idle && !remote && client.Supports("local-environments.list");
         ClearCaptureTarget.Visibility = local && captureSelection != null ? Visibility.Visible : Visibility.Collapsed;
         ClearCaptureTarget.IsEnabled = idle;
         LocalMode.Content = remote ? "服务容器执行" : "本机执行";
         AutomationProperties.SetName(LocalMode, (string)LocalMode.Content);
         ForceToggle.IsEnabled = !remote;
-        string text = local && captureSelection is { } selected ? selected.Description
+        string text = local && captureSelection is { } selected
+            ? selected.Description + (remote ? "\n在「活动 → 容器」中重新选择已登记服务的容器。" : "")
             : !supported ? "当前 daemon 无法核对容器身份，容器命令捕获不可用。" : captureNotice;
         SetCaptureLabel(ContainerCaptureNote, text);
     }
@@ -83,7 +84,8 @@ public sealed partial class ExecutionWindow
 
     private async void ChooseCaptureTargetClick(object sender, RoutedEventArgs e)
     {
-        if (closed || running != null || choosingCapture || !client.Supports(ContainerModel.CaptureCapability)) return;
+        if (closed || running != null || choosingCapture || captureSelection?.Service != null ||
+            !client.Supports(ContainerModel.CaptureCapability)) return;
         choosingCapture = true;
         UpdateMode();
         try
