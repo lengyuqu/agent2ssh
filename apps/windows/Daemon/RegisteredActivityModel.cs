@@ -92,7 +92,7 @@ internal sealed record RegisteredActivityEvent(Guid? Id, string Type, DateTimeOf
         using var document = JsonDocument.Parse(data);
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) throw new JsonException("事件不是对象");
-        if (root.TryGetProperty("event_type", out var type) && type.GetString() == "event_bus_lagged")
+        if (root.TryGetProperty("event_type", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "event_bus_lagged")
         {
             if (!root.TryGetProperty("skipped", out var count) || !count.TryGetUInt64(out var skipped))
                 throw new JsonException("事件流缺少跳过数量");
@@ -103,7 +103,7 @@ internal sealed record RegisteredActivityEvent(Guid? Id, string Type, DateTimeOf
             throw new JsonException("事件缺少身份、类型或时间");
         if (!value.Visible) return null;
         var details = new[] { value.Detail("host"), value.Detail("action"), value.Detail("decision"),
-            value.Detail("status"), value.Detail("message") }
+            value.Detail("status"), value.Detail("mode"), value.Detail("source"), value.Detail("reason"), value.Detail("message") }
             .Where(field => !string.IsNullOrWhiteSpace(field)).Select(field => field!.Length > 240 ? field[..240] + "…" : field);
         return new(value.Id, value.EventType, value.Timestamp, string.Join(" · ", details.Distinct()));
     }
@@ -131,6 +131,8 @@ internal sealed class RegisteredActivityEvents
         lock (events)
         {
             if (state == value && issue == reason) return;
+            if (state == RegisteredActivityStreamState.Online && value == RegisteredActivityStreamState.Interrupted)
+                Enqueue(new(null, "stream_interrupted", DateTimeOffset.Now, "事件流中断期间可能遗漏事件"));
             state = value;
             issue = reason;
             revision++;
@@ -142,10 +144,15 @@ internal sealed class RegisteredActivityEvents
         lock (events)
         {
             if (value.Id is { } id && !ids.Add(id)) return;
-            if (events.Count == Limit && events.Dequeue().Id is { } evicted) ids.Remove(evicted);
-            events.Enqueue(value);
+            Enqueue(value);
             revision++;
         }
+    }
+
+    private void Enqueue(RegisteredActivityEvent value)
+    {
+        if (events.Count == Limit && events.Dequeue().Id is { } evicted) ids.Remove(evicted);
+        events.Enqueue(value);
     }
 
     internal (int Revision, RegisteredActivityStreamState State, MonitorIssue? Issue, RegisteredActivityEvent[]? Events)
