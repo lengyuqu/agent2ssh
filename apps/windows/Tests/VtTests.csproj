@@ -14,6 +14,8 @@
     <!-- The layout model is pure state: it must stay testable without a window. -->
     <Compile Include="../App/LayoutPreferences.cs" LinkBase="App" />
     <Compile Include="../App/HostDirectoryView.cs" LinkBase="App" />
+    <Compile Include="../App/TerminalTabOrder.cs" LinkBase="App" />
+    <Compile Include="../App/RegisteredDirectoryModel.cs" LinkBase="App" />
     <Compile Include="../App/TopologyModel.cs" LinkBase="App" />
     <Compile Include="../App/TopologyNavigationModel.cs" LinkBase="App" />
     <Compile Include="../App/PingNavigationModel.cs" LinkBase="App" />

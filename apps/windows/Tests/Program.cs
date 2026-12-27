@@ -20,6 +20,10 @@ try
     PingNavigationTests.Verify();
     HostReferenceTests.Verify();
     RegisteredConnectionTests.Verify();
+    TerminalTabOrderTests.Verify();
+    RegisteredDirectoryTests.Verify();
+    RegisteredActivityTests.Verify();
+    Console.WriteLine("PASS B15 SSH tab order, registered directory and activity models");
     RegisteredKeyTests.Verify();
     WebDavQuickSyncTests.Verify();
     Console.WriteLine("PASS B14 registered connection, key reference and WebDAV quick sync models");
