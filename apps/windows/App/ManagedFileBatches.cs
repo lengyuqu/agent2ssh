@@ -167,7 +167,7 @@ internal enum ManagedConflictChoice { Skip, KeepBoth, Replace }
 
 internal sealed record ManagedCopyConflict(string RelativePath, string Alternate, bool CanReplace);
 
-internal sealed record ManagedCopyStep(TerminalFileEntry Entry, string RelativePath, string SourcePath,
+internal sealed record ManagedCopyStep(Guid Id, TerminalFileEntry Entry, string RelativePath, string SourcePath,
     string TargetPath, bool ReusedDirectory, int? Conflict, string? ReplacementPath = null,
     ManagedFileVersion? SourceVersion = null, ManagedFileVersion? TargetVersion = null, string? TargetHash = null);
 
@@ -198,10 +198,16 @@ internal static class ManagedFilePlanner
     internal static async Task<TerminalFileListing> ListAsync(IManagedFilePlannerApi api,
         ManagedFileEndpoint endpoint, string path, Guid revision, CancellationToken ct)
     {
-        if (!endpoint.IsRemote) return WindowsTerminalFiles.List(CheckedLocalDirectory(path));
+        if (!endpoint.IsRemote)
+        {
+            string directory = CheckedLocalDirectory(path);
+            var local = WindowsTerminalFiles.List(directory) with { Path = directory };
+            if (CheckedLocalDirectory(directory) != directory) throw DirectoryMergePlan.Changed(directory);
+            return local;
+        }
         var route = endpoint.Route ?? throw new IOException("缺少目标主机路由。");
         var listing = await api.ListRemoteDirectoryAsync(route, path, revision, ct);
-        if (!listing.Path.StartsWith('/') || listing.Path.Any(char.IsControl) ||
+        if (!listing.Path.StartsWith('/') || listing.Path.Contains('\\') || listing.Path.Any(char.IsControl) ||
             (listing.Path != "/" && listing.Path[1..].Split('/').Any(part => !WindowsTerminalFiles.IsRemoteName(part))))
             throw new IOException("远端目录路径无效。");
         return listing;
@@ -216,13 +222,11 @@ internal static class ManagedFilePlanner
 
     internal static string CheckedLocalDirectory(string path)
     {
-        string absolute = WindowsTerminalFiles.Absolute(path);
-        for (DirectoryInfo? part = new(absolute); part != null; part = part.Parent)
-        {
-            if ((File.GetAttributes(part.FullName) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException($"目录位置已变化或包含链接：{part.FullName}");
-        }
-        return absolute;
+        if (!OperatingSystem.IsWindows()) return WindowsTerminalFiles.Absolute(path);
+        string canonical = DirectoryMergeLocal.CanonicalDirectory(path);
+        if (canonical.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + canonical[8..];
+        return canonical.StartsWith(@"\\?\", StringComparison.Ordinal) ? canonical[4..] : canonical;
     }
 
     private static string LocalWirePath(string path)
@@ -291,6 +295,8 @@ internal static class ManagedFilePlanner
             {
                 ct.ThrowIfCancellationRequested();
                 if (steps.Count >= ItemLimit) throw new IOException($"单个批次最多传输 {ItemLimit:N0} 项。");
+                if (OperatingSystem.IsWindows() && item.Name.Contains('\'))
+                    throw new IOException($"文件名无法用于托管传输：{item.Name}");
                 if (!item.Transferable)
                     throw new IOException($"目录包含符号链接或特殊文件「{item.Name}」。");
                 string relative = relativeParent.Length == 0 ? item.Name : relativeParent + "/" + item.Name;
@@ -324,11 +330,12 @@ internal static class ManagedFilePlanner
                         }
                     }
                     conflict = conflicts.Count;
-                    string alternate = AlternateName(item.Name, item.Directory, reserved);
+                    string alternate = DirectoryMergePlan.AvailableCopy(item, reserved, destination.IsRemote);
+                    reserved.Add(alternate);
                     targetPath = WindowsTerminalFiles.Join(destination.IsRemote, targetParent, alternate);
                     conflicts.Add(new(relative, targetPath, replacement != null));
                 }
-                steps.Add(new(item, relative, origin, targetPath, reuse, conflict, replacement,
+                steps.Add(new(Guid.NewGuid(), item, relative, origin, targetPath, reuse, conflict, replacement,
                     sourceVersion, targetVersion, hash));
                 if (!item.Directory) continue;
 
@@ -348,18 +355,6 @@ internal static class ManagedFilePlanner
         return Resolve(api, plan, new Dictionary<int, ManagedConflictChoice>(), keepPreview: true);
     }
 
-    private static string AlternateName(string name, bool directory, HashSet<string> reserved)
-    {
-        int dot = directory ? -1 : name.LastIndexOf('.');
-        string stem = dot > 0 ? name[..dot] : name;
-        string suffix = dot > 0 ? name[dot..] : "";
-        for (int n = 1; ; n++)
-        {
-            string alternate = $"{stem} ({n}){suffix}";
-            if (reserved.Add(alternate)) return alternate;
-        }
-    }
-
     private static async Task<TerminalFileListing> ExactList(IManagedFilePlannerApi api, ManagedFileEndpoint endpoint,
         string path, Guid revision, CancellationToken ct)
     {
@@ -375,10 +370,8 @@ internal static class ManagedFilePlanner
     private static ManagedFileVersion Version(ManagedFileEndpoint endpoint, string path, TerminalFileEntry entry)
     {
         if (endpoint.IsRemote) return new(entry.Size, entry.ModifiedUnix);
-        var info = new FileInfo(path);
-        if ((info.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) != 0)
-            throw new IOException($"项目已变化：{path}");
-        return new((ulong)info.Length, (info.LastWriteTimeUtc.Ticks - DateTime.UnixEpoch.Ticks) / (double)TimeSpan.TicksPerSecond);
+        var version = DirectoryMergeLocal.Version(LocalWirePath(path));
+        return new(version.Size, version.ModifiedUnix);
     }
 
     private static async Task<string> Fingerprint(IManagedFilePlannerApi api, ManagedFileEndpoint endpoint, string path,
@@ -386,11 +379,7 @@ internal static class ManagedFilePlanner
     {
         string digest;
         if (endpoint.Route is { } route) digest = await api.FingerprintAsync(route, path, revision, ct);
-        else
-        {
-            await using var input = File.OpenRead(path);
-            digest = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(input, ct)).ToLowerInvariant();
-        }
+        else digest = await Task.Run(() => DirectoryMergeLocal.Fingerprint(LocalWirePath(path)), ct);
         if (digest.Length != 64 || !digest.All(Uri.IsHexDigit))
             throw new IOException("目标文件缺少有效的 SHA-256 摘要。");
         return digest;
@@ -487,7 +476,7 @@ internal static class ManagedFilePlanner
             var condition = preview.BindsVersions
                 ? new ManagedDirectoryCopy(step.SourceVersion!, replace ? step.TargetHash : null,
                     replace ? step.TargetVersion : null) : null;
-            Guid id = Guid.NewGuid();
+            Guid id = step.Id;
             ManagedTransferRequest request;
             if (plan.IsExchange)
                 request = new(plan.Source.Route!.Host.Name, "exchange", from, null, id, replace,

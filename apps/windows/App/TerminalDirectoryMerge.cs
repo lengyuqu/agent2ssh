@@ -113,7 +113,7 @@ internal sealed class DirectoryMergePlan(bool upload, string source, string dest
     internal static DirectoryCopyVersion Version(TerminalFileEntry entry) => new(entry.Size, entry.ModifiedUnix);
     internal static IOException Changed(string path) => new DirectoryMergeChangedException($"源或目标已变化，请复核 · {path}");
 
-    private static string AvailableCopy(TerminalFileEntry entry, HashSet<string> reserved, bool remote)
+    internal static string AvailableCopy(TerminalFileEntry entry, HashSet<string> reserved, bool remote)
     {
         int dot = entry.Regular ? entry.Name.LastIndexOf('.') : -1;
         string stem = dot > 0 ? entry.Name[..dot] : entry.Name;

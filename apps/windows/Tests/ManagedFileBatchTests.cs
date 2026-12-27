@@ -106,7 +106,7 @@ internal static class ManagedFileBatchTests
 
             Equal("upload plan action", false, plan.IsExchange);
             Equal("plan keeps frozen revision", revision, plan.Revision);
-            Equal("plan keeps resolved source directory", root, plan.SourceDirectory);
+            Equal("plan keeps resolved source directory", ManagedFilePlanner.CheckedLocalDirectory(root), plan.SourceDirectory);
             Equal("plan keeps destination directory", "/remote", plan.DestinationDirectory);
             Check(api.VerifyCalls >= 2, "routes are verified before and after planning");
             Check(plan.Preview!.Conflicts.Single().RelativePath == "alpha.txt" && plan.Files.Length == 5,
@@ -132,7 +132,7 @@ internal static class ManagedFileBatchTests
             var alpha = files.Single(file => file.RelativePath == "alpha.txt");
             Check(!alpha.Request.Replace, "keep both never overwrites");
             Equal("alpha remote path", "/remote/alpha (1).txt", alpha.Request.Path);
-            Equal("alpha local path", Path.Combine(root, "alpha.txt"), alpha.Request.LocalPath);
+            Equal("alpha local path", Path.Combine(plan.SourceDirectory, "alpha.txt"), alpha.Request.LocalPath);
             Check(!files.Single(file => file.RelativePath == "空 格.txt").Request.Replace,
                 "non-existing Chinese/space file is not a replacement");
             Equal("zero byte known size", 0UL, files.Single(file => file.RelativePath == "zero.bin").Size ?? 1);
@@ -142,7 +142,7 @@ internal static class ManagedFileBatchTests
             Equal("nested same name distinct ids", 2, nestedSame.Values.Select(file => file.Id).Distinct().Count());
             Equal("nested file remote path", "/remote/树/sub/deep/同名.txt",
                 nestedSame["树/sub/deep/同名.txt"].Request.Path);
-            Equal("nested file local path", Path.Combine(root, "树", "sub", "deep", "同名.txt"),
+            Equal("nested file local path", Path.Combine(plan.SourceDirectory, "树", "sub", "deep", "同名.txt"),
                 nestedSame["树/sub/deep/同名.txt"].Request.LocalPath);
             Equal("plan item count", 10, plan.ItemCount);
             Equal("preassigned upload request JSON has no destination fields", false,
@@ -288,7 +288,7 @@ internal static class ManagedFileBatchTests
             Check(!row.Request.Replace, "local target with different case is detected and preserved");
             Equal("download operation", "download", row.Request.Operation);
             Equal("download source", "/src/报告 1.txt", row.Request.Path);
-            Equal("download destination", Path.Combine(localDest, "报告 1 (1).txt"), row.Request.LocalPath);
+            Equal("download destination", Path.Combine(download.DestinationDirectory, "报告 1 (1).txt"), row.Request.LocalPath);
             Equal("download host", "host-a", row.Request.Host);
 
             // Exchange: remote host-a → remote host-b, directories first, source tree listed.

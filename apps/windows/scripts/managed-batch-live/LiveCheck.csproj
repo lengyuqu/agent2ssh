@@ -15,6 +15,7 @@
     <Compile Include="../../App/ContainerModel.cs" LinkBase="App" />
     <Compile Include="../../App/TerminalFileTransfer.cs" LinkBase="App" />
     <Compile Include="../../App/TerminalFileWorkspace.cs" LinkBase="App" />
+    <Compile Include="../../App/TerminalDirectoryMerge.cs" LinkBase="App" />
     <Compile Include="../../App/FileBrowserModel.cs" LinkBase="App" />
     <Compile Include="../../App/ManagedFileBatches.cs" LinkBase="App" />
   </ItemGroup>
