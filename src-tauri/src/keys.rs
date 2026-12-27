@@ -5,6 +5,7 @@ use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding as PemLineEnding};
 use rsa::traits::PublicKeyParts;
 use rsa::PrivateKey as RsaPrivateKey;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -12,6 +13,7 @@ use zeroize::Zeroizing;
 use crate::{
     path_resolver::expand_tilde,
     store::{config_dir, lock_config_file, lock_config_file_shared, restrict_file_to_owner},
+    types::HostProfile,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +33,19 @@ pub struct SshKeyInfo {
     /// Creation timestamp
     #[serde(default)]
     pub created_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ManagedKeyInventoryEntry {
+    #[serde(flatten)]
+    key: SshKeyInfo,
+    host_references: Vec<ManagedKeyHostReference>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ManagedKeyHostReference {
+    alias: String,
+    key_path: String,
 }
 
 fn keys_dir() -> Result<PathBuf> {
@@ -70,6 +85,46 @@ fn validate_key_name(name: &str) -> Result<()> {
 /// List all key pairs in ~/.agent2ssh/keys/
 pub fn list_keys_core() -> Result<Vec<SshKeyInfo>> {
     let _lock = lock_config_file_shared(".keys.lock")?;
+    list_keys_locked()
+}
+
+/// Read the managed inventory and the host references used by deletion protection.
+pub fn list_keys_with_references_core() -> Result<Vec<ManagedKeyInventoryEntry>> {
+    let _hosts_lock = lock_config_file_shared(".hosts.lock")?;
+    let _keys_lock = lock_config_file_shared(".keys.lock")?;
+    let mut references = BTreeMap::<PathBuf, Vec<ManagedKeyHostReference>>::new();
+    for host in crate::store::load_config()?.hosts {
+        if let Some((configured, resolved)) = canonical_host_key_path(&host) {
+            references
+                .entry(resolved)
+                .or_default()
+                .push(ManagedKeyHostReference {
+                    alias: host.name.clone(),
+                    key_path: configured.to_owned(),
+                });
+        }
+    }
+    for hosts in references.values_mut() {
+        hosts.sort_unstable_by(|left, right| left.alias.cmp(&right.alias));
+    }
+    Ok(list_keys_locked()?
+        .into_iter()
+        .map(|key| {
+            let host_references = Path::new(&key.private_path)
+                .canonicalize()
+                .ok()
+                .and_then(|path| references.get(&path))
+                .cloned()
+                .unwrap_or_default();
+            ManagedKeyInventoryEntry {
+                key,
+                host_references,
+            }
+        })
+        .collect())
+}
+
+fn list_keys_locked() -> Result<Vec<SshKeyInfo>> {
     let dir = keys_dir()?;
     let mut keys = Vec::new();
     for entry in std::fs::read_dir(&dir)? {
@@ -728,6 +783,12 @@ pub enum KeyDeleteError {
     Referenced { name: String, hosts: String },
 }
 
+fn canonical_host_key_path(host: &HostProfile) -> Option<(&str, PathBuf)> {
+    let configured = host.key_path.as_deref()?;
+    let canonical = Path::new(&expand_tilde(configured)).canonicalize().ok()?;
+    Some((configured, canonical))
+}
+
 /// Pin the configuration and the managed inventory through the reference check
 /// and deletion. Canonical paths also catch a user's alias symlink to the key.
 pub fn delete_unreferenced_key_core(name: &str) -> Result<()> {
@@ -747,13 +808,7 @@ pub fn delete_unreferenced_key_core(name: &str) -> Result<()> {
     let mut references = config
         .hosts
         .iter()
-        .filter(|host| {
-            host.key_path.as_deref().is_some_and(|path| {
-                Path::new(&expand_tilde(path))
-                    .canonicalize()
-                    .is_ok_and(|path| path == target)
-            })
-        })
+        .filter(|host| canonical_host_key_path(host).is_some_and(|(_, path)| path == target))
         .map(|host| host.name.as_str())
         .collect::<Vec<_>>();
     references.sort_unstable();

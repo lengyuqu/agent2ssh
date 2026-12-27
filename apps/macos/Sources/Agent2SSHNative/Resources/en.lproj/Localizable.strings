@@ -5117,3 +5117,5 @@
 "服务未确认连接操作。" = "The service did not confirm the connection operation.";
 "此操作可能中断该主机上正在使用的 SSH 通道。" = "This operation can interrupt active SSH channels for this host.";
 "刷新连接状态" = "Refresh Connection Status";
+"远程服务仅支持完整路径匹配。使用 ~/ 或符号链接的引用可能未显示。" = "This service matches full paths only. References using ~/ or symbolic links may be missing.";
+"受管密钥已变化，请重新选择。" = "The managed key has changed. Select it again.";

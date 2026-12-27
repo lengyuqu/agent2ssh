@@ -11,9 +11,16 @@ struct ManagedKeysView: View {
     @State private var pickingFile = false
     @State private var busy = false
     @State private var loaded = false
+    @State private var inventoryContext: ManagedKeyServiceContext?
     @State private var message: String?
     @State private var selectedKey: String?
-    @State private var deleting: ManagedKey?
+    @State private var deleting: Deletion?
+
+    private struct Deletion: Identifiable {
+        let key: ManagedKey
+        let context: ManagedKeyServiceContext
+        var id: String { key.id }
+    }
 
     private struct Draft {
         var name = ""
@@ -24,14 +31,18 @@ struct ManagedKeysView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let context = ManagedKeyServiceContext(workspace)
+        let visible = context != nil && context == inventoryContext
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(L("受管 SSH 密钥")).font(.headline)
                 Spacer()
                 Button(L("刷新"), systemImage: "arrow.clockwise") {
-                    Task { await load(revision: workspace.hostRevision) }
+                    guard let context else { return }
+                    message = nil
+                    Task { await load(context) }
                 }
-                .disabled(busy || !workspace.canManageKeys)
+                .disabled(busy || context == nil)
                 .accessibilityIdentifier("keys-refresh")
                 if choose != nil || workspace.remoteServiceName != nil {
                     Button(L("关闭")) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -42,8 +53,13 @@ struct ManagedKeysView: View {
                 Label(L("远程服务 · \(service)"), systemImage: "server.rack")
                 Text(L("生成、复制和删除在所选服务上进行。只返回密钥信息和公钥。")).font(.caption)
             }
-            if let message { Text(message).font(.callout).accessibilityIdentifier("keys-message") }
-            if workspace.canManageKeys {
+            if visible, let message { Text(message).font(.callout).accessibilityIdentifier("keys-message") }
+            if visible, let context {
+                if workspace.remoteServiceName != nil && keys.contains(where: { $0.hostReferences == nil }) {
+                    Text(L("远程服务仅支持完整路径匹配。使用 ~/ 或符号链接的引用可能未显示。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("keys-reference-fallback")
+                }
                 HStack {
                     Button(L("生成密钥")) { draft = Draft(); message = nil }
                         .accessibilityIdentifier("keys-generate")
@@ -67,7 +83,7 @@ struct ManagedKeysView: View {
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
-                            ForEach(keys) { key in keyRow(key) }
+                            ForEach(keys) { key in keyRow(key, context: context) }
                         }
                         .padding(.vertical, 4)
                     }
@@ -77,18 +93,17 @@ struct ManagedKeysView: View {
         }
         .padding(18)
         .frame(minWidth: 510, minHeight: 285, alignment: .topLeading)
-        .task(id: workspace.canManageKeys ? workspace.hostRevision : nil) {
-            let revision = workspace.hostRevision
-            guard workspace.canManageKeys else {
-                keys = []
-                defaultAlgorithm = nil
-                loaded = false
-                return
-            }
+        .task(id: context) {
+            keys = []
+            defaultAlgorithm = nil
+            loaded = false
+            busy = false
             draft = nil
             selectedKey = nil
+            deleting = nil
             message = nil
-            await load(revision: revision)
+            inventoryContext = context
+            if let context { await load(context) }
         }
         .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.data]) { result in
             if case let .success(url) = result {
@@ -97,8 +112,9 @@ struct ManagedKeysView: View {
         }
         .fileDialogDefaultDirectory(DaemonSettings.sshDirectory)
         .interactiveDismissDisabled(busy)
-        .sheet(item: $deleting) { key in
+        .sheet(item: $deleting) { plan in
             VStack(alignment: .leading, spacing: 12) {
+                let key = plan.key
                 Text(L("删除受管密钥「\(key.name)」？")).font(.headline)
                 Text(key.privatePath).font(.caption.monospaced()).textSelection(.enabled)
                 Text(L("这会删除受管私钥及同名公钥。通过复制导入的源文件保留。"))
@@ -106,7 +122,8 @@ struct ManagedKeysView: View {
                     Spacer()
                     Button(L("取消")) { deleting = nil }.keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("key-cancel-delete")
-                    Button(L("删除"), role: .destructive) { deleting = nil; delete(key) }
+                    Button(L("删除"), role: .destructive) { deleting = nil; delete(plan) }
+                        .disabled(!plan.context.matches(workspace) || !workspace.canDeleteKeys)
                         .accessibilityIdentifier("key-confirm-delete")
                 }
             }
@@ -115,7 +132,7 @@ struct ManagedKeysView: View {
         }
     }
 
-    private func keyRow(_ key: ManagedKey) -> some View {
+    private func keyRow(_ key: ManagedKey, context: ManagedKeyServiceContext) -> some View {
         let references = referencedHosts(for: key)
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
@@ -129,11 +146,11 @@ struct ManagedKeysView: View {
                 Text(key.algorithmLabel).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if let choose {
-                    Button(L("使用此密钥")) { choose(key); dismiss() }
-                        .disabled(busy)
+                    Button(L("使用此密钥")) { select(key, context: context, choose: choose) }
+                        .disabled(busy || !loaded)
                         .accessibilityIdentifier("key-use-\(key.id)")
                 } else if workspace.canDeleteKeys {
-                    Button(L("删除…")) { prepareDeletion(key) }
+                    Button(L("删除…")) { prepareDeletion(key, context: context) }
                         .disabled(busy || !loaded || !references.isEmpty)
                         .help(references.isEmpty ? L("删除受管副本") : L("请先修改引用此密钥的主机"))
                         .accessibilityIdentifier("key-delete-\(key.id)")
@@ -163,46 +180,85 @@ struct ManagedKeysView: View {
     }
 
     private func referencedHosts(for key: ManagedKey) -> [String] {
-        let remote = workspace.remoteServiceName != nil
-        return workspace.hosts.compactMap { host in
-            HostReferenceSource.keyMatches(key, path: host.keyPath, remote: remote) ? host.name : nil
-        }
+        key.referenceAliases(in: workspace.hosts, remote: workspace.remoteServiceName != nil)
     }
 
-    private func prepareDeletion(_ key: ManagedKey) {
-        let revision = workspace.hostRevision
+    private func select(_ key: ManagedKey, context: ManagedKeyServiceContext, choose: @escaping (ManagedKey) -> Void) {
+        guard !busy, context.matches(workspace) else { return }
         busy = true
+        message = nil
         Task {
-            defer { if workspace.hostRevision == revision { busy = false } }
+            defer { if context.matches(workspace) { busy = false } }
             do {
-                try await workspace.managementHosts(revision: revision)
-                guard workspace.hostRevision == revision else { return }
-                let references = HostReferenceList.ordered(referencedHosts(for: key))
-                if references.isEmpty { deleting = key }
-                else { message = L("请先修改引用此密钥的主机：\(references.joined(separator: L("、")))。") }
+                let current = try await reloadEntry(key, context: context)
+                choose(current)
+                dismiss()
             } catch {
-                message = error.localizedDescription
+                if context.matches(workspace), !Task.isCancelled { message = error.localizedDescription }
             }
         }
     }
 
-    private func delete(_ key: ManagedKey) {
-        let revision = workspace.hostRevision
+    private func reloadEntry(_ key: ManagedKey, context: ManagedKeyServiceContext) async throws -> ManagedKey {
+        let latest = try await workspace.managedKeys(revision: context.revision)
+        guard !Task.isCancelled, context.matches(workspace) else { throw CancellationError() }
+        keys = latest
+        guard let current = latest.first(where: { $0.sameInventoryEntry(as: key) }) else {
+            throw DaemonError(message: L("受管密钥已变化，请重新选择。"))
+        }
+        return current
+    }
+
+    private func checkUnreferenced(_ key: ManagedKey, context: ManagedKeyServiceContext) async throws -> ManagedKey {
+        let current = try await reloadEntry(key, context: context)
+        if current.hostReferences == nil {
+            try await workspace.managementHosts(revision: context.revision)
+        }
+        guard !Task.isCancelled, context.matches(workspace), workspace.canDeleteKeys else {
+            throw CancellationError()
+        }
+        let names = HostReferenceList.ordered(referencedHosts(for: current))
+        guard names.isEmpty else {
+            throw DaemonError(message: L("请先修改引用此密钥的主机：\(names.joined(separator: L("、")))。"))
+        }
+        return current
+    }
+
+    private func prepareDeletion(_ key: ManagedKey, context: ManagedKeyServiceContext) {
+        guard !busy, context.matches(workspace), workspace.canDeleteKeys else { return }
         busy = true
         message = nil
         Task {
+            defer { if context.matches(workspace) { busy = false } }
             do {
-                try await workspace.removeKey(key.name, revision: revision)
-                await load(revision: revision)
-                guard workspace.hostRevision == revision else { return }
+                let current = try await checkUnreferenced(key, context: context)
+                deleting = Deletion(key: current, context: context)
+            } catch {
+                if context.matches(workspace), !Task.isCancelled { message = error.localizedDescription }
+            }
+        }
+    }
+
+    private func delete(_ plan: Deletion) {
+        let context = plan.context
+        guard !busy, context.matches(workspace), workspace.canDeleteKeys else { return }
+        busy = true
+        message = nil
+        Task {
+            defer { if context.matches(workspace) { busy = false } }
+            do {
+                let key = try await checkUnreferenced(plan.key, context: context)
+                try await workspace.removeKey(key.name, revision: context.revision)
+                await load(context)
+                guard context.matches(workspace) else { return }
                 message = L("已删除受管密钥「\(key.name)」。")
             } catch let error as DaemonError where error.kind == .resultUnknown {
-                await load(revision: revision)
-                guard workspace.hostRevision == revision else { return }
+                await load(context)
+                guard context.matches(workspace) else { return }
                 message = L("结果待确认。\(error.message)")
             } catch {
-                await load(revision: revision)
-                guard workspace.hostRevision == revision else { return }
+                await load(context)
+                guard context.matches(workspace), !Task.isCancelled else { return }
                 message = error.localizedDescription
             }
         }
@@ -245,26 +301,26 @@ struct ManagedKeysView: View {
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 7))
     }
 
-    private func load(revision: UUID?) async {
+    private func load(_ context: ManagedKeyServiceContext) async {
+        guard !Task.isCancelled, context.matches(workspace) else { return }
         busy = true
-        defer { if workspace.hostRevision == revision { busy = false } }
+        defer { if context.matches(workspace) { busy = false } }
         do {
-            async let listing = workspace.managedKeys(revision: revision)
-            async let algorithm = workspace.defaultKeyAlgorithm(revision: revision)
+            async let listing = workspace.managedKeys(revision: context.revision)
+            async let algorithm = workspace.defaultKeyAlgorithm(revision: context.revision)
             let snapshot = try await (listing, algorithm)
-            guard workspace.hostRevision == revision, workspace.canManageKeys else { return }
+            guard !Task.isCancelled, context.matches(workspace) else { return }
             (keys, defaultAlgorithm) = snapshot
             loaded = true
         } catch {
-            guard workspace.hostRevision == revision, !Task.isCancelled else { return }
+            guard context.matches(workspace), !Task.isCancelled else { return }
             loaded = false
             message = error.localizedDescription
         }
     }
 
     private func submit() {
-        guard let draft, !busy, loaded else { return }
-        let revision = workspace.hostRevision
+        guard let draft, !busy, loaded, let context = inventoryContext, context.matches(workspace) else { return }
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let write: ManagedKey.Write
         if let peer = draft.peerPath {
@@ -283,20 +339,20 @@ struct ManagedKeysView: View {
             let scoped = draft.source?.startAccessingSecurityScopedResource() == true
             defer {
                 if scoped { draft.source?.stopAccessingSecurityScopedResource() }
-                if workspace.hostRevision == revision { busy = false }
+                if context.matches(workspace) { busy = false }
             }
             do {
-                let key = try await workspace.writeKey(write, revision: revision)
-                guard workspace.hostRevision == revision else { return }
+                let key = try await workspace.writeKey(write, revision: context.revision)
+                guard context.matches(workspace) else { return }
                 self.draft = nil
                 selectedKey = key.name
                 message = L("已保存受管密钥「\(key.name)」。")
-                await load(revision: revision)
+                await load(context)
             } catch {
-                guard workspace.hostRevision == revision else { return }
+                guard context.matches(workspace) else { return }
                 if let error = error as? DaemonError, error.kind == .resultUnknown {
                     self.draft = nil
-                    await load(revision: revision)
+                    await load(context)
                 }
                 message = error.localizedDescription
             }
