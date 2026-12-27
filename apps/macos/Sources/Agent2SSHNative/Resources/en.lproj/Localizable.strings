@@ -4990,3 +4990,6 @@
 "确认并预填" = "Confirm and Prefill";
 "服务或目标已变化，请重新选择。" = "The service or target changed. Choose the target again.";
 "改写结果待确认。请核对该服务的审批记录和审计。" = "The rewrite result is unknown. Check the service’s approval history and audit log.";
+"此主机配置了登录后自动执行命令。请使用主终端连接。" = "This host runs a command on login. Connect from the main terminal.";
+"请先关闭或移入已打开的快捷终端。" = "Close or move the open Quick Terminal first.";
+"快捷终端使用当前服务中的 SSH 主机。" = "Quick Terminal uses SSH hosts from the selected service.";
