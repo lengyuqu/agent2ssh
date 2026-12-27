@@ -105,7 +105,7 @@ public sealed partial class ExecutionWindow
         string StdinPath, bool FileInput, bool Force)
     {
         internal bool HasStdin => FileInput || Stdin.Length != 0 || StdinPath.Length != 0;
-        internal bool HasDraft => !string.IsNullOrWhiteSpace(Command) || HasStdin || Force;
+        internal bool HasDraft => Command.Length != 0 || HasStdin || Force;
     }
 
     internal string? ApprovalPrefillRefusal(DaemonClient source)
