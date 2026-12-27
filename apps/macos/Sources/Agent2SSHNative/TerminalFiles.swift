@@ -473,7 +473,6 @@ final class TerminalFiles {
         }
         var replacing = Set<Data>()
         var destinationVersions: [Data: FileVersionHint] = [:]
-    var sourceRoots: [DirectoryTransferRoot]? = nil
         for entry in selected where !managedPreview {
             guard let existing = target.entries.first(where: { $0.id == entry.id }) else { continue }
             guard existing.kind == .regular, entry.kind == .regular else {
