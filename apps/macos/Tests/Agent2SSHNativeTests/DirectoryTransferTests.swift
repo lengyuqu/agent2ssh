@@ -3,6 +3,17 @@ import Testing
 @testable import Agent2SSHNative
 
 @Suite struct DirectoryTransferTests {
+    @Test func localListingKeepsThePhysicalParentThroughPreviewAndCreation() throws {
+        let name = "m9-directory-" + UUID().uuidString
+        let folder = "/tmp/" + name
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let listed = try LocalFiles.list(folder)
+        #expect(listed.path == "/private/tmp/" + name)
+        try DirectoryLocalCreate.run(FilePath.join(listed.path, "empty"))
+        #expect(try LocalFiles.list(folder).entries.map(\.name) == ["empty"])
+    }
+
     @Test @MainActor func previewsNestedConflictsAndAllocatesDistinctCopiesBeforeAnyWrites() async throws {
         let folder = row("folder", .directory)
         let empty = row("empty", .directory)

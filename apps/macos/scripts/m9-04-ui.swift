@@ -1,8 +1,20 @@
 import AppKit
 import ApplicationServices
 
+// NSRunningApplication can appear before LaunchServices has attached
+// the new isolated bundle identifier. Never drive an unrelated process.
+func readyFixture(_ pid: pid_t) -> NSRunningApplication? {
+    for _ in 0..<80 {
+        if let app = NSRunningApplication(processIdentifier: pid),
+           app.bundleIdentifier?.hasPrefix("org.agent2ssh.native.m904-") == true,
+           app.isFinishedLaunching { return app }
+        Thread.sleep(forTimeInterval: 0.15)
+    }
+    return nil
+}
+
 guard CommandLine.arguments.count == 3, let pid = Int32(CommandLine.arguments[1]),
-      let running = NSRunningApplication(processIdentifier: pid),
+      let running = readyFixture(pid),
       running.bundleIdentifier?.hasPrefix("org.agent2ssh.native.m904-") == true,
       AXIsProcessTrusted() else {
     fputs("Requires the isolated M9-04 fixture PID and existing Accessibility authorization.\n", stderr)

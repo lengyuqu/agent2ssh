@@ -1442,9 +1442,16 @@ enum LocalFiles {
     static func list(_ path: String) throws -> FileListing {
         let absolute = NSString(string: path).expandingTildeInPath
         guard absolute.hasPrefix("/") else { throw DaemonError(message: L("请输入本机绝对路径。")) }
-        let url = URL(fileURLWithPath: absolute, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+        // Foundation can shorten /private/tmp to /tmp. Keep the physical path
+        // used by F_GETPATH and the peer's canonical parent check through preview.
+        guard let physical = Darwin.realpath(absolute, nil) else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { free(physical) }
+        guard let canonical = String(validatingCString: physical) else { throw POSIXError(.EILSEQ) }
+        let url = URL(fileURLWithPath: canonical, isDirectory: true)
         let entries = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(fields))
-        return FileListing(path: url.path, entries: try entries.map(entry))
+        return FileListing(path: canonical, entries: try entries.map(entry))
     }
 
     static func entry(_ url: URL) throws -> FileEntry {
