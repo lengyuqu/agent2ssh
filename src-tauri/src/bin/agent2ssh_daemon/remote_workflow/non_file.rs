@@ -23,6 +23,7 @@ pub(super) enum Operation {
     ForwardAdd,
     ForwardControl,
     Approval,
+    RejectApproval,
 }
 
 impl Operation {
@@ -58,7 +59,8 @@ impl Operation {
             (&Method::POST, ["forwards"]) => ForwardAdd,
             (&Method::POST, ["forwards", "control"]) => ForwardControl,
             (&Method::POST, ["forwards", id, "start" | "stop"]) if uuid(id) => Delete,
-            (&Method::POST, ["approvals", id, "approve" | "reject"]) if uuid(id) => Approval,
+            (&Method::POST, ["approvals", id, "approve"]) if uuid(id) => Approval,
+            (&Method::POST, ["approvals", id, "reject"]) if uuid(id) => RejectApproval,
             (&Method::DELETE, ["playbooks" | "snippets", name]) if named_segment(name) => Delete,
             (&Method::DELETE, ["sessions" | "resident-sessions" | "forwards", id]) if uuid(id) => {
                 Delete
@@ -167,11 +169,19 @@ impl Operation {
                     }
                 }
             }
-            Approval if !body.is_null() && body.as_object().is_none_or(|map| !map.is_empty()) => {
-                return Err(err(
-                    StatusCode::BAD_REQUEST,
-                    "Only the displayed approval can be decided",
-                ));
+            Approval | RejectApproval if !body.is_null() => {
+                let valid = body.as_object().is_some_and(|fields| {
+                    fields.is_empty()
+                        || (self == Approval
+                            && fields.len() == 1
+                            && fields.get("command").is_some_and(Value::is_string))
+                });
+                if !valid {
+                    return Err(err(
+                        StatusCode::BAD_REQUEST,
+                        "An approval body must be empty or specify a replacement command for approval",
+                    ));
+                }
             }
             _ => (),
         }
@@ -288,6 +298,19 @@ pub(super) async fn dispatch(
         Vec::new()
     };
     operation.validate(&mut body, &hosts)?;
+    if matches!(operation, Operation::Approval | Operation::RejectApproval) {
+        super::super::require_approval_instance_for(headers, instance)?;
+    }
+    if operation == Operation::Approval && body["command"].is_string() {
+        let health = target.read("/health", instance).await?;
+        if !super::has_capability(&health, super::APPROVAL_REWRITE_CAPABILITY) {
+            return Err(coded(
+                StatusCode::PRECONDITION_FAILED,
+                "remote_workflow_approval_rewrite_unsupported",
+                "The selected daemon does not support approval rewrites through a registered service.",
+            ));
+        }
+    }
     if operation == Operation::ForwardAdd {
         if let Some((_, via)) = query.iter().find(|(key, _)| key == "via") {
             select_host(&hosts, via)?;
@@ -304,7 +327,7 @@ pub(super) async fn dispatch(
     if let Some(trace) = headers.get("x-agent2ssh-trace-id") {
         request = request.header("x-agent2ssh-trace-id", trace);
     }
-    if operation == Operation::Approval {
+    if matches!(operation, Operation::Approval | Operation::RejectApproval) {
         request = request.header(
             super::super::EXPECTED_APPROVAL_INSTANCE,
             instance.to_string(),
@@ -390,6 +413,19 @@ mod tests {
             .validate(&mut json!({"host":"elsewhere"}), &hosts)
             .is_err());
         assert!(Operation::Approval
+            .validate(&mut json!({"command":"changed"}), &hosts)
+            .is_ok());
+        for body in [
+            json!({"command": null}),
+            json!({"command": false}),
+            json!({"command":"changed", "force": true}),
+            json!({"force": true}),
+        ] {
+            assert!(Operation::Approval
+                .validate(&mut body.clone(), &hosts)
+                .is_err());
+        }
+        assert!(Operation::RejectApproval
             .validate(&mut json!({"command":"changed"}), &hosts)
             .is_err());
         assert!(require_unrestricted(&Some(DaemonScope::default())).is_err());

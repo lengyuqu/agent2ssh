@@ -22,6 +22,7 @@ use super::{err, require_admin, AppState, AuthContext, ErrorBody, APPROVAL_INSTA
 
 #[path = "remote_workflow/advanced.rs"]
 mod advanced;
+pub(super) const APPROVAL_REWRITE_CAPABILITY: &str = "remote.workflow.approval_rewrite";
 pub(super) const ADVANCED_CAPABILITY: &str = "remote.workflow.advanced";
 
 #[path = "remote_workflow/non_file.rs"]

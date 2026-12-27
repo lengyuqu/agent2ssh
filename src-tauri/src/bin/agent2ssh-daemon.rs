@@ -1794,7 +1794,7 @@ async fn health() -> Json<serde_json::Value> {
                          "containers.discover", "containers.capture-target", "integrations.mcp",
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
-                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file",
+                         "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file", remote_workflow::APPROVAL_REWRITE_CAPABILITY,
                          "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
@@ -5916,20 +5916,38 @@ async fn approvals_list(
     ))
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ApprovalApproveBody {
     /// Approve this command instead of the requested one.
+    #[serde(default, deserialize_with = "deserialize_approval_command")]
     command: Option<String>,
+}
+
+fn deserialize_approval_command<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // The legacy empty object still approves the original. An explicit but
+    // invalid replacement must never be interpreted as that empty object.
+    String::deserialize(deserializer).map(Some)
 }
 
 fn require_approval_instance(
     headers: &axum::http::HeaderMap,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    require_approval_instance_for(headers, *APPROVAL_INSTANCE)
+}
+
+fn require_approval_instance_for(
+    headers: &axum::http::HeaderMap,
+    instance: Uuid,
 ) -> Result<(), (StatusCode, Json<ErrorBody>)> {
     if let Some(expected) = headers.get(EXPECTED_APPROVAL_INSTANCE) {
         let matches = expected
             .to_str()
             .ok()
             .and_then(|id| Uuid::parse_str(id).ok())
-            == Some(*APPROVAL_INSTANCE);
+            == Some(instance);
         if !matches {
             return Err((
                 StatusCode::CONFLICT,
