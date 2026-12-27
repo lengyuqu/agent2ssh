@@ -5247,3 +5247,10 @@
 "在此 Mac 选择或保存文件。导入会更新所选登记服务的配置。" = "Choose or save files on this Mac. Import updates the selected registered service.";
 "登记服务仅接受不含凭据的团队配置包。请选择由团队配置导出生成的文件。" = "Registered services accept team config bundles without credentials. Choose a file created by team config export.";
 "登记服务的导入预览已变化。请重新选择文件并核对预览。" = "The import preview for the registered service has changed. Select the file again and review the preview.";
+"登记服务活动需要关注" = "Registered service activity needs attention";
+"通知所属的登记服务或实例已变化。" = "The registered service or instance for this notification has changed.";
+"通知所属登记服务的权限已变化。" = "Access to the registered service for this notification has changed.";
+"无法核对这条登记服务通知。" = "This registered service notification could not be verified.";
+"请先解锁 macOS，再查看登记服务通知。" = "Unlock macOS before opening a registered service notification.";
+"请先处理当前确认或草稿，再查看登记服务通知。" = "Finish the current confirmation or draft before opening the registered service notification.";
+"这条通知的快捷操作已打开，请在应用内核对。" = "This notification action was already opened. Review it in the app.";

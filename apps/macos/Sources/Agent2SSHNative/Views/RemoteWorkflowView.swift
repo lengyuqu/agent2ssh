@@ -110,6 +110,11 @@ struct RemoteWorkflowView: View {
     @Bindable var layout: LayoutPreferences
     var navigationBlocked = false
     var revealWindowForNavigation: () -> Void = {}
+    var notificationRoute: SystemNotifier.Route? = nil
+    var consumeNotificationRoute: () -> Void = {}
+    var reportNotificationIssue: (RegisteredNotificationIssue) -> Void = { _ in }
+    @State private var notificationReview = ApprovalNotificationReview()
+    @State private var readingNotification = false
     @State private var page: Page = .terminal
     @State private var operationDetails: OperationDetailsDestination?
     @State private var paletteForm: RemotePaletteForm?
@@ -166,6 +171,7 @@ struct RemoteWorkflowView: View {
             if let notice = workspace.actionError ?? workspace.actionNotice {
                 Divider()
                 Text(notice).padding(6)
+                    .accessibilityIdentifier("remote-workflow-action-notice")
             }
         }
         .background(NativeAppColors.canvas)
@@ -182,6 +188,26 @@ struct RemoteWorkflowView: View {
             Button(L("取消"), role: .cancel) { workspace.cancelSnippet() }
         } message: { plan in
             Text(plan.previewText)
+        }
+        .onChange(of: notificationRoute, initial: true) { _, route in
+            guard let route else { return }
+            consumeNotificationRoute()
+            openRegisteredNotification(route)
+        }
+        .onChange(of: workspace.isPresentedService) { _, presented in
+            if !presented { notificationReview.cancel() }
+        }
+        .sheet(item: Binding(get: { notificationReview.plan },
+                             set: { if $0 == nil { notificationReview.cancel() } })) { plan in
+            ApprovalNotificationConfirmation(plan: plan, serviceName: plan.serviceName, confirm: {
+                Task {
+                    do {
+                        try await notificationReview.confirm(plan.id, submit: workspace.confirmApprovalNotification)
+                    } catch {
+                        reportNotificationIssue(.verificationFailure(error))
+                    }
+                }
+            }, cancel: notificationReview.cancel)
         }
         .onChange(of: workspace.remoteApprovalRecoveryRequested) { _, requested in
             if requested {
@@ -242,6 +268,44 @@ struct RemoteWorkflowView: View {
                     workspace.noteAction(workspace.webdav.loadError
                                          ?? L("未能核对 WebDAV 服务和目标，请刷新后重新选择。"))
                 }
+            }
+        }
+    }
+
+    private var canOpenRegisteredNotification: Bool {
+        !navigationBlocked && !workspace.isCommandPaletteOpen && operationDetails == nil &&
+            paletteForm == nil && !workspace.broadcastPresented && !workspace.remoteSnippetsPresented &&
+            workspace.pendingSnippet == nil && (page != .sessions || !sessionDraftActive) &&
+            ModuleNavigationInput.allowsNavigation()
+    }
+
+    private func openRegisteredNotification(_ route: SystemNotifier.Route) {
+        guard canOpenRegisteredNotification, !readingNotification, notificationReview.plan == nil,
+              !notificationReview.submitting else {
+            reportNotificationIssue(.busy)
+            return
+        }
+        let origin = page
+        readingNotification = true
+        Task {
+            defer { readingNotification = false }
+            do {
+                if route.decision != nil {
+                    try await notificationReview.open {
+                        let plan = try await workspace.prepareApprovalNotification(route)
+                        try workspace.validateRegisteredNotification(route)
+                        guard page == origin, canOpenRegisteredNotification else { throw RegisteredNotificationIssue.busy }
+                        return plan
+                    }
+                } else {
+                    let request = try await workspace.locateRegisteredNotification(route)
+                    try workspace.validateRegisteredNotification(route)
+                    guard page == origin, canOpenRegisteredNotification else { throw RegisteredNotificationIssue.busy }
+                    page = route.kind == .approval ? .approvals : .activity
+                    workspace.locateRequest = request
+                }
+            } catch {
+                reportNotificationIssue(.verificationFailure(error))
             }
         }
     }
