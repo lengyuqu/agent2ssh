@@ -24,6 +24,7 @@ function Press-Palette([string]$part) {
     Check ($item -and $item.Current.IsEnabled) "Disabled control $part"
     $item.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+$readTools = [Collections.Generic.List[string]]::new()
 $records = [Collections.Generic.List[object]]::new()
 foreach ($tool in $tools) {
     Wait-Until { (Element Query).Current.IsEnabled } "No command input for $tool"
@@ -50,12 +51,23 @@ foreach ($tool in $tools) {
             $buttons = @($controls | ForEach-Object { $_.Current.AutomationId } |
                 Where-Object { $_ -like 'RegisteredPalette*' -and $_ -notin 'RegisteredPaletteBack','RegisteredPaletteAcknowledgeUnknown' })
             Check ($buttons.Count -gt 0) "No operation button for $tool"
+            if ($tool -in 'ssh_doctor','ssh_config_export','ssh_audit','ssh_metrics','ssh_metrics_trend',
+                'ssh_list_daemons','ssh_daemons_view','ssh_daemon_diagnose','ssh_daemon_version_check',
+                'ssh_algo_prefs_get','ssh_highlight_rule_list','ssh_redact_rule_list','ssh_approval_policies_list') {
+                Press-Palette Read
+                Wait-Until {
+                    $out = Element Output
+                    $out -and (Element Back).Current.IsEnabled -and
+                        $out.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value.Length -gt 0
+                } "Bound read returned no result for $tool" 8
+                $readTools.Add($tool)
+            }
         }
     } catch {
-        $failureText = "$($_.Exception.Message) $((Element Status).Current.Name)"
+        $failureText = "$($_.Exception.Message) $((Element Status).Current.Name) $((Element OperationStatus).Current.Name)"
         Write-Host "FAIL $tool $failureText"
     }
-    $records.Add([ordered]@{tool=$tool;route=$route;error=$failureText})
+    $records.Add([ordered]@{tool=$tool;route=$route;error=$failureText;read=$readTools.Contains($tool)})
     Write-Json 'b16-catalog.json' $records.ToArray()
     if (Element Back) { Press-Palette Back }
     if ($records.Count % 10 -eq 0) { Write-Host "Checked $($records.Count) native entries" }
