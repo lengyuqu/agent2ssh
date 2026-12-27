@@ -41,6 +41,27 @@ internal sealed class WindowManagedFilePlannerApi(MainWindow window, DaemonClien
         Require();
         return listing;
     }
+
+    public async Task<TerminalFileListing> ListRemoteDirectoryAsync(SharedHostRoute route, string path, Guid expected,
+        CancellationToken ct)
+    {
+        if (expected != revision) throw new DaemonInstanceChangedException();
+        Require();
+        var listing = await client.ListRemoteTerminalFiles(route.Host.Name, path, ct,
+            client.Supports(ManagedFilePlanner.PreviewCapability) || client.Supports(ManagedFilePlanner.SameHostCapability)
+                ? route.Expectation : null);
+        Require();
+        return listing;
+    }
+
+    public async Task<string> FingerprintAsync(SharedHostRoute route, string path, Guid expected, CancellationToken ct)
+    {
+        if (expected != revision) throw new DaemonInstanceChangedException();
+        Require();
+        var digest = await client.ManagedRemoteFingerprint(route, path, ct);
+        Require();
+        return digest;
+    }
 }
 
 /// <summary>The window's implementation of the batch host contract: every start/resume/pause is
@@ -51,14 +72,17 @@ internal sealed class WindowManagedBatchHost : IManagedFileBatchHost
     private readonly MainWindow window;
     private readonly DaemonClient client;
     private readonly Guid revision;
+    private readonly Action? refresh;
     private readonly Microsoft.UI.Dispatching.DispatcherQueue dispatcher;
 
-    internal WindowManagedBatchHost(MainWindow window, DaemonClient client, Guid revision, FileTransferBinding? origin)
+    internal WindowManagedBatchHost(MainWindow window, DaemonClient client, Guid revision, FileTransferBinding? origin,
+        Action? refresh = null)
     {
         this.window = window;
         this.client = client;
         this.revision = revision;
         Origin = origin;
+        this.refresh = refresh;
         dispatcher = window.DispatcherQueue;
     }
 
@@ -114,19 +138,35 @@ internal sealed class WindowManagedBatchHost : IManagedFileBatchHost
         if (endpoint.IsRemote)
         {
             var route = endpoint.Route ?? throw new IOException("缺少目标主机路由。");
-            await client.MkdirExclusive(route.Host.Name, path, ct);
+            var binding = client.Supports(ManagedFilePlanner.PreviewCapability) ||
+                client.Supports(ManagedFilePlanner.SameHostCapability) ? route.Expectation : null;
+            string parent = WindowsTerminalFiles.Parent(true, path);
+            if (await client.ResolveRemotePath(route.Host.Name, parent, ct, binding) != parent)
+                throw new IOException($"目标目录位置已变化：{parent}");
+            Require(expected);
+            await client.MkdirExclusive(route.Host.Name, path, ct, binding);
         }
         else
         {
-            await Task.Run(() => WindowsTerminalFiles.Change(new TerminalFileRequest("mkdir", path)), ct);
+            await Task.Run(() =>
+            {
+                ManagedFilePlanner.CheckedLocalDirectory(WindowsTerminalFiles.Parent(false, path));
+                WindowsTerminalFiles.Change(new TerminalFileRequest("mkdir", path));
+            }, ct);
         }
         Require(expected);
     }
 
     public void RefreshBatchDestination(ManagedFileBatchPlan plan)
     {
-        if (dispatcher.HasThreadAccess) window.RefreshBatchDestination(plan);
-        else dispatcher.TryEnqueue(() => { if (!window.ClosedWindow) window.RefreshBatchDestination(plan); });
+        void Refresh()
+        {
+            if (window.ClosedWindow) return;
+            window.RefreshBatchDestination(plan);
+            refresh?.Invoke();
+        }
+        if (dispatcher.HasThreadAccess) Refresh();
+        else dispatcher.TryEnqueue(Refresh);
     }
 
     public void OnBatchChanged()
@@ -358,7 +398,7 @@ public sealed partial class MainWindow
     {
         if (closed || closeDialog || editDialogOpen) return null;
         string sourceHostName = source.Endpoint.Route?.Host.Name ?? "";
-        var targets = hosts.Where(host => host.Name != sourceHostName)
+        var targets = hosts.Where(host => host.Name != sourceHostName || sourceClient.Supports(ManagedFilePlanner.SameHostCapability))
             .OrderBy(host => host.Name, StringComparer.Ordinal).ToArray();
         if (targets.Length == 0)
         {
@@ -621,76 +661,168 @@ public sealed partial class MainWindow
         RenderPage();
     }
 
-    /// <summary>Shows the frozen plan (source → destination, counts, every replaced file and the
-    /// 1–3 concurrency picker) and only dispatches after the confirmation. Directories were
-    /// already checked for conflicts; nothing is created or sent while the dialog is open.</summary>
-    private async Task PreviewManagedBatch(ManagedFileBatchPlan plan, DaemonClient source, TerminalPane tab,
-        FileDragSnapshot? drag = null)
+    private static void AddManagedConflictChoices(StackPanel fields, ManagedCopyConflict[] conflicts,
+        Dictionary<int, ManagedConflictChoice> choices)
     {
-        if (closed || !ReferenceEquals(client, source)) return;
-        if (!source.Supports("sftp.managed_transfers"))
+        const int pageSize = 8;
+        int page = 0;
+        int pages = (conflicts.Length + pageSize - 1) / pageSize;
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetAutomationId(status, "ManagedConflictSummary");
+        var previous = new Button { Content = "上一页" };
+        var next = new Button { Content = "下一页" };
+        AutomationProperties.SetAutomationId(previous, "ManagedConflictPrevious");
+        AutomationProperties.SetAutomationId(next, "ManagedConflictNext");
+        var navigation = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        navigation.Children.Add(previous);
+        navigation.Children.Add(next);
+        var list = new StackPanel { Spacing = 6 };
+        fields.Children.Add(status);
+        if (pages > 1) fields.Children.Add(navigation);
+        fields.Children.Add(list);
+
+        void RenderPage()
         {
-            ReportFileStatus(tab, "当前 daemon 未声明 sftp.managed_transfers，无法使用并行传输");
-            return;
+            status.Text = $"{conflicts.Length} 个同名项目，默认跳过（第 {page + 1}/{pages} 页）。";
+            if (conflicts.Any(conflict => !conflict.CanReplace))
+                status.Text += "\n仅在服务可绑定普通文件的源版本、目标版本和内容摘要时提供覆盖。";
+            AutomationProperties.SetHelpText(status, status.Text);
+            previous.IsEnabled = page > 0;
+            next.IsEnabled = page + 1 < pages;
+            list.Children.Clear();
+            for (int i = page * pageSize; i < Math.Min(conflicts.Length, (page + 1) * pageSize); i++)
+            {
+                int index = i;
+                var conflict = conflicts[index];
+                var box = new ComboBox
+                {
+                    Header = new TextBlock { Text = conflict.RelativePath, TextWrapping = TextWrapping.Wrap },
+                    ItemsSource = conflict.CanReplace ? new[] { "跳过", "保留两份", "覆盖" } : new[] { "跳过", "保留两份" },
+                    SelectedIndex = (int)choices.GetValueOrDefault(index),
+                    MinWidth = 180
+                };
+                AutomationProperties.SetName(box, conflict.RelativePath);
+                AutomationProperties.SetAutomationId(box, $"ManagedConflict_{index}");
+                AutomationProperties.SetHelpText(box, $"保留两份的目标：{conflict.Alternate}");
+                var alternate = new TextBlock
+                {
+                    Text = $"保留两份 → {conflict.Alternate}", TextWrapping = TextWrapping.Wrap, FontSize = 12,
+                    Visibility = box.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed
+                };
+                box.SelectionChanged += (_, _) =>
+                {
+                    if (box.SelectedIndex < 0) return;
+                    choices[index] = (ManagedConflictChoice)box.SelectedIndex;
+                    alternate.Visibility = box.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+                };
+                list.Children.Add(box);
+                list.Children.Add(alternate);
+            }
         }
-        var replacements = plan.Replacements;
-        string direction = plan.Source.IsRemote && !plan.Destination.IsRemote ? "下载"
-            : plan.IsExchange ? "跨主机复制" : "上传";
+        previous.Click += (_, _) => { page--; RenderPage(); };
+        next.Click += (_, _) => { page++; RenderPage(); };
+        RenderPage();
+    }
+
+    private async Task<string> ShowManagedCopyPreview(ManagedFileBatchPlan plan, DaemonClient source,
+        Func<bool> isCurrent, FileTransferBinding? origin, Action? refresh = null)
+    {
+        if (!source.Supports("sftp.managed_transfers"))
+            return "当前 daemon 未声明 sftp.managed_transfers，无法使用托管传输。";
+        if (!isCurrent()) return "源、目标或服务已变化，请重新预览。";
+
+        var preview = plan.Preview ?? throw new IOException("缺少传输预览。");
         var summary = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, FontSize = 13,
-            Text = $"{(plan.IsExchange ? "跨主机复制" : "并行传输")} · {direction}\n" +
-                $"源：{plan.Source.Title} · {plan.SourceDirectory}\n" +
+            Text = $"{plan.Title}\n源：{plan.Source.Title} · {plan.SourceDirectory}\n" +
                 $"目标：{plan.Destination.Title} · {plan.DestinationDirectory}\n" +
-                $"{plan.Files.Length} 个文件，{plan.Directories.Length} 个目录"
+                $"{preview.Steps.Count(step => step.Entry.Regular)} 个文件，" +
+                $"{preview.Steps.Count(step => step.Entry.Directory)} 个目录" +
+                $"（沿用 {preview.Steps.Count(step => step.ReusedDirectory)} 个已有目录）"
         };
         AutomationProperties.SetAutomationId(summary, "ManagedBatchSummary");
         AutomationProperties.SetHelpText(summary, summary.Text);
-        var approved = replacements.Select(file => file.Id).ToHashSet();
-        var concurrencyBox = new ComboBox
+        var concurrency = new ComboBox
         {
             Header = "并发数", ItemsSource = new[] { "1", "2", "3" },
             SelectedIndex = Math.Clamp(FileParallelism.SelectedIndex, 0, 2), MinWidth = 110
         };
-        AutomationProperties.SetAutomationId(concurrencyBox, "ManagedBatchConcurrency");
-        AutomationProperties.SetName(concurrencyBox, "并发数");
+        AutomationProperties.SetAutomationId(concurrency, "ManagedBatchConcurrency");
+        AutomationProperties.SetName(concurrency, "并发数");
         var fields = new StackPanel { Spacing = 8 };
         fields.Children.Add(summary);
-        fields.Children.Add(concurrencyBox);
-        if (replacements.Length > 0)
-            AddFileReplacementChoices(fields, replacements.Select(file => (file.Id, file.RelativePath)).ToArray(),
-                approved, "Managed");
-        var host = new WindowManagedBatchHost(this, source, plan.Revision, CurrentFileBinding(tab));
-        ManagedFileBatchRun? started = null;
+        fields.Children.Add(concurrency);
+        var choices = new Dictionary<int, ManagedConflictChoice>();
+        if (preview.Conflicts.Length > 0) AddManagedConflictChoices(fields, preview.Conflicts, choices);
+
+        void RequireCurrent()
+        {
+            if (closed || !ReferenceEquals(client, source) || HostRevision() != plan.Revision || !isCurrent())
+                throw new IOException("源、目标或服务已变化，请重新预览。");
+        }
+
+        ManagedFileBatchPlan? selected = null;
+        bool accepted = await EditDialog(plan.Title, "开始批次", fields, async () =>
+        {
+            RequireCurrent();
+            selected = await ManagedFilePlanner.ConfirmAsync(new WindowManagedFilePlannerApi(this, source, plan.Revision),
+                plan, choices, DaemonClient.DialogCancellation.Value);
+            RequireCurrent();
+        }, CancellationToken.None);
+        if (!accepted || selected == null) return "已取消，未派发任何文件。";
+        RequireCurrent();
+        if (selected.ItemCount == 0) return "没有需要复制的项目。";
+        var host = new WindowManagedBatchHost(this, source, plan.Revision, origin, refresh);
+        int workers = Math.Clamp(concurrency.SelectedIndex + 1, 1, 3);
+        var run = managedBatches.CreateAndStart(selected, workers, host);
+        PublishManagedBatchUi();
+        if (refresh != null) WorkspaceTransferFlyout.ShowAt(WorkspaceTransfersButton);
+        return $"已开始{plan.Title} · {run.Plan.Files.Length} 个文件 · {run.Plan.Directories.Length} 个目录 · 并发 {run.Concurrency}";
+    }
+
+    private async Task PreviewManagedBatch(ManagedFileBatchPlan plan, DaemonClient source, TerminalPane tab,
+        FileDragSnapshot? drag = null)
+    {
+        bool Current()
+        {
+            RequireFileDrag(tab, drag);
+            return !closed && !tab.Files.Closed && ReferenceEquals(client, source) && HostRevision() == plan.Revision;
+        }
         try
         {
-            bool accepted = await EditDialog(plan.Title, replacements.Length > 0 ? "确认覆盖并开始" : "开始批次",
-                fields, async () =>
-                {
-                    RequireFileDrag(tab, drag);
-                    if (closed || !ReferenceEquals(client, source) || !host.IsRevisionCurrent(plan.Revision))
-                        throw new IOException("服务实例或配置已变化，请重新预览。");
-                    var selected = plan.WithReplacements(approved);
-                    int concurrency = Math.Clamp(concurrencyBox.SelectedIndex + 1, 1, 3);
-                    await host.VerifyRoutesAsync(plan.Routes, plan.Revision, CancellationToken.None);
-                    RequireFileDrag(tab, drag);
-                    if (!host.Available || !host.IsRevisionCurrent(plan.Revision))
-                        throw new IOException("服务实例或配置已变化，请重新预览。");
-                    started = managedBatches.CreateAndStart(selected, concurrency, host);
-                }, CancellationToken.None);
-            if (!accepted || started == null)
-            {
-                if (!accepted) ReportFileStatus(tab, "已取消，未派发任何文件");
-                return;
-            }
-            ReportFileStatus(tab, $"已开始{plan.Title} · {started.Plan.Files.Length} 个文件 · " +
-                $"{plan.Directories.Length} 个目录 · 并发 {started.Concurrency}");
-            PublishManagedBatchUi();
+            string status = await ShowManagedCopyPreview(plan, source, Current, CurrentFileBinding(tab));
+            if (!closed) ReportFileStatus(tab, status);
         }
         catch (Exception error)
         {
             if (!closed) ReportFileStatus(tab, $"{plan.Title}未开始 · {error.Message}");
         }
+    }
+
+    internal async Task<string> PreviewIndependentTransferAsync(ManagedFileBatchSource source,
+        ManagedFileEndpoint destination, string destinationDirectory, Func<bool> isCurrent, Action refresh)
+    {
+        if (managedPlanBusy || editDialogOpen || closeDialog || exiting || gateDialog != null)
+            return "已有传输预览或确认窗口，请关闭后重试。";
+        if (closed || client is not { } daemon || !isCurrent() || source.Revision != HostRevision() ||
+            source.DaemonInstance != DaemonInstanceLabel(daemon))
+            return "源、目标或服务已变化，请重新选择。";
+        if (!daemon.Supports("sftp.managed_transfers")) return "当前服务不支持托管传输。";
+        managedPlanBusy = true;
+        try
+        {
+            var plan = await ManagedFilePlanner.BuildAsync(new WindowManagedFilePlannerApi(this, daemon, source.Revision),
+                source, destination, destinationDirectory, CancellationToken.None);
+            if (closed || !ReferenceEquals(client, daemon) || !isCurrent()) return "源、目标或服务已变化，请重新选择。";
+            Activate();
+            return await ShowManagedCopyPreview(plan, daemon, isCurrent, origin: null, refresh: refresh);
+        }
+        catch (Exception error)
+        {
+            return $"未开始复制 · {error.Message}";
+        }
+        finally { managedPlanBusy = false; }
     }
 
     // ── Destination refresh and queue actions ────────────────────────────────────
