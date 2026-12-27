@@ -88,6 +88,8 @@ final class BatchFilesModel {
 final class SharedFileWindows: NSObject, NSWindowDelegate {
     private var batches: [NSWindow: BatchFilesModel] = [:]
     private var transfers: Set<NSWindow> = []
+    private var browserBatchPreviews: Set<NSWindow> = []
+    var hasBrowserBatchPreview: Bool { !browserBatchPreviews.isEmpty }
 
     @discardableResult
     func openBatch(workspace: Workspace, selection: BatchFileSelection, refresh: @escaping () -> Void) -> BatchFilesModel {
@@ -113,9 +115,13 @@ final class SharedFileWindows: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
-    func openTransferBatch(workspace: Workspace, plan: ManagedFileBatchPlan) {
+    func openTransferBatch(workspace: Workspace, plan: ManagedFileBatchPlan, fromBrowser: Bool = false) {
         let window = makeWindow(title: L("文件传输"), width: 680, height: 620)
-        window.contentView = NSHostingView(rootView: ManagedTransfersView(workspace: workspace, batchSubmission: plan).nativeAppTheme())
+        if fromBrowser { browserBatchPreviews.insert(window) }
+        window.contentView = NSHostingView(rootView: ManagedTransfersView(
+            workspace: workspace, batchSubmission: plan, onBatchPreviewEnd: { [weak self, weak window] in
+                if let window { self?.browserBatchPreviews.remove(window) }
+            }).nativeAppTheme())
         transfers.insert(window)
         window.makeKeyAndOrderFront(nil)
     }
@@ -148,6 +154,7 @@ final class SharedFileWindows: NSObject, NSWindowDelegate {
         guard let window = notification.object as? NSWindow else { return }
         batches.removeValue(forKey: window)
         transfers.remove(window)
+        browserBatchPreviews.remove(window)
     }
 
     func shutdown() {

@@ -660,6 +660,7 @@ struct HostSidebar: View {
     /// happens to be selected.
     @ViewBuilder private func rowActions(_ host: Host) -> some View {
         let existing = workspace.tabs.existing(for: host)
+        let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)
         if existing != nil {
             Button(L("回到终端")) { open(host.name, false) }
         } else {
@@ -668,6 +669,10 @@ struct HostSidebar: View {
         }
         Button(L("在新标签页中连接")) { open(host.name, true) }
             .disabled(!workspace.available)
+        Button(L("打开文件管理"), systemImage: "folder") {
+            workspace.fileBrowser.open(workspace, target: filesTarget)
+        }
+        .accessibilityIdentifier("host-open-files-\(host.name)")
         if workspace.tabs.displayed && workspace.terminal != nil {
             ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
                 Button(L("\(direction.title)：\(host.name)"), systemImage: direction.icon) {
@@ -809,6 +814,7 @@ struct HostSidebar: View {
     }
 
     private func hostActions(_ host: Host) -> some View {
+        let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)
         let connection = workspace.connections.first { $0.host == host.name }
         let connected = connection?.connected == true || connection?.reconnecting == true
         let existing = workspace.tabs.existing(for: host)
@@ -845,6 +851,11 @@ struct HostSidebar: View {
                         .accessibilityIdentifier("new-host-tab")
                 }
             }.disabled(!workspace.available)
+            Button(L("打开文件管理"), systemImage: "folder") {
+                workspace.fileBrowser.open(workspace, target: filesTarget)
+            }
+            .buttonStyle(.borderless).font(.callout)
+            .accessibilityIdentifier("selected-host-open-files-\(host.name)")
             Button(connected ? L("断开保持连接") : L("保持连接"), systemImage: connected ? "link.badge.minus" : "link") {
                 workspace.retain(host.name, connect: !connected)
             }

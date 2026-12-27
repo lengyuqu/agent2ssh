@@ -1,6 +1,48 @@
 import Foundation
 import Observation
 
+/// A host picked in one service is meaningful only with the route shown there.
+struct IndependentFileHostTarget: Equatable {
+    let alias: String
+    private let workspaceID: UUID
+    private let revision: UUID?
+    private let serviceBinding: String?
+    private let route: RemoteEditorRoutePayload?
+
+    @MainActor
+    init(workspace: Workspace, alias: String, matching displayedHost: Host? = nil) {
+        self.alias = alias
+        workspaceID = workspace.instanceToken
+        revision = workspace.hostRevision
+        serviceBinding = workspace.remoteFileServiceBinding
+        if let current = workspace.sharedHostRoute(alias),
+           displayedHost.map({ !current.host.changesConnection(from: $0) }) ?? true {
+            route = RemoteEditorRoutePayload(route: current)
+        } else {
+            route = nil
+        }
+    }
+
+    @MainActor
+    static func selected(in workspace: Workspace) -> Self? {
+        workspace.selected.map { Self(workspace: workspace, alias: $0) }
+    }
+
+    @MainActor
+    func resolve(in workspace: Workspace) -> SharedHostRoute? {
+        guard workspaceID == workspace.instanceToken, revision == workspace.hostRevision,
+              serviceBinding == workspace.remoteFileServiceBinding, let route,
+              workspace.hosts.contains(where: { $0.name == alias }),
+              let current = workspace.sharedHostRoute(alias), RemoteEditorRoutePayload(route: current) == route
+        else { return nil }
+        return current
+    }
+
+    var unavailableMessage: String {
+        L("文件主机「\(alias)」已删除或连接配置已变化，请重新选择。")
+    }
+}
+
 @MainActor @Observable
 final class IndependentFilePaneModel {
     enum EndpointChoice: Hashable, Sendable {
@@ -59,6 +101,7 @@ final class IndependentFilePaneModel {
     let workspace: Workspace
     private let initialLocalPath: String
     private(set) var choice: EndpointChoice = .local
+    private(set) var hostTarget: IndependentFileHostTarget?
     private(set) var browser: FileBrowser
     private(set) var busy = false
     var typeFilter: TypeFilter = .all {
@@ -73,10 +116,13 @@ final class IndependentFilePaneModel {
     private var applied: Binding?
     private var navigation = UUID()
 
-    init(workspace: Workspace, localPath: String = FileManager.default.homeDirectoryForCurrentUser.path) {
+    init(workspace: Workspace, localPath: String = FileManager.default.homeDirectoryForCurrentUser.path,
+         host: IndependentFileHostTarget? = nil) {
         self.workspace = workspace
         initialLocalPath = localPath
-        browser = FileBrowser(path: localPath)
+        hostTarget = host
+        choice = host.map { .host($0.alias) } ?? .local
+        browser = FileBrowser(path: host == nil ? localPath : ".")
     }
 
     var options: [EndpointChoice] {
@@ -88,11 +134,7 @@ final class IndependentFilePaneModel {
     var endpoint: ManagedFileEndpoint? {
         switch choice {
         case .local: return .local
-        case let .host(alias):
-            // A remote Workspace refreshes its route snapshot along with its
-            // observable host inventory, including changes to hops and proxies.
-            guard workspace.hosts.contains(where: { $0.name == alias }) else { return nil }
-            return workspace.sharedHostRoute(alias).map(ManagedFileEndpoint.remote)
+        case .host: return hostTarget?.resolve(in: workspace).map(ManagedFileEndpoint.remote)
         }
     }
 
@@ -174,8 +216,23 @@ final class IndependentFilePaneModel {
     }
 
     func select(_ choice: EndpointChoice) {
+        switch choice {
+        case .local: selectLocal()
+        case let .host(alias): selectHost(IndependentFileHostTarget(workspace: workspace, alias: alias))
+        }
+    }
+
+    func selectLocal() {
         guard !busy else { return }
-        self.choice = choice
+        choice = .local
+        hostTarget = nil
+        synchronize()
+    }
+
+    func selectHost(_ target: IndependentFileHostTarget) {
+        guard !busy, target.resolve(in: workspace) != nil else { return }
+        choice = .host(target.alias)
+        hostTarget = target
         synchronize()
     }
 
@@ -236,7 +293,12 @@ final class IndependentFilePaneModel {
     }
 
     private func load(_ path: String, back: Bool = false, preservingError: Bool = false) {
-        guard let target = applied, target == binding, target.available, let endpoint else {
+        guard let target = applied, target == binding else { return }
+        guard let endpoint else {
+            error = hostTarget?.unavailableMessage ?? IndependentFileAPI.unavailable.localizedDescription
+            return
+        }
+        guard target.available else {
             error = IndependentFileAPI.unavailable.localizedDescription
             return
         }
@@ -431,7 +493,7 @@ final class IndependentFilePaneModel {
                                                           destination: destination, destinationPath: frozen.destinationDirectory)
             try Task.checkCancellation()
             guard frozen.isCurrent(from: self, to: other) else { throw Self.stale }
-            workspace.sharedFiles.openTransferBatch(workspace: workspace, plan: plan)
+            workspace.sharedFiles.openTransferBatch(workspace: workspace, plan: plan, fromBrowser: true)
         } catch {
             self.error = (error as? DaemonError)?.policyExplanation ?? error.localizedDescription
         }
