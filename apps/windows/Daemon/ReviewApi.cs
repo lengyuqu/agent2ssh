@@ -139,6 +139,15 @@ internal sealed partial class DaemonClient
 
     private sealed record ApprovalAcknowledgment(bool Ok);
 
+    internal async Task DecideConfirmed(Guid id, bool approve, Guid instance, CancellationToken ct, Action sending)
+    {
+        var ack = await Manage<ApprovalAcknowledgment>(HttpMethod.Post,
+            $"approvals/{id:D}/{(approve ? "approve" : "reject")}", new { }, ct,
+            approvalInstance: instance, sending: sending).ConfigureAwait(false);
+        if (!ack.Ok)
+            throw new ManagementResultUnknownException(new InvalidDataException("daemon 未确认审批决定"));
+    }
+
     internal async Task RewriteApproval(Guid id, string command, Guid instance, CancellationToken ct, Action sending)
     {
         var ack = await Manage<ApprovalAcknowledgment>(HttpMethod.Post, $"approvals/{id:D}/approve",
