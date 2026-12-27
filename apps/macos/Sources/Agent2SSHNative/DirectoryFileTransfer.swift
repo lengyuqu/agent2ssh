@@ -190,15 +190,26 @@ struct DirectoryTargetNames: Sendable {
     }
 }
 
-struct DirectoryTransferStep: Sendable {
-    enum Kind: Sendable { case existingDirectory, createDirectory, file }
-    let id = UUID()
+struct DirectoryTransferStep: Codable, Sendable {
+    enum Kind: String, Codable, Sendable { case existingDirectory, createDirectory, file }
+    let id: UUID
     let kind: Kind
     let relativePath: String
     let source: String
     let destination: String
     let version: FileVersionHint
     let overwriteSHA256: String?
+
+    init(id: UUID = UUID(), kind: Kind, relativePath: String, source: String,
+         destination: String, version: FileVersionHint, overwriteSHA256: String?) {
+        self.id = id
+        self.kind = kind
+        self.relativePath = relativePath
+        self.source = source
+        self.destination = destination
+        self.version = version
+        self.overwriteSHA256 = overwriteSHA256
+    }
 }
 
 struct DirectoryTransferRun: Sendable {

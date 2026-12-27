@@ -33,7 +33,7 @@ struct ManagedFileUnit: Identifiable, Sendable {
 
 struct ManagedFileBatchPlan: Identifiable, Sendable {
     static let dispatchGroupSize = 32
-    let id = UUID()
+    let id: UUID
     let source: ManagedFileEndpoint
     let sourceDirectory: String
     let destination: ManagedFileEndpoint
@@ -41,6 +41,19 @@ struct ManagedFileBatchPlan: Identifiable, Sendable {
     let revision: UUID
     let directories: [String]
     let files: [ManagedFileUnit]
+
+    init(id: UUID = UUID(), source: ManagedFileEndpoint, sourceDirectory: String,
+         destination: ManagedFileEndpoint, destinationDirectory: String, revision: UUID,
+         directories: [String], files: [ManagedFileUnit]) {
+        self.id = id
+        self.source = source
+        self.sourceDirectory = sourceDirectory
+        self.destination = destination
+        self.destinationDirectory = destinationDirectory
+        self.revision = revision
+        self.directories = directories
+        self.files = files
+    }
 
     var routes: [SharedHostRoute] { [source.route, destination.route].compactMap { $0 } }
     var replacements: [ManagedFileUnit] { files.filter { $0.request.replace } }

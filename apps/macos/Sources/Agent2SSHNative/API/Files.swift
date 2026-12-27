@@ -19,7 +19,7 @@ struct FileListing: Decodable, Sendable {
     let entries: [FileEntry]
 }
 
-struct FileVersionHint: Encodable, Sendable {
+struct FileVersionHint: Codable, Equatable, Sendable {
     let size: UInt64?
     let modifiedUnix: Double?
 
@@ -57,9 +57,10 @@ struct FileRequest: Encodable, Sendable {
     var directoryCopy: DirectoryCopyCondition? = nil
 }
 
-struct DirectoryCopyCondition: Encodable, Sendable {
+struct DirectoryCopyCondition: Codable, Equatable, Sendable {
     let source: FileVersionHint?
     let overwriteHash: String?
+    var destination: FileVersionHint? = nil
 }
 
 struct DirectoryTransferReceipt: Decodable, Sendable {
