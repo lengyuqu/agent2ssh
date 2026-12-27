@@ -502,7 +502,4 @@ internal sealed partial class RegisteredManagementWindow : Window
         Grid.SetRow(element, row);
         grid.Children.Add(element);
     }
-
-    private static JsonElement ArgumentObject(object fields) => JsonSerializer.SerializeToElement(fields);
-
 }

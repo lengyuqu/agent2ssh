@@ -44,10 +44,14 @@ internal sealed partial class DaemonClient
             reply.NonFile, reply.Advanced, reply.Files, reply.ServiceManagement);
     }
 
-    private Task<T> RegisteredManagement<T>(RegisteredManagementBinding binding, HttpMethod method, string path,
-        CancellationToken ct, object? body = null, Action? sending = null) =>
-        Manage<T>(method, binding.Connection.Prefix + path, body, ct, readOnly: true, transport: filesHttp,
-            workflowInstance: binding.Connection.Local.InstanceId, sending: sending);
+    private async Task<T> RegisteredManagement<T>(RegisteredManagementBinding binding, HttpMethod method, string path,
+        CancellationToken ct, object? body = null, Action? sending = null)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (sending == null) deadline.CancelAfter(TimeSpan.FromSeconds(18));
+        return await Manage<T>(method, binding.Connection.Prefix + path, body, deadline.Token, readOnly: true,
+            transport: filesHttp, workflowInstance: binding.Connection.Local.InstanceId, sending: sending).ConfigureAwait(false);
+    }
 
     private static void RequireRegisteredManagement(bool allowed)
     {

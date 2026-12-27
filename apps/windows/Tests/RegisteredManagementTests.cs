@@ -69,7 +69,10 @@ internal static class RegisteredManagementTests
 
         var stale = new DaemonApiException("stale", HttpStatusCode.PreconditionFailed, "webdav_target_changed");
         var lost = new DaemonApiException("unknown", HttpStatusCode.BadGateway, "remote_service_receipt_unknown");
+        using var timeout = JsonDocument.Parse("{\"outcome_unknown\":true}");
+        var execTimeout = new DaemonApiException("timeout", HttpStatusCode.BadRequest, details: timeout.RootElement);
         Check(RegisteredManagementModel.DefinitiveRefusal(stale) && !RegisteredManagementModel.DefinitiveRefusal(lost) &&
+            !RegisteredManagementModel.DefinitiveRefusal(execTimeout) &&
             !RegisteredManagementModel.DefinitiveRefusal(new HttpRequestException()), "classify definitive refusal and uncertainty");
         Console.WriteLine("RegisteredManagementTests PASS");
     }
