@@ -157,7 +157,8 @@ public sealed partial class MainWindow
 
     private TerminalTabGroup? TerminalTabUnderPointer(PointerRoutedEventArgs e)
     {
-        var hit = VisualTreeHelper.FindElementsInHostCoordinates(e.GetCurrentPoint(null).Position, null).FirstOrDefault();
+        // Desktop WinUI needs the subtree of this window to perform a hit test.
+        var hit = VisualTreeHelper.FindElementsInHostCoordinates(e.GetCurrentPoint(null).Position, SshTabs).FirstOrDefault();
         for (DependencyObject? element = hit; element != null; element = VisualTreeHelper.GetParent(element))
         {
             if (element is TabViewItem { Tag: TerminalTabGroup group } && tabs.Contains(group)) return group;

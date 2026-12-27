@@ -98,6 +98,7 @@ function B15-ExpectOrder([string[]]$ids) {
     } "Tab order differs from $($ids -join ', ')"
 }
 function B15-Selected([string]$id) {
+    if ($app.HasExited) { throw "WinUI exited with code $($app.ExitCode) while checking $id" }
     $tab = Ui $id
     return $tab -and $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
 }
