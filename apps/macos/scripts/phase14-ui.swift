@@ -83,11 +83,17 @@ case "scope":
        attribute(button, kAXEnabledAttribute) as? Bool == true { fail("Scoped service allowed control") }
 case "keys":
     keys()
-case "ping":
+case "ping-form":
     tool("ssh_ping poc-b")
     _ = wait("exec-ping-run")
     text("exec-ping-selected", is: "已选 1 台")
     ensureAbsent("exec-ping-results")
+case "stat", "advanced":
+    let toolID = phase == "stat" ? "ssh_sftp_stat" : "ssh_sftp_file"
+    tool(toolID + " poc-b /fixtures/Read Me.txt")
+    _ = wait("sftp-ordered-batch-operation-0")
+    text("sftp-ordered-batch-path-0", is: "/fixtures/Read Me.txt")
+    _ = wait("sftp-ordered-batch-preview")
 case "read":
     tool("ssh_sftp_read poc-b /fixtures/Read Me.txt")
     text("binary-file-path", is: "/fixtures/Read Me.txt")
@@ -98,6 +104,18 @@ case "batch":
 case "playbook":
     tool("ssh_playbook_list")
     _ = wait("playbook-row-Review M14")
+case "playbook-edit", "playbook-preview":
+    tool((phase == "playbook-edit" ? "ssh_playbook_save" : "ssh_playbook_dry_run") + " Review M14")
+    _ = wait("playbook-row-Review M14")
+    _ = wait(phase == "playbook-edit" ? "playbook-save" : "playbook-dry-run")
+    ensureAbsent("playbook-dry-run-step-0")
+case "playbook-history":
+    tool("ssh_playbook_status")
+    _ = wait("remote-palette-playbook-runs")
+case "task":
+    tool("ssh_task_start poc-b")
+    text("exec-single-target", is: "poc-b")
+    _ = wait("exec-single-background")
 case "playbook-run":
     tool("ssh_playbook_run Review M14")
     _ = wait("playbook-run")
@@ -113,6 +131,27 @@ case "resident":
     _ = wait("session-create-target")
     _ = wait("session-create-preview")
     ensureAbsent("session-create-confirm")
+case "webdav", "webdav-changed":
+    func begin() {
+        key(35, [.maskCommand, .maskShift])
+        setText("palette-search", "Sync now")
+        let item = wait("palette-row-tool:webdav-sync")
+        settleUI(0.5)
+        click(item)
+        gone("palette-search")
+        settleUI(0.6)
+    }
+    begin()
+    if phase == "webdav" {
+        labeled("取消")
+        checkpoint("cancelled")
+        bringMainForward()
+        begin()
+    } else {
+        checkpoint("target-change")
+    }
+    labeled("上传备份")
+    _ = wait(phase == "webdav" ? "webdav-notice" : "webdav-error")
 default:
     fail("Unknown phase")
 }

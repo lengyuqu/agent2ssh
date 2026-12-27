@@ -129,7 +129,7 @@ def check(case, endpoints):
             handle.write(f'\n[[remotes]]\nalias = "restricted"\nurl = "{peer.url}"\ntoken = "{peer._token}"\n'
                          '[remotes.scope]\nallowed_hosts = ["poc"]\n')
     if case.startswith("playbook"):
-        peer.request("/playbooks", {"name": "Review M14", "steps": ["echo UNEXPECTED >> events"]})
+        peer.request("/playbooks", {"name": "Review M14", "description": "M14 isolated", "steps": ["echo UNEXPECTED >> events"]})
     configs = [(e.profile / "hosts.json").read_bytes() for e in (local, peer)]
     if case == "control":
         with control(root, local, peer, secondary):
@@ -141,6 +141,8 @@ def check(case, endpoints):
         yield
     assert not local.request("/sessions") and not peer.request("/sessions")
     assert not local.request("/resident-sessions") and not peer.request("/resident-sessions")
+    if case == "ping-form":
+        assert all("Accepted publickey" not in (item.root / "ssh.log").read_text() for item in endpoints)
     if case == "keys":
         assert (peer.profile / "keys" / "shared-key").is_file()
     if not case.startswith("webdav"):
