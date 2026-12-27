@@ -7,6 +7,7 @@ import SwiftUI
 /// sync and is never consulted here.
 struct WebDAVSyncView: View {
     let store: WebDavStore
+    var confirmationMessage: (String) -> String = { $0 }
 
     var body: some View {
         Group {
@@ -23,6 +24,22 @@ struct WebDAVSyncView: View {
             }
         }
         .task { await store.loadIfNeeded() }
+        .confirmationDialog(
+            store.pendingConfirmation?.title ?? L("确认操作？"),
+            isPresented: Binding(
+                get: { store.pendingConfirmation != nil },
+                set: { if !$0 { store.cancelConfirmation() } }),
+            presenting: store.pendingConfirmation
+        ) { plan in
+            Button(plan.confirmTitle, role: plan.kind == .push ? nil : .destructive) {
+                Task { await store.confirmPending() }
+            }
+            .accessibilityIdentifier("webdav-confirm")
+            Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
+                .accessibilityIdentifier("webdav-confirm-cancel")
+        } message: { plan in
+            Text(confirmationMessage(plan.message))
+        }
     }
 
     private var content: some View {

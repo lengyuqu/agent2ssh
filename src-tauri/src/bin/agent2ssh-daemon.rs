@@ -6530,17 +6530,21 @@ async fn webdav_config_put(
 async fn webdav_test(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    body: axum::body::Bytes,
 ) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavStatus>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    agent2ssh::desktop_webdav::desktop_test_connection()
-        .await
-        .map(Json)
-        .map_err(webdav_error)
+    let request = optional_webdav_body::<WebDavTargetBody>(&body)?;
+    agent2ssh::desktop_webdav::desktop_test_connection(
+        request.as_ref().and_then(|b| b.expected_target.as_ref()),
+    )
+    .await
+    .map(Json)
+    .map_err(webdav_error)
 }
 
 #[derive(Deserialize)]
-struct WebDavPushBody {
+struct WebDavTargetBody {
     expected_target: Option<agent2ssh::desktop_webdav::ExpectedWebDavTarget>,
 }
 
@@ -6551,7 +6555,7 @@ async fn webdav_push_handler(
 ) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavStatus>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    let request = optional_webdav_body::<WebDavPushBody>(&body)?;
+    let request = optional_webdav_body::<WebDavTargetBody>(&body)?;
     agent2ssh::desktop_webdav::desktop_push(
         request.as_ref().and_then(|b| b.expected_target.as_ref()),
     )
@@ -6563,14 +6567,18 @@ async fn webdav_push_handler(
 async fn webdav_pull_handler(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    body: axum::body::Bytes,
 ) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavPullResult>, (StatusCode, Json<ErrorBody>)>
 {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    agent2ssh::desktop_webdav::desktop_pull()
-        .await
-        .map(Json)
-        .map_err(webdav_error)
+    let request = optional_webdav_body::<WebDavTargetBody>(&body)?;
+    agent2ssh::desktop_webdav::desktop_pull(
+        request.as_ref().and_then(|b| b.expected_target.as_ref()),
+    )
+    .await
+    .map(Json)
+    .map_err(webdav_error)
 }
 
 #[derive(Deserialize, Default)]
@@ -6625,24 +6633,82 @@ async fn webdav_restore_handler(
 
 // ── Webhook config ───────────────────────────────────────────────────────────
 
+fn webhook_settings_reply(config: &WebhookConfig, bound: bool) -> WebhookConfigView {
+    let mut view = webhook_config_view(config);
+    if bound {
+        view.secret_configured = Some(
+            view.config
+                .secret
+                .take()
+                .is_some_and(|secret| !secret.is_empty()),
+        );
+    }
+    view
+}
+
 async fn get_webhook_config(
     State(_s): State<AppState>,
     Extension(_auth): Extension<AuthContext>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<WebhookConfigView>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let config = load_webhook_config().unwrap_or_default();
-    Ok(Json(webhook_config_view(&config)))
+    Ok(Json(webhook_settings_reply(
+        &config,
+        headers.contains_key(remote_workflow::INSTANCE_HEADER),
+    )))
+}
+
+#[derive(Deserialize)]
+struct WebhookConfigPutBody {
+    #[serde(flatten)]
+    config: WebhookConfig,
+    expected_revision: Option<String>,
+    #[serde(default)]
+    retain_secret: bool,
 }
 
 async fn set_webhook_config(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(config): Json<WebhookConfig>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<WebhookConfigPutBody>,
 ) -> Result<Json<WebhookConfigView>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    save_webhook_config(&config).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(webhook_config_view(&config)))
+    let bound = headers.contains_key(remote_workflow::INSTANCE_HEADER);
+    run_management(move || {
+        // Snapshot and backup restores also write webhook.toml under this lock.
+        let _write = agent2ssh::store::hosts_file_lock()
+            .map_err(|error| err(StatusCode::CONFLICT, error))?;
+        let mut config = body.config;
+        if bound {
+            let current = load_webhook_config().unwrap_or_default();
+            if body.expected_revision.as_deref()
+                != Some(&agent2ssh::notify::webhook_config_revision(&current))
+            {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(ErrorBody::coded(
+                        "webhook_config_changed",
+                        "Webhook configuration changed. Reload it before saving.",
+                    )),
+                ));
+            }
+            if body.retain_secret {
+                if config.secret.is_some() {
+                    return Err(err(
+                        StatusCode::BAD_REQUEST,
+                        "Choose whether to retain or replace the signing secret",
+                    ));
+                }
+                config.secret = current.secret;
+            }
+        }
+        save_webhook_config(&config).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok(Json(webhook_settings_reply(&config, bound)))
+    })
+    .await
 }
 
 #[derive(Deserialize, Default)]

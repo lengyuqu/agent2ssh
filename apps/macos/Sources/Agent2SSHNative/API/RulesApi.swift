@@ -122,16 +122,22 @@ struct WebhookConfig: Codable, Equatable, Sendable {
     var events: [String]
     var secret: String?
     var revision: String?
+    var secretConfigured: Bool?
+    var retainSecret: Bool?
 
-    init(url: String?, events: [String], secret: String?, revision: String? = nil) {
+    init(url: String?, events: [String], secret: String?, revision: String? = nil,
+         secretConfigured: Bool? = nil, retainSecret: Bool? = nil) {
         self.url = url
         self.events = events
         self.secret = secret
         self.revision = revision
+        self.secretConfigured = secretConfigured
+        self.retainSecret = retainSecret
     }
 
     var updateBody: WebhookConfigUpdate {
-        WebhookConfigUpdate(url: url, events: events, secret: secret)
+        WebhookConfigUpdate(url: url, events: events, secret: secret,
+                            expectedRevision: retainSecret == nil ? nil : revision, retainSecret: retainSecret)
     }
 
     static var knownEvents: [(id: String, title: String, detail: String)] {
@@ -157,6 +163,8 @@ struct WebhookConfigUpdate: Encodable, Equatable, Sendable {
     let url: String?
     let events: [String]
     let secret: String?
+    var expectedRevision: String?
+    var retainSecret: Bool?
 }
 
 struct WebhookDeliveryRecord: Decodable, Equatable, Sendable {

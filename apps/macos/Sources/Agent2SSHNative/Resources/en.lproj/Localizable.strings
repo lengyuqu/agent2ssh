@@ -4861,3 +4861,12 @@
 "无法确认上次写入，请先核对目标文件。" = "The previous write is unconfirmed. Check the destination file first.";
 "剩余 %@ 项" = "%@ items remaining";
 "核对并继续" = "Check and Continue";
+"所选远程服务：%@" = "Selected remote service: %@";
+"配置快照" = "Configuration Snapshots";
+"SSH 算法" = "SSH Algorithms";
+"所选远程服务未连接。" = "The selected remote service is offline.";
+"请更新两端 daemon，并使用完整的远程登记和管理员令牌管理所选服务的设置。" = "Update both daemons and use an unrestricted remote registration and administrator token to manage the selected service.";
+"此设置需要 HTTPS 或回环连接。" = "This setting requires HTTPS or a loopback connection.";
+"远程服务设置" = "Remote Service Settings";
+"快照存放在所选服务的配置目录中。恢复前会自动创建一份回退快照。" = "Snapshots are stored in the selected service’s configuration directory. A rollback snapshot is created before a restore.";
+"Webhook 配置已被其他客户端更改。请核对后重新保存。" = "Another client changed the Webhook configuration. Review it before saving again.";
