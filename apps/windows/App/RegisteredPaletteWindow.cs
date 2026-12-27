@@ -14,7 +14,7 @@ using Windows.System;
 
 namespace Agent2SSHNative;
 
-internal sealed class RegisteredPaletteWindow : Window
+internal sealed partial class RegisteredPaletteWindow : Window
 {
     private readonly MainWindow owner;
     private readonly Func<RegisteredConnectionBinding, string, string, Task<string?>> navigate;
@@ -23,7 +23,7 @@ internal sealed class RegisteredPaletteWindow : Window
     private readonly Grid palette = new() { RowSpacing = 10 };
     private readonly ComboBox services = Id(new ComboBox { Header = "登记服务", PlaceholderText = "请选择登记服务", MinWidth = 210 }, "Service");
     private readonly Button refresh = Button("刷新登记", "RefreshServices");
-    private readonly TextBox input = Id(new TextBox { Header = "MCP 工具", PlaceholderText = "工具名、关键词，或工具名加准确参数" }, "Query");
+    private readonly TextBox input = Id(new TextBox { Header = "主机与 MCP 工具", PlaceholderText = "搜索主机或工具，输入 > 仅查工具" }, "Query");
     private readonly ListView results = Id(new ListView { SelectionMode = ListViewSelectionMode.Single }, "Results");
     private readonly TextBlock status = Message("Status");
     private readonly TextBlock detail = Message("Detail");
@@ -75,6 +75,8 @@ internal sealed class RegisteredPaletteWindow : Window
         Add(Bar(services, refresh));
         Add(input);
         Add(status);
+        BindHostActions();
+        Add(hostPanel);
         Add(results, expand: true);
         Add(detail);
         Add(Bar(open));
@@ -189,6 +191,7 @@ internal sealed class RegisteredPaletteWindow : Window
         }
         source = broker;
         scope = null;
+        FindHosts();
         busy = true;
         status.Text = $"正在核对登记服务「{alias}」…";
         Paint();
@@ -199,6 +202,7 @@ internal sealed class RegisteredPaletteWindow : Window
             RequireBroker(broker);
             PresentRegistry(loaded.Binding.Registry, alias);
             scope = loaded;
+            FindHosts();
             ShowPalette();
             status.Text = loaded.Binding.Label;
             return true;
@@ -222,6 +226,7 @@ internal sealed class RegisteredPaletteWindow : Window
     private void ShowResults()
     {
         var query = RegisteredPaletteModel.Parse(input.Text);
+        FindHosts();
         results.ItemsSource = RegisteredPaletteModel.Filter(query).ToArray();
         results.SelectedIndex = results.Items.Count == 0 ? -1 : 0;
         Paint();
@@ -335,6 +340,7 @@ internal sealed class RegisteredPaletteWindow : Window
         open.IsEnabled = !Busy && tool != null && (tool.Surface == RegisteredPaletteSurface.Protocol ||
             scope != null && scope.Refusal(tool) == null);
         back.IsEnabled = !Busy && !HasUnknown;
+        PaintHostActions();
     }
 
     private CancellationTokenSource Deadline(int seconds)

@@ -88,7 +88,7 @@ internal sealed partial class DaemonClient
     private sealed record RegisteredPaletteBindingReply([property: JsonRequired] MonitorHealth Health,
         [property: JsonRequired] HostEntry[] Hosts, ExpectedExecRoute[]? Routes, bool? Management,
         bool Advanced, bool NonFile, bool ServiceSettings, bool ServiceManagement, bool TrustedServiceManagement,
-        bool ContainerTerminal);
+        bool ContainerTerminal, bool? Terminal, bool? TerminalBoundRoute);
 
     internal async Task<RegisteredPaletteScope> BindRegisteredPalette(string alias, CancellationToken ct,
         RegisteredConnectionBinding? expected = null)
@@ -117,7 +117,8 @@ internal sealed partial class DaemonClient
             (reply.Routes ?? []).Select(route => route.Profiles[0].Name).Distinct(StringComparer.Ordinal).Count() != (reply.Routes?.Length ?? 0))
             throw new MonitorReadException(MonitorIssue.InvalidResponse);
         await ReadLocalMonitorHealth(ct, local).ConfigureAwait(false);
-        return new(new(alias, registry, local, reply.Health, reply.Management), reply.Hosts, reply.Routes ?? [],
+        return new(new RegisteredConnectionBinding(alias, registry, local, reply.Health, reply.Management)
+            { Terminal = reply.Terminal, TerminalBoundRoute = reply.TerminalBoundRoute }, reply.Hosts, reply.Routes ?? [],
             reply.Advanced, reply.NonFile, reply.ServiceSettings, reply.ServiceManagement,
             reply.TrustedServiceManagement, reply.ContainerTerminal);
     }

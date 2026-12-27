@@ -54,7 +54,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
 
     private RegisteredConnectionRow? SelectedRow => (hosts.SelectedItem as HostItem)?.Row;
 
-    internal bool Busy => writing || prompt != null;
+    internal bool Busy => openingHost || writing || prompt != null;
     internal bool HasUnknown => inDoubt != null;
 
     internal RegisteredConnectionsWindow(MainWindow owner)
@@ -90,6 +90,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         AddRow(result);
         AddRow(hosts, fill: true);
         AddRow(detail);
+        AddRow(Bar(terminal, files, terminalNotice));
         AddRow(Bar(connect, disconnect, reconnect, review, close));
         Content = root;
 
@@ -122,6 +123,8 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         display.Click += (_, _) => ShowDisplayFields();
         clearFilters.Click += (_, _) => ClearDirectoryFilters();
         hosts.SelectionChanged += (_, _) => SelectionChanged();
+        terminal.Click += async (_, _) => await VisitHost(true);
+        files.Click += async (_, _) => await VisitHost(false);
         connect.Click += async (_, _) => await Change(RegisteredConnectionAction.Connect);
         disconnect.Click += async (_, _) => await Change(RegisteredConnectionAction.Disconnect);
         reconnect.Click += async (_, _) => await Change(RegisteredConnectionAction.Reconnect);
@@ -627,6 +630,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         review.Visibility = HasUnknown ? Visibility.Visible : Visibility.Collapsed;
         review.IsEnabled = idle && Ready && reviewed;
         close.IsEnabled = !Busy;
+        PaintHostActions();
         SetText(detail, Ready ? (row?.Detail ?? (directory?.SelectedHost is { } selected
             ? $"所选主机「{selected}」已隐藏。" : "")) : "");
     }
