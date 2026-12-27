@@ -536,6 +536,7 @@ struct ManagedTransfersView: View {
     var submission: ManagedTransferSubmission? = nil
     var batchSubmission: ManagedFileBatchPlan? = nil
     var remoteSource: ManagedFileBatchSource? = nil
+    var onBatchPreviewEnd: (() -> Void)? = nil
     @State private var remotePlan: ManagedFileBatchPlan?
     @State private var submitted = false
     @State private var batchSubmitted = false
@@ -637,11 +638,15 @@ struct ManagedTransfersView: View {
         ManagedBatchPreviewSection(workspace: workspace, plan: plan, parallelism: $parallelism,
             cancel: {
                 if remotePlan != nil { remotePlan = nil }
-                else { batchSubmitted = true }
+                else {
+                    batchSubmitted = true
+                    onBatchPreviewEnd?()
+                }
             }, start: { confirmed in
                 batchSubmitted = true
                 remotePlan = nil
                 workspace.managedFileBatches.start(confirmed, concurrency: parallelism, workspace: workspace)
+                onBatchPreviewEnd?()
             })
             .id(plan.id)
     }

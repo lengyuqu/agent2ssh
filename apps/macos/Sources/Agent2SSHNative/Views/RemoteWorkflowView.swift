@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RemoteWorkflowPicker: View {
     let local: Workspace
+    var onPresentationChange: (Bool) -> Void = { _ in }
     @State private var presented = false
 
     private var workflow: RemoteWorkflowStore { local.remoteWorkflow }
@@ -47,6 +48,7 @@ struct RemoteWorkflowPicker: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(NativeAppColors.chrome)
+        .onChange(of: presented) { _, open in onPresentationChange(open) }
     }
 
     private var serviceList: some View {
@@ -99,28 +101,37 @@ struct RemoteWorkflowView: View {
     let workspace: Workspace
     let workflow: RemoteWorkflowStore
     @Bindable var layout: LayoutPreferences
+    var navigationBlocked = false
+    var revealWindowForNavigation: () -> Void = {}
     @State private var page: Page = .terminal
     @State private var operationDetails: OperationDetailsDestination?
     @State private var auditPrefill: AuditPrefill?
     @State private var binaryFiles = BinaryFileWindowCoordinator()
     @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
+    @State private var navigatingHosts = false
 
     private enum Page { case terminal, tasks, sessions, tunnels, audit, approvals, management }
     @State private var hostQuery = ""
+    @AppStorage(HostSortOrder.remoteWorkflowDefaultsKey) private var hostSortOrder: HostSortOrder = .defaultOrder
     @FocusState private var searching: Bool
 
     private var shownHosts: [Host] {
         let query = hostQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty ? workspace.hosts : workspace.hosts.filter {
+        let matches = query.isEmpty ? workspace.hosts : workspace.hosts.filter {
             $0.name.localizedCaseInsensitiveContains(query) || $0.address.localizedCaseInsensitiveContains(query)
         }
+        return hostSortOrder.sorted(matches)
     }
 
     var body: some View {
+        let scope = navigationScope
         VStack(spacing: 0) {
             controls
             Divider()
             operationControls
+            RelatedNavigation(source: navigationSource, workspace: workspace) { module in
+                navigateModule(ModuleNavigationRequest(module: module, scope: scope))
+            }
             Divider()
             BroadcastStatusBanner(workspace: workspace, model: workspace.broadcast)
             FileDraftRecoveryBanner(store: workspace.remoteEditors)
@@ -163,6 +174,7 @@ struct RemoteWorkflowView: View {
             workspace.terminal?.focus()
         }
         .onChange(of: page) { _, page in
+            navigatingHosts = false
             workspace.tabs.displayed = page == .terminal
             if page == .terminal { workspace.terminal?.focus() }
         }
@@ -185,6 +197,72 @@ struct RemoteWorkflowView: View {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 await workflow.refreshActive()
             }
+        }
+        .focusedSceneValue(\.moduleNavigation, moduleNavigation)
+        .onReceive(NotificationCenter.default.publisher(for: ModuleNavigationRequest.notification)) { notice in
+            guard let request = notice.object as? ModuleNavigationRequest,
+                  request.scope.workspace === workspace else { return }
+            navigateModule(request, revealMainWindow: true)
+        }
+    }
+
+    private var navigationSource: NavigationModule {
+        if navigatingHosts || searching { return .hosts }
+        switch page {
+        case .terminal:
+            return workspace.terminal == nil || workspace.selected != workspace.terminal?.host ? .hosts : .terminal
+        case .tasks: return .execute
+        case .sessions: return .residentSessions
+        case .tunnels: return .tunnels
+        case .audit: return .audit
+        case .approvals: return .approvals
+        case .management: return .dashboard
+        }
+    }
+
+    private var navigationScope: ModuleNavigationScope {
+        .current(workspace, onTerminal: page == .terminal, preferHost: navigationSource == .hosts)
+    }
+
+    private var moduleNavigation: ModuleNavigationActions {
+        ModuleNavigationActions(available: { $0.isAvailable(in: workspace) }, open: { module in
+            navigateModule(ModuleNavigationRequest(module: module, scope: navigationScope))
+        })
+    }
+
+    private func navigateModule(_ request: ModuleNavigationRequest, revealMainWindow: Bool = false) {
+        let module = request.module
+        guard workflow.active === workspace, !workflow.busy, !workflow.needsReselection,
+              !navigationBlocked, !workspace.isCommandPaletteOpen, workspace.pendingSnippet == nil,
+              ModuleNavigationInput.allowsNavigation(), module.isAvailable(in: workspace) else { return }
+        guard request.scope.matches(workspace, module: module) else {
+            workspace.noteAction(L("导航来源已变化，请重新选择。"))
+            return
+        }
+        navigatingHosts = module == .hosts
+        if revealMainWindow { revealWindowForNavigation() }
+        switch module {
+        case .approvals: page = .approvals
+        case .terminal:
+            page = .terminal
+            workspace.tabs.displayed = true
+            workspace.terminal?.focus()
+        case .execute:
+            workspace.execution.launch(target: request.scope.host.map(SingleTarget.host) ?? .unselected)
+        case .hosts:
+            if let host = request.scope.host {
+                workspace.navigateToInspectedHost(host, openTerminal: false)
+            }
+        case .files:
+            if let host = request.scope.host { workspace.fileBrowser.open(workspace, host: host) }
+            else { workspace.fileBrowser.open(workspace) }
+        case .tunnels: page = .tunnels
+        case .audit: page = .audit
+        case .residentSessions:
+            workspace.sessions.navigate(to: .resident(id: nil))
+            page = .sessions
+        case .dashboard, .activity, .topology, .proxies, .recordings, .keys, .sync, .config, .containers:
+            break
         }
     }
 
@@ -333,29 +411,57 @@ struct RemoteWorkflowView: View {
 
     private var hosts: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField(L("搜索主机"), text: $hostQuery)
-                .focused($searching)
-                .padding(6)
-                .accessibilityIdentifier("remote-workflow-host-search")
-            List(shownHosts) { host in
-                Button {
-                    workspace.selected = host.name
-                    if workspace.remoteAllowsTerminal {
-                        page = .terminal
-                        workspace.openTerminal(for: host.name)
+            HStack(spacing: 6) {
+                TextField(L("搜索主机"), text: $hostQuery)
+                    .focused($searching)
+                    .accessibilityIdentifier("remote-workflow-host-search")
+                HostSortMenu(order: $hostSortOrder, identifier: "remote-workflow-host-sort",
+                             showsConnectionStatus: false)
+            }
+            .padding(6)
+            ScrollViewReader { reader in
+                List(shownHosts) { host in
+                    let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)
+                    HStack(spacing: 6) {
+                        Button {
+                            workspace.selected = host.name
+                            if workspace.remoteAllowsTerminal {
+                                page = .terminal
+                                workspace.openTerminal(for: host.name)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(host.name)
+                                    .fontWeight(workspace.selected == host.name ? .semibold : .regular)
+                                Text(host.address).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!workspace.available)
+                        .accessibilityIdentifier("remote-workflow-host-\(host.name)")
+                        Button(L("打开文件管理"), systemImage: "folder") {
+                            workspace.fileBrowser.open(workspace, target: filesTarget)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help(L("打开文件管理"))
+                        .disabled(workflow.busy)
+                        .accessibilityIdentifier("remote-host-open-files-\(host.name)")
                     }
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(host.name)
-                            .fontWeight(workspace.selected == host.name ? .semibold : .regular)
-                        Text(host.address).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                    .id(host.name)
                 }
-                .buttonStyle(.plain)
-                .disabled(!workspace.available)
-                .accessibilityIdentifier("remote-workflow-host-\(host.name)")
+                .onChange(of: workspace.hostReveal) { _, request in
+                    guard let request, workspace.isPresentedService, request.alias == workspace.selected else { return }
+                    page = .terminal
+                    if !shownHosts.contains(where: { $0.name == request.alias }) { hostQuery = "" }
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard workspace.hostReveal == request, workspace.isPresentedService else { return }
+                        reader.scrollTo(request.alias, anchor: .center)
+                    }
+                }
             }
             if !workspace.remoteAllowsTerminal {
                 Text(L("此服务的命令范围允许受控执行。交互终端需要允许交互的登记及令牌。"))

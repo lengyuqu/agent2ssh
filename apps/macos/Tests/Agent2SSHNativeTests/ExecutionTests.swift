@@ -991,3 +991,76 @@ struct ExecutionTests {
         #expect(ExecutionModel.copyText(for: failedRow).contains("error: connection refused"))
     }
 }
+
+@MainActor
+struct M12PingTests {
+    @Test func frozenRouteRejectsChangedJumpProxyAndRecreatedAlias() throws {
+        let workspace = Workspace()
+        var endpoint = host("target")
+        endpoint.jumpHost = "jump"
+        let jump = host("jump")
+        endpoint.proxyId = "proxy"
+        let proxy = HostProxy(id: "proxy", name: "proxy", protocolName: "socks5",
+                              host: "127.0.0.1", port: 1080)
+        workspace.seedForTest(hosts: [endpoint, jump], proxies: [proxy])
+        let route = try #require(workspace.sharedHostRoute(endpoint.name))
+        var inspection = PingInspection(workspace: workspace, routes: [endpoint.name: route], routesBound: true)
+        #expect(inspection.hasCurrentRoute(endpoint.name, in: workspace))
+
+        var changed = jump
+        changed.port = 2201
+        workspace.hosts = [endpoint, changed]
+        #expect(!inspection.hasCurrentRoute(endpoint.name, in: workspace))
+        #expect(!workspace.navigateToInspectedHost(endpoint.name, openTerminal: false, expectedRoute: route))
+        #expect(workspace.hostReveal == nil)
+        #expect(workspace.tabs.sessions.isEmpty)
+
+        var movedProxy = proxy
+        movedProxy.port = 1081
+        workspace.seedForTest(hosts: [endpoint, jump], proxies: [movedProxy])
+        #expect(!inspection.hasCurrentRoute(endpoint.name, in: workspace))
+        workspace.seedForTest(hosts: [endpoint, jump], proxies: [proxy])
+        #expect(inspection.hasCurrentRoute(endpoint.name, in: workspace))
+        workspace.hosts.removeAll { $0.name == endpoint.name }
+        inspection.invalidateChangedRoutes(in: workspace)
+        workspace.hosts.append(endpoint)
+        #expect(!inspection.hasCurrentRoute(endpoint.name, in: workspace))
+    }
+
+    @Test func staleRowAndLateReplyCannotReplaceTheCurrentRequest() async throws {
+        let service = MockExecutionService()
+        let model = ExecutionModel(service: service, hosts: [host("target"), host("other")])
+        let pending = AsyncStream.makeStream(of: [PingResult].self)
+        var oldRequestReturned = false
+        service.pingHandler = { request in
+            if request.hosts == ["target"] {
+                // Deliberately let a cancelled request send a late reply.
+                let reply = await Task.detached {
+                    var replies = pending.stream.makeAsyncIterator()
+                    return await replies.next() ?? []
+                }.value
+                oldRequestReturned = true
+                return reply
+            }
+            return [PingResult(host: "other", reachable: false, latencyMs: nil, error: "fixture refused"),
+                    PingResult(host: "unexpected", reachable: true, latencyMs: 1, error: nil)]
+        }
+        #expect(model.runPing(hosts: ["target"]))
+        let old = try #require(model.pingRunID)
+        try await waitUntil("old ping request reached the service") { service.pingRequests.count == 1 }
+        model.windowDidClose()
+        #expect(model.runPing(hosts: ["other"]))
+        model.recheckPing(host: "target", runID: old)
+        await model.waitForPingToFinish()
+        pending.continuation.yield([PingResult(host: "target", reachable: true, latencyMs: 1, error: nil)])
+        pending.continuation.finish()
+        try await waitUntil("old ping request returned") { oldRequestReturned }
+        model.recheckPing(host: "other", runID: old)
+        #expect(!model.pingBusy)
+        #expect(service.pingRequests.count == 2)
+        #expect(model.pingResults["other"]?.error == "fixture refused")
+        #expect(model.pingResults["target"] == nil)
+        #expect(model.pingResults["unexpected"] == nil)
+        #expect(model.pingPhase == .pingFinished(reachable: 0, total: 1))
+    }
+}

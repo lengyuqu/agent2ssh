@@ -88,6 +88,7 @@ struct PlaybookWorkDraft: Codable, Equatable, Sendable {
     var yamlBaseline: String
     var yamlError: String?
     var yamlErrorLine: Int?
+    var yamlSourceDocument: PlaybookDocument? = nil
 }
 
 struct SnippetWorkDraft: Codable, Equatable, Sendable {

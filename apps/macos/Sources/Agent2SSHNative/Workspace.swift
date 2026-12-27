@@ -115,6 +115,48 @@ final class Workspace {
     var canForgetSystemTrust: Bool { available && hostCapabilities.contains("known-hosts.system-forget") }
     var selected: String?
     var searchFocus = UUID()
+
+    // A child window may outlive the service that produced its inspection.
+    // Keep presentation local to that exact workspace, even for equal aliases.
+    @ObservationIgnored private weak var parentWorkflow: RemoteWorkflowStore?
+    struct HostReveal: Equatable {
+        let id = UUID()
+        let alias: String
+        let openTerminal: Bool
+    }
+    private(set) var hostReveal: HostReveal?
+    @ObservationIgnored var presentedHostRevealID: UUID?
+
+    var isPresentedService: Bool {
+        if remoteServiceName == nil {
+            return !remoteWorkflow.busy && remoteWorkflow.active == nil
+        }
+        guard let parentWorkflow else { return false }
+        return parentWorkflow.active === self && !parentWorkflow.busy && !parentWorkflow.needsReselection
+    }
+
+    /// Callers revalidate their snapshot before this synchronous handoff.
+    @discardableResult
+    func navigateToInspectedHost(_ alias: String, openTerminal: Bool,
+                                 expectedRoute: SharedHostRoute? = nil) -> Bool {
+        guard isPresentedService, hosts.contains(where: { $0.name == alias }) else { return false }
+        if let expectedRoute {
+            guard let actual = sharedHostRoute(alias), actual.profiles == expectedRoute.profiles,
+                  actual.proxies == expectedRoute.proxies else { return false }
+        }
+        if openTerminal {
+            guard available, remoteAllowsTerminal, sharedHostRoute(alias) != nil else { return false }
+            if expectedRoute != nil {
+                guard daemon != nil, revision != nil, hasSharedCapability("terminal.bound_route") else { return false }
+            }
+            tabs.displayed = true
+            // An older pane may have opened by alias without a route proof.
+            self.openTerminal(for: alias, newTab: expectedRoute != nil, expectedRoute: expectedRoute)
+        }
+        selected = alias
+        hostReveal = HostReveal(alias: alias, openTerminal: openTerminal)
+        return true
+    }
     /// Set by any entry point that starts a tunnel for a host; `MainWindow`
     /// presents it and clears it, so the host menu and the system menu share one
     /// sheet instead of each owning their own.
@@ -401,6 +443,7 @@ final class Workspace {
         let workspace = Workspace(daemon: client)
         workspace.remoteEditors.inheritRecovery(remoteEditors.recovery)
         workspace.remoteServiceName = alias
+        workspace.parentWorkflow = remoteWorkflow
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
         workspace.remoteContainerPTY = binding.containerTerminal == true
@@ -850,6 +893,7 @@ final class Workspace {
     }
 
     func stop() {
+        hostReveal = nil
         fileBrowser.close()
         quickTerminal.close()
         closeContainerTerminal()
@@ -2455,7 +2499,8 @@ final class Workspace {
         broadcastLiveDidChange()
     }
 
-    func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil) {
+    func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil,
+                      expectedRoute: SharedHostRoute? = nil) {
         if let reopening, reopening.recoveryIntent != nil {
             reconnectRestoredPane(reopening)
             return
@@ -2472,7 +2517,8 @@ final class Workspace {
         selected = host
         let directoryRoute = remoteServiceName == nil ? sharedHostRoute(host).map(FileDraftRecord.routeSHA256) : nil
         let session = tabs.insert(profile, reopening: reopening, directoryRoute: directoryRoute)
-        startTerminal(session, on: daemon, revision: revision)
+        startTerminal(session, on: daemon, revision: revision,
+                      restoredRoute: expectedRoute.map(RemoteEditorRoutePayload.init))
     }
 
     func canSplit(_ direction: TerminalSplitDirection, host: String? = nil) -> Bool {
@@ -3437,7 +3483,7 @@ extension Workspace: ExecutionService {
             }
         }
         return try await daemon.post([PingResult].self, "/ping", body: request,
-                                     revision: revision, timeout: timeout)
+                                     revision: revision, timeout: timeout, bindLocalInstance: request.expectedRoutes != nil)
     }
 
     func previewExecution(_ request: ExecPreviewRequest) async throws -> ExecPreview {
@@ -3584,6 +3630,20 @@ extension Workspace: PlaybookService {
         let saved = try await daemon.postJSON(JSONValue.self, "/playbooks", body: document.raw,
                                               revision: revision,
                                               timeout: PlaybookTimeouts.write)
+        return PlaybookDocument(raw: saved)
+    }
+
+    func savePlaybook(_ document: PlaybookDocument, expected: PlaybookDocument?) async throws -> PlaybookDocument {
+        guard supportsShared("playbooks.documents_checked") else {
+            if document.hasExtensionFields || expected?.hasExtensionFields == true {
+                throw DaemonError(message: L("当前 daemon 无法完整保存剧本的扩展字段。草稿已保留。"))
+            }
+            return try await savePlaybook(document)
+        }
+        let (daemon, revision) = try playbookService()
+        let body = JSONValue.object(["document": document.raw, "expected": expected?.raw ?? .null])
+        let saved = try await daemon.postJSON(JSONValue.self, "/playbooks/documents", body: body,
+                                              revision: revision, timeout: PlaybookTimeouts.write)
         return PlaybookDocument(raw: saved)
     }
 

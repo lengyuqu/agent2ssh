@@ -42,6 +42,7 @@ struct ApprovalPanel: View {
     /// approval does not claim a result; this is how the user goes to look.
     var openAudit: ((String, String?) -> Void)? = nil
     var onFold: (() -> Void)? = nil
+    var localNavigation: AnyView? = nil
     @State private var decisionReview = ApprovalNotificationReview()
     @State private var decisionTask: Task<Void, Never>?
     @State private var keyboardReview: Approval?
@@ -126,6 +127,9 @@ struct ApprovalPanel: View {
                     if workspace.remoteServiceName == nil { layout?.set(.review, shown: false) }
                 }
             }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
+            if workspace.remoteServiceName == nil {
+                localNavigation
+            }
             if workspace.remoteServiceName == nil { approvalModeBar }
             if let notice = modeConfirmation.notice {
                 Label(notice, systemImage: "exclamationmark.triangle.fill")

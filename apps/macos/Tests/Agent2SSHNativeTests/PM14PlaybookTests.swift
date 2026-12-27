@@ -86,6 +86,20 @@ import Testing
         #expect(saved.detail == "发布（改）")
     }
 
+    @Test func identifiesExtensionFieldsAtEveryLevelForLegacyDaemonCompatibility() throws {
+        let known = try document("""
+        {"name":"p","description":"d","steps":[],"advanced_steps":[{"command":"echo a","capture_stdout_as":"a"}]}
+        """)
+        #expect(!known.hasExtensionFields)
+        for json in [
+            #"{"x_top":true}"#,
+            #"{"advanced_steps":[{"command":"echo a","x_step":true}]}"#,
+            #"{"advanced_steps":[{"command":"echo a","params":[{"name":"a","x_param":true}]}]}"#,
+        ] {
+            #expect(try document(json).hasExtensionFields)
+        }
+    }
+
     /// Promoting a plain list to parameterised steps keeps every command and its
     /// order — nothing is reordered or dropped.
     @Test func promotingKeepsEveryCommandInOrder() throws {
@@ -270,15 +284,98 @@ import Testing
         }
     }
 
-    /// A YAML alias is refused rather than expanded: expansion changes the
-    /// document's shape on the next save.
-    @Test func anAliasIsRefused() {
-        let text = "name: a\nsteps: [x]\nbase: &b {k: v}\ncopy: *b\n"
+    @Test func aliasesReuseScalarsSequencesAndMappingsAsValues() throws {
+        let text = """
+        # Comments, whitespace and aliases stay in the editor.
+        name: a
+        x_command: &cmd "printf fizz"
+        x_steps: &steps [*cmd, *cmd, 'echo *.log', "echo *literal"]
+        steps: *steps
+        x_detail: &detail {retries: 3, enabled: true}
+        x_copy: *detail
+        """
+        let parsed = try PlaybookYAML.parse(text)
+        #expect(parsed.text == text)
+        #expect(parsed.document.plainSteps == ["printf fizz", "printf fizz", "echo *.log", "echo *literal"])
+        #expect(parsed.document.raw["steps"] == parsed.document.raw["x_steps"])
+        #expect(parsed.document.raw["x_detail"] == parsed.document.raw["x_copy"])
+        let expanded = try PlaybookYAML.render(parsed.document)
+        #expect(!expanded.contains("&cmd"))
+        #expect(!expanded.contains("*steps"))
+        #expect(try PlaybookYAML.parse(expanded).document == parsed.document)
+    }
+
+    @Test func aliasesInBlockScalarsAndNamesAreDistinguished() throws {
+        let text = """
+        name: playbook
+        steps:
+          - &command |-
+            printf '%s' '*' & echo done # command content
+          - *command
+        """
+        let expected = "printf '%s' '*' & echo done # command content"
+        let parsed = try PlaybookYAML.parse(text)
+        #expect(parsed.document.plainSteps == [expected, expected])
+    }
+
+    @Test func mergeUsesExplicitKeysThenEarlierMappingsAndRetainsUnknownFields() throws {
+        let parsed = try PlaybookYAML.parse("""
+        name: merged
+        steps: []
+        x_common: &common {command: "echo old", x_vendor: from-first, x_nested: {enabled: true}}
+        x_other: &other {command: "echo other", x_vendor: from-second, x_tag: second}
+        advanced_steps:
+          - command: "echo explicit"
+            <<: [*common, *other]
+            "<<": "literal field"
+          - <<: *common
+        """)
+        let list = try #require(parsed.document.advancedSteps)
+        #expect(list[0]["command"] == .string("echo explicit"))
+        #expect(list[0]["x_vendor"] == .string("from-first"))
+        #expect(list[0]["x_tag"] == .string("second"))
+        #expect(list[0]["<<"] == .string("literal field"))
+        #expect(list[1] == parsed.document.raw["x_common"])
+        #expect(try PlaybookYAML.parse(PlaybookYAML.render(parsed.document)).document == parsed.document)
+    }
+
+    @Test(arguments: [
+        ("name: p\nsteps: [*missing]\n", 2, "*missing"),
+        ("name: p\nsteps: &self [*self]\n", 2, "循环"),
+        ("name: p\nx: &a {nested: &b {again: *a}}\n", 2, "循环"),
+        ("name: p\nx: &same 1\ny: &same 2\n", 3, "重复定义"),
+        ("name: p\nx: {<<: [3]}\n", 2, "映射列表"),
+        ("name: p\nx: {<<: {}, <<: {}}\n", 2, "不止一次"),
+        ("name: p\n---\nname: q\n", 2, "只能包含一份"),
+    ])
+    func invalidReferencesAndConflictsReportTheSource(text: String, line: Int, reason: String) throws {
         do {
             _ = try PlaybookYAML.parse(text)
-            Issue.record("应当拒绝别名")
+            Issue.record("应当拒绝 YAML：\(text)")
         } catch {
-            #expect((error as? PlaybookYAML.Failure)?.errorDescription?.contains("别名") == true)
+            let failure = try #require(error as? PlaybookYAML.Failure)
+            #expect(failure.line == line)
+            #expect(failure.errorDescription?.contains(reason) == true)
+        }
+    }
+
+    @Test func excessiveExpansionIsRejectedBeforeBuildingTheExpandedDocument() throws {
+        let levels = (1...8).map { level in
+            "x_\(level): &a\(level) [\(Array(repeating: "*a\(level - 1)", count: 8).joined(separator: ", "))]"
+        }
+        let large = (["name: p", "x_0: &a0 [x]"] + levels).joined(separator: "\n")
+        let longString = String(repeating: "x", count: 260_000)
+        let wide = "name: p\nx: &long \(longString)\ny: [\(Array(repeating: "*long", count: 17).joined(separator: ", "))]"
+        let deep = "name: p\nx: " + String(repeating: "[", count: 80) + "x" + String(repeating: "]", count: 80)
+        for text in [large, wide, deep] {
+            do {
+                _ = try PlaybookYAML.parse(text)
+                Issue.record("应当拒绝过度展开")
+            } catch {
+                let failure = try #require(error as? PlaybookYAML.Failure)
+                #expect(failure.line != nil)
+                #expect(failure.errorDescription?.contains("超过限制") == true)
+            }
         }
     }
 
@@ -320,6 +417,7 @@ import Testing
         var documents: [PlaybookDocument] = []
         var listCalls = 0
         var saveCalls: [PlaybookDocument] = []
+        var saveExpected: [PlaybookDocument?] = []
         var deleteCalls: [String] = []
         var dryRunCalls: [(String, [String: String])] = []
         var runCalls: [PlaybookRunRequest] = []
@@ -345,6 +443,11 @@ import Testing
             documents.removeAll { $0.name == document.name }
             documents.append(document)
             return document
+        }
+
+        func savePlaybook(_ document: PlaybookDocument, expected: PlaybookDocument?) async throws -> PlaybookDocument {
+            saveExpected.append(expected)
+            return try await savePlaybook(document)
         }
 
         func deletePlaybook(named name: String) async throws -> PlaybookDeleteResult {
@@ -943,6 +1046,112 @@ import Testing
         #expect(store.applyYAML(switchingToForm: true))
         #expect(store.draft?.original == nil)
         #expect(store.hasUnsavedChanges)
+        #expect(service.saveCalls.isEmpty)
+    }
+
+    @Test func aliasesSurviveEditorSwitchesSaveReadbackAndGuardedRun() async throws {
+        let service = FakeService()
+        let store = await store(service)
+        #expect(store.createNew())
+        store.setEditorMode(.yaml)
+        let text = """
+        # keep this comment
+        name: aliases
+        description: sample
+        x_common: &common "echo confirmed"
+        x_other: &other "echo ignored"
+        steps: [*common, *common]
+        """
+        store.setYAMLText(text)
+        #expect(store.canSave)
+        #expect(store.applyYAML(switchingToForm: true))
+        for _ in 0..<3 {
+            store.setEditorMode(.yaml)
+            #expect(store.yamlText == text)
+            #expect(!store.hasUnappliedYAMLChanges)
+            store.setEditorMode(.form)
+        }
+        #expect(store.draft?.steps.map(\.command) == ["echo confirmed", "echo confirmed"])
+        store.setEditorMode(.yaml)
+        store.requestSave()
+        await waitUntil { store.notice != nil }
+        let saved = try #require(service.saveCalls.first)
+        #expect(saved.raw["x_other"] == .string("echo ignored"))
+        #expect(store.documents.first == saved)
+        #expect(service.saveExpected == [nil])
+        #expect(store.draft?.document == saved)
+        #expect(store.yamlText == text)
+        #expect(!store.hasUnsavedChanges)
+
+        service.dryRunResult = PlaybookDryRun(playbook: "aliases", steps: (0..<2).map {
+            PlaybookDryRunStep(step: $0, commandTemplate: "echo confirmed",
+                               commandResolved: "echo confirmed", paramsUsed: [])
+        })
+        await store.runDryRun()
+        #expect(service.dryRunExpected == [saved])
+        #expect(store.previewIsCurrent)
+        store.runHost = "isolated-loopback"
+        store.requestRun()
+        guard case .run(let plan) = store.pending else {
+            Issue.record("应确认运行")
+            return
+        }
+        #expect(plan.stepCount == 2)
+        #expect(plan.expectedDocument.plainSteps == ["echo confirmed", "echo confirmed"])
+        #expect(service.runCalls.isEmpty)
+        await store.confirmRun()
+        await store.confirmRun()
+        #expect(service.runCalls.count == 1)
+        #expect(service.runCalls.first?.expectedPlaybook == saved.raw)
+    }
+
+    @Test func unappliedOrStaleAliasSourceRetainsTheOriginalUntilConfirmed() async throws {
+        let service = FakeService()
+        service.documents = [doc("{\"name\":\"p\",\"description\":\"d\",\"steps\":[\"echo previous\"]}")]
+        let store = await store(service)
+        #expect(store.select(name: "p"))
+        store.setEditorMode(.yaml)
+        let invalid = "name: p\nsteps: [*missing]\n"
+        store.setYAMLText(invalid)
+        store.requestSave()
+        #expect(store.yamlText == invalid)
+        #expect(store.yamlErrorLine == 2)
+        #expect(store.requestClose() == false)
+        store.cancelPending()
+        #expect(service.saveCalls.isEmpty)
+
+        let valid = "# local note\nname: p\ndescription: d\nsteps: [&cmd echo applied, *cmd]"
+        store.setYAMLText(valid)
+        #expect(store.applyYAML(switchingToForm: true))
+        let id = try #require(store.draft?.steps.first?.id)
+        store.setStepCommand(id: id, value: "echo form")
+        store.setEditorMode(.yaml)
+        #expect(store.yamlSourceDiverged)
+        #expect(store.yamlText == valid)
+        #expect(!store.canSave)
+        #expect(!store.previewIsCurrent)
+        let changed = valid.replacingOccurrences(of: "echo applied", with: "echo from YAML")
+        store.setYAMLText(changed)
+        #expect(!store.applyYAML(switchingToForm: true))
+        #expect(store.pending == .replaceFormFromYAML)
+        store.cancelPending()
+        #expect(store.yamlText == changed)
+        #expect(store.draft?.document.plainSteps == ["echo form", "echo applied"])
+        let checkpoint = try #require(store.workDraft)
+        let restored = await self.store(service)
+        restored.restoreWorkDraft(checkpoint)
+        #expect(restored.yamlSourceDiverged)
+        #expect(restored.yamlText == changed)
+
+        store.requestRegenerateYAML()
+        #expect(store.pending == .regenerateYAML)
+        store.cancelPending()
+        #expect(store.yamlText == changed)
+        store.requestRegenerateYAML()
+        await store.confirmPending()
+        #expect(store.yamlText != changed)
+        #expect(store.yamlText.contains("echo form"))
+        #expect(!store.yamlSourceDiverged)
         #expect(service.saveCalls.isEmpty)
     }
 

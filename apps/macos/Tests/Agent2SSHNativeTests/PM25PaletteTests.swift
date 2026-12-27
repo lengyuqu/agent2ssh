@@ -88,7 +88,7 @@ struct PM25PaletteTests {
         // No decision, deletion, reset or execute action destinations exist.
         for command in commands {
             switch command.destination {
-            case .approval, .approvalQueue, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
+            case .module, .approval, .approvalQueue, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
                  .riskCheck, .fileProperties, .snippetRun,
                  .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .independentFiles, .binaryFile, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
