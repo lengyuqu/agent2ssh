@@ -9,7 +9,7 @@ struct M11SystemConnectionLiveTests {
     @Test func simulatedWakeRecoversTheRegisteredServiceAfterARealRelayFault() async throws {
         let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["AGENT2SSH_M11_04_ROOT"]))
             .resolvingSymlinksInPath()
-        try #require(root.deletingLastPathComponent().path == "/private/tmp")
+        try #require(root.deletingLastPathComponent().path == URL(fileURLWithPath: "/private/tmp").resolvingSymlinksInPath().path)
         try #require(root.lastPathComponent.hasPrefix("a11-04-"))
         let settings = try DaemonSettings()
         let profile = settings.directory.resolvingSymlinksInPath()
