@@ -136,11 +136,11 @@ enum RemotePaletteModel {
                 return executionAvailability(workspace.execution.model, host: host.alias)
             }
         case .hostTerminal(let operation, let host):
-            guard workspace.remoteServiceName != nil, workspace.remoteAllowsTerminal else { return unavailable }
+            guard workspace.remoteServiceName != nil else { return unavailable }
             guard workspace.available else { return offline }
             guard host.matches(workspace), let route = host.route else { return changed }
-            guard workspace.hasSharedCapability("terminal.bound_route") else {
-                return capability("terminal.bound_route", in: workspace)
+            guard workspace.remoteAllowsTerminal, workspace.hasSharedCapability("terminal.bound_route") else {
+                return .disabled(L("当前服务不支持打开已核对路由的 SSH 终端。"))
             }
             switch operation {
             case .open:
