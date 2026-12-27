@@ -102,8 +102,10 @@ internal sealed class RegisteredSettingsWindow : Window
             result.Text = snapshotLabel.Text = "";
             await ReadView(clear: true);
         };
-        snapshotTab.Click += async (_, _) => await SelectSection(false);
-        recordingTab.Click += async (_, _) => await SelectSection(true);
+        snapshotTab.Checked += async (_, _) => { if (!painting) await SelectSection(false); };
+        recordingTab.Checked += async (_, _) => { if (!painting) await SelectSection(true); };
+        snapshotTab.Unchecked += (_, _) => { if (!painting && !recordingSection) Paint(); };
+        recordingTab.Unchecked += (_, _) => { if (!painting && recordingSection) Paint(); };
         refreshServices.Click += async (_, _) => await ListServices();
         refresh.Click += async (_, _) => await ReadView();
         snapshotList.SelectionChanged += (_, _) => Paint();
