@@ -53,7 +53,8 @@ function Read-FileField([string]$id) {
 }
 function Wait-FilesPane([string]$pane, [string]$address, [string]$path) {
     Wait-Until {
-        (Label "${pane}Address") -like $address -and (Label "${pane}Status") -match '^目录为空$|^共 \d+ 项$' -and
+        (Label "${pane}Address") -like $address -and (Ui "${pane}Entries" -popup).Current.IsEnabled -and
+            (Label "${pane}Status") -match '^目录为空$|^共 \d+ 项$|^文本预览已读取 · same\.txt$' -and
             (!$path -or (Read-FileField "${pane}Path") -ceq $path)
     } "Wrong endpoint or unsettled directory in $pane (expected $address $path)" 25
 }
