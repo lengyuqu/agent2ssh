@@ -1,0 +1,249 @@
+import CryptoKit
+import Darwin
+import Foundation
+
+struct DirectoryTransferPreview: Identifiable, Sendable {
+    enum Decision: String, CaseIterable, Sendable {
+        case skip, overwrite, keepBoth
+
+        var title: String {
+            switch self {
+            case .skip: L("跳过")
+            case .overwrite: L("覆盖")
+            case .keepBoth: L("保留两份")
+            }
+        }
+    }
+
+    struct Conflict: Identifiable, Sendable {
+        let id: Int
+        let path: String
+        let source: FileEntry.Kind
+        let destination: FileEntry.Kind?
+
+        var options: [Decision] {
+            guard source == .regular || source == .directory else { return [.skip] }
+            return source == .regular && destination == .regular
+                ? [.skip, .overwrite, .keepBoth] : [.skip, .keepBoth]
+        }
+    }
+
+    private struct Item: Sendable {
+        let parent: Int?
+        let path: String
+        let entry: FileEntry
+        let existing: FileEntry?
+        let overwriteSHA256: String?
+        let conflict: Conflict?
+    }
+
+    let id = UUID()
+    let plan: FileTransferPlan
+    let host: String
+    let revision: UUID
+    let terminal: UUID
+    let targetNames: DirectoryTargetNames
+    private let items: [Item]
+    private let reserved: [Int?: Set<Data>]
+    var conflicts: [Conflict] { items.compactMap(\.conflict) }
+    var count: Int { items.count }
+
+    @MainActor static func build(plan: FileTransferPlan, host: String, terminal: UUID, revision: UUID,
+                                 targetNames: DirectoryTargetNames,
+                                 list: (FileSide, String) async throws -> FileListing,
+                                 fingerprint: (FileSide, String) async throws -> String) async throws -> Self {
+        var items: [Item] = []
+        var reserved: [Int?: Set<Data>] = [:]
+        let sourceRoot = try await checkedListing(plan.direction, plan.source, list)
+        let selecting = Set(plan.entries.map(\.id))
+        let chosen = sourceRoot.entries.filter { selecting.contains($0.id) }
+        guard chosen.count == plan.entries.count, chosen.allSatisfy(\.transferable) else {
+            throw DaemonError(message: L("源项目已变化，请刷新目录后重新选择。"))
+        }
+
+        func walk(parent: Int?, source: String, destination: String?, relative: String,
+                  entries: [FileEntry], depth: Int) async throws {
+            guard depth < 64 else { throw DaemonError(message: L("目录深度超过 64 层。")) }
+            var existing: [Data: FileEntry] = [:]
+            if let destination {
+                for row in try await checkedListing(plan.direction.other, destination, list).entries {
+                    existing[targetNames.key(row.name)] = row
+                }
+            }
+            var used = Set(existing.keys)
+            var siblings = Set<Data>()
+            for entry in entries {
+                let key = targetNames.key(entry.name)
+                used.insert(key)
+                guard siblings.insert(key).inserted else {
+                    throw DaemonError(message: L("目标文件系统将同一目录下的多个源名称视为相同，请先重命名。"))
+                }
+            }
+            reserved[parent] = used
+
+            for entry in entries {
+                guard FilePath.validName(entry.name) else {
+                    throw DaemonError(message: L("目录包含无法传输的名称。"))
+                }
+                let path = relative.isEmpty ? entry.name : FilePath.join(relative, entry.name)
+                let from = FilePath.join(source, entry.name)
+                let match = existing[targetNames.key(entry.name)]
+                let index = items.count
+                let intoDirectory = entry.isDirectory && match?.isDirectory == true
+                let conflict = !entry.transferable || (match != nil && !intoDirectory)
+                    ? Conflict(id: index, path: path, source: entry.kind, destination: match?.kind) : nil
+                var hash: String?
+                if entry.kind == .regular, let match, match.kind == .regular, let destination {
+                    hash = try await fingerprint(plan.direction.other, FilePath.join(destination, match.name))
+                }
+                items.append(Item(parent: parent, path: path, entry: entry, existing: match,
+                                  overwriteSHA256: hash, conflict: conflict))
+                guard items.count <= 10_000 else { throw DaemonError(message: L("单个目录最多传输 10,000 项。")) }
+                if entry.isDirectory {
+                    let subtree = try await checkedListing(plan.direction, from, list)
+                    let to = intoDirectory ? destination.map { FilePath.join($0, match?.name ?? entry.name) } : nil
+                    try await walk(parent: index, source: from, destination: to, relative: path,
+                                   entries: subtree.entries, depth: depth + 1)
+                }
+            }
+        }
+
+        try await walk(parent: nil, source: plan.source, destination: plan.destination,
+                       relative: "", entries: chosen, depth: 0)
+        return Self(plan: plan, host: host, revision: revision, terminal: terminal, targetNames: targetNames,
+                    items: items, reserved: reserved)
+    }
+
+    @MainActor static func checkedListing(_ side: FileSide, _ path: String,
+                               _ list: (FileSide, String) async throws -> FileListing) async throws -> FileListing {
+        let listing = try await list(side, path)
+        guard listing.path.utf8.elementsEqual(path.utf8) else {
+            throw DaemonError(message: L("目录位置已变化：\(path)"))
+        }
+        return listing
+    }
+
+    func resolve(_ choices: [Int: Decision]) throws -> (steps: [DirectoryTransferStep], skipped: Int) {
+        var destinations: [Int: String] = [:]
+        var reserved = self.reserved
+        var steps: [DirectoryTransferStep] = []
+        for (index, item) in items.enumerated() {
+            let parent = item.parent.flatMap { destinations[$0] }
+            if item.parent != nil && parent == nil { continue }
+            let base = parent ?? plan.destination
+            let choice = item.conflict.map { choices[$0.id, default: .skip] }
+            if let conflict = item.conflict, let choice, !conflict.options.contains(choice) {
+                throw DaemonError(message: L("此项目无法使用选定的冲突处理方式。"))
+            }
+            if choice == .skip { continue }
+            var name = item.existing?.name ?? item.entry.name
+            if choice == .keepBoth {
+                name = try targetNames.availableCopy(of: item.entry, reserved: reserved[item.parent, default: []])
+                reserved[item.parent, default: []].insert(targetNames.key(name))
+            }
+            let destination = FilePath.join(base, name)
+            let kind: DirectoryTransferStep.Kind
+            if item.entry.isDirectory {
+                destinations[index] = destination
+                kind = item.existing?.isDirectory == true && choice == nil ? .existingDirectory : .createDirectory
+            } else {
+                kind = .file
+            }
+            steps.append(DirectoryTransferStep(kind: kind, relativePath: item.path,
+                source: FilePath.join(plan.source, item.path), destination: destination,
+                version: FileVersionHint(item.entry), overwriteSHA256: choice == .overwrite ? item.overwriteSHA256 : nil))
+        }
+        return (steps, items.count - steps.count)
+    }
+}
+
+struct DirectoryTargetNames: Sendable {
+    let local: Bool
+    var caseSensitive = true
+
+    func key(_ name: String) -> Data {
+        guard local else { return Data(name.utf8) }
+        let nfc = name.precomposedStringWithCanonicalMapping
+        return Data((caseSensitive ? nfc : nfc.folding(options: .caseInsensitive, locale: nil)).utf8)
+    }
+
+    func availableCopy(of entry: FileEntry, reserved: Set<Data>) throws -> String {
+        let ext = entry.isDirectory ? "" : (entry.name as NSString).pathExtension
+        let base = ext.isEmpty ? entry.name : String(entry.name.dropLast(ext.count + 1))
+        let suffix = ext.isEmpty ? "" : "." + ext
+        for index in 1...10_001 {
+            let marker = " (\(index))"
+            let budget = 255 - marker.utf8.count - suffix.utf8.count
+            guard budget > 0 else { break }
+            var prefix = ""
+            var length = 0
+            for character in base {
+                let width = String(character).utf8.count
+                if length + width > budget { break }
+                prefix.append(character)
+                length += width
+            }
+            let candidate = prefix + marker + suffix
+            if !reserved.contains(key(candidate)) { return candidate }
+        }
+        throw DaemonError(message: L("无法为「\(entry.name)」找到可用的副本名称。"))
+    }
+}
+
+struct DirectoryTransferStep: Sendable {
+    enum Kind: Sendable { case existingDirectory, createDirectory, file }
+    let id = UUID()
+    let kind: Kind
+    let relativePath: String
+    let source: String
+    let destination: String
+    let version: FileVersionHint
+    let overwriteSHA256: String?
+}
+
+struct DirectoryTransferRun: Sendable {
+    let taskID: UUID
+    let direction: FileSide
+    let destination: String
+    let steps: [DirectoryTransferStep]
+    let skipped: Int
+    let hostKey: String?
+    let terminal: UUID
+    var next = 0
+    var attempted = false
+    var mkdirUnconfirmed = false
+    var remaining: Int { steps.count - next }
+}
+
+enum DirectoryLocalFingerprint {
+    static func read(_ path: String) throws -> String {
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var attributes = stat()
+        guard fstat(fd, &attributes) == 0, attributes.st_mode & S_IFMT == S_IFREG else {
+            throw DaemonError(message: L("目标已变化：\(path)"))
+        }
+        var hash = SHA256()
+        while let data = try file.read(upToCount: 256 * 1_024), !data.isEmpty { hash.update(data: data) }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct DirectoryLocalCreate {
+    static func run(_ path: String) throws {
+        let parent = FilePath.parent(path)
+        let fd = Darwin.open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { Darwin.close(fd) }
+        var actual = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &actual) == 0,
+              actual.prefix(while: { $0 != 0 }).map({ UInt8(bitPattern: $0) }).elementsEqual(parent.utf8) else {
+            throw DaemonError(message: L("目录位置已变化：\(parent)"))
+        }
+        let name = (path as NSString).lastPathComponent
+        guard mkdirat(fd, name, 0o777) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+}

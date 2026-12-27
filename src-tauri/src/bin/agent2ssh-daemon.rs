@@ -1789,7 +1789,7 @@ async fn health() -> Json<serde_json::Value> {
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
                          "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.client_stream_recovery", "sftp.terminal.resume", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
-                         "playbooks.dry_run_expected", "redact.clipboard",
+                         "playbooks.dry_run_expected", "redact.clipboard", "sftp.terminal.directory_copy",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "containers.capture-target", "integrations.mcp",
                          "integrations.skills", "cli.path",
@@ -3868,7 +3868,10 @@ async fn terminal_sftp_operation(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<Uuid>,
-    Json(body): Json<terminal_sftp::Operation>,
+    Json(terminal_sftp::TerminalOperationBody {
+        body,
+        directory_copy,
+    }): Json<terminal_sftp::TerminalOperationBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
@@ -3932,10 +3935,11 @@ async fn terminal_sftp_operation(
     };
     tokio::spawn(async move {
         let started = Instant::now();
-        let outcome = tokio::task::spawn_blocking(move || attachment.run(body, reservation))
-            .await
-            .context("terminal transfer worker failed")
-            .and_then(|result| result);
+        let outcome =
+            tokio::task::spawn_blocking(move || attachment.run(body, reservation, directory_copy))
+                .await
+                .context("terminal transfer worker failed")
+                .and_then(|result| result);
         let failure = outcome.as_ref().err().map(|e| format!("{e:#}"));
         let reason = tracked
             .as_ref()

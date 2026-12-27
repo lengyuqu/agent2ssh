@@ -26,7 +26,7 @@ final class TerminalSession: Identifiable {
         recoveryIntent == nil && !host.changesConnection(from: profile)
     }
     let view: TerminalInputView
-    let files = TerminalFiles()
+    let files: TerminalFiles
     private(set) var commandBlocks: [TerminalCommandBlockInfo] = []
     private(set) var commandFolds: [UUID: TerminalCommandFoldState] = [:]
     private(set) var commandHistory: [TerminalHistoryEntry] = []
@@ -125,7 +125,8 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var nextSize: String?
     @ObservationIgnored private var lastSize: String?
 
-    init(profile: Host, number: Int) {
+    init(profile: Host, number: Int, files: TerminalFiles? = nil) {
+        self.files = files ?? TerminalFiles()
         self.profile = profile
         self.number = number
         view = TerminalInputView(frame: CGRect(x: 0, y: 0, width: 650, height: 420))
@@ -241,7 +242,8 @@ final class TerminalSession: Identifiable {
                 files.bind(TerminalFileAPI(daemon: daemon, revision: revision, terminal: id,
                                            capabilities: capabilities,
                                            remoteHost: daemon.remoteWorkflow == nil ? nil : host,
-                                           expectedRoute: expectedFileRoute, recoveryScope: streamRecoveryScope))
+                                           expectedRoute: expectedFileRoute, recoveryScope: streamRecoveryScope),
+                           hostKey: control.fingerprintSha256)
             }
             recordingId = control.recordingId
             fingerprintSha256 = control.fingerprintSha256

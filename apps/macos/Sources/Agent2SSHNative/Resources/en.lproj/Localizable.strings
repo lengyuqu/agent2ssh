@@ -4823,3 +4823,31 @@
 "传输检查点已过期。请核对原始位置。" = "The transfer checkpoint expired. Check the original locations.";
 "凭据库仍锁定。请重新检查并填写旧库主密码。" = "The credential store is locked. Review again and enter the legacy store password.";
 "旧库主密码（自动解锁时留空）" = "Legacy store password (leave blank for automatic unlock)";
+
+/* Ordinary folder transfer */
+"保留两份" = "Keep Both";
+"源项目已变化，请刷新目录后重新选择。" = "The source items changed. Refresh and select them again.";
+"目标文件系统将同一目录下的多个源名称视为相同，请先重命名。" = "The destination treats multiple source names in this folder as identical. Rename them first.";
+"目录包含无法传输的名称。" = "The folder contains a name that cannot be transferred.";
+"目录位置已变化：%@" = "The folder no longer resolves to this location: %@";
+"此项目无法使用选定的冲突处理方式。" = "The selected conflict action is unavailable for this item.";
+"无法为「%@」找到可用的副本名称。" = "No available copy name was found for “%@”.";
+"目标已变化：%@" = "Destination changed: %@";
+"目录传输预览" = "Folder Transfer Preview";
+"共 %@ 项，%@ 项需要选择处理方式" = "%@ items · %@ require a conflict decision";
+"全部跳过" = "Skip All";
+"覆盖可覆盖项" = "Replace Eligible Files";
+"为可复制项保留两份" = "Keep Both Where Available";
+"处理 %@" = "Resolve %@";
+"源符号链接与特殊文件会跳过" = "Source symbolic links and special files will be skipped";
+"源：%@ · 目标：%@" = "Source: %@ · Destination: %@";
+"请继续现有目录任务，或先清除它的摘要。" = "Continue the current folder transfer or dismiss its summary first.";
+"无法核对目标文件：%@" = "Could not verify the destination file: %@";
+"目录传输已准备" = "Folder transfer ready";
+"已传输 0 项，跳过 %@ 项" = "Transferred 0 · Skipped %@";
+"已传输 %@ 项，跳过 %@ 项" = "Transferred %@ · Skipped %@";
+"目标目录已变化：%@" = "Destination folder changed: %@";
+"上次传输尚未结算，请稍后再次核对。" = "The previous transfer is settling. Check again shortly.";
+"无法确认上次写入，请先核对目标文件。" = "The previous write is unconfirmed. Check the destination file first.";
+"剩余 %@ 项" = "%@ items remaining";
+"核对并继续" = "Check and Continue";

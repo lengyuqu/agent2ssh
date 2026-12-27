@@ -2053,7 +2053,8 @@ final class Workspace {
             guard reopening.isClosed, reopening.matches(profile), tabs.containing(reopening) != nil else { return }
         }
         selected = host
-        let session = tabs.insert(profile, reopening: reopening)
+        let directoryRoute = remoteServiceName == nil ? sharedHostRoute(host).map(FileDraftRecord.routeSHA256) : nil
+        let session = tabs.insert(profile, reopening: reopening, directoryRoute: directoryRoute)
         startTerminal(session, on: daemon, revision: revision)
     }
 

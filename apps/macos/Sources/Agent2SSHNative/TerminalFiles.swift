@@ -262,16 +262,19 @@ struct TransferTask: Identifiable, Sendable {
     var batchFailure: String? = nil
     var batchCancelled = false
     var batchUnconfirmed = false
+    var directoryRemaining: Int? = nil
+    var directoryRunning = false
 
     var state: State {
         if files.contains(where: { $0.state == .transferring || $0.state == .resuming }) { return .running }
         if files.contains(where: { $0.state == .cancelling }) { return .cancelling }
+        if directoryRunning { return .running }
         if files.contains(where: { $0.state == .unconfirmed }) || batchUnconfirmed { return .unconfirmed }
         if files.contains(where: { $0.state == .restartRequired }) { return .restartRequired }
         if files.contains(where: { $0.canContinue }) { return .resumable }
         if files.contains(where: { $0.state == .failed }) || batchFailure != nil { return .failed }
         if files.contains(where: { $0.state == .cancelled }) || batchCancelled { return .cancelled }
-        if files.contains(where: { $0.state == .waiting }) { return .resumable }
+        if directoryRemaining.map({ $0 > 0 }) == true || files.contains(where: { $0.state == .waiting }) { return .resumable }
         return .finished
     }
 
@@ -304,7 +307,7 @@ struct TransferTask: Identifiable, Sendable {
         case .cancelling: return L("正在取消…")
         case .cancelled: return L("已取消")
         case .failed: return L("已失败")
-        case .resumable: return L("可继续 \(continuableCount) 项")
+        case .resumable: return L("可继续 \(directoryRemaining ?? continuableCount) 项")
         case .restartRequired: return L("需重新开始")
         case .unconfirmed: return L("结果待确认")
         case .finished: return L("已完成")
@@ -338,6 +341,15 @@ final class TerminalFiles {
     /// from a version string: an older daemon ignores the field.
     private(set) var canResume = false
     private(set) var canPreview = false
+    private(set) var directoryPreview: DirectoryTransferPreview?
+    private(set) var directoryRun: DirectoryTransferRun?
+    private(set) var canMergeDirectories = false
+    private var hostKey: String?
+    var canContinueDirectory: Bool {
+        guard let run = directoryRun, run.remaining > 0, let api, connected, !running,
+              canMergeDirectories else { return false }
+        return api.terminal == run.terminal || (run.hostKey != nil && hostKey == run.hostKey)
+    }
     let preview = FilePreviewModel()
     struct RecoveryRow: Identifiable {
         let checkpoint: StreamCheckpoint
@@ -359,12 +371,10 @@ final class TerminalFiles {
     @ObservationIgnored private var rateWait: Task<Void, any Error>?
     @ObservationIgnored private var rateWaitDeadline: ContinuousClock.Instant?
 
-    func bind(_ api: TerminalFileAPI) {
-        bind(api as any TerminalFileTransport)
-    }
-
-    func bind(_ api: any TerminalFileTransport) {
+    func bind(_ api: any TerminalFileTransport, hostKey: String? = nil) {
         self.api = api
+        self.hostKey = hostKey
+        canMergeDirectories = api.supportsDirectoryCopy && (api as? TerminalFileAPI)?.remoteHost == nil
         connected = true
         sessionID = api.terminal
         revision = api.revision
@@ -375,6 +385,7 @@ final class TerminalFiles {
 
     func disconnect() {
         connected = false
+        directoryPreview = nil
         recoveryPresented = false
         recoveryRows = []
         recoveryLoading = false
@@ -448,6 +459,7 @@ final class TerminalFiles {
         for entry in selected {
             guard let existing = target.entries.first(where: { $0.id == entry.id }) else { continue }
             guard existing.kind == .regular, entry.kind == .regular else {
+                if canMergeDirectories && selected.contains(where: \.isDirectory) { continue }
                 throw DaemonError(message: L("目标已有同名项目「\(entry.name)」。请先另选目录或更名。"))
             }
             replacing.insert(entry.id)
@@ -612,10 +624,21 @@ final class TerminalFiles {
     func dismissTask(_ id: UUID) {
         guard task?.id == id, task?.isRunning != true else { return }
         task = nil
+        directoryRun = nil
     }
 
     func transfer(_ plan: FileTransferPlan, host: String) {
-        guard let api, connected, !running else { return }
+        guard let api, connected, !running, directoryPreview == nil else { return }
+        if directoryRun?.remaining ?? 0 > 0 {
+            note(L("请继续现有目录任务，或先清除它的摘要。"))
+            return
+        }
+        if canMergeDirectories && plan.entries.contains(where: \.isDirectory) {
+            prepareDirectory(plan, host: host, api: api)
+            return
+        }
+        directoryRun = nil
+        guard !plan.entries.isEmpty else { return }
         transferring = true
         let taskID = UUID()
         let names = plan.entries.map(\.name)
@@ -709,7 +732,7 @@ final class TerminalFiles {
     /// overwrite decision, daemon revision and terminal are reused verbatim —
     /// nothing is re-derived from the panel's current location.
     func continueFile(_ fileID: UUID) {
-        guard let api, connected, !running, var current = task,
+        guard directoryRun == nil, let api, connected, !running, var current = task,
               let index = current.files.firstIndex(where: { $0.id == fileID }),
               current.files[index].canContinue else { return }
         let record = current.files[index]
@@ -746,7 +769,7 @@ final class TerminalFiles {
     /// order. Files already done are never copied again, and one failure stops
     /// the run while preserving every remaining item's state.
     func continueResumable() {
-        guard let api, connected, !running, var current = task else { return }
+        guard directoryRun == nil, let api, connected, !running, var current = task else { return }
         let pending = current.files.filter { $0.canContinue || $0.state == .waiting }
         guard !pending.isEmpty else { return }
         current.batchFailure = nil
@@ -792,7 +815,7 @@ final class TerminalFiles {
     /// where it is: the daemon owns it and no cleanup route exists, so the
     /// client must not guess.
     func restartFile(_ fileID: UUID) {
-        guard let api, connected, !running, var current = task,
+        guard directoryRun == nil, let api, connected, !running, var current = task,
               let index = current.files.firstIndex(where: { $0.id == fileID }),
               current.files[index].canRestart else { return }
         let record = current.files[index]
@@ -891,6 +914,187 @@ final class TerminalFiles {
         }
     }
 
+    // MARK: - Ordinary directory transfer
+
+    private func prepareDirectory(_ plan: FileTransferPlan, host: String, api: any TerminalFileTransport) {
+        transferring = true
+        start { [weak self] in
+            guard let self else { return }
+            let localTarget = plan.direction.other == .local
+            var names = DirectoryTargetNames(local: localTarget)
+            if localTarget {
+                let url = URL(fileURLWithPath: plan.destination, isDirectory: true)
+                names.caseSensitive = try url.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+                    .volumeSupportsCaseSensitiveNames ?? false
+            }
+            let preview = try await DirectoryTransferPreview.build(
+                plan: plan, host: host, terminal: api.terminal, revision: api.revision, targetNames: names,
+                list: { side, path in try await self.directoryList(side, path, api) },
+                fingerprint: { side, path in
+                    try await self.transferStep {
+                        switch side {
+                        case .local:
+                            return try await Task.detached { try DirectoryLocalFingerprint.read(path) }.value
+                        case .remote:
+                            let result = try await api.run(FileRequest(operation: .directoryFingerprint, path: path))
+                            guard let sha = result.sha256 else {
+                                throw DaemonError(message: L("无法核对目标文件：\(path)"))
+                            }
+                            return sha
+                        }
+                    }
+                })
+            try self.requireTransfer()
+            self.directoryPreview = preview
+            self.status = L("目录传输已准备")
+        }
+    }
+
+    func cancelDirectoryPreview() { directoryPreview = nil }
+
+    func confirmDirectoryTransfer(_ choices: [Int: DirectoryTransferPreview.Decision]) {
+        guard let preview = directoryPreview, let api, connected, !running,
+              api.revision == preview.revision, api.terminal == preview.terminal else { return }
+        let result: (steps: [DirectoryTransferStep], skipped: Int)
+        do { result = try preview.resolve(choices) }
+        catch { report(error); return }
+        directoryPreview = nil
+        let names = preview.plan.entries.map(\.name)
+        let files = result.steps.filter { $0.kind == .file }.map { step in
+            TransferFile(id: step.id, direction: preview.plan.direction, source: step.source,
+                         destination: step.destination, fileName: step.relativePath,
+                         resumeCapable: api.supportsResume, replace: step.overwriteSHA256 != nil,
+                         revision: api.revision, terminal: api.terminal, knownSize: step.version.size,
+                         sourceVersion: step.version)
+        }
+        let transfer = TransferTask(id: UUID(), direction: preview.plan.direction, host: preview.host,
+            fileName: names.count == 1 ? names[0] : L("\(names[0]) 等 \(names.count) 项"),
+            destination: preview.plan.destination, itemCount: result.steps.count, files: files,
+            directoryRemaining: result.steps.count)
+        task = transfer
+        directoryRun = DirectoryTransferRun(taskID: transfer.id, direction: transfer.direction,
+            destination: transfer.destination, steps: result.steps, skipped: result.skipped,
+            hostKey: hostKey, terminal: api.terminal)
+        if result.steps.isEmpty {
+            status = L("已传输 0 项，跳过 \(result.skipped) 项")
+        } else {
+            runDirectory(api, checking: false)
+        }
+    }
+
+    func continueDirectoryTransfer() {
+        guard let api, canContinueDirectory else { return }
+        runDirectory(api, checking: true)
+    }
+
+    private func runDirectory(_ api: any TerminalFileTransport, checking: Bool) {
+        guard let run = directoryRun, task?.id == run.taskID else { return }
+        transferring = true
+        task?.directoryRunning = true
+        task?.batchFailure = nil
+        task?.batchCancelled = false
+        task?.batchUnconfirmed = false
+        start { [weak self] in
+            guard let self else { return }
+            var item = run.next < run.steps.count ? run.steps[run.next].relativePath : ""
+            do {
+                if checking {
+                    _ = try await self.directoryList(run.direction.other, run.destination, api)
+                    // Finished directories are verified as parents. A removed directory cannot
+                    // be silently recreated with some of its completed children now missing.
+                    for step in run.steps.prefix(run.next) where step.kind != .file {
+                        item = step.relativePath
+                        _ = try await self.directoryList(run.direction.other, step.destination, api)
+                    }
+                }
+                for index in run.next..<run.steps.count {
+                    let step = run.steps[index]
+                    item = step.relativePath
+                    try self.requireTransfer()
+                    self.status = "\(run.direction == .local ? L("上传") : L("下载")) \(index + 1)/\(run.steps.count) · \(item)"
+                    try await self.runDirectoryStep(step, direction: run.direction, api: api)
+                    self.directoryRun?.next = index + 1
+                    self.directoryRun?.attempted = false
+                    self.directoryRun?.mkdirUnconfirmed = false
+                    self.task?.directoryRemaining = run.steps.count - index - 1
+                }
+                self.status = L("已传输 \(run.steps.count) 项，跳过 \(run.skipped) 项")
+            } catch {
+                throw DaemonError(message: L("\(item) · \(error.localizedDescription)"),
+                                  kind: (error as? DaemonError)?.kind ?? .diagnostic)
+            }
+        }
+    }
+
+    private func runDirectoryStep(_ step: DirectoryTransferStep, direction: FileSide,
+                                  api: any TerminalFileTransport) async throws {
+        let target = direction.other
+        if step.kind == .existingDirectory || (step.kind == .createDirectory && directoryRun?.mkdirUnconfirmed == true) {
+            let parent = try await directoryList(target, FilePath.parent(step.destination), api)
+            let name = Data((step.destination as NSString).lastPathComponent.utf8)
+            if parent.entries.first(where: { $0.id == name })?.isDirectory == true {
+                _ = try await directoryList(target, step.destination, api)
+                return
+            }
+            if step.kind == .existingDirectory {
+                throw DaemonError(message: L("目标目录已变化：\(step.destination)"))
+            }
+        }
+        if step.kind == .createDirectory {
+            try await transferStep {
+                do {
+                    try await Self.apply(target, FileRequest(operation: .mkdir, path: step.destination,
+                                         directoryCopy: DirectoryCopyCondition(source: nil, overwriteHash: nil)), api)
+                } catch let error as DaemonError where error.kind == .resultUnknown {
+                    directoryRun?.mkdirUnconfirmed = true
+                    throw error
+                }
+            }
+            return
+        }
+
+        if directoryRun?.attempted == true, try await reconcileDirectoryFile(step, api: api) { return }
+        // The daemon rechecks these paths and pinned overwrite contents at the
+        // filesystem write boundary, after authorization has completed.
+        try await transferStep {
+            directoryRun?.attempted = true
+            try await copyFile(direction: direction, from: step.source, to: step.destination,
+                               fileName: step.relativePath, replace: step.overwriteSHA256 != nil,
+                               resumeCapable: api.supportsResume, api: api, reuse: step.id,
+                               directoryCopy: DirectoryCopyCondition(source: step.version,
+                                                                    overwriteHash: step.overwriteSHA256))
+        }
+    }
+
+    private func reconcileDirectoryFile(_ step: DirectoryTransferStep, api: any TerminalFileTransport) async throws -> Bool {
+        let receipt = try await transferStep { try await api.directoryReceipt(step.id) }
+        guard let index = task?.files.firstIndex(where: { $0.id == step.id }) else { return false }
+        switch receipt?.status {
+        case .succeeded:
+            task?.files[index].state = .done
+            let bytes = receipt?.bytes ?? step.version.size
+            task?.files[index].bytes = bytes
+            task?.files[index].total = bytes
+            task?.files[index].reason = nil
+            return true
+        case .running, .active:
+            throw DaemonError(message: L("上次传输尚未结算，请稍后再次核对。"))
+        case .unknown:
+            throw DaemonError(message: L("无法确认上次写入，请先核对目标文件。"), kind: .resultUnknown)
+        case nil where task?.files[index].state == .unconfirmed:
+            throw DaemonError(message: L("无法确认上次写入，请先核对目标文件。"), kind: .resultUnknown)
+        case .failed, .paused, nil:
+            task?.files[index].state = .resuming
+            return false
+        }
+    }
+
+    private func directoryList(_ side: FileSide, _ path: String, _ api: any TerminalFileTransport) async throws -> FileListing {
+        try await DirectoryTransferPreview.checkedListing(side, path) { side, path in
+            try await self.transferStep { try await Self.list(side, path, api) }
+        }
+    }
+
     // MARK: - Preview
 
     /// Opens a read-only preview for one regular file. Returns the request it
@@ -983,6 +1187,7 @@ final class TerminalFiles {
             // Reset transfer flags only after `report(error)` has classified
             // pre-copy failures (such as directoryPlan or mkdir).
             transferring = false
+            task?.directoryRunning = false
             stopping = false
             progress = nil
             transferID = nil
@@ -1056,7 +1261,7 @@ final class TerminalFiles {
     private func copyFile(direction: FileSide, from source: String, to destination: String,
                           fileName: String, replace: Bool, resumeCapable: Bool,
                           api: any TerminalFileTransport, reuse: UUID? = nil,
-                          restoring: StreamCheckpoint? = nil) async throws {
+                          restoring: StreamCheckpoint? = nil, directoryCopy: DirectoryCopyCondition? = nil) async throws {
         let id = reuse ?? UUID()
         let upload = direction == .local
         transferID = id
@@ -1106,7 +1311,7 @@ final class TerminalFiles {
         var request = FileRequest(operation: upload ? .upload : .download,
                                   path: upload ? destination : source,
                                   localPath: upload ? source : destination,
-                                  transferId: id, replace: replace)
+                                  transferId: id, replace: replace, directoryCopy: directoryCopy)
         // A resume-capable copy says so from its very first request: only that
         // makes the daemon keep an owned partial for a later continue.
         if resumeCapable { request.resume = true }
@@ -1259,6 +1464,10 @@ enum LocalFiles {
         let url = URL(fileURLWithPath: request.path)
         switch request.operation {
         case .mkdir:
+            if request.directoryCopy != nil {
+                try DirectoryLocalCreate.run(request.path)
+                return
+            }
             // Foundation can regard an existing directory as success. mkdir
             // returns EEXIST so a recursive copy never merges into that tree.
             guard Darwin.mkdir(request.path, 0o777) == 0 else {
