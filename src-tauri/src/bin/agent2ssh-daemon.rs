@@ -37,8 +37,9 @@ use agent2ssh::highlight::{
     update_rule as update_highlight_rule,
 };
 use agent2ssh::keys::{
-    delete_unreferenced_key_core, generate_key_core_with, import_key_core, list_keys_core,
-    KeyAlgorithm, KeyDeleteError, KeyNameConflict, SshKeyInfo,
+    delete_unreferenced_key_core, generate_key_core_with, import_key_core,
+    list_keys_with_references_core, KeyAlgorithm, KeyDeleteError, KeyNameConflict,
+    ManagedKeyInventoryEntry, SshKeyInfo,
 };
 use agent2ssh::limits::{load_execution_limits, ExecutionLimitRejection, ExecutionLimiter};
 use agent2ssh::netcatty_import::{import_netcatty_core, ImportOptions, ImportReport};
@@ -2403,11 +2404,11 @@ async fn trust_host(
 
 async fn list_managed_keys(
     Extension(auth): Extension<AuthContext>,
-) -> Result<Json<Vec<SshKeyInfo>>, CredentialError> {
+) -> Result<Json<Vec<ManagedKeyInventoryEntry>>, CredentialError> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
     tokio::task::spawn_blocking(|| {
-        list_keys_core()
+        list_keys_with_references_core()
             .map(Json)
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
     })
