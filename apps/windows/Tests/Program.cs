@@ -23,6 +23,9 @@ try
     TerminalTabOrderTests.Verify();
     RegisteredDirectoryTests.Verify();
     RegisteredActivityTests.Verify();
+    RegisteredTeamTests.Verify();
+    RegisteredSyncTests.Verify();
+    Console.WriteLine("PASS B17 team and sync models");
     RegisteredFilesTests.Verify();
     RegisteredPaletteTests.Verify();
     RegisteredManagementTests.Verify();
