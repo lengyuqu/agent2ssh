@@ -15,7 +15,7 @@ public sealed partial class MainWindow
     {
         if (closed || exiting || closeDialog || WebDavQuickSyncBusy) return;
         ClosePalette();
-        if (webDavBusy || editDialogOpen || gateDialog != null)
+        if (WebDavOperationBusy || editDialogOpen || gateDialog != null)
         {
             ReportWebDavQuickSync("请先完成当前操作，再打开 WebDAV 立即同步。");
             return;
@@ -23,6 +23,11 @@ public sealed partial class MainWindow
         if (WebDavFormEdited())
         {
             ReportWebDavQuickSync(WebDavModel.DraftNotice, openSettings: true);
+            return;
+        }
+        if (AutoBackupUnknown)
+        {
+            ReportWebDavQuickSync("上次 WebDAV 写入结果未知。请在 WebDAV 设置中只读回查后再继续。", openSettings: true);
             return;
         }
         if (client is not { Endpoint.IsLoopback: true } source)
@@ -57,6 +62,7 @@ public sealed partial class MainWindow
             webDavView = view;
             webDavNeedsRefresh = webDavUnavailable = false;
             FillWebDavFields(view);
+            ObserveAutoBackupTarget(source, view);
             if (WebDavModel.UploadBlock(view) is { } reason)
             {
                 ReportWebDavQuickSync(reason, openSettings: true);
@@ -101,6 +107,8 @@ public sealed partial class MainWindow
         await ConfirmManagement("上传加密备份到 WebDAV？", "上传备份", body, async () =>
         {
             var ct = DaemonClient.DialogCancellation.Value;
+            AutoBackupWrite? write = null;
+            bool definitive = false;
             try
             {
                 if (!current()) throw new DaemonInstanceChangedException();
@@ -121,18 +129,24 @@ public sealed partial class MainWindow
                 }
 
                 beforeSend = fresh;
+                write = BeginManualWebDavWrite(source, fresh);
                 var result = await source.PushWebDav(target, ct, instance, sending: () =>
                 {
                     ct.ThrowIfCancellationRequested();
                     Interlocked.Exchange(ref sent, 1);
                 });
-                if (WebDavModel.UploadConfirmed(target, result)) uploaded = result;
+                if (WebDavModel.UploadConfirmed(target, result))
+                {
+                    uploaded = result;
+                    definitive = true;
+                }
             }
             catch (ManagementResultUnknownException) { }
             catch (OperationCanceledException) { throw; }
             catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.PreconditionFailed)
             {
                 stale = true;
+                definitive = true;
                 refusal = "WebDAV 目标已变更（412），本次未上传。请刷新配置，核对目标后重新确认。";
             }
             catch (Exception ex) when (Volatile.Read(ref sent) == 0)
@@ -141,15 +155,22 @@ public sealed partial class MainWindow
             }
             catch (DaemonApiException ex) when (ex.Code == "remote_instance_changed")
             {
+                definitive = true;
                 refusal = WebDavQuickReadFailure(ex);
             }
-            catch (HttpRequestException ex) when ((int?)ex.StatusCode is >= 400 and < 500)
+            catch (HttpRequestException ex) when (AutoBackupWrite.Refused(ex) && ex.StatusCode.HasValue)
             {
+                definitive = true;
                 refusal = ex.StatusCode == HttpStatusCode.Conflict
                     ? "凭据库已锁定，本次未上传。请解锁后重新确认。"
-                    : $"daemon 拒绝上传（HTTP {(int)ex.StatusCode.Value}）。请检查配置和访问权限。";
+                    : $"daemon 拒绝上传（HTTP {(int)ex.StatusCode.GetValueOrDefault()}）。请检查配置和访问权限。";
             }
             catch (Exception) { }
+            finally
+            {
+                FinishManualWebDavWrite(source, write, definitive || Volatile.Read(ref sent) == 0, stale);
+                write?.Dispose();
+            }
         }, lifecycle, target: targetText);
 
         if (refusal != null)
