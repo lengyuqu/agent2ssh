@@ -1789,7 +1789,7 @@ async fn health() -> Json<serde_json::Value> {
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
                          "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.client_stream_recovery", "sftp.terminal.resume", "sftp.terminal.large_download", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.managed_exchange_tree", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
-                         "playbooks.dry_run_expected", "redact.clipboard", "sftp.terminal.directory_copy",
+                         "playbooks.dry_run_expected", "redact.clipboard", "sftp.terminal.directory_copy", "sftp.terminal.client_directory",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "containers.capture-target", "integrations.mcp",
                          "integrations.skills", "cli.path",

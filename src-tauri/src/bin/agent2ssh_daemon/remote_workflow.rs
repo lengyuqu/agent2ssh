@@ -330,6 +330,7 @@ pub(super) async fn bind(
     let file_extensions = [
         "sftp.terminal.client_stream",
         "sftp.terminal.client_stream_recovery",
+        "sftp.terminal.client_directory",
         "sftp.terminal.advanced",
         "sftp.terminal.editor",
     ]
@@ -628,7 +629,7 @@ fn file_command(kind: &Files, body: &Value) -> Result<String, Failure> {
     let path = instruction_field(body, "path")?;
     let verb = match (kind, instruction_field(body, "operation")?) {
         (Files::Operation, "list") => "ls",
-        (Files::Operation, "read") => "read",
+        (Files::Operation, "read" | "directory_fingerprint") => "read",
         (Files::Operation, "mkdir") => "mkdir",
         (Files::Operation, "rename") => {
             return Ok(format!(

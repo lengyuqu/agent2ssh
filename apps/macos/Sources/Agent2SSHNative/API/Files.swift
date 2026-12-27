@@ -127,7 +127,12 @@ protocol TerminalFileTransport: Sendable {
 
 extension TerminalFileTransport {
     var supportsClientStream: Bool { false }
-    var supportsDirectoryCopy: Bool { capabilities.contains("sftp.terminal.directory_copy") && !supportsClientStream }
+    var supportsDirectoryCopy: Bool {
+        if let api = self as? TerminalFileAPI, api.remoteHost != nil {
+            return api.streamRecovery != nil && capabilities.contains("sftp.terminal.client_directory")
+        }
+        return capabilities.contains("sftp.terminal.directory_copy") && !supportsClientStream
+    }
     func directoryReceipt(_ id: UUID) async throws -> DirectoryTransferReceipt? { nil }
     func verify(_ id: UUID) async throws -> RemoteStreamFiles.Verification? { nil }
     func invalidate() {}
@@ -180,7 +185,18 @@ struct TerminalFileAPI: TerminalFileTransport {
                     throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"),
                                       status: 409, kind: .response, code: "route_changed")
                 }
-                return try await streams.run(request, route: expectedRoute, scope: streamRecovery, exchange: streamExchange)
+                if request.directoryCopy != nil, !supportsDirectoryCopy { throw FileDraftRecoveryError.unavailable }
+                let saved = request.directoryCopy == nil ? nil : try await directoryCheckpoint(request.transferId)
+                if let saved {
+                    guard saved.remotePath.utf8.elementsEqual(request.path.utf8),
+                          saved.localPath.utf8.elementsEqual((request.localPath ?? "").utf8),
+                          saved.upload == (request.operation == .upload),
+                          saved.replace == (request.replace == true) else {
+                        throw RemoteClientFile.destinationChanged
+                    }
+                }
+                return try await streams.run(request, route: expectedRoute, scope: streamRecovery,
+                                             restoring: saved, exchange: streamExchange)
             }
             return try await transferClientBytes(request)
         }
@@ -249,7 +265,22 @@ struct TerminalFileAPI: TerminalFileTransport {
         return try await streams.verify(id, scope: streamRecovery, exchange: streamExchange)
     }
 
+    private func directoryCheckpoint(_ id: UUID?) async throws -> StreamCheckpoint? {
+        guard let scope = streamRecovery, let id else { return nil }
+        return try await Task.detached {
+            try scope.disk.scan().records.first { $0.id == id }
+        }.value
+    }
+
     func directoryReceipt(_ id: UUID) async throws -> DirectoryTransferReceipt? {
+        if supportsClientStream {
+            guard let saved = try await directoryCheckpoint(id) else {
+                return DirectoryTransferReceipt(status: .unknown, bytes: nil)
+            }
+            let result = try await inspectSaved(saved)
+            return DirectoryTransferReceipt(
+                status: result.finished ? .succeeded : (result.canResume ? .paused : .unknown), bytes: result.bytes)
+        }
         do {
             return try await daemon.get(DirectoryTransferReceipt.self, "/transfers/\(id.uuidString)", revision: revision)
         } catch let error as DaemonError where error.status == 404 {

@@ -37,6 +37,7 @@ struct StreamCheckpoint: NativeRecoveryRecord {
     var confirmed: Page
     var pending: Page?
     var total: UInt64?
+    var localOverwriteHash: String? = nil
 
     var request: FileRequest {
         FileRequest(operation: upload ? .upload : .download, path: remotePath,
@@ -54,6 +55,9 @@ struct StreamCheckpoint: NativeRecoveryRecord {
               localPath.hasPrefix("/"), !localPath.utf8.contains(0), !name.isEmpty,
               digest(confirmed.digest), confirmed.offset <= (total ?? UInt64.max) else {
             throw FileDraftRecoveryError.corrupt
+        }
+        if let localOverwriteHash {
+            guard !upload, replace, digest(localOverwriteHash) else { throw FileDraftRecoveryError.corrupt }
         }
         if let pending {
             guard !upload, digest(pending.digest), pending.offset > confirmed.offset,

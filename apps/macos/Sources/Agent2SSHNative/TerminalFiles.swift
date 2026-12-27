@@ -374,7 +374,7 @@ final class TerminalFiles {
     func bind(_ api: any TerminalFileTransport, hostKey: String? = nil) {
         self.api = api
         self.hostKey = hostKey
-        canMergeDirectories = api.supportsDirectoryCopy && (api as? TerminalFileAPI)?.remoteHost == nil
+        canMergeDirectories = api.supportsDirectoryCopy
         connected = true
         sessionID = api.terminal
         revision = api.revision
