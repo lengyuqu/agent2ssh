@@ -5010,3 +5010,10 @@
 "已安装版本：%@（构建 %@）" = "Installed version: %@ (build %@)";
 "源码提交" = "Source commit";
 "%@（含本地修改）" = "%@ (with local changes)";
+
+/* Host shortcuts for the independent file browser. */
+"打开文件管理" = "Open File Manager";
+"文件主机「%@」已删除或连接配置已变化，请重新选择。" = "File host “%@” was removed or its connection changed. Select the host again.";
+"请先处理文件传输或传输预览，再切换文件端点。" = "Finish or close the transfer or its preview before switching file endpoints.";
+"请等待当前文件操作完成，再切换文件端点。" = "Wait for the current file operation to finish before switching endpoints.";
+"请先保存或关闭当前文件草稿，再切换文件端点。" = "Save or close the current file draft before switching endpoints.";

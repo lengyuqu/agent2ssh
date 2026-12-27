@@ -6,6 +6,9 @@ import SwiftUI
 @MainActor @Observable
 final class IndependentFilesWindow: NSObject, NSWindowDelegate {
     @ObservationIgnored private var window: NSWindow?
+    @ObservationIgnored private var left: IndependentFilePaneModel?
+    @ObservationIgnored private var right: IndependentFilePaneModel?
+    private(set) var targetError: String?
     private(set) var transfer: BrowserStreamTransfer?
     private(set) var editor: RemoteDraftModel?
     private(set) var openingEditor = false
@@ -115,14 +118,98 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
     var transferring: Bool { transfer?.files.transferring == true }
 
     func open(_ workspace: Workspace) {
+        guard workspace.fileBrowser === self else { return }
         if let window { window.makeKeyAndOrderFront(nil); return }
+        show(workspace, target: IndependentFileHostTarget.selected(in: workspace))
+    }
+
+    func open(_ workspace: Workspace, host: String) {
+        open(workspace, target: IndependentFileHostTarget(workspace: workspace, alias: host))
+    }
+
+    func open(_ workspace: Workspace, target: IndependentFileHostTarget) {
+        guard workspace.fileBrowser === self else { return }
+        if let issue = targetIssue(target, workspace: workspace) {
+            refuse(issue, workspace: workspace)
+            window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        if let window, let right {
+            let accepted = selectEndpoint(.host(target.alias), host: target, in: right)
+            window.makeKeyAndOrderFront(nil)
+            if !accepted { return }
+        } else {
+            show(workspace, target: target)
+        }
+        workspace.selected = target.alias
+    }
+
+    @discardableResult
+    func selectEndpoint(_ choice: IndependentFilePaneModel.EndpointChoice, host: IndependentFileHostTarget?,
+                        in pane: IndependentFilePaneModel) -> Bool {
+        let workspace = pane.workspace
+        guard (pane === left || pane === right), workspace.fileBrowser === self else { return false }
+        if case let .host(alias) = choice {
+            guard let host, host.alias == alias else {
+                return refuse(IndependentFileHostTarget(workspace: workspace, alias: alias).unavailableMessage,
+                              workspace: workspace)
+            }
+            if let issue = targetIssue(host, workspace: workspace) {
+                return refuse(issue, workspace: workspace)
+            }
+        }
+        if pane.choice == choice, pane.hostTarget == host {
+            targetError = nil
+            return true
+        }
+        if transfer != nil || workspace.sharedFiles.hasBrowserBatchPreview ||
+            workspace.managedFileBatches.runs.contains(where: { $0.running || $0.activeCount > 0 }) {
+            return refuse(L("请先处理文件传输或传输预览，再切换文件端点。"), workspace: workspace)
+        }
+        if left?.busy == true || right?.busy == true || openingEditor {
+            return refuse(L("请等待当前文件操作完成，再切换文件端点。"), workspace: workspace)
+        }
+        if let editor {
+            guard !editor.needsRecoveryDecision, !editor.isSaving, editor.requestClose() else {
+                editor.focusText()
+                return refuse(L("请先保存或关闭当前文件草稿，再切换文件端点。"), workspace: workspace)
+            }
+        }
+        if let host { pane.selectHost(host) }
+        else { pane.selectLocal() }
+        targetError = nil
+        return true
+    }
+
+    private func targetIssue(_ target: IndependentFileHostTarget, workspace: Workspace) -> String? {
+        guard target.resolve(in: workspace) != nil else { return target.unavailableMessage }
+        guard (workspace.remoteServiceName != nil || workspace.remoteWorkflow.active == nil),
+              IndependentFileAPI.listingAvailable(workspace) else {
+            return IndependentFileAPI.unavailable.localizedDescription
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func refuse(_ issue: String, workspace: Workspace) -> Bool {
+        if window != nil { targetError = issue }
+        if window == nil || transfer != nil { workspace.noteError(issue) }
+        return false
+    }
+
+    private func show(_ workspace: Workspace, target: IndependentFileHostTarget?) {
+        let left = IndependentFilePaneModel(workspace: workspace)
+        let right = IndependentFilePaneModel(workspace: workspace, host: target)
+        self.left = left
+        self.right = right
+        targetError = nil
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1090, height: 660),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = L("文件管理") + " · " + (workspace.remoteServiceName ?? L("本机服务"))
         window.minSize = NSSize(width: 820, height: 470)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: BrowserContent(workspace: workspace).nativeAppTheme())
+        window.contentView = NSHostingView(rootView: BrowserContent(workspace: workspace, left: left, right: right).nativeAppTheme())
         window.delegate = self
         self.window = window
         window.center()
@@ -203,24 +290,36 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         completedLocation = nil
         window?.contentView = nil
         window = nil
+        left = nil
+        right = nil
+        targetError = nil
     }
 }
 
 private struct BrowserContent: View {
     let workspace: Workspace
+    let left: IndependentFilePaneModel
+    let right: IndependentFilePaneModel
 
     var body: some View {
         let owner = workspace.fileBrowser
-        ZStack {
-            IndependentFilesView(workspace: workspace)
-                .opacity(owner.editor == nil ? 1 : 0)
-                .allowsHitTesting(owner.editor == nil)
-                .accessibilityHidden(owner.editor != nil)
-            if let editor = owner.editor {
-                RemoteEditorView(model: editor, previewAllowed: false, onPreview: nil, onDownload: nil,
-                                 recoveryStore: workspace.remoteEditors)
-                    .id(editor.id)
-                    .accessibilityIdentifier("independent-file-editor")
+        VStack(spacing: 0) {
+            if let issue = owner.targetError {
+                Text(issue).font(.callout).foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                    .accessibilityIdentifier("independent-files-target-error")
+            }
+            ZStack {
+                IndependentFilesView(workspace: workspace, left: left, right: right)
+                    .opacity(owner.editor == nil ? 1 : 0)
+                    .allowsHitTesting(owner.editor == nil)
+                    .accessibilityHidden(owner.editor != nil)
+                if let editor = owner.editor {
+                    RemoteEditorView(model: editor, previewAllowed: false, onPreview: nil, onDownload: nil,
+                                     recoveryStore: workspace.remoteEditors)
+                        .id(editor.id)
+                        .accessibilityIdentifier("independent-file-editor")
+                }
             }
         }
             .sheet(item: Binding(get: { owner.transfer }, set: { if $0 == nil { owner.dismiss() } })) { transfer in

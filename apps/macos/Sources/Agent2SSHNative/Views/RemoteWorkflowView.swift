@@ -339,25 +339,36 @@ struct RemoteWorkflowView: View {
                 .accessibilityIdentifier("remote-workflow-host-search")
             ScrollViewReader { reader in
                 List(shownHosts) { host in
-                Button {
-                    workspace.selected = host.name
-                    if workspace.remoteAllowsTerminal {
-                        page = .terminal
-                        workspace.openTerminal(for: host.name)
+                    let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)
+                    HStack(spacing: 6) {
+                        Button {
+                            workspace.selected = host.name
+                            if workspace.remoteAllowsTerminal {
+                                page = .terminal
+                                workspace.openTerminal(for: host.name)
+                            }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(host.name)
+                                    .fontWeight(workspace.selected == host.name ? .semibold : .regular)
+                                Text(host.address).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!workspace.available)
+                        .accessibilityIdentifier("remote-workflow-host-\(host.name)")
+                        Button(L("打开文件管理"), systemImage: "folder") {
+                            workspace.fileBrowser.open(workspace, target: filesTarget)
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help(L("打开文件管理"))
+                        .disabled(workflow.busy)
+                        .accessibilityIdentifier("remote-host-open-files-\(host.name)")
                     }
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(host.name)
-                            .fontWeight(workspace.selected == host.name ? .semibold : .regular)
-                        Text(host.address).font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!workspace.available)
-                .accessibilityIdentifier("remote-workflow-host-\(host.name)")
-                .id(host.name)
+                    .id(host.name)
                 }
                 .onChange(of: workspace.hostReveal) { _, request in
                     guard let request, workspace.isPresentedService, request.alias == workspace.selected else { return }
