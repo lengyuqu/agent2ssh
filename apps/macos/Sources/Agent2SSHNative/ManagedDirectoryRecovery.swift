@@ -42,8 +42,8 @@ final class ManagedDirectoryRecovery {
             let sameInstance = progress.serviceInstance == nil || instance == nil || progress.serviceInstance == instance
             for index in plan.files.indices where [.sent, .unknown].contains(progress[index]) {
                 let unit = plan.files[index]
-                let receipt = try await readReceipt(unit, workspace: workspace, revision: revision)
-                if let receipt {
+                let result = try await readReceipt(unit, workspace: workspace, revision: revision)
+                if let receipt = result.receipt {
                     switch receipt.status {
                     case "succeeded": progress[index] = .succeeded
                     case "cancelled": progress[index] = .cancelled
@@ -52,6 +52,8 @@ final class ManagedDirectoryRecovery {
                     default: progress[index] = .unknown
                     }
                     receipts[unit.id] = receipt
+                } else if result.previousStatus == .succeeded {
+                    progress[index] = .succeeded
                 } else {
                     progress[index] = .unknown
                     if sameInstance { reservedSlots += 1 }
@@ -96,12 +98,16 @@ final class ManagedDirectoryRecovery {
     }
 
     private func readReceipt(_ unit: ManagedFileUnit, workspace: Workspace,
-                             revision: UUID) async throws -> ManagedTransfer? {
+                             revision: UUID) async throws
+        -> (receipt: ManagedTransfer?, previousStatus: DirectoryTransferReceipt.Status?) {
         do {
             let receipt = try await workspace.sharedGet(ManagedTransfer.self, "/transfers/\(unit.id.uuidString)",
                 capability: "sftp.managed_transfers", revision: revision)
-            return ManagedFileBatchRun.matches(receipt, unit: unit) ? receipt : nil
-        } catch let failure as DaemonError where failure.status == 404 { return nil }
+            return (ManagedFileBatchRun.matches(receipt, unit: unit) ? receipt : nil, nil)
+        } catch let failure as DaemonError where failure.status == 404 {
+            let previous = failure.code == "transfer_result_unavailable" ? failure.transferPreviousStatus : nil
+            return (nil, previous)
+        }
     }
 
     private func validateTargets(_ saved: SavedManagedDirectory, plan: ManagedFileBatchPlan,

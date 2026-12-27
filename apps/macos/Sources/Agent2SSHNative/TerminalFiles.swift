@@ -993,7 +993,7 @@ final class TerminalFiles {
                          destination: step.destination, fileName: step.relativePath,
                          resumeCapable: api.supportsResume, replace: step.overwriteSHA256 != nil,
                          revision: api.revision, terminal: api.terminal, knownSize: step.version.size,
-                         sourceVersion: step.version)
+                         sourceVersion: step.version, destinationVersion: step.targetVersion)
         }
         let transfer = TransferTask(id: UUID(), direction: preview.plan.direction, host: preview.host,
             fileName: names.count == 1 ? names[0] : L("\(names[0]) 等 \(names.count) 项"),
@@ -1715,7 +1715,7 @@ extension TerminalFiles {
             var file = TransferFile(id: step.id, direction: saved.direction, source: step.source,
                 destination: step.destination, fileName: step.relativePath, resumeCapable: api.supportsResume,
                 replace: step.overwriteSHA256 != nil, revision: api.revision, terminal: api.terminal,
-                knownSize: step.version.size, sourceVersion: step.version)
+                knownSize: step.version.size, sourceVersion: step.version, destinationVersion: step.targetVersion)
             switch progress[index] {
             case .succeeded: file.state = .done
             case .unknown: file.state = .unconfirmed

@@ -501,5 +501,8 @@ final class ManagedFileBatches {
         } catch { run.storageFailed(error) }
     }
 
-    func stopScheduling() { runs.forEach { $0.stopScheduling() } }
+    func stopScheduling() {
+        runs.forEach { $0.stopScheduling() }
+        runs.removeAll()
+    }
 }
