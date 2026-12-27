@@ -109,6 +109,8 @@ struct RemoteWorkflowView: View {
     @State private var binaryFiles = BinaryFileWindowCoordinator()
     @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
     @State private var navigatingHosts = false
+    @State private var managementLocation: RemoteManagementLocation?
+    @State private var managementSource: NavigationModule?
 
     @State private var playbookRunID: UUID?
     @State private var playbookRunScope: RemotePaletteScope?
@@ -171,7 +173,10 @@ struct RemoteWorkflowView: View {
             Text(plan.previewText)
         }
         .onChange(of: workspace.remoteApprovalRecoveryRequested) { _, requested in
-            if requested { page = .management }
+            if requested {
+                managementLocation = nil
+                page = .management
+            }
         }
         .onChange(of: workspace.mainPageRequest) { _, request in
             guard request == .terminal else { return }
@@ -214,6 +219,20 @@ struct RemoteWorkflowView: View {
             guard let request = notice.object as? RemotePaletteRequest else { return }
             navigatePalette(request)
         }
+        .onReceive(NotificationCenter.default.publisher(for: WebDavPaletteRequest.remoteNotification)) { notice in
+            guard let request = notice.object as? WebDavPaletteRequest,
+                  request.availability(in: workspace).isEnabled else { return }
+            let origin = page
+            Task {
+                let prepared = await request.prepareRegistered(in: workspace) {
+                    page == origin && openRemoteManagement(.settings(.webdav))
+                }
+                if !prepared, workspace.isPresentedService {
+                    workspace.noteAction(workspace.webdav.loadError
+                                         ?? L("未能核对 WebDAV 服务和目标，请刷新后重新选择。"))
+                }
+            }
+        }
     }
 
     private var navigationSource: NavigationModule {
@@ -227,7 +246,7 @@ struct RemoteWorkflowView: View {
         case .tunnels: return .tunnels
         case .audit: return .audit
         case .approvals: return .approvals
-        case .management: return .dashboard
+        case .management: return managementSource ?? .hosts
         }
     }
 
@@ -261,6 +280,7 @@ struct RemoteWorkflowView: View {
         case .execute:
             workspace.execution.launch(target: request.scope.host.map(SingleTarget.host) ?? .unselected)
         case .hosts:
+            page = .terminal
             if let host = request.scope.host {
                 workspace.navigateToInspectedHost(host, openTerminal: false)
             }
@@ -272,9 +292,37 @@ struct RemoteWorkflowView: View {
         case .residentSessions:
             workspace.sessions.navigate(to: .resident(id: nil))
             page = .sessions
-        case .dashboard, .activity, .topology, .proxies, .recordings, .keys, .sync, .config, .containers:
+        case .proxies, .recordings, .keys, .sync, .config, .containers:
+            if let destination = RemoteManagementDestination(module: module) {
+                openRemoteManagement(destination)
+            }
+        case .dashboard, .activity, .topology:
             break
         }
+    }
+
+    @discardableResult
+    func openRemoteManagement(_ destination: RemoteManagementDestination) -> Bool {
+        guard workflow.active === workspace, !navigationBlocked, !workspace.isCommandPaletteOpen,
+              operationDetails == nil, !workspace.broadcastPresented, !workspace.remoteSnippetsPresented,
+              workspace.pendingSnippet == nil, ModuleNavigationInput.allowsNavigation(),
+              destination.isAvailable(in: workspace) else { return false }
+        guard page != .sessions || !sessionDraftActive else {
+            workspace.noteAction(L("请先处理当前会话草稿，再打开管理页面。"))
+            return false
+        }
+        if destination == .audit {
+            page = .audit
+            return true
+        }
+        managementLocation = RemoteManagementLocation(destination, workspace: workspace)
+        page = .management
+        return true
+    }
+
+    private func locateRelatedHost() {
+        guard workspace.isPresentedService, workspace.selected == workspace.hostReveal?.alias else { return }
+        page = .terminal
     }
 
     private func navigatePalette(_ request: RemotePaletteRequest) {
@@ -413,7 +461,7 @@ struct RemoteWorkflowView: View {
                 .disabled(!workspace.available)
             }
             if workspace.remoteManagementSupported {
-                Button(L("管理"), systemImage: "gearshape") { page = .management }
+                Button(L("管理"), systemImage: "gearshape") { openRemoteManagement(.hosts) }
                     .accessibilityIdentifier("remote-workflow-management")
                     .disabled(!workspace.available || workflow.needsReselection)
             } else {
@@ -470,7 +518,10 @@ struct RemoteWorkflowView: View {
             AuditView(workspace: workspace, layout: layout, prefill: auditPrefill,
                       consumePrefill: { auditPrefill = nil })
         case .management where workspace.remoteManagementSupported:
-            RemoteManagementView(workspace: workspace) { page = .audit }
+            RemoteManagementView(workspace: workspace, location: managementLocation,
+                                 openAudit: { openRemoteManagement(.audit) },
+                                 openRelatedHost: locateRelatedHost,
+                                 sourceChanged: { managementSource = $0 })
         case .approvals where workspace.remoteOperationsSupported:
             ApprovalPanel(workspace: workspace, layout: layout, openAudit: { host, source in
                 auditPrefill = AuditPrefill(host: host, source: source)
@@ -502,6 +553,10 @@ struct RemoteWorkflowView: View {
                 Button(workspace.approvals.isEmpty ? L("审批") : L("待审批 \(workspace.approvals.count)"),
                        systemImage: "checkmark.shield") { page = .approvals }
                     .accessibilityIdentifier("remote-workflow-approvals")
+                if page == .approvals, RemoteManagementDestination.review.isAvailable(in: workspace) {
+                    Button(L("审批策略"), systemImage: "list.clipboard") { openRemoteManagement(.review) }
+                        .accessibilityIdentifier("remote-approval-open-policy")
+                }
                 Spacer(minLength: 0)
             }
             .controlSize(.small)

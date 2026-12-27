@@ -1,30 +1,50 @@
 import SwiftUI
 
-struct RemoteServiceSettingsView: View {
-    let workspace: Workspace
-    @State private var section: Section = .snapshots
+enum RemoteServiceSettingsSection: String, CaseIterable, Identifiable {
+    case snapshots, webdav, recordings, webhook, redaction, highlights, algorithms
 
-    private enum Section: String, CaseIterable, Identifiable {
-        case snapshots, webdav, recordings, webhook, redaction, highlights, algorithms
+    var id: Self { self }
 
-        var id: Self { self }
-
-        var title: String {
-            switch self {
-            case .snapshots: L("配置快照")
-            case .webdav: "WebDAV"
-            case .recordings: L("录制")
-            case .webhook: "Webhook"
-            case .redaction: L("脱敏")
-            case .highlights: L("高亮")
-            case .algorithms: L("SSH 算法")
-            }
-        }
-
-        var requiresTrustedTransport: Bool {
-            self != .snapshots && self != .algorithms
+    var title: String {
+        switch self {
+        case .snapshots: L("配置快照")
+        case .webdav: "WebDAV"
+        case .recordings: L("录制")
+        case .webhook: "Webhook"
+        case .redaction: L("脱敏")
+        case .highlights: L("高亮")
+        case .algorithms: L("SSH 算法")
         }
     }
+
+    var requiresTrustedTransport: Bool {
+        self != .snapshots && self != .algorithms
+    }
+
+    @MainActor
+    func isAvailable(in workspace: Workspace) -> Bool {
+        guard workspace.remoteServiceSettingsAvailable,
+              !requiresTrustedTransport || workspace.remoteServiceSettingsTrusted else { return false }
+        switch self {
+        case .snapshots: return workspace.configSync.supportsSnapshots
+        case .webdav: return workspace.webdav.supportsWebDAV
+        default: return true
+        }
+    }
+
+    var module: NavigationModule? {
+        switch self {
+        case .snapshots: return .config
+        case .webdav: return .sync
+        case .recordings: return .recordings
+        default: return nil
+        }
+    }
+}
+
+struct RemoteServiceSettingsView: View {
+    let workspace: Workspace
+    @Binding var section: RemoteServiceSettingsSection
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -42,7 +62,7 @@ struct RemoteServiceSettingsView: View {
                        id: "remote-service-settings-unsupported")
             } else {
                 Picker(L("远程服务设置"), selection: $section) {
-                    ForEach(Section.allCases) { item in
+                    ForEach(RemoteServiceSettingsSection.allCases) { item in
                         Text(item.title).tag(item)
                     }
                 }
@@ -56,6 +76,8 @@ struct RemoteServiceSettingsView: View {
                            id: "remote-service-settings-transport")
                 } else {
                     selectedSection
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("remote-service-settings-content-\(section.rawValue)")
                 }
             }
         }

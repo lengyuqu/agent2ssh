@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct ManagedKeysView: View {
     let workspace: Workspace
+    var onLocated: (() -> Void)? = nil
     var choose: ((ManagedKey) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var keys: [ManagedKey] = []
@@ -160,6 +161,7 @@ struct ManagedKeysView: View {
                 HostReferenceList(workspace: workspace, aliases: references, source: .key(key),
                                   identifier: "key-locate-host-\(key.id)") {
                     if workspace.remoteServiceName != nil { dismiss() }
+                    onLocated?()
                 }
                 .disabled(busy || !loaded)
             } else {

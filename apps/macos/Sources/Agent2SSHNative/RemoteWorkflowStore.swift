@@ -17,6 +17,10 @@ final class RemoteWorkflowStore {
         self.management = management
     }
 
+    func seedActiveForTest(_ workspace: Workspace?) {
+        active = workspace
+    }
+
     func refreshRegistry() async {
         guard !busy else { return }
         busy = true

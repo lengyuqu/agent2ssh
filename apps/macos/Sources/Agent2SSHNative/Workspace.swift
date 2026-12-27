@@ -548,6 +548,16 @@ final class Workspace {
         }
     }
 
+    /// In-memory registered-service fixture for navigation and confirmation tests.
+    func seedRegisteredPresentationForTest(alias: String, workflow: RemoteWorkflowStore,
+                                           settingsAllowed: Bool, trustedTransport: Bool) {
+        remoteServiceName = alias
+        parentWorkflow = workflow
+        remoteServiceSettingsAllowed = settingsAllowed
+        remoteServiceSettingsTrusted = settingsAllowed && trustedTransport
+        workflow.seedActiveForTest(self)
+    }
+
     @ObservationIgnored private var streamRecoveryScope: StreamRecoveryScope?
 
     var remoteFileServiceBinding: String? {
