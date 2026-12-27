@@ -82,7 +82,9 @@ struct HostEditor: View {
                     }
                     if workspace.canManageKeys {
                         HStack {
-                            if let managedKey, managedKey.matches(path: draft.profile.keyPath) {
+                            if let managedKey, HostReferenceSource.keyMatches(
+                                managedKey, path: draft.profile.keyPath, remote: workspace.remoteServiceName != nil
+                            ) {
                                 Label(managedKey.name, systemImage: "key").font(.caption)
                                     .accessibilityIdentifier("editor-selected-key")
                             }
@@ -200,7 +202,8 @@ struct HostEditor: View {
         .task(id: workspace.canManageKeys ? revision : nil) {
             guard workspace.canManageKeys else { return }
             managedKey = try? await workspace.managedKeys(revision: revision).first {
-                $0.matches(path: draft.profile.keyPath)
+                HostReferenceSource.keyMatches($0, path: draft.profile.keyPath,
+                                               remote: workspace.remoteServiceName != nil)
             }
         }
         .onChange(of: draft.profile) { _, _ in confirmed = false }

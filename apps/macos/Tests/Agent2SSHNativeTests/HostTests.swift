@@ -89,6 +89,38 @@ import Testing
     #expect(source["source_path"] == key.privatePath)
 }
 
+@Test func managedKeyReferencesResolveSymlinksOnlyForTheLocalService() throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let privateKey = directory.appending(path: "fixture-key")
+    let symlink = directory.appending(path: "alias")
+    try Data("fixture".utf8).write(to: privateKey)
+    try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: privateKey)
+
+    let key = ManagedKey(name: privateKey.lastPathComponent, privatePath: privateKey.path,
+                         publicPath: privateKey.path + ".pub", publicKey: "", keyType: "ed25519", createdAt: nil)
+    #expect(HostReferenceSource.keyMatches(key, path: privateKey.path, remote: false))
+    #expect(HostReferenceSource.keyMatches(key, path: symlink.path, remote: false))
+    #expect(HostReferenceSource.keyMatches(key, path: privateKey.path, remote: true))
+    #expect(!HostReferenceSource.keyMatches(key, path: symlink.path, remote: true))
+
+    let differentKey = directory.appending(path: "other").appending(path: privateKey.lastPathComponent)
+    for remote in [false, true] {
+        #expect(!HostReferenceSource.keyMatches(key, path: differentKey.path, remote: remote))
+        #expect(!HostReferenceSource.keyMatches(key, path: nil, remote: remote))
+        #expect(!HostReferenceSource.keyMatches(key, path: "", remote: remote))
+    }
+}
+
+@Test func managedKeyReferencesPreserveRemoteWindowsPaths() {
+    let path = #"D:\service data\keys\fixture-key"#
+    let key = ManagedKey(name: "fixture-key", privatePath: path, publicPath: path + ".pub",
+                         publicKey: "", keyType: "ed25519", createdAt: nil)
+    #expect(HostReferenceSource.keyMatches(key, path: path, remote: true))
+    #expect(!HostReferenceSource.keyMatches(key, path: #"C:\service data\keys\fixture-key"#, remote: true))
+}
+
 @Test func macFix05FoldedGroupsExpandDuringSearchAndWelcomeHandlesAllStates() {
     let folded: Set<String> = ["prod"]
     #expect(!HostDirectory.isSectionExpanded(sectionId: "prod", query: "", foldedGroups: folded))
