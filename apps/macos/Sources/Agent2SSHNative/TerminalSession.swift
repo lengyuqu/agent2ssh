@@ -16,6 +16,11 @@ final class TerminalSession: Identifiable {
     private(set) var recoveryIntent: RecoveryIntent?
     var recoveryRouteDigest: String?
     var recoveryRemoteInstance: String?
+    private var boundRoute: RemoteEditorRoutePayload?
+
+    func matchesBoundRoute(_ route: SharedHostRoute) -> Bool {
+        (isOpening || isAttached) && matches(route.host) && boundRoute == RemoteEditorRoutePayload(route: route)
+    }
 
     var host: String { profile.name }
     var title: String { number == 1 ? host : "\(host) · \(number)" }
@@ -255,6 +260,7 @@ final class TerminalSession: Identifiable {
     func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = [],
                expectedFileRoute: RemoteEditorRoutePayload? = nil, restoredRoute: RemoteEditorRoutePayload? = nil,
                streamRecoveryScope: StreamRecoveryScope? = nil, container: ContainerCaptureTarget? = nil) {
+        boundRoute = restoredRoute
         receiveTask = Task { [weak self] in
             guard let self else { return }
             do {
