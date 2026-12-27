@@ -78,7 +78,7 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
 
 ## 版本匹配
 
-Agent2SSH 的所有组件（CLI、MCP server、daemon、Tauri 桌面应用）共享同一版本号，遵循 [语义化版本](RELEASE.md)。
+CLI、MCP server 和 daemon 共用 Rust 包版本。原生应用使用独立的[版本号](RELEASE.md)，请按随包工具的版本核对 Skill。
 
 | Skill 版本 | Agent2SSH 版本 | 兼容性 |
 |-----------|---------------|--------|

@@ -1,117 +1,33 @@
-# Release and versioning
+# 原生构建与版本管理
 
-This is the live release procedure. The checklist below is bilingual; follow it as written. Completed plans are not kept in the tree.
+CI 只构建 macOS arm64 和 Windows x86-64 两个原生客户端。GitHub Actions 保存构建产物，CNB 只检查文档。
 
-当前发布收口版本：`v0.6.0`。
+macOS 0.7.0 是定稿版号，本次不发版。此后停止支持 Tauri，暂时保留源码。Intel Mac、Windows ARM 和独立命令行安装包均暂停构建。
 
----
+Linux 桌面端暂停构建和维护。如果用户认可 Linux 原生客户端方案，且社区有人愿意接手开发、测试与持续维护，项目会重新评估 Linux 桌面支持。此范围不影响 Linux 作为 SSH 目标主机。
 
 ## 1. 版本策略
 
-- 所有组件（CLI、MCP server、daemon、桌面 App）共享同一版本号，来源于 `src-tauri/Cargo.toml` 的 `version` 字段
-- 遵循 [Semantic Versioning 2.0](https://semver.org/)：`MAJOR.MINOR.PATCH`
-- **MAJOR**：破坏性 API/协议变更（MCP tool 删除/重命名、daemon API 字段删除）
-- **MINOR**：新功能，向后兼容（新增 MCP tool、新增 daemon 端点）
-- **PATCH**：仅修复 bug
+| 组件 | 当前版本 | 版本来源 |
+| --- | --- | --- |
+| macOS 原生客户端 | 0.7.0 | [Info.plist](../apps/macos/Info.plist) 的 `CFBundleShortVersionString` |
+| Windows 原生客户端 | 0.6.0-w10 | [WinUI 项目](../apps/windows/App/Agent2SSHNative.csproj) 和 [打包脚本](../apps/windows/scripts/build.ps1) |
+| CLI、daemon、MCP server | 0.6.0 | [Cargo.toml](../src-tauri/Cargo.toml) 的 `package.version` |
 
-### MCP 协议版本
+两个应用各自管理版本号。只升级 Mac 客户端时，无需修改 Windows、Rust 包、Tauri 或前端版本。Mac 包使用完整提交历史确定递增构建号，并用 `Agent2SSHHelperVersion` 记录同一提交构建的 Rust 工具版本。Windows 的 `versions.json` 记录提交、架构和运行时版本。
 
-- MCP 协议版本独立于应用版本（当前 `2024-11-05`）
-- 协议版本变更不影响应用版本号
+daemon API 版本跟随共享 Rust 包，变更时同步核对 `docs/api.yaml` 和命令契约。MCP 协议版本独立。破坏性变更应在 CHANGELOG 中明确说明。
 
-### Daemon API 版本
+## 2. 原生构建检查清单
 
-- daemon HTTP API 跟随应用版本
-- 破坏性变更需在 CHANGELOG 中标注
+### 2.1 构建前
 
-### 版本号同步位置
-
-| 文件                          | 字段                          |
-|-------------------------------|-------------------------------|
-| `src-tauri/Cargo.toml`        | `version`                     |
-| `src-tauri/tauri.conf.json`   | `version`                     |
-| `package.json`                | `version`                     |
-| `package-lock.json`           | root package `"version"`      |
-| `docs/api.yaml`               | `info.version = "X.Y.Z"`      |
-| `scripts/agent2ssh.rb`        | Homebrew formula version      |
-
-### 预发布版本
-
-在正式发布前可使用预发布标识：
-
-- Alpha：`0.1.0-alpha.1`
-- Beta：`0.1.0-beta.1`
-- Release Candidate：`0.1.0-rc.1`
-
-预发布版本仅发布到 GitHub Releases（标记为 Pre-release），不推送至 Homebrew 或正式渠道。
-
-### 版本号更新流程
-
-详细操作步骤见下方「发布清单」第 1 节（发布前版本号同步修改）。
-
----
-
-## 2. 发布清单（Release Checklist）
-
-每次发布新版本时需要执行的完整流程。
-
-### 2.1 发布前（Pre-release）
-
-- [ ] 确认 `main` 分支 CI 全绿（`build` job + `tauri-bundle` job）
-- [ ] 更新 `CHANGELOG.md`
-- [ ] 执行文档精炼与对齐关（见 2.1.1），失败即阻断发版
-- [ ] 版本号同步修改：
-  - `src-tauri/Cargo.toml` — `[package] version`
-  - `package.json` — `"version"`
-  - `package-lock.json` — root package `"version"`
-  - `src-tauri/tauri.conf.json` — `"version"`
-  - `docs/api.yaml` — `info.version`
-  - `scripts/agent2ssh.rb` — Homebrew formula `version`
-- [ ] 本地运行前端构建，确保无报错：
-  ```bash
-  npm run build
-  ```
-- [ ] 本地运行格式、Clippy 和 diff 卫生检查，确保无 warning / whitespace error：
-  ```bash
-  cargo fmt --manifest-path src-tauri/Cargo.toml --check
-  cargo clippy --manifest-path src-tauri/Cargo.toml --no-default-features --all-targets -- -D warnings
-  git diff --check
-  ```
-- [ ] 本地运行 Rust 测试，确保全部通过（两套配置均需零 warning）：
-  ```bash
-  cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
-  cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon
-  ```
-- [ ] 本地运行 CLI / MCP / daemon 编译检查：
-  ```bash
-  cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --bin agent2ssh --bin agent2ssh-mcp
-  cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --bin agent2ssh-daemon
-  ```
-- [ ] 本地运行集成与 smoke 测试：
-  ```bash
-  cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --test cli_smoke
-  cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --test daemon_integration
-  ```
-- [ ] 文档一致性自动检查（已内置于测试套件）：
-  - MCP 工具名与 `docs/skills.md` 交叉比对（`mcp_tools_match_skills_md_documentation`）
-  - `/exec`、`/exec-multi`、`/playbooks/run`、`/audit/export` 请求响应 schema fixture 检查
-  - CLI `exec`、`exec-multi`、`playbook run` 的 `--help` 与文档参数对齐检查
-- [ ] 桌面国际化静态检查：
-  - 抽取前端 `t("...")` 字面量和动态模块 label，确认中文表无缺译
-  - 检查翻译前后 `{placeholder}` 集合一致
-- [ ] 确认 CI 的 `Contract consistency` job 通过；该 job 显式运行上述 S3 契约检查，且 `build` matrix 依赖它。
-- [ ] 配置 GitHub Secrets `TAURI_SIGNING_PRIVATE_KEY`、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 和对应的 `TAURI_SIGNING_PUBLIC_KEY`；release bundle 会在缺少任一 updater signing key 时直接失败。
-- [ ] 如需完整本机验收，可运行：
-  ```bash
-  ./scripts/e2e-local.sh
-  ```
-- [ ] 如需本地 Tauri 打包，先准备 sidecar 二进制：
-  ```bash
-  TARGET="$(rustc -vV | sed -n 's/^host: //p')"
-  cargo build --manifest-path src-tauri/Cargo.toml --release --target "$TARGET" --no-default-features --bin agent2ssh --bin agent2ssh-mcp
-  cargo build --manifest-path src-tauri/Cargo.toml --release --target "$TARGET" --no-default-features --features daemon --bin agent2ssh-daemon
-  ./scripts/prepare-sidecars.sh "$TARGET"
-  ```
+- [ ] 检查应用版本、构建号并更新 CHANGELOG。
+- [ ] 在目标提交上确认 [CI](../.github/workflows/ci.yml) 的 `macOS native (arm64)` 和 `Windows native (x64)` 均通过。主分支推送、面向主分支的 PR 及手动触发都会运行这两项。
+- [ ] 两个平台都从同一提交构建随包工具，使用 Cargo 的 `--no-default-features`，daemon 启用 `daemon` 特性。验证 Rust 契约、运维命令和端到端测试。
+- [ ] Mac 按 [原生发行说明](../apps/macos/RELEASE.md) 验证 Swift 测试、回环 SSH、空配置首次启动、架构与打包往返。CI 生成 ad hoc 包，更新源留空。
+- [ ] Windows 按 [原生构建指南](../apps/windows/README.md) 验证 WinUI 发布目录、Ghostty、模型测试和 x64 可执行文件。图形冒烟测试需要已登录的 Windows 桌面。
+- [ ] 完成下方文档检查。
 
 ### 2.1.1 文档精炼与对齐关
 
@@ -140,70 +56,31 @@ python3 scripts/check-docs.py --verbose
 
 > 为什么是这三条自动判据：2026-11-26 的文档清理把 80 篇 Markdown 收到 28 篇（删掉的部分占总量 63.7%），同时引入了 1 处指向已删报告的断链。断链、历史残留、孤儿文档正是那次清理暴露的三个失效面，所以它们被固定成可复算的判据，而不是一句「注意文档质量」。
 
-### 2.2 打标签并推送（Tag and Push）
+### 2.2 CI 产物
 
-```bash
-git tag -a vX.Y.Z -m "Release vX.Y.Z"
-git push github main --tags
-git push cnb main --tags
+在对应 GitHub Actions 运行记录的 Artifacts 中下载 `Agent2SSH-Native-arm64` 或 `Agent2SSH-Native-win-x64`。工作流只有代码读取权限，不响应 Release 事件，不创建标签，不上传发布附件，也不生成在线更新清单。
+
+| 平台 | 包与校验文件 |
+| --- | --- |
+| macOS arm64 | `Agent2SSH-Native-arm64.zip`、`Agent2SSH-Native-arm64.dmg`、`build-info.json`、`SHA256SUMS-macos-arm64.txt` |
+| Windows x86-64 | `Agent2SSH-Native-win-x64.zip`、`SHA256SUMS-windows-x64.txt` |
+
+### 2.3 校验和验证
+
+解压对应的 Actions 产物后，在产物目录中验证。Mac 清单也包含 `build-info.json`。
+
+```sh
+shasum -a 256 -c SHA256SUMS-macos-arm64.txt
 ```
 
-> **说明**：`github` 是 CI 与 Release 资产实际产生的地方，标签推到这里才有发布流水线；`cnb` 是私有镜像，保持 `main` 与标签一致，推送它不会触发 GitHub Actions。git233 已不再参与本仓管理。
-
-### 2.3 CI 构建（CI Builds）
-
-- [ ] 确认 `build` job 已通过（3 平台编译：macOS aarch64、Linux x86_64、Windows x86_64；Intel Mac 已不再支持）
-- [ ] 确认 `tauri-bundle` job 已产出安装包（`.dmg` / `.AppImage` / `.msi`）
-- [ ] 检查 GitHub Releases 页面，确认所有构建资产完整
-- [ ] 确认 `latest.json` 已上传，并包含 `darwin-aarch64`、`linux-x86_64`、`windows-x86_64` 的签名和下载地址
-- [ ] 确认每个平台的 `CHECKSUMS-SHA256.txt` 已上传为 release asset
-
-### 2.4 校验和验证（Checksum Verification）
-
-- [ ] 下载 release 资产和对应的 `CHECKSUMS-SHA256.txt`
-- [ ] 验证下载文件的 SHA256 校验和：
-
-```bash
-# macOS / Linux
-shasum -a 256 -c CHECKSUMS-SHA256.txt --ignore-missing
-# 或
-sha256sum -c CHECKSUMS-SHA256.txt --ignore-missing
+```powershell
+$expected = (Get-Content ./SHA256SUMS-windows-x64.txt -Raw).Split(' ')[0]
+if ((Get-FileHash ./Agent2SSH-Native-win-x64.zip -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Windows ZIP checksum mismatch'
+}
 ```
 
-- [ ] 确认所有文件校验通过（输出 `OK`）
+### 2.4 本机验收
 
-> **用户提示**：在 README 和安装文档中建议用户在安装前验证校验和。详见 [配置指南 - 校验和验证](guides/configuration-guide.md#校验和验证)。
-
-### 2.5 发布后（Post-release）
-
-- [ ] 更新 Homebrew formula（`scripts/agent2ssh.rb`）的 `version` 和 `sha256`
-- [ ] 在 macOS / Linux / Windows 各执行 `scripts/verify-install.sh`
-- [ ] 确认 CLI、daemon、MCP server 均可正常启动：
-  - CLI：`agent2ssh --version`
-  - Daemon：`agent2ssh daemon status`
-  - MCP Server：通过 stdio 发送 `tools/list` 确认可用工具数
-
----
-
-## 3. 快速参考
-
-| 文件                        | 字段                          |
-|-----------------------------|-------------------------------|
-| `src-tauri/Cargo.toml`      | `[package] version = "X.Y.Z"` |
-| `package.json`              | `"version": "X.Y.Z"`          |
-| `package-lock.json`         | root package `"version"`      |
-| `src-tauri/tauri.conf.json` | `"version": "X.Y.Z"`          |
-| `docs/api.yaml`             | `info.version = "X.Y.Z"`      |
-| `scripts/agent2ssh.rb`      | `version "X.Y.Z"`             |
-
-版本号策略详见本文档第 1 节。
-
----
-
-## 4. 已知限制
-
-- PTY session 首次读取可能返回 SSH 登录 banner/prompt，命令输出可能需要后续 read
-- `agent2ssh-daemon` 和 `agent2ssh-mcp` 运行即启动服务；安装验证脚本只检查二进制存在和可执行权限，避免阻塞在服务进程上
-- Windows 运行时已由 2026-06-22 真机测试确认；后续平台差异按明确 bug 处理
-- Webhook 出站使用非阻塞 fire，远端慢时通知可能超时且无自动重试
-- macOS 本地打包未配置 Apple notarization 环境变量时会跳过公证；正式发布需配置 Apple ID/API key 与 Team ID 后再发布
+- [ ] 对照构建提交，复核 Mac 的 `build-info.json`、Windows 包内的 `versions.json` 及两个校验清单。
+- [ ] 在对应平台验证应用启动、随包工具、更新与回退。保留已安装版本和用户配置的备份。

@@ -28,13 +28,12 @@ git push origin main
 直推放弃了「CI 通过才能合并」这道门。补偿方式是**把门禁搬到本地**，提交前跑完：
 
 ```bash
-npm test && npm run lint
+python3 scripts/check-docs.py
 
 cd src-tauri
 cargo fmt --check
 cargo clippy --no-default-features --bin agent2ssh --bin agent2ssh-mcp -- -D warnings
 cargo clippy --no-default-features --features daemon --bin agent2ssh-daemon -- -D warnings
-cargo clippy --lib -- -D warnings
 cargo test --no-default-features          # 全 target，不只是 --lib
 cargo test --no-default-features --features daemon
 ```
@@ -48,7 +47,7 @@ cargo test --no-default-features --features daemon
 
 | 远端 | 地址 | 作用 |
 |---|---|---|
-| `github`（`lengyuqu/agent2ssh`） | `github.com/lengyuqu/agent2ssh` | CI（`.github/workflows/ci.yml`）与 Release 资产实际产生的地方 |
+| `github`（`lengyuqu/agent2ssh`） | `github.com/lengyuqu/agent2ssh` | 原生 CI（`.github/workflows/ci.yml`）与构建产物所在仓库 |
 | `cnb`（CNB） | `cnb.cool/zdzso/agent2ssh` | 私有镜像，保持 `main` 与标签一致 |
 
 **推 `cnb` 不会触发 GitHub Actions**，两者是独立仓库。CI 是否跟上了 `main`，用这个查：
@@ -77,14 +76,14 @@ gh run list -R lengyuqu/agent2ssh -L 5                    # 最近的运行
 |------|-----|
 | Require pull request before merging | 启用 |
 | Required approvals | 1 |
-| Require status checks to pass | 启用，勾选 `contract-consistency`、`build` |
+| Require status checks to pass | 启用，勾选 `macOS native (arm64)`、`Windows native (x64)` |
 | Require branches to be up to date | 启用 |
 | Require linear history | 启用 |
 | Include administrators | 启用 |
 | Allow force pushes / deletions | 均禁用 |
 
 步骤：**Settings → Branches → Add branch protection rule** → pattern 填 `main` → 逐项勾选上表 →
-添加 `contract-consistency`、`build` 为必需检查 → Save。
+添加两个原生构建为必需检查 → Save。
 
 启用后验证：`echo >> README.md && git commit -am test && git push origin main` 应被拒绝，
 报错形如 `GH006: Protected branch update failed for refs/heads/main`。

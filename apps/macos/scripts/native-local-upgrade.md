@@ -14,7 +14,7 @@ installed='/absolute/path/to/current/Agent2SSH Native.app'
 profile='/absolute/path/to/agent2ssh-profile'
 snapshot='/absolute/path/to/private-backups/snapshot-001'
 address='127.0.0.1:7722'
-version='0.6.0'
+version='0.7.0'
 build='1'
 
 common=(--installed "$installed" --config-dir "$profile" --backup-dir "$snapshot" --daemon-addr "$address")

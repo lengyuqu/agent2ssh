@@ -42,6 +42,14 @@ fi
 # configured MCP client points at a path that does not exist — or, worse, at
 # whatever unrelated copy happens to be on the operator's PATH.
 export CARGO_TARGET_DIR="$project/.build/rust"
+# The native app has its own release series. Keep the shared helpers tied to
+# the Rust package that built them, including when verifying an older bundle.
+package_id="$(cargo pkgid --locked --manifest-path "$repo/src-tauri/Cargo.toml")"
+helper_version="${package_id##*@}"
+[[ "$helper_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]] || {
+    echo "Cannot determine the Rust helper version from Cargo." >&2
+    exit 1
+}
 cargo build --locked --manifest-path "$repo/src-tauri/Cargo.toml" \
     --no-default-features --features daemon \
     --bin agent2ssh --bin agent2ssh-daemon --bin agent2ssh-mcp ${cargo_profile[@]+"${cargo_profile[@]}"}
@@ -78,6 +86,7 @@ install -m 644 "$project/Info.plist" "$app/Contents/Info.plist"
 plist="$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy \
     -c "Set :CFBundleVersion $build_number" \
+    -c "Add :Agent2SSHHelperVersion string $helper_version" \
     -c "Add :Agent2SSHSourceRevision string $revision" \
     -c "Add :Agent2SSHSourceDirty bool $source_dirty" \
     "$plist"

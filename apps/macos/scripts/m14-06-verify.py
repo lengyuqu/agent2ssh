@@ -80,8 +80,11 @@ def verify(args, report):
                     f"daemon state is {daemon['state']}, expected {args.daemon_state}")
     if args.daemon_state == "matched":
         UPGRADE.require(not daemon["activity_errors"], "daemon activity could not be fully observed")
-        UPGRADE.require(daemon["health"].get("version") == current["version"],
-                        "daemon health version differs from the installed application")
+        # Pre-0.7 bundles used the same version for the app and its helpers.
+        with (args.installed / "Contents/Info.plist").open("rb") as stream:
+            helper_version = plistlib.load(stream).get("Agent2SSHHelperVersion", current["version"])
+        UPGRADE.require(daemon["health"].get("version") == helper_version,
+                        "daemon health version differs from the installed helper version")
     gui = [row["pid"] for row in daemon["mapped_processes"]
            if row["binary"] == UPGRADE.EXECUTABLE and row["matches_installed"] and row["uid"] == os.getuid()
            and row["path"] == str(args.installed / UPGRADE.EXECUTABLE)]
