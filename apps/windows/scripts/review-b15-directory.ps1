@@ -407,7 +407,7 @@ function Reveal-FromKey {
 function Toggle-DisplayOwner {
     Click Display
     $option = Await { Ui RegisteredConnectionsDisplay-owner -popup } 'Owner display option missing.'
-    Invoke-Node $option
+    $option.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
     $null = Await { (Text Display) -like '*（1）*' } 'Owner display preference did not apply.'
 }
 function Close-Filters {

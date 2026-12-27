@@ -14,14 +14,24 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    private sealed class ReorderableTerminalTab(MainWindow owner) : TabViewItem
+    private TabViewItem CreateTerminalTab()
     {
-        protected override void OnPointerPressed(PointerRoutedEventArgs e)
+        // Use the stock WinUI item so it receives the built-in header and close button
+        // template. Intercept the bubbling press inside that template, before TabViewItem
+        // selects a background pane and marks its output read.
+        var item = new TabViewItem();
+        item.Loaded += (_, _) =>
         {
-            // Delay mouse selection until release. Dragging a background tab must not
-            // activate its pane, replace the input editor or mark its output read.
-            if (Tag is TerminalTabGroup group && owner.PressTerminalTab(group, e)) e.Handled = true;
-            else base.OnPointerPressed(e);
+            if (VisualTreeHelper.GetChildrenCount(item) == 0 ||
+                VisualTreeHelper.GetChild(item, 0) is not UIElement content) return;
+            content.PointerPressed -= Press;
+            content.PointerPressed += Press;
+        };
+        return item;
+
+        void Press(object sender, PointerRoutedEventArgs e)
+        {
+            if (item.Tag is TerminalTabGroup group && PressTerminalTab(group, e)) e.Handled = true;
         }
     }
 

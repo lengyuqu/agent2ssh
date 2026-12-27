@@ -212,7 +212,7 @@ public sealed partial class MainWindow
             var py = Math.Max(1u, cellHeightPx);
             vt.Resize(columns, rows, px, py);
             var session = new PtySession(profile.Name, vt, columns, rows);
-            var group = split?.Group ?? new TerminalTabGroup(new ReorderableTerminalTab(this));
+            var group = split?.Group ?? new TerminalTabGroup(CreateTerminalTab());
             int number = Panes.Where(tab => tab.Host.Name == profile.Name).Select(tab => tab.Number).DefaultIfEmpty().Max() + 1;
             var created = new TerminalPane(profile, number, ++nextPaneId, session, group, source)
             {
