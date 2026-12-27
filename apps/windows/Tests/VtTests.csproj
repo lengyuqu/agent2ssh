@@ -17,6 +17,7 @@
     <Compile Include="../App/RegisteredFilesPlanner.cs;../App/RegisteredFilesTransfer.cs;../App/RegisteredFilesQueue.cs" LinkBase="App" />
     <Compile Include="../App/TerminalTabOrder.cs" LinkBase="App" />
     <Compile Include="../App/RegisteredDirectoryModel.cs" LinkBase="App" />
+    <Compile Include="../App/RegisteredNotificationSession.cs" LinkBase="App" />
     <Compile Include="../App/TopologyModel.cs" LinkBase="App" />
     <Compile Include="../App/TopologyNavigationModel.cs" LinkBase="App" />
     <Compile Include="../App/PingNavigationModel.cs" LinkBase="App" />

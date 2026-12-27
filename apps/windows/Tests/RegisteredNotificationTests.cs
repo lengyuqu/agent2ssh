@@ -6,6 +6,11 @@ internal static class RegisteredNotificationTests
 {
     internal static void Verify()
     {
+        RegisteredNotificationSession.RequireActiveSession(1, 0, 1);
+        foreach (var (level, state, flags) in new[] { (1, 0, 0), (1, 0, -1), (1, 4, 1), (2, 0, 1) })
+            Expect(RegisteredNotificationProblem.Locked, () =>
+                RegisteredNotificationSession.RequireActiveSession(level, state, flags));
+        Console.WriteLine("PASS B18 locked, unknown and disconnected session notification refusal");
         var now = DateTimeOffset.UtcNow;
         var broker = Guid.NewGuid();
         var peer = Guid.NewGuid();

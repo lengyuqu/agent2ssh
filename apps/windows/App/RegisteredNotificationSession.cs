@@ -19,11 +19,18 @@ internal static class RegisteredNotificationSession
             // WTSINFOEXW begins with the info level and an eight-byte-aligned
             // union on this app's x64 target. The level-1 prefix is session ID,
             // connection state and the Windows session lock flag.
-            if (length < Marshal.SizeOf<SessionInfo>() || Marshal.PtrToStructure<SessionInfo>(buffer) is not
-                { Level: 1, State: Active, Flags: Unlocked })
+            if (buffer == IntPtr.Zero || length < Marshal.SizeOf<SessionInfo>())
                 throw new RegisteredNotificationException(RegisteredNotificationProblem.Locked);
+            var session = Marshal.PtrToStructure<SessionInfo>(buffer);
+            RequireActiveSession(session.Level, session.State, session.Flags);
         }
         finally { WTSFreeMemory(buffer); }
+    }
+
+    internal static void RequireActiveSession(int level, int state, int flags)
+    {
+        if (level != 1 || state != Active || flags != Unlocked)
+            throw new RegisteredNotificationException(RegisteredNotificationProblem.Locked);
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 20)]
