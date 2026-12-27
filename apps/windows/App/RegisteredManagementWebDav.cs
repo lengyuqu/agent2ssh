@@ -170,8 +170,14 @@ internal sealed partial class RegisteredManagementWindow
                     if (pull.RemotePath != latest.RemotePath || !WebDavModel.RestoreDownloadIdUsable(pull.Id, out _) ||
                         string.IsNullOrWhiteSpace(pull.Path) || pull.Bytes <= 0)
                         throw new InvalidDataException("下载回执与确认目标不一致。");
+                    // Compare the receipt with the just-verified snapshot. The older view can
+                    // have a lower uptime for the same instance, which correctly looks like
+                    // a restart if passed as the *new* side of SameTarget.
+                    if (!NavigationCurrent(target.Connection) || !target.Connection.SameTarget(fresh.Connection))
+                        throw new DaemonInstanceChangedException();
+                    current = fresh;
                     downloaded = new RegisteredWebDavDownload(fresh.Connection, latest.Target, pull);
-                    PaintWebDav();
+                    ShowSavedWebDav(latest);
                     return $"已校验备份 {pull.Id} · {pull.FileCount} 个文件 · 对端暂存路径 {pull.Path}。";
                 default:
                     bool cloud = action == RegisteredWebDavAction.RestoreLatest;

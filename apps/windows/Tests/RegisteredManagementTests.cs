@@ -53,6 +53,11 @@ internal static class RegisteredManagementTests
             !downloaded.Matches(connection with { Peer = peer with { InstanceId = Guid.NewGuid() } }, saved.Target) &&
             !downloaded.Matches(connection with { Local = local with { InstanceId = Guid.NewGuid() } }, saved.Target),
             "download is pinned to both instances, registry and backup path");
+        var older = connection with { Local = local with { UptimeSecs = 5 }, Peer = peer with { UptimeSecs = 5 } };
+        var fresh = connection with { Local = local with { UptimeSecs = 20 }, Peer = peer with { UptimeSecs = 21 } };
+        var receipt = downloaded with { Binding = fresh };
+        Check(older.SameTarget(fresh) && receipt.Matches(fresh, saved.Target) && !receipt.Matches(older, saved.Target),
+            "a fresh download requires the verified current view, not an older uptime or a restart");
         var request = saved.Target.Request(downloaded.Result.Id);
         Check(request["download_id"]?.GetValue<string>() == downloaded.Result.Id &&
             request["expected_target"]?["remote_path"]?.GetValue<string>() == saved.RemotePath,
