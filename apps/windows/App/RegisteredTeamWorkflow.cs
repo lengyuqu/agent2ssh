@@ -209,6 +209,7 @@ internal sealed partial class RegisteredTeamWindow
     private async Task HandleUnknown(PendingTeamWrite attempt, CancellationToken ct)
     {
         pending = attempt;
+        if (attempt is PendingTemplate) rollbackSnapshot = null;
         reviewed = false;
         Set(status, "提交结果待确认。正在回读原登记服务，写入请求未重发。");
         await ReviewPending(ct);
@@ -249,12 +250,13 @@ internal sealed partial class RegisteredTeamWindow
 
     private async Task Acknowledge(CancellationToken ct)
     {
-        if (!reviewed || !HasUnknown || !await Confirm("结束这次结果核对？", PendingDescription() +
+        if (!reviewed || pending is not { } attempt || !await Confirm("结束这次结果核对？", PendingDescription() +
             "\n请先记录对端状态。原回执仍保留为待确认。", "结束核对")) return;
         ct.ThrowIfCancellationRequested();
         pending = null;
         reviewed = false;
         ClearPlan();
-        Set(status, "已结束结果核对。再次导入需要重新预览并确认。");
+        Set(status, attempt is PendingImport ? "已结束结果核对。再次导入需要重新预览并确认。" :
+            "已结束结果核对。再次应用模板需要重新确认。");
     }
 }
