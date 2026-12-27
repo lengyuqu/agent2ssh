@@ -93,7 +93,7 @@ def file_digest(path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def tree_digest(root):
+def tree_digest(root, *, estimate=False):
     """Fingerprint names, modes and files without following links outside the copy."""
     digest = hashlib.sha256()
     size = 0
@@ -110,7 +110,9 @@ def tree_digest(root):
                 payload = None
             elif stat.S_ISREG(mode):
                 size += max(info.st_size, info.st_blocks * 512)
-                payload = file_digest(path)
+                payload = None if estimate else file_digest(path)
+            elif estimate and stat.S_ISSOCK(mode):
+                continue  # A running daemon's socket is not part of an offline backup.
             else:
                 raise Refused(f"unsupported special file at {path.relative_to(root)}")
             entry = (str(path.relative_to(root)), mode, payload)
@@ -130,8 +132,9 @@ def bundle(path, *, require_installer=False):
     info_path = no_symlink(path / "Contents/Info.plist")
     with info_path.open("rb") as handle:
         info = plistlib.load(handle)
+    channel = info.get("NativeUpdateChannel", None if require_installer else "stable")
     require(info.get("CFBundleIdentifier") == BUNDLE_ID and info.get("CFBundleExecutable") == "Agent2SSHNative"
-            and info.get("CFBundlePackageType") == "APPL" and info.get("NativeUpdateChannel") == "stable",
+            and info.get("CFBundlePackageType") == "APPL" and channel == "stable",
             f"unexpected native bundle identity or channel: {path}")
     version = info.get("CFBundleShortVersionString")
     build, = version_tuple(info.get("CFBundleVersion"), 1)
@@ -323,7 +326,7 @@ def observe_activity(endpoint, token, legacy):
         ("file_transfers", "/transfers", "transfers", lambda x: has_state(
             x, "status", ("running",), ("paused", "failed", "succeeded", "unknown"))),
         ("forwards", "/forwards/stats", None, lambda x: has_state(
-            x, "state", ("active", "starting", "stopping_error"), ("stopped", "failed"))),
+            x, "state", ("active", "starting", "stopping_error"), ("stopped", "error"))),
         ("playbook_runs", "/playbooks/runs", "runs", lambda x: not bool_field(x, "finished")),
     )
     counts, errors = {}, {}
@@ -357,7 +360,9 @@ def check_profile_lock(path):
 
 def probe_profile(profile, app, current, mappings, endpoint, *, offline):
     process = matching_processes(app, [current, *mappings])
-    report = {"address": f"{endpoint[0]}:{endpoint[1]}", "recorded_pid": None, "listeners": [],
+    host, port = endpoint
+    display_host = f"[{host}]" if ":" in host else host
+    report = {"address": f"{display_host}:{port}", "recorded_pid": None, "listeners": [],
               "state": "offline", "mapped_processes": process, "activity": {}, "blockers": [], "warnings": []}
     blockers, warnings = report["blockers"], report["warnings"]
     live = []
@@ -413,12 +418,12 @@ def probe_profile(profile, app, current, mappings, endpoint, *, offline):
     try:
         health = http_get(endpoint, "/health")
         require(isinstance(health, dict) and health.get("ok") is True, "/health did not report a healthy daemon")
+        report["health"] = {key: health[key] for key in ("pid", "config_dir", "version", "instance_id", "uptime_secs")
+                            if isinstance(health.get(key), (str, int))}
         health_path = health.get("config_dir")
         require(health.get("pid") == pid and isinstance(health_path, str) and Path(health_path).is_absolute()
                 and Path(health_path).resolve() == profile,
                 "/health PID or config_dir differs from the local executable, listener or selected profile")
-        report["health"] = {key: health[key] for key in ("pid", "config_dir", "version", "instance_id", "uptime_secs")
-                            if isinstance(health.get(key), (str, int))}
         legacy = not isinstance(health.get("instance_id"), str) or not health["instance_id"].strip()
         if legacy:
             blockers.append("legacy daemon identity is unverified: /health has no instance_id; review the read-only evidence")
@@ -608,7 +613,7 @@ def run_upgrade(args, report):
         report["candidate_app"] = candidate
         new_candidate(candidate, current, args)
     if operation == "preflight":
-        free_space(snapshot.parent, current["bytes"] + tree_digest(profile)["bytes"])
+        free_space(snapshot.parent, current["bytes"] + tree_digest(profile, estimate=True)["bytes"])
         free_space(app.parent, candidate["bytes"])
     elif not report["blockers"]:
         if operation == "backup":
