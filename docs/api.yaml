@@ -934,6 +934,9 @@ components:
           items: { type: string }
         secret: { type: string, nullable: true }
 
+        expected_revision: { type: string, description: Required for a bound write. }
+        retain_secret: { type: boolean, default: false, description: Preserve the remote signing secret on a bound write. }
+
     WebhookConfigView:
       type: object
       required: [url, events, secret, revision]
@@ -949,6 +952,7 @@ components:
           type: array
           items: { type: string }
         secret: { type: string, nullable: true }
+        secret_configured: { type: boolean, description: Returned for bound requests. }
         revision: { type: string, description: "Opaque 32-hex revision of the saved configuration." }
 
     WebhookDeliveryResult:
@@ -2139,10 +2143,41 @@ paths:
       responses:
         "101":
           description: Upgraded to a terminal WebSocket.
+        "400":
+          description: Invalid container selection or host.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires an unrestricted administrator and an open gate.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "409":
           description: Instance or selected container identity changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Session limit reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: Runtime unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "501":
           description: Interactive container PTY transport unavailable on this platform.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /remote-service/netcatty:
     post:
       summary: Preview or apply a Netcatty migration on the selected service
@@ -9474,9 +9509,10 @@ paths:
         Returns the saved configuration plus a deterministic `revision` digest
         of its exact URL, events and secret. The revision is unchanged across
         daemon restarts until the saved contents change. Reading performs no
-        outbound request. As before, this route returns the saved `secret` for
-        the settings round-trip; the new `/webhook/test` and `/webhook/status`
-        responses never include the secret or the target URL.
+        outbound request. A local round-trip returns the configured secret.
+        A bound request receives only secret_configured and a null secret.
+        For bound writes, send expected_revision and choose retain_secret
+        to keep the existing value without sending it to the client.
       responses:
         "200":
           content:
@@ -9505,6 +9541,16 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/WebhookConfigView" }
+        "400":
+          description: Cannot both retain and replace the signing secret.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The expected revision changed or a configuration write is pending.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "401":
           description: Missing or invalid bearer token.
           content:
@@ -11926,12 +11972,27 @@ paths:
         collection. Works even while `enabled` is false, matching the desktop
         panel. Returns the updated status on success; a wrong password or
         timeout is 502 and records a failed status.
+        Bound remote requests must include the target confirmed in the UI.
+        Legacy local clients may omit the request body.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expected_target: { $ref: "#/components/schemas/DesktopWebDavTarget" }
       responses:
         "200":
           description: Connection test succeeded; status updated.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DesktopWebDavStatus" }
+        "413":
+          description: The `axum::body::Bytes` extractor rejected the oversized request before dispatch.
+          content:
+            text/plain:
+              schema: { type: string }
         "400":
           description: Configuration is missing or invalid (for example no URL or bad remote path).
           content:
@@ -12032,12 +12093,27 @@ paths:
         directory's `webdav-downloads/` folder as a download id. Live
         configuration files are not modified; only `POST /webdav/restore`
         applies a backup.
+        Bound remote requests must include the target confirmed in the UI.
+        Legacy local clients may omit the request body.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expected_target: { $ref: "#/components/schemas/DesktopWebDavTarget" }
       responses:
         "200":
           description: The verified download and its local path.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DesktopWebDavPullResult" }
+        "413":
+          description: The `axum::body::Bytes` extractor rejected the oversized request before dispatch.
+          content:
+            text/plain:
+              schema: { type: string }
         "400":
           description: Invalid configuration, missing sync password, or the downloaded backup is corrupt or cannot be decrypted (wrong password).
           content:

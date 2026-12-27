@@ -8712,8 +8712,11 @@ async fn terminal_attach(
 #[cfg(unix)]
 use remote_workflow::container_pty::attach as container_terminal_attach;
 #[cfg(not(unix))]
-async fn container_terminal_attach() -> StatusCode {
-    StatusCode::NOT_IMPLEMENTED
+async fn container_terminal_attach() -> (StatusCode, Json<ErrorBody>) {
+    err(
+        StatusCode::NOT_IMPLEMENTED,
+        "This service has no interactive container PTY",
+    )
 }
 
 enum TerminalBackend {
