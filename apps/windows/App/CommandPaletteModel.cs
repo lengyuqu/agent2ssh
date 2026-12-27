@@ -143,6 +143,7 @@ internal static class CommandPaletteModel
         new("settings-webhook", "设置：Webhook 通知", "配置 Webhook URL、密钥与事件", "设置", "settings webhook 通知 推送 事件 url"),
         new("settings-highlight", "设置：终端高亮", "管理终端高亮规则（启用、编辑、恢复默认）", "设置", "settings highlight 高亮 终端 规则 颜色"),
         new("settings-webdav", "设置：WebDAV 备份", "配置 WebDAV 加密备份、测试连接、上传、下载校验与恢复", "设置", "settings webdav 备份 云 恢复 同步 上传 下载"),
+        new("open-registered-webdav", "登记服务 WebDAV 立即同步", "选择登记服务并核对上传目标", "工具", "registered webdav backup 登记服务备份"),
         new("open-webdav-sync", "WebDAV 立即同步", "确认后上传本机加密备份到已保存的 WebDAV 目标", "工具", "webdav sync now quick upload 快捷同步 立即上传"),
         new("open-execution-ping", "连通性检测", "打开 Ping 页，查看结果或手动检测已配置主机", "工具", "ping connectivity 连通性探测"),
         new("open-execution", "打开执行工作台", "单机 / 批量 / 对比 / Ping", "工具", "execution exec 执行 工作台 批量 对比 ping"),
@@ -166,7 +167,7 @@ internal static class CommandPaletteModel
         "nav-occupancy", "nav-connections", "nav-jobs", "nav-transfers", "nav-playbook-runs", "nav-files",
         "nav-file-batch", "nav-independent-files", "nav-approval-review", "nav-registered-activity", "nav-registered-connections",
         "nav-registered-palette", "nav-registered-files", "nav-registered-management",
-        "nav-registered-keys", "open-webdav-sync", "nav-registered-settings", "open-execution-input", "open-execution-single",
+        "nav-registered-keys", "open-registered-webdav", "open-webdav-sync", "nav-registered-settings", "open-execution-input", "open-execution-single",
         "open-execution-batch", "open-execution-ping", "open-execution-local"
     ];
 

@@ -532,6 +532,14 @@ public sealed partial class MainWindow
             case "nav-recording": OpenManagementSection(RecordingPaneIndex); break;
             case "nav-registered-palette": OpenRegisteredPalette(); break;
             case "nav-registered-files": OpenRegisteredFiles(); break;
+            case "open-registered-webdav":
+                if (MayOpenServiceTools)
+                {
+                    var management = ManagementWorkspace();
+                    management.Activate();
+                    management.PrepareWebDav();
+                }
+                break;
             case "nav-registered-management": OpenRegisteredManagement(); break;
             case "nav-registered-activity": OpenRegisteredActivity(); break;
             case "nav-registered-connections": OpenRegisteredConnections(); break;

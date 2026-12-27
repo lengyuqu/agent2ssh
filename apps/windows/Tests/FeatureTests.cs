@@ -797,6 +797,7 @@ internal static class FeatureTests
 
         var builtIn = CommandPaletteModel.BuiltIn;
         foreach (var (query, id) in new[] { ("登记服务命令面板", "nav-registered-palette"),
+            ("登记服务 WebDAV 立即同步", "open-registered-webdav"),
             ("登记服务文件", "nav-registered-files"), ("登记服务管理", "nav-registered-management"),
             ("登记服务活动", "nav-registered-activity"),
             ("registered activity", "nav-registered-activity"), ("登记服务拓扑", "nav-registered-activity"),
