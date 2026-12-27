@@ -125,6 +125,31 @@ def webdav(case, root, local):
 
 
 @contextmanager
+def existing_session(root, peer, persistent):
+    request = OPERATIONS["request"]
+    base = "/sessions" if persistent else "/resident-sessions"
+    created = peer.request(base, {"host": "poc" if persistent else "local"})
+    sid = created["id"]
+    target = base + "/" + sid
+    try:
+        (root / "session-id").write_text(sid)
+        if persistent:
+            peer.request(target + "/write", {"input": "printf 'READ-%s\\n' M14\n"})
+            OPERATIONS["poll"](lambda: (peer.files / "shell-opened").exists(), bool, "fixture shell ready")
+        yield
+        assert any(row["id"] == sid for row in peer.request(base))
+        if persistent:
+            output = peer.request(target + "/read?timeout_ms=1500")
+            assert "READ-M14" in output["output"]
+            print("PASS locating the persistent session left its output available to the caller")
+        else:
+            assert not peer.request(target)["dead"]
+            print("PASS locating a resident shell left it running")
+    finally:
+        request(peer, target, method="DELETE")
+
+
+@contextmanager
 def check(case, endpoints):
     local, _, peer, secondary = endpoints
     root = local.root.parent
@@ -137,6 +162,9 @@ def check(case, endpoints):
     configs = [(e.profile / "hosts.json").read_bytes() for e in (local, peer)]
     if case == "control":
         with control(root, local, peer, secondary):
+            yield
+    elif case in ("session-read", "resident-close"):
+        with existing_session(root, peer, case == "session-read"):
             yield
     elif case.startswith("webdav"):
         with webdav(case, root, local):

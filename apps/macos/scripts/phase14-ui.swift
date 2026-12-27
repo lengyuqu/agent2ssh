@@ -126,6 +126,19 @@ case "sessions":
     _ = wait("session-create-target")
     _ = wait("session-create-preview")
     ensureAbsent("session-create-confirm")
+case "session-read", "resident-close":
+    let id = try String(contentsOf: bundle.deletingLastPathComponent().appending(path: "session-id"), encoding: .utf8)
+    if phase == "session-read" {
+        tool("ssh_session_read " + id)
+        _ = wait("session-row-" + id)
+        _ = wait("session-read-once")
+        ensureAbsent("session-read-output")
+    } else {
+        tool("resident_session_close " + id)
+        _ = wait("resident-row-" + id)
+        _ = wait("resident-close")
+    }
+    ensureAbsent("session-operation-confirm")
 case "resident":
     tool("resident_session_open local")
     _ = wait("session-create-target")

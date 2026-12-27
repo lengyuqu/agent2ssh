@@ -74,6 +74,8 @@ def drive(args, driver, case, setup=None, check=None):
         shells = [item.label for item in endpoints if (item.files / "shell-opened").exists()]
         if case == "tabs" and check is not None:
             assert shells == ["peer", "remote-beta"], shells
+        elif case == "session-read" and check is not None:
+            assert shells == ["peer"], shells
         elif case in ("ping", "peer-ping"):
             assert shells == ["beta" if case == "ping" else "remote-beta"], shells
         else:
