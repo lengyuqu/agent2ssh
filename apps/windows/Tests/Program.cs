@@ -11,6 +11,10 @@ try
     LayoutTests.Verify();
     HostDirectoryTests.Verify();
     HostNavigationTests.Verify();
+    HostFilesTests.Verify();
+    HostSortTests.Verify();
+    TunnelFilterTests.Verify();
+    Console.WriteLine("PASS B12 host files, sort and tunnel filter models");
     TopologyTests.Verify();
     TunnelBatchTests.Verify();
     WorkspaceTests.Verify();

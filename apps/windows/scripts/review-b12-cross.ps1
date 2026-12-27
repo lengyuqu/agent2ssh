@@ -19,11 +19,18 @@ function Active-TunnelHost([string]$name) {
         (Label TunnelFilterCount) -eq '可见 0 / 共 0 条'
 }
 function Add-FixtureMarker($endpoint, [string]$marker) {
-    $py = 'from pathlib import Path; import sys; (Path.home() / sys.argv[1]).write_text(sys.argv[1])'
-    & $docker exec -u $endpoint.User $endpoint.Container python3 -c $py $marker
+    $py = 'from pathlib import Path; import sys; p=Path(sys.argv[2]); p.mkdir(); (p / sys.argv[1]).write_text(sys.argv[1])'
+    & $docker exec -u $endpoint.User $endpoint.Container python3 -c $py $marker $markerDir
     Check ($LASTEXITCODE -eq 0) 'Unable to prepare independent SSH directory marker'
 }
 function Check-FileEndpoint($endpoint, [string]$marker, [string]$other) {
+    Wait-Until {
+        (Label IndependentFilesRightAddress) -like "*:$($endpoint.Port)*" -and
+        (Ui IndependentFilesRightGo -popup).Current.IsEnabled -and
+        (Label IndependentFilesRightStatus) -match '^目录为空|^共 \d+ 项'
+    } 'File endpoint is not ready.'
+    Set-Field IndependentFilesRightPath $markerDir
+    Invoke-Ui IndependentFilesRightGo
     Wait-Until {
         (Label IndependentFilesLeftAddress) -like '*本机*' -and
         (Label IndependentFilesRightAddress) -like "*:$($endpoint.Port)*" -and
@@ -37,6 +44,7 @@ $hostFile = Join-Path $config 'hosts.json'
 $initial = (Get-FileHash -LiteralPath $hostFile).Hash
 $one = "a-$runId.txt"
 $two = "b-$runId.txt"
+$markerDir = "/tmp/b12-target-$runId"
 Add-FixtureMarker $left $one
 Add-FixtureMarker $right $two
 Assert-Target 0

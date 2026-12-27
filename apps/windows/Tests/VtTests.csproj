@@ -16,6 +16,7 @@
     <Compile Include="../App/HostDirectoryView.cs" LinkBase="App" />
     <Compile Include="../App/TopologyModel.cs" LinkBase="App" />
     <Compile Include="../App/TunnelBatchModel.cs" LinkBase="App" />
+    <Compile Include="../App/TunnelFilterModel.cs" LinkBase="App" />
     <Compile Include="../App/WorkspaceLayout.cs" LinkBase="App" />
     <Compile Include="../App/WorkspaceTransferModel.cs" LinkBase="App" />
     <!-- WA01 terminal SFTP batch model: per-file state, ids, directory steps and reconciliation. -->

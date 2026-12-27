@@ -19,10 +19,17 @@ function Open-HostFilesContext([string]$alias, [switch]$menuOnly) {
     Ensure-Sidebar
     Wait-Until { Host-Row $alias } "Host row $alias was unavailable"
     Foreground
-    $point = (Host-Row $alias).GetClickablePoint()
-    $hit = [Windows.Automation.AutomationElement]::FromPoint($point)
-    Check ($hit.Current.ProcessId -eq $app.Id) "Right-click point for $alias did not hit the candidate"
+    # A WinUI ListViewItem can lack a UIA clickable point. Verify the visible
+    # text area and its owning row under the cursor before sending a right click.
+    $bounds = (Host-Row $alias).Current.BoundingRectangle
+    $point = [Windows.Point]::new($bounds.Left + $bounds.Width / 2, $bounds.Top + $bounds.Height / 2)
     Check ([HostFilesMouse]::SetCursorPos([int]$point.X, [int]$point.Y)) "Could not point to host $alias"
+    Start-Sleep -Milliseconds 150
+    $hit = [Windows.Automation.AutomationElement]::FromPoint($point)
+    while ($hit -and $hit.Current.ProcessId -eq $app.Id -and !$hit.Current.Name.StartsWith("$alias  ")) {
+        $hit = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($hit)
+    }
+    Check ($hit -and $hit.Current.ProcessId -eq $app.Id -and $hit.Current.Name.StartsWith("$alias  ")) "Right-click point for $alias did not hit the candidate row"
     [HostFilesMouse]::mouse_event(0x0008, 0, 0, 0, [UIntPtr]::Zero)
     [HostFilesMouse]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
     Wait-Until { (Visible SidebarContextFiles) -and (Label SidebarContextFiles) -ceq '查看文件' } 'Host file context item not shown'
