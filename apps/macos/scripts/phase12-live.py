@@ -36,7 +36,7 @@ def seed(service, second):
         shell.write_text(shell.read_text().replace("echo PTY-", "touch shell-opened; echo PTY-"))
 
 
-def drive(args, driver, case):
+def drive(args, driver, case, setup=None, check=None):
     helpers = args.app / "Contents/Helpers"
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="a12-") as tmp, ExitStack() as stack:
         root = Path(tmp)
@@ -45,12 +45,16 @@ def drive(args, driver, case):
         ]
         seed(local, beta)
         seed(peer, remote_beta)
+        if setup:
+            setup(case, endpoints)
         peer.start()
         local.register(peer)
         local.start()
         if case.startswith("topology"):
             local.request("/forwards", {"host": "poc", "direction": "local", "bind_port": 0,
                                         "target_host": "127.0.0.1", "target_port": 8222})
+        if check:
+            stack.enter_context(check(case, endpoints))
         app = root / "Navigation Fixture.app"
         shutil.copytree(args.app, app, symlinks=True)
         info = app / "Contents/Info.plist"
@@ -68,7 +72,9 @@ def drive(args, driver, case):
         subprocess.run([driver, str(gui.pid), app, case], check=True, timeout=125)
         assert gui.poll() is None
         shells = [item.label for item in endpoints if (item.files / "shell-opened").exists()]
-        if case in ("ping", "peer-ping"):
+        if case == "tabs" and check is not None:
+            assert shells == ["peer", "remote-beta"], shells
+        elif case in ("ping", "peer-ping"):
             assert shells == ["beta" if case == "ping" else "remote-beta"], shells
         else:
             assert not shells, shells
@@ -84,7 +90,7 @@ def drive(args, driver, case):
         print("PASS", case, "verified SSH target and no unintended dispatch", flush=True)
 
 
-def main():
+def main(*, suite="phase12", setup=None, check=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
@@ -97,14 +103,18 @@ def main():
     if not __debug__ or not all(c.replace("-", "").isalnum() for c in args.cases):
         parser.error("Use valid case names with Python assertions enabled")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", args.app], check=True)
-    driver = args.evidence / "phase12-ui"
-    subprocess.run(["xcrun", "swiftc", HERE / "phase12-ui.swift", "-o", driver], check=True, timeout=75)
+    driver = args.evidence / f"{suite}-ui"
+    # Share the AppKit fixture checks, foreground activation and AX helpers.
+    source = args.evidence / "main.swift"
+    source.write_text((HERE / "navigation-ax.swift").read_text() + "\n" +
+                      (HERE / f"{suite}-ui.swift").read_text())
+    subprocess.run(["xcrun", "swiftc", source, "-o", driver], check=True, timeout=75)
     failures = []
     with foreground(args.lock_root, 60):
         for case in args.cases:
             print("START", case, flush=True)
             try:
-                drive(args, driver, case)
+                drive(args, driver, case, setup, check)
             except Exception as error:
                 print("FAIL", case, error, flush=True)
                 failures.append(case)

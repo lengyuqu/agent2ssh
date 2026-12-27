@@ -5076,3 +5076,31 @@
 "%@ 条关联隧道已无法定位。" = "Related tunnels no longer located: %@.";
 "拓扑目标" = "Topology Destination";
 "当前远程服务不支持连通性检查。" = "This registered service does not support connectivity checks.";
+
+"主机引用或服务已变化，请刷新后重试。" = "The host reference or service has changed. Refresh and try again.";
+
+"收起引用主机" = "Show fewer hosts";
+
+"展开全部引用主机" = "Show all linked hosts";
+"显示 %@ 条规则" = "%@ rules shown";
+"按隧道所属主机筛选" = "Filter by tunnel host";
+"全选可见规则" = "Select All Visible Rules";
+"选择隧道 %@" = "Select tunnel %@";
+"已显示全部主机以定位关联隧道。" = "Showing all hosts to reveal the related tunnels.";
+"对所选的 %@ 条可见隧道执行操作？" = "Run this action on %@ selected visible tunnels?";
+"可见规则或服务已变化，请重新选择。" = "The visible rules or service changed. Select the tunnels again.";
+"正在确认连接状态…" = "Checking connection status…";
+"服务离线，连接状态未知。" = "Service offline. Connection status is unknown.";
+"查看连接状态需要完整登记和管理员令牌。" = "Connection status requires an unrestricted registration and administrator token.";
+"连接状态需要两端 daemon 支持远程管理。" = "Connection status requires remote management support on both daemons.";
+"暂时无法读取连接状态。" = "Connection status is temporarily unavailable.";
+"当前远程服务离线或尚未就绪。" = "The selected remote service is offline or not ready.";
+"请先处理当前执行草稿，再从命令面板切换主机。" = "Finish or clear the current execution draft before switching hosts from the command palette.";
+"预填主机执行：%@" = "Prepare command for %@";
+"打开主机文件：%@" = "Open files on %@";
+"定位后台任务：%@" = "Find background task %@";
+"打开片段预览：%@" = "Preview snippet %@";
+"请先选择当前远程服务中的主机。" = "Select a host from the current remote service first.";
+"当前远程服务的命令面板没有此 MCP 工具的入口。" = "This MCP tool has no command palette action for the current remote service.";
+
+"该主机已删除或连接配置已变化，请重新选择。" = "The host was deleted or its connection settings changed. Select it again.";

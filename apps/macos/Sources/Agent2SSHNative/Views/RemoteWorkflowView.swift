@@ -120,7 +120,7 @@ struct RemoteWorkflowView: View {
         let matches = query.isEmpty ? workspace.hosts : workspace.hosts.filter {
             $0.name.localizedCaseInsensitiveContains(query) || $0.address.localizedCaseInsensitiveContains(query)
         }
-        return hostSortOrder.sorted(matches)
+        return hostSortOrder.sorted(matches, connectionRanks: workspace.remoteConnectionState.statuses.mapValues(\.rank))
     }
 
     var body: some View {
@@ -204,6 +204,10 @@ struct RemoteWorkflowView: View {
                   request.scope.workspace === workspace else { return }
             navigateModule(request, revealMainWindow: true)
         }
+        .onReceive(NotificationCenter.default.publisher(for: RemotePaletteRequest.notification)) { notice in
+            guard let request = notice.object as? RemotePaletteRequest else { return }
+            navigatePalette(request)
+        }
     }
 
     private var navigationSource: NavigationModule {
@@ -262,6 +266,53 @@ struct RemoteWorkflowView: View {
             workspace.sessions.navigate(to: .resident(id: nil))
             page = .sessions
         case .dashboard, .activity, .topology, .proxies, .recordings, .keys, .sync, .config, .containers:
+            break
+        }
+    }
+
+    private func navigatePalette(_ request: RemotePaletteRequest) {
+        guard workspace.isPresentedService, !navigationBlocked, !workspace.isCommandPaletteOpen,
+              operationDetails == nil, !workspace.broadcastPresented, !workspace.remoteSnippetsPresented,
+              workspace.pendingSnippet == nil, ModuleNavigationInput.allowsNavigation(),
+              request.availability(in: workspace).isEnabled else { return }
+
+        switch request.action {
+        case .module(.hosts):
+            page = .terminal
+            navigatingHosts = true
+            searching = true
+        case .module(let module):
+            navigateModule(ModuleNavigationRequest(module: module, scope: navigationScope))
+        case .host(.locate, let host):
+            guard let route = host.route else { return }
+            navigatingHosts = workspace.navigateToInspectedHost(host.alias, openTerminal: false, expectedRoute: route)
+        case .host(.execute, let host):
+            let target = SingleTarget.host(host.alias)
+            if let model = workspace.execution.model, model.mode == .single, model.singleTarget == target {
+                workspace.execution.showWindow()
+            } else {
+                workspace.execution.launch(target: target)
+            }
+        case .host(.files, let host):
+            let target = IndependentFileHostTarget(workspace: workspace, alias: host.alias)
+            workspace.fileBrowser.open(workspace, target: target)
+        case .terminal(let id, _):
+            guard let session = workspace.tabs.sessions.first(where: { $0.id == id }) else { return }
+            page = .terminal
+            workspace.tabs.displayed = true
+            workspace.selectTerminal(session)
+            session.focus()
+        case .approval(let approval, _):
+            page = .approvals
+            workspace.locateRequest = LocateRequest(target: .approval(approval.id), revision: request.scope.revision)
+        case .tasks(let id):
+            page = .tasks
+            workspace.mcpTaskLocation = id.map { McpTaskLocation(id: $0, revision: request.scope.revision) }
+        case .snippets:
+            workspace.remoteSnippetsPresented = true
+        case .snippet(let snippet, _):
+            operationDetails = .snippet(snippet)
+        case .unavailable:
             break
         }
     }
@@ -353,7 +404,8 @@ struct RemoteWorkflowView: View {
         switch page {
         case .terminal: EmptyView()
         case .tasks:
-            SharedTasksView(workspace: workspace)
+            SharedTasksView(workspace: workspace, locateFromMCP: true)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("remote-workflow-task-list")
         case .sessions where workspace.remoteOperationsSupported:
             SessionsView(workspace: workspace, layout: layout)
@@ -410,37 +462,48 @@ struct RemoteWorkflowView: View {
     }
 
     private var hosts: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let connectionState = workspace.remoteConnectionState
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 TextField(L("搜索主机"), text: $hostQuery)
                     .focused($searching)
                     .accessibilityIdentifier("remote-workflow-host-search")
-                HostSortMenu(order: $hostSortOrder, identifier: "remote-workflow-host-sort",
-                             showsConnectionStatus: false)
+                HostSortMenu(order: $hostSortOrder, identifier: "remote-workflow-host-sort")
             }
             .padding(6)
+            if let summary = connectionState.summary {
+                Text(summary)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .accessibilityIdentifier("remote-workflow-host-status-summary")
+            }
             ScrollViewReader { reader in
                 List(shownHosts) { host in
                     let filesTarget = IndependentFileHostTarget(workspace: workspace, alias: host.name, matching: host)
                     HStack(spacing: 6) {
-                        Button {
-                            workspace.selected = host.name
-                            if workspace.remoteAllowsTerminal {
-                                page = .terminal
-                                workspace.openTerminal(for: host.name)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Button {
+                                workspace.selected = host.name
+                                if workspace.remoteAllowsTerminal {
+                                    page = .terminal
+                                    workspace.openTerminal(for: host.name)
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(host.name)
+                                        .fontWeight(workspace.selected == host.name ? .semibold : .regular)
+                                    Text(host.address).font(.caption).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(host.name)
-                                    .fontWeight(workspace.selected == host.name ? .semibold : .regular)
-                                Text(host.address).font(.caption).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .disabled(!workspace.available)
+                            .accessibilityIdentifier("remote-workflow-host-\(host.name)")
+                            Text(connectionState.statuses[host.name]?.title ?? L("状态未知"))
+                                .font(.caption).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("remote-workflow-host-status-\(host.name)")
                         }
-                        .buttonStyle(.plain)
-                        .disabled(!workspace.available)
-                        .accessibilityIdentifier("remote-workflow-host-\(host.name)")
                         Button(L("打开文件管理"), systemImage: "folder") {
                             workspace.fileBrowser.open(workspace, target: filesTarget)
                         }

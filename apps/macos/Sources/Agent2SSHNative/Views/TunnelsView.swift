@@ -14,6 +14,7 @@ struct TunnelsView: View {
     @State private var showingCreationBatch = false
     @State private var deletion: Tunnel?
     @State private var selectedRules: Set<UUID> = []
+    @State private var batchConfirmation: TunnelControlSelection?
     @State private var batchOperation: UUID?
     private var batchBusy: Bool { batchOperation != nil }
     @State private var batchMessage: String?
@@ -34,20 +35,29 @@ struct TunnelsView: View {
         return Set(target.ruleIDs).intersection(current.ruleIDs)
     }
 
+    private var currentScope: TunnelListScope {
+        TunnelListScope(sorted: store.sorted, host: store.hostFilter,
+                        revealing: topologyTarget.map(matchingRules(for:)) ?? [])
+    }
+
     var body: some View {
         let target = topologyTarget
         let relatedIDs = target.map(matchingRules(for:)) ?? []
+        let scope = TunnelListScope(sorted: store.sorted, host: store.hostFilter, revealing: relatedIDs)
         VStack(alignment: .leading, spacing: 0) {
             header
-            toolbar
+            toolbar(scope)
+            if store.loaded && store.capability != .unsupported {
+                filterBar(scope)
+            }
             if let target {
-                topologyLocation(target, relatedCount: relatedIDs.count)
+                topologyLocation(target, relatedCount: relatedIDs.count, filterLifted: scope.liftedForTopology)
             }
             if let batchMessage {
                 Text(batchMessage).font(.caption).foregroundStyle(.orange).padding(.horizontal, 12)
             }
             Divider()
-            content(relatedIDs: relatedIDs)
+            content(scope: scope, relatedIDs: relatedIDs)
         }
         .background(.background)
         .task {
@@ -55,15 +65,12 @@ struct TunnelsView: View {
             store.startPolling()
         }
         .onDisappear { store.stopPolling() }
-        .onChange(of: workspace.hostRevision) { _, _ in
-            batchOperation = nil
-            selectedRules.removeAll()
-            batchResults.removeAll()
-            batchMessage = nil
-        }
+        .onChange(of: workspace.instanceToken) { _, _ in clearBatchState() }
+        .onChange(of: workspace.hostRevision) { _, _ in clearBatchState() }
+        .onChange(of: scope.visibleIDs) { _, ids in selectedRules.formIntersection(ids) }
         .onChange(of: store.rules.map(\.id)) { _, ids in
-            selectedRules.formIntersection(ids)
-            batchResults = batchResults.filter { ids.contains($0.key) }
+            let current = Set(ids)
+            batchResults = batchResults.filter { current.contains($0.key) }
         }
         .sheet(item: $editor) { draft in
             TunnelEditor(workspace: workspace, draft: draft) { editor = nil }
@@ -90,11 +97,33 @@ struct TunnelsView: View {
         }
     }
 
-    private func topologyLocation(_ target: TopologyTunnelTarget, relatedCount: Int) -> some View {
+    private func clearBatchState() {
+        batchOperation = nil
+        batchConfirmation = nil
+        selectedRules.removeAll()
+        batchResults.removeAll()
+        batchMessage = nil
+    }
+
+    private func topologyLocation(_ target: TopologyTunnelTarget, relatedCount: Int, filterLifted: Bool) -> some View {
         let unavailableCount = target.unavailableCount + target.ruleIDs.count - relatedCount
         return VStack(alignment: .leading, spacing: 3) {
-            Label(L("拓扑目标 \(target.address) · 定位 \(relatedCount) 条隧道"), systemImage: "scope")
-                .accessibilityIdentifier("topology-tunnel-reveal")
+            HStack(alignment: .firstTextBaseline) {
+                Label(L("拓扑目标 \(target.address) · 定位 \(relatedCount) 条隧道"), systemImage: "scope")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("topology-tunnel-reveal")
+                Spacer(minLength: 4)
+                Button(L("关闭"), systemImage: "xmark") { workspace.topology.clearReveal() }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .help(L("关闭"))
+                    .accessibilityIdentifier("topology-tunnel-reveal-close")
+            }
+            if filterLifted {
+                Text(L("已显示全部主机以定位关联隧道。"))
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("topology-tunnel-filter-lifted")
+            }
             if !workspace.available {
                 Text(L("服务离线，显示缓存的拓扑位置。"))
                     .accessibilityIdentifier("topology-tunnel-offline")
@@ -111,12 +140,6 @@ struct TunnelsView: View {
     private var header: some View {
         HStack(spacing: 8) {
             Label(L("隧道"), systemImage: "arrow.left.arrow.right").font(.headline)
-            Text(store.rules.count.formatted()).font(.caption).foregroundStyle(.secondary)
-            if store.runningCount > 0 {
-                Label(L("\(store.runningCount) 个监听中"), systemImage: "bolt.horizontal.fill")
-                    .font(.caption).foregroundStyle(.green)
-                    .accessibilityIdentifier("tunnel-running-count")
-            }
             Spacer()
             if store.capability == .withoutStats {
                 Image(systemName: "questionmark.circle")
@@ -128,41 +151,153 @@ struct TunnelsView: View {
         .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
     }
 
-    private var toolbar: some View {
-        HStack(spacing: 8) {
-            Button(L("新建隧道…")) { editor = TunnelEditorDraft(host: workspace.selected ?? workspace.hosts.first?.name ?? "") }
-                .disabled(!canManage || workspace.hosts.isEmpty)
-                .accessibilityIdentifier("tunnel-new")
-            Button(L("批量创建…")) { openCreationBatch() }
-                .disabled(!canManage || workspace.hosts.isEmpty || workspace.hostRevision == nil)
-                .accessibilityIdentifier("tunnels-add-batch")
-            if workspace.supportsShared("forwards.control") {
-                Menu(L("批量")) {
-                    Button(L("全选")) { selectedRules = Set(store.rules.map(\.id)) }
-                    Button(L("取消选择")) { selectedRules.removeAll() }
-                    Divider()
-                    Button(L("启动所选")) { batch("start") }.disabled(!canControlSelected)
-                    Button(L("停止所选")) { batch("stop") }.disabled(!canControlSelected)
-                    Button(L("重启所选")) { batch("restart") }.disabled(!canControlSelected)
-                    Button(L("检测目标")) { batch("probe") }.disabled(!canControlSelected)
-                }
-                .disabled(batchBusy || !workspace.available)
-                .accessibilityIdentifier("tunnel-batch")
+    private func toolbar(_ scope: TunnelListScope) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                creationButtons
+                operationButtons(scope)
+                Spacer(minLength: 0)
             }
-            if batchBusy { ProgressView().controlSize(.small) }
-            Button(L("刷新"), systemImage: "arrow.clockwise") { store.reload() }
-                .labelStyle(.iconOnly)
-                .disabled(store.loading)
-                .help(L("重新读取规则与统计"))
-                .accessibilityIdentifier("tunnel-refresh")
-            if store.capability == .live, let total = totalSummary {
-                Text(total).font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("tunnel-totals")
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) { creationButtons }
+                HStack(spacing: 8) { operationButtons(scope) }
             }
-            Spacer()
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).padding(.bottom, 4)
+        .confirmationDialog(batchConfirmation?.action.title ?? "",
+                            isPresented: Binding(get: { batchConfirmation != nil },
+                                                 set: { if !$0 { batchConfirmation = nil } }),
+                            presenting: batchConfirmation) { selection in
+            Button(selection.action.title) {
+                batchConfirmation = nil
+                guard Set(selection.ids) == selectedRules else {
+                    batchMessage = L("可见规则或服务已变化，请重新选择。")
+                    return
+                }
+                control(selection, reportingStaleSelection: true)
+            }
+            .accessibilityIdentifier("tunnel-batch-confirm")
+            Button(L("取消"), role: .cancel) { batchConfirmation = nil }
+        } message: { selection in
+            Text(L("对所选的 \(selection.ids.count.formatted()) 条可见隧道执行操作？"))
+        }
+    }
+
+    @ViewBuilder private var creationButtons: some View {
+        Button(L("新建隧道…")) { editor = TunnelEditorDraft(host: workspace.selected ?? workspace.hosts.first?.name ?? "") }
+            .disabled(!canManage || workspace.hosts.isEmpty)
+            .accessibilityIdentifier("tunnel-new")
+        Button(L("批量创建…")) { openCreationBatch() }
+            .disabled(!canManage || workspace.hosts.isEmpty || workspace.hostRevision == nil)
+            .accessibilityIdentifier("tunnels-add-batch")
+    }
+
+    @ViewBuilder private func operationButtons(_ scope: TunnelListScope) -> some View {
+        if workspace.supportsShared("forwards.control") {
+            batchMenu(scope)
+        }
+        if batchBusy { ProgressView().controlSize(.small) }
+        Button(L("刷新"), systemImage: "arrow.clockwise") { store.reload() }
+            .labelStyle(.iconOnly)
+            .disabled(store.loading)
+            .help(L("重新读取规则与统计"))
+            .accessibilityIdentifier("tunnel-refresh")
+    }
+
+    private func batchMenu(_ scope: TunnelListScope) -> some View {
+        Menu(L("批量")) {
+            Button(L("全选可见规则")) { selectedRules = currentScope.visibleIDs }
+                .disabled(scope.visible.isEmpty)
+                .accessibilityIdentifier("tunnel-select-visible")
+            Button(L("取消选择")) { selectedRules.removeAll() }
+                .disabled(selectedRules.isEmpty)
+                .accessibilityIdentifier("tunnel-clear-selection")
+            Divider()
+            batchButton(.start, scope: scope)
+            batchButton(.stop, scope: scope)
+            batchButton(.restart, scope: scope)
+            batchButton(.probe, scope: scope)
+        }
+        .disabled(batchBusy || !workspace.isPresentedService)
+        .accessibilityIdentifier("tunnel-batch")
+    }
+
+    private func batchButton(_ action: TunnelControlAction, scope: TunnelListScope) -> some View {
+        Button(action.title) {
+            batchConfirmation = controlSelection(action, ids: selectedRules)
+        }
+        .disabled(!canControl(selectedRules, in: scope))
+        .accessibilityIdentifier("tunnel-batch-\(action.rawValue)")
+    }
+
+    private func filterBar(_ scope: TunnelListScope) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                filterMenu(scope)
+                filterSummary(scope)
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                filterMenu(scope)
+                filterSummary(scope)
+            }
+        }
+        .padding(.horizontal, 12).padding(.bottom, 6)
+    }
+
+    private func filterMenu(_ scope: TunnelListScope) -> some View {
+        let title = scope.host ?? L("全部主机")
+        return Menu {
+            hostFilterOption(nil, scope: scope)
+            if !scope.hosts.isEmpty { Divider() }
+            ForEach(scope.hosts, id: \.self) { alias in hostFilterOption(alias, scope: scope) }
+        } label: {
+            Label(title, systemImage: "line.3.horizontal.decrease.circle")
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .menuStyle(.borderlessButton)
+        .disabled(batchBusy)
+        .help(L("按隧道所属主机筛选"))
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("tunnel-host-filter")
+    }
+
+    private func hostFilterOption(_ alias: String?, scope: TunnelListScope) -> some View {
+        let title = alias ?? L("全部主机")
+        return Button {
+            guard !batchBusy else { return }
+            if topologyTarget != nil { workspace.topology.clearReveal() }
+            store.filterHosts(to: alias)
+            selectedRules.formIntersection(currentScope.visibleIDs)
+            batchMessage = nil
+        } label: {
+            if alias == scope.host { Label(title, systemImage: "checkmark") }
+            else { Text(title) }
+        }
+        .accessibilityIdentifier(alias.map { "tunnel-host-filter-host-\($0)" } ?? "tunnel-host-filter-all")
+    }
+
+    private func filterSummary(_ scope: TunnelListScope) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { filterSummaryItems(scope) }
+            VStack(alignment: .leading, spacing: 3) { filterSummaryItems(scope) }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private func filterSummaryItems(_ scope: TunnelListScope) -> some View {
+        Text(L("显示 \(scope.visible.count.formatted()) 条规则"))
+            .accessibilityIdentifier("tunnel-filter-count")
+        if scope.hasStats {
+            Label(L("\(scope.listeningCount) 个监听中"), systemImage: "bolt.horizontal.fill")
+                .foregroundStyle(scope.listeningCount > 0 ? Color.green : Color.secondary)
+                .accessibilityIdentifier("tunnel-running-count")
+            let bytes = ByteCountFormatter.string(fromByteCount: scope.totalBytes, countStyle: .binary)
+            Text(L("连接 \(scope.totalConnections.formatted()) · 流量 \(bytes)"))
+                .accessibilityIdentifier("tunnel-totals")
+        }
     }
 
     private func openCreationBatch(fresh: Bool = false) {
@@ -176,13 +311,7 @@ struct TunnelsView: View {
 
     private var canManage: Bool { store.capability != .unsupported && workspace.available }
 
-    private var totalSummary: String? {
-        guard store.hasRules else { return nil }
-        let bytes = ByteCountFormatter.string(fromByteCount: store.totalBytes, countStyle: .binary)
-        return L("连接 \(store.totalConnections.formatted()) · 流量 \(bytes)")
-    }
-
-    @ViewBuilder private func content(relatedIDs: Set<UUID>) -> some View {
+    @ViewBuilder private func content(scope: TunnelListScope, relatedIDs: Set<UUID>) -> some View {
         if let error = store.error, store.rules.isEmpty {
             unavailable(error)
         } else if store.capability == .unsupported {
@@ -192,7 +321,7 @@ struct TunnelsView: View {
         } else if store.rules.isEmpty {
             emptyState
         } else {
-            list(relatedIDs: relatedIDs)
+            list(scope.visible, relatedIDs: relatedIDs)
         }
     }
 
@@ -221,15 +350,14 @@ struct TunnelsView: View {
         .accessibilityIdentifier("tunnel-empty")
     }
 
-    private func list(relatedIDs: Set<UUID>) -> some View {
-        let sorted = store.sorted
-        let firstMatch = sorted.first { relatedIDs.contains($0.id) }?.id
+    private func list(_ visible: [Tunnel], relatedIDs: Set<UUID>) -> some View {
+        let firstMatch = visible.first { relatedIDs.contains($0.id) }?.id
         return ScrollViewReader { reader in
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if let report = store.lastEditReport, !report.succeeded { editReportBanner(report) }
                     if store.uncertain { uncertainBanner }
-                    ForEach(sorted) { tunnel in
+                    ForEach(visible) { tunnel in
                         row(tunnel, highlighted: relatedIDs.contains(tunnel.id))
                             .id(tunnel.id)
                     }
@@ -289,12 +417,18 @@ struct TunnelsView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if workspace.supportsShared("forwards.control") {
                     Toggle("", isOn: Binding(get: { selectedRules.contains(rule.id) }, set: {
+                        guard currentScope.visibleIDs.contains(rule.id) else { return }
                         if $0 { selectedRules.insert(rule.id) } else { selectedRules.remove(rule.id) }
-                    })).labelsHidden().disabled(batchBusy)
+                    }))
+                    .labelsHidden().disabled(batchBusy)
+                    .accessibilityLabel(L("选择隧道 \(rule.label)"))
+                    .accessibilityIdentifier("tunnel-select-\(rule.id.uuidString)")
                 }
                 stateBadge(tunnel)
                 Text(rule.label).fontWeight(.medium)
-                Text(rule.host).font(.caption).foregroundStyle(.secondary)
+                HostReferenceLink(workspace: workspace, alias: rule.host, source: .tunnel(rule),
+                                  identifier: "tunnel-locate-host-\(rule.id.uuidString)")
+                    .font(.caption)
                 if highlighted {
                     Text(L("拓扑目标")).font(.caption2).foregroundStyle(Color.accentColor)
                         .accessibilityIdentifier("topology-tunnel-match-\(rule.id.uuidString)")
@@ -309,8 +443,8 @@ struct TunnelsView: View {
                             Button(L("保存（启动后随服务恢复）")) { save(rule, autoStart: true) }
                                 .disabled(tunnel.state != .stopped && tunnel.state != .error)
                         }
-                        Button(L("检测目标")) { control("probe", ids: [rule.id]) }
-                        Button(L("重启")) { control("restart", ids: [rule.id]) }
+                        Button(L("检测目标")) { control(.probe, ids: [rule.id]) }
+                        Button(L("重启")) { control(.restart, ids: [rule.id]) }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
@@ -348,25 +482,39 @@ struct TunnelsView: View {
         .overlay(RoundedRectangle(cornerRadius: 8)
             .strokeBorder(tunnel.stats?.state.isFailure == true
                           ? AnyShapeStyle(Color.orange.opacity(0.5)) : AnyShapeStyle(.quaternary)))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tunnel-row-\(rule.id.uuidString)")
     }
 
-    private var canControlSelected: Bool {
-        !selectedRules.isEmpty && selectedRules.isDisjoint(with: store.busy) &&
-            selectedRules.isDisjoint(with: store.deleting)
+    private func canControl(_ ids: Set<UUID>, in scope: TunnelListScope) -> Bool {
+        !ids.isEmpty && ids.isSubset(of: scope.visibleIDs) &&
+            ids.isDisjoint(with: store.busy) && ids.isDisjoint(with: store.deleting)
     }
 
-    private func batch(_ action: String) {
-        guard canControlSelected else { return }
-        control(action, ids: store.sorted.map(\.id).filter { selectedRules.contains($0) })
+    private func controlSelection(_ action: TunnelControlAction, ids: Set<UUID>) -> TunnelControlSelection? {
+        let scope = currentScope
+        guard !batchBusy, workspace.isPresentedService, workspace.supportsShared("forwards.control"),
+              let revision = workspace.hostRevision, canControl(ids, in: scope),
+              let rules = scope.selectedRules(ids) else { return nil }
+        return TunnelControlSelection(action: action, rules: rules, instance: workspace.instanceToken, revision: revision)
     }
 
-    private func control(_ action: String, ids: [UUID]) {
+    private func control(_ action: TunnelControlAction, ids: Set<UUID>) {
+        guard let selection = controlSelection(action, ids: ids) else { return }
+        control(selection)
+    }
+
+    private func control(_ selection: TunnelControlSelection, reportingStaleSelection: Bool = false) {
+        let ids = selection.ids
         let requested = Set(ids)
-        guard !batchBusy, workspace.supportsShared("forwards.control"), !ids.isEmpty,
-              requested.isSubset(of: Set(store.rules.map(\.id))),
-              requested.isDisjoint(with: store.busy), requested.isDisjoint(with: store.deleting),
-              let revision = workspace.hostRevision else { return }
+        let revision = selection.revision
+        let scope = currentScope
+        guard !batchBusy, workspace.isPresentedService, workspace.supportsShared("forwards.control"),
+              selection.matches(scope, instance: workspace.instanceToken, revision: workspace.hostRevision),
+              canControl(requested, in: scope) else {
+            if reportingStaleSelection { batchMessage = L("可见规则或服务已变化，请重新选择。") }
+            return
+        }
         let operation = UUID()
         batchOperation = operation
         batchMessage = nil
@@ -374,12 +522,22 @@ struct TunnelsView: View {
         Task {
             defer { if batchOperation == operation { batchOperation = nil } }
             do {
+                let scope = currentScope
+                guard workspace.isPresentedService, batchOperation == operation,
+                      selection.matches(scope, instance: workspace.instanceToken, revision: workspace.hostRevision),
+                      canControl(requested, in: scope) else {
+                    if reportingStaleSelection, batchOperation == operation {
+                        batchMessage = L("可见规则或服务已变化，请重新选择。")
+                    }
+                    return
+                }
                 let report = try await workspace.sharedPost(ForwardControlReport.self, "/forwards/control",
                     capability: "forwards.control", revision: revision,
-                    body: ForwardControlRequest(action: action, ids: ids), timeout: 600)
-                guard revision == workspace.hostRevision, batchOperation == operation else { return }
+                    body: ForwardControlRequest(action: selection.action.rawValue, ids: ids), timeout: 600)
+                guard selection.instance == workspace.instanceToken, revision == workspace.hostRevision,
+                      batchOperation == operation else { return }
                 for id in ids { batchResults[id] = L("结果待确认") }
-                for row in report.results {
+                for row in report.results where requested.contains(row.id) {
                     if let error = row.error {
                         batchResults[row.id] = error.text
                     } else if let probe = row.result?.targetProbe {
@@ -389,7 +547,8 @@ struct TunnelsView: View {
                     }
                 }
             } catch {
-                guard revision == workspace.hostRevision, batchOperation == operation else { return }
+                guard selection.instance == workspace.instanceToken, revision == workspace.hostRevision,
+                      batchOperation == operation else { return }
                 batchMessage = error.localizedDescription
             }
             store.reload()

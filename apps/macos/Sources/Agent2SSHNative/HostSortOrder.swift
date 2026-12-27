@@ -35,7 +35,19 @@ enum HostSortOrder: String, CaseIterable, Identifiable {
     /// Input order is the existing view default. An absent connection snapshot
     /// leaves that order intact until there is a snapshot to sort by.
     func sorted(_ hosts: [Host], retainedHosts: Set<String>? = nil) -> [Host] {
-        guard self != .defaultOrder, !isStatus || retainedHosts != nil else { return hosts }
+        let rank = retainedHosts.map { retained in
+            { (name: String) -> Int? in retained.contains(name) ? 1 : 0 }
+        }
+        return sorted(hosts, connectionRank: rank)
+    }
+
+    func sorted(_ hosts: [Host], connectionRanks: [String: Int]) -> [Host] {
+        guard !connectionRanks.isEmpty else { return sorted(hosts) }
+        return sorted(hosts, connectionRank: { connectionRanks[$0] })
+    }
+
+    private func sorted(_ hosts: [Host], connectionRank: ((String) -> Int?)?) -> [Host] {
+        guard self != .defaultOrder, !isStatus || connectionRank != nil else { return hosts }
         return hosts.sorted { lhs, rhs in
             let primary: ComparisonResult
             switch self {
@@ -46,10 +58,14 @@ enum HostSortOrder: String, CaseIterable, Identifiable {
             case .addressAscending, .addressDescending:
                 primary = lhs.address.localizedStandardCompare(rhs.address)
             case .statusAscending, .statusDescending:
-                let lhsRetained = retainedHosts?.contains(lhs.name) == true
-                let rhsRetained = retainedHosts?.contains(rhs.name) == true
-                primary = lhsRetained == rhsRetained ? .orderedSame
-                    : (lhsRetained ? .orderedDescending : .orderedAscending)
+                switch (connectionRank?(lhs.name), connectionRank?(rhs.name)) {
+                case let (lhsRank?, rhsRank?):
+                    primary = lhsRank == rhsRank ? .orderedSame
+                        : (lhsRank < rhsRank ? .orderedAscending : .orderedDescending)
+                case (_?, nil): return true
+                case (nil, _?): return false
+                case (nil, nil): primary = .orderedSame
+                }
             }
             // Equal address/status values keep the same alias order in either
             // direction and across refreshes that change the incoming order.
