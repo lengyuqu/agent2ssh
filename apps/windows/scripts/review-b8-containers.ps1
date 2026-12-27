@@ -1,6 +1,6 @@
 #requires -Version 7.3
 <#
-Run on an interactive desktop with the unpacked Windows package, Python, Docker
+Run with pwsh -STA on an interactive desktop with the unpacked package, Python, Docker
 and the existing agent2ssh-windows-sshd:local image.
 -TransportOnly checks the same two daemons and Docker fixture without WinUI.
 #>
@@ -374,6 +374,7 @@ try {
     Set-Text $main ContainerSearch $containerName
     Check (!(Container-Row)) 'The default local service exposed the peer container'
     Click $main ContainerServiceRefresh
+    Until { Enabled $main ContainerServiceRefresh } 'Service registry refresh did not finish'
     Select-Combo $main ContainerServiceTarget $alias
     Until { Enabled $main ContainerRefresh } 'Peer container discovery did not finish'
     Select-Combo $main ContainerRuntimeFilter 'docker'
@@ -484,7 +485,7 @@ try {
     [void](Relay $local set @{ rules = @{ $readPath = @{ method = 'GET'; mode = 'delay'; seconds = 3; times = 1 } } })
     Click $main ContainerRefresh
     Until {
-        @((Relay $local stats).requests | Where-Object { $_.path.StartsWith("$readPath?") -and $_.mode -eq 'delay' }).Count -eq 1
+        @((Relay $local stats).requests | Where-Object { $_.path.StartsWith($readPath + '?') -and $_.mode -eq 'delay' }).Count -eq 1
     } 'Delayed peer discovery did not reach the relay'
     Select-Combo $main ContainerServiceTarget '本机'
     Until { (Enabled $main ContainerRefresh) -and !(Container-Row) } 'Local view reused the peer list'
@@ -533,5 +534,6 @@ try {
         [IO.Path]::GetFileName($resolved).StartsWith('a2s-b8-containers-review-', [StringComparison]::Ordinal)) {
         Remove-Item -LiteralPath $resolved -Recurse -Force
     }
+    if ($TransportOnly -and $failure) { throw $failure }
 }
 if ($failure) { throw $failure }

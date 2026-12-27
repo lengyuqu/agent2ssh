@@ -265,7 +265,7 @@ public sealed partial class ExecutionWindow : Window
 
     internal async void PrefillAudit(string? target, string command)
     {
-        if (closed) return;
+        if (closed || RemoteCaptureRunning) return;
         InvalidatePreview();
         ModeTabs.SelectedIndex = 0;
         pendingPrefillText = command;
@@ -327,7 +327,7 @@ public sealed partial class ExecutionWindow : Window
     /// <summary>Fills the command box from a terminal selection; it never runs anything.</summary>
     internal void Prefill(string command)
     {
-        if (closed) return;
+        if (closed || RemoteCaptureRunning) return;
         CommandInput.Text = command;
         ModeTabs.SelectedIndex = 0;
         CommandInput.Focus(FocusState.Programmatic);
@@ -547,9 +547,9 @@ public sealed partial class ExecutionWindow : Window
         bool batch = ModeTabs.SelectedIndex == 1;
         bool ping = ModeTabs.SelectedIndex == 2;
         SingleTarget.IsEnabled = !local && !batch && !ping;
-        bool remoteCaptureRunning = running != null && captureSelection?.Service != null;
+        bool remoteCaptureRunning = RemoteCaptureRunning;
         LocalMode.IsEnabled = !remoteCaptureRunning;
-        LocalTarget.IsEnabled = local && !batch && !ping && !remoteCaptureRunning;
+        LocalTarget.IsEnabled = local && !batch && !ping && captureSelection?.Service == null;
         SinglePane.IsEnabled = !batch && !ping;
         ModeTabs.IsLocked = remoteCaptureRunning;
         PaintCaptureControls(local);

@@ -61,8 +61,22 @@ internal sealed partial class DaemonClient
 
         // The forwarded POST can wait for the selected service's approval and must be
         // dispatched once. The workflow header binds the local daemon too.
-        var result = await Manage<ExecResult>(HttpMethod.Post, service.Prefix + "local-exec", request, ct,
-            transport: filesHttp, workflowInstance: service.Local.InstanceId, sending: sending).ConfigureAwait(false);
+        bool sent = false;
+        ExecResult result;
+        try
+        {
+            result = await Manage<ExecResult>(HttpMethod.Post, service.Prefix + "local-exec", request, ct,
+                transport: filesHttp, workflowInstance: service.Local.InstanceId, sending: () =>
+                {
+                    sending();
+                    sent = true;
+                }).ConfigureAwait(false);
+        }
+        catch (Exception error) when (sent && (error is ObjectDisposedException ||
+            error is IOException and not ManagementResultUnknownException))
+        {
+            throw new ManagementResultUnknownException(error);
+        }
         if (!RemoteContainerService.ValidReceipt(request, result))
             throw new ManagementResultUnknownException(new InvalidDataException("执行回执与提交不匹配"));
         return result;
