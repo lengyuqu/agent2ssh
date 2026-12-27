@@ -85,9 +85,18 @@ if arguments.count >= 2, arguments[0] == "--notification-status" || arguments[0]
     fail("Notification probe did not complete")
 }
 
+func fixtureApplication(_ target: pid_t, identifier: String) -> NSRunningApplication? {
+    let deadline = Date().addingTimeInterval(10)
+    while Date() < deadline {
+        if let candidate = NSRunningApplication(processIdentifier: target),
+           candidate.bundleIdentifier == identifier, candidate.isFinishedLaunching { return candidate }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+    }
+    return nil
+}
+
 guard arguments.count >= 4, let pid = Int32(arguments[1]), arguments[2].hasPrefix(prefix),
-      let running = NSRunningApplication(processIdentifier: pid),
-      running.bundleIdentifier == arguments[2], AXIsProcessTrusted() else {
+      let running = fixtureApplication(pid, identifier: arguments[2]), AXIsProcessTrusted() else {
     fail("Requires the dedicated fixture PID and existing Accessibility authorization")
 }
 let application = AXUIElementCreateApplication(pid)
@@ -241,17 +250,24 @@ key(53, hardware: true)
 key(8, flags: .maskControl) // Reset only the fixture shell input line.
 
 func captureComposition(commitKey: CGKeyCode, output: URL) -> String {
-    key(0, text: "printf %s '")
+    // Read from the PTY before the shell line editor can transform Unicode.
+    key(0, text: "head -n 1 > '\(output.path).part' && mv '\(output.path).part' '\(output.path)'")
+    key(36)
+    guard until({ FileManager.default.fileExists(atPath: output.path + ".part") }) else {
+        fail("The PTY reader did not start")
+    }
     key(45, hardware: true)
     key(34, hardware: true)
+    Thread.sleep(forTimeInterval: 0.5)
     key(commitKey, hardware: true)
-    key(0, text: "' > '\(output.path)'")
-    guard !FileManager.default.fileExists(atPath: output.path) else { fail("The composition key executed the fixture command") }
+    Thread.sleep(forTimeInterval: 0.4)
+    guard !FileManager.default.fileExists(atPath: output.path) else { fail("The composition key submitted the PTY line") }
     key(36)
     guard until({ FileManager.default.fileExists(atPath: output.path) }),
-          let result = try? String(contentsOf: output, encoding: .utf8), !result.contains(where: \.isNewline) else {
+          let line = try? String(contentsOf: output, encoding: .utf8), line.last == "\n" else {
         fail("The composition key sent a shell newline, or the next Return failed to run the fixture command")
     }
+    let result = String(line.dropLast())
     return result
 }
 
@@ -262,4 +278,4 @@ if returnChoosesCandidate {
     guard captureComposition(commitKey: 36, output: raw) == committed else { fail("Terminal Return did not commit the same input as the desktop editor") }
     guard hasHan(captureComposition(commitKey: 49, output: marker)) else { fail("Terminal Space did not commit a Han candidate") }
 }
-print("PASS terminal Pinyin retained focus and only the next Return submitted the shell line")
+print("PASS terminal Pinyin retained focus and only the next Return submitted the PTY line")
