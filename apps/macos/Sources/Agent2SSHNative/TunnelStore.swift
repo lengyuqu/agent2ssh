@@ -16,6 +16,8 @@ import Observation
 ///    real state rather than an assumed outcome.
 @MainActor @Observable
 final class TunnelStore {
+    @ObservationIgnored var onConfigurationChanged: (@MainActor (UUID) -> Void)?
+
     private(set) var rules: [ForwardRule] = [] {
         didSet {
             if let hostFilter, !rules.contains(where: { $0.host == hostFilter }) {
@@ -282,7 +284,9 @@ final class TunnelStore {
         }
         // Leave time for the default five-minute manual approval and SSH
         // establishment before classifying the write as uncertain.
-        return try await Self.sendCreate(request, via: via, daemon: daemon, revision: expected, timeout: 420)
+        let rule = try await Self.sendCreate(request, via: via, daemon: daemon, revision: expected, timeout: 420)
+        if revision == expected { onConfigurationChanged?(expected) }
+        return rule
     }
 
     private static func sendCreate(_ request: ForwardAddRequest, via: String?,
@@ -314,6 +318,7 @@ final class TunnelStore {
                 guard let self else { return }
                 rules.removeAll { $0.id == rule.id }
                 rules.append(rule)
+                if self.revision == revision { onConfigurationChanged?(revision) }
                 completion?(.success(rule))
                 reload()
             } catch {
@@ -343,9 +348,10 @@ final class TunnelStore {
         readTask = Task { [weak self] in
             defer { self?.busy.remove(id) }
             do {
-                _ = try await daemon.post(Acknowledgment.self, "/forwards/\(id.uuidString)/\(running ? "start" : "stop")",
-                                          revision: revision, timeout: 30)
+                let acknowledgment = try await daemon.post(Acknowledgment.self, "/forwards/\(id.uuidString)/\(running ? "start" : "stop")",
+                                                           revision: revision, timeout: 30)
                 guard let self else { return }
+                if acknowledgment.ok && self.revision == revision { onConfigurationChanged?(revision) }
                 // Read back rather than assume: the state machine has
                 // `starting`/`stopping_error`, and only the daemon knows where
                 // it settled.
@@ -373,9 +379,10 @@ final class TunnelStore {
         readTask = Task { [weak self] in
             defer { self?.deleting.remove(id) }
             do {
-                _ = try await daemon.mutate(Acknowledgment.self, "/forwards/\(id.uuidString)",
-                                           method: "DELETE", revision: revision, timeout: 30)
+                let acknowledgment = try await daemon.mutate(Acknowledgment.self, "/forwards/\(id.uuidString)",
+                                                             method: "DELETE", revision: revision, timeout: 30)
                 guard let self else { return }
+                if acknowledgment.ok && self.revision == revision { onConfigurationChanged?(revision) }
                 rules.removeAll { $0.id == id }
                 stats.removeValue(forKey: id)
                 completion?(.success(()))
@@ -454,6 +461,7 @@ final class TunnelStore {
                 if report.uncertain { self.uncertain = true }
             }
             await self.finishEdit(report, daemon: daemon, revision: revision)
+            if report.succeeded && self.revision == revision { onConfigurationChanged?(revision) }
             completion?(.success(report))
         }
     }
