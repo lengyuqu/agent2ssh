@@ -20,6 +20,7 @@ private final class FakeRecordingService: RecordingService {
     var contents: [String: String] = [:]
     var errors: [String: any Error] = [:]
     var delays: [String: Int] = [:]
+    var toggleGate: TestReplyGate?
     var calls: [String] = []
     var enabledUpdates: [Bool] = []
     var deleteIds: [String] = []
@@ -38,7 +39,7 @@ private final class FakeRecordingService: RecordingService {
     func setRecordingEnabled(_ enabled: Bool) async throws -> RecordingConfig {
         calls.append("setEnabled")
         enabledUpdates.append(enabled)
-        await sleepIfNeeded("setEnabled")
+        await toggleGate?.pause()
         if let error = errors["setEnabled"] { throw error }
         config = RecordingConfig(enabled: enabled)
         return config
@@ -593,12 +594,16 @@ private let castHeader = #"{"version":2,"width":80,"height":24,"timestamp":17663
 
     @Test func toggleDoublePressIsSingleFlight() async throws {
         let service = FakeRecordingService()
-        service.delays["setEnabled"] = 80
+        let gate = TestReplyGate()
+        defer { gate.release() }
+        service.toggleGate = gate
         let store = boundStore(service)
         await store.loadIfNeeded()
         let run = Task { await store.setEnabled(true) }
-        try await waitUntilP3 { store.busy == .toggle }
+        try await gate.waitForRequest()
+        #expect(store.busy == .toggle)
         await store.setEnabled(false)
+        gate.release()
         await run.value
         #expect(service.enabledUpdates == [true])
     }

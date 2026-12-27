@@ -111,11 +111,11 @@ import Testing
     #expect(!controller.isShown, "离开后延时到点也不应再显示")
 
     // Resting past the delay shows it.
+    let entered = ContinuousClock.now
     controller.enter(.leading)
     #expect(controller.phase == .pending)
-    // Let the controller’s MainActor task arm its clock before timing the reveal.
-    await Task.yield()
-    try await Task.sleep(for: PeekTiming.revealDelay + .milliseconds(80))
+    try await waitForTestState { controller.isShown }
+    #expect(ContinuousClock.now - entered >= PeekTiming.revealDelay)
     #expect(controller.isShown, "停留超过 \(PeekTiming.revealDelay) 应显示")
 
     // Leaving starts a grace period, not an immediate close.
@@ -129,8 +129,10 @@ import Testing
     #expect(controller.isShown, "进入浮层后不应被宽限计时关掉")
 
     // Leaving for good closes it after the grace.
+    let left = ContinuousClock.now
     controller.leave()
-    try await Task.sleep(for: PeekTiming.closeGrace + .milliseconds(120))
+    try await waitForTestState { controller.phase == nil }
+    #expect(ContinuousClock.now - left >= PeekTiming.closeGrace)
     #expect(controller.phase == nil, "离开 \(PeekTiming.closeGrace) 后应关闭")
     #expect(controller.edge == nil)
 }
