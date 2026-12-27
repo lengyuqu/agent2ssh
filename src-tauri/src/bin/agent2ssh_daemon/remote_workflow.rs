@@ -286,6 +286,7 @@ pub(super) async fn access(
         "service_management": auth.scope.is_none(),
         "service_settings": auth.scope.is_none(),
         "managed_exchange_tree": auth.scope.is_none(),
+        "managed_batch_preview": auth.scope.is_none(),
         "advanced": auth.scope.is_none(),
     })))
 }
@@ -358,6 +359,8 @@ pub(super) async fn bind(
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
         "managed_exchange_tree": target.scope.is_none() && permissions["advanced"] == true && permissions["managed_exchange_tree"] == true
             && has_capability(&health, "sftp.managed_exchange_tree"),
+        "managed_batch_preview": target.scope.is_none() && permissions["advanced"] == true
+            && permissions["managed_batch_preview"] == true && has_capability(&health, "sftp.managed_batch_preview"),
         "health": health,
         "hosts": hosts,
         "routes": permissions["routes"],

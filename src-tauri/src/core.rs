@@ -3826,6 +3826,11 @@ pub async fn sftp_mkdir_exclusive_core_with_source(
         "mkdir",
         source,
         |sftp, path, _timeout| {
+            let (parent, _) = sftp_remote_parent(&path)?;
+            anyhow::ensure!(
+                sftp.canonicalize(Path::new(parent))? == parent,
+                "remote directory location changed: {parent}"
+            );
             sftp.mkdir(Path::new(&path), 0o755)?;
             Ok(format!("created directory {path}\n"))
         },
@@ -4757,6 +4762,26 @@ pub fn sftp_file_read_on(
         }
         Action::Checksum => {
             let (size, sha256) = sftp_file_digest(sftp, path)?;
+            json!({"path":request.path,"size":size,"sha256":sha256})
+        }
+        Action::Fingerprint => {
+            let (parent, _) = sftp_remote_parent(&request.path)?;
+            anyhow::ensure!(
+                sftp.canonicalize(Path::new(parent))? == parent,
+                "remote directory location changed: {parent}"
+            );
+            let before = sftp_required_stat(sftp, path)?;
+            let (size, sha256) = sftp_file_digest(sftp, path)?;
+            let after = sftp_required_stat(sftp, path)?;
+            anyhow::ensure!(
+                before.size == after.size
+                    && before.mtime == after.mtime
+                    && before.perm == after.perm
+                    && before.uid == after.uid
+                    && before.gid == after.gid
+                    && sftp.canonicalize(Path::new(parent))? == parent,
+                "remote destination changed while reading fingerprints"
+            );
             json!({"path":request.path,"size":size,"sha256":sha256})
         }
         Action::Search => {
