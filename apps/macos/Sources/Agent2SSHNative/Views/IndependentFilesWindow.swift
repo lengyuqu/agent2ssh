@@ -40,6 +40,14 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         let plan = FileTransferPlan(direction: source.endpoint.route == nil ? .local : .remote,
                                     source: source.directory, destination: path, entries: source.entries, replacing: [])
         let item = BrowserStreamTransfer(host: route.host.name, plan: plan, refresh: refresh)
+        let name = route.host.name
+        item.files.bindDirectoryRecovery(workspace.directoryQueueRecovery, host: name,
+            routeDigest: FileDraftRecord.routeSHA256(route), instance: workspace.directoryQueueInstance) { [weak workspace] in
+                guard let workspace, workspace.hostRevision == revision, workspace.matchesDirectoryQueueProfile,
+                      let refreshed = workspace.sharedHostRoute(name) else { throw DirectoryQueueIssue.stale }
+                try await workspace.verifySharedHostRoutes([refreshed], revision: revision, strict: true)
+                return FileDraftRecord.routeSHA256(refreshed)
+            }
         transfer = item
         item.connect(daemon, revision: revision, route: RemoteEditorRoutePayload(route: route),
                      capabilities: workspace.hostCapabilities, scope: scope)

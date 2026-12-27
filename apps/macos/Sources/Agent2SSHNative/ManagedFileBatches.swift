@@ -463,6 +463,10 @@ final class ManagedFileBatches {
     func start(_ plan: ManagedFileBatchPlan, concurrency: Int, workspace: Workspace) -> ManagedFileBatchRun {
         if let previous = runs.first(where: { $0.plan.id == plan.id }) { return previous }
         let run = ManagedFileBatchRun(plan: plan, concurrency: concurrency)
+        guard plan.preview == nil else {
+            run.storageFailed(DirectoryQueueIssue.stale)
+            return run
+        }
         runs.insert(run, at: 0)
         do {
             guard workspace.matchesDirectoryQueueProfile else { throw DirectoryQueueIssue.stale }

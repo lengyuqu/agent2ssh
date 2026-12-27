@@ -193,6 +193,16 @@ private struct IndependentFilePane: View {
             }
         }
         .listStyle(.inset(alternatesRowBackgrounds: true))
+        .contextMenu(forSelectionType: Data.self) { _ in
+            EmptyView()
+        } primaryAction: { ids in
+            guard ids.count == 1, let entry = browser.visible.first(where: { ids.contains($0.id) }) else { return }
+            if entry.isDirectory { model.open(entry) }
+            if entry.kind == .regular {
+                browser.selection = [entry.id]
+                model.openPreview()
+            }
+        }
         .disabled(model.currentLocation == nil)
         .overlay {
             if browser.hasListing, !browser.loading, browser.visible.isEmpty {
@@ -220,13 +230,6 @@ private struct IndependentFilePane: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            if entry.isDirectory { model.open(entry) }
-            if entry.kind == .regular {
-                browser.selection = [entry.id]
-                model.openPreview()
-            }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id + "-row-" + entry.id.map { String(format: "%02x", $0) }.joined())
     }

@@ -6,6 +6,7 @@ use super::super::{
     terminal_target, TERMINAL_ROUTE_HEADER,
 };
 use super::*;
+use base64::{engine::general_purpose::STANDARD_NO_PAD, Engine as _};
 use std::sync::Arc;
 
 pub(crate) struct Link {
@@ -55,7 +56,7 @@ pub(crate) async fn attach(
                 .ok_or_else(|| anyhow::anyhow!("No SSH host key"))?;
             let files = Arc::new(Attachment::new(host.redacted_for_transport(), session, identity));
             files.check()?;
-            Ok((files, hex::encode(key)))
+            Ok((files, format!("SHA256:{}", STANDARD_NO_PAD.encode(key))))
         });
         let opened = tokio::select! {
             _ = state.shutdown.cancelled() => None,
