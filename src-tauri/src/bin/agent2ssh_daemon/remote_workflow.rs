@@ -283,6 +283,7 @@ pub(super) async fn access(
         "private_management":auth.scope.is_none(),
         "service_management": auth.scope.is_none(),
         "service_settings": auth.scope.is_none(),
+        "managed_exchange_tree": auth.scope.is_none(),
         "advanced": auth.scope.is_none(),
     })))
 }
@@ -351,7 +352,7 @@ pub(super) async fn bind(
         "container_terminal": target.scope.is_none() && permissions["container_terminal"] == true
             && service_management::trusted_transport(&target) && has_capability(&health, "remote.workflow.container_actions"),
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
-        "managed_exchange_tree": target.scope.is_none() && permissions["advanced"] == true
+        "managed_exchange_tree": target.scope.is_none() && permissions["advanced"] == true && permissions["managed_exchange_tree"] == true
             && has_capability(&health, "sftp.managed_exchange_tree"),
         "health": health,
         "hosts": hosts,

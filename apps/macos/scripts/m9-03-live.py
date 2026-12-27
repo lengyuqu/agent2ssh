@@ -84,9 +84,12 @@ def remote_tree(helpers, legacy_helpers, swift):
             legacy = PAIR["FIXTURE"]["Endpoint"](stack, legacy_helpers, local.root.parent, "legacy")
             legacy.start()
             load_registry(local, "legacy-peer", legacy)
-            legacy_binding, _ = bind(local, "legacy-peer")
+            legacy_binding, legacy_prefix = bind(local, "legacy-peer")
             assert not legacy_binding.get("managed_exchange_tree")
             assert "sftp.managed_exchange" in legacy_binding["health"]["capabilities"]
+            for route in ("entries", "file", "mkdir"):
+                error = request(local, legacy_prefix + "/sftp/" + route, {"host": "poc"}, status=412)
+                assert error["code"] == "remote_exchange_tree_unsupported"
             print("PASS legacy binding keeps file exchange without tree support", flush=True)
 
         binding, prefix = bind(local)
