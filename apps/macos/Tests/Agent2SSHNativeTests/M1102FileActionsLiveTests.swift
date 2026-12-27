@@ -34,8 +34,8 @@ struct M1102FileActionsLiveTests {
         let url = root.appending(path: "local-mac.txt")
         try "mac before\n".write(to: url, atomically: true, encoding: .utf8)
         let target = LocalEditorTarget(paneID: UUID(), originTitle: "M11 this Mac", url: url)
-        let draft = try #require(workspace.remoteEditors.openBrowserDraft(local: target, originAlive: { true },
-                                                                            refresh: { _ in }))
+        let opened = workspace.remoteEditors.openBrowserDraft(local: target, originAlive: { true }, refresh: { _ in })
+        let draft = try #require(opened)
         await draft.waitForLoadForTest()
         try #require(draft.loaded)
         #expect(workspace.remoteEditors.activeDraftID == nil)
@@ -102,9 +102,10 @@ struct M1102FileActionsLiveTests {
             name: textFile.lastPathComponent, revision: revision, route: route,
             daemonInstanceID: workspace.daemonHealth?.instanceId, serviceBinding: workspace.remoteFileServiceBinding)
         var current = true
-        let draft = try #require(workspace.remoteEditors.openBrowserDraft(remote: target) {
+        let opened = workspace.remoteEditors.openBrowserDraft(remote: target) {
             current && (api == nil || link.isConnected)
-        })
+        }
+        let draft = try #require(opened)
         await draft.waitForLoadForTest()
         try #require(draft.loaded, "\(draft.statusMessage ?? "")")
         #expect(draft.text == "original\n")
