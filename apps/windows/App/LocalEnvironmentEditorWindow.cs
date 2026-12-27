@@ -250,10 +250,12 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
         shell.SelectedItem = baseName;
         distro.Text = item?.Distro ?? "";
         cwd.Text = item?.Cwd ?? "";
+        cwd.Header = IsRemote ? "服务工作目录（按服务设备填写）" : "工作目录（可选）";
         prelude.Text = item?.Prelude ?? "";
         var protectedFields = RemoteFields(item);
         keepPrelude.Visibility = protectedFields?.HasPrelude == true ? Visibility.Visible : Visibility.Collapsed;
         keepPrelude.IsChecked = protectedFields?.HasPrelude == true;
+        prelude.PlaceholderText = protectedFields?.HasPrelude == true ? "取消保留后，留空可移除" : "";
         variables.Children.Clear();
         variableRows.Clear();
         nextVariable = 0;
@@ -298,8 +300,18 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
             Grid.SetRow(replace, 1);
             Grid.SetColumn(replace, 1);
             panel.Children.Add(replace);
-            replace.Checked += (_, _) => FormChanged();
-            replace.Unchecked += (_, _) => { nameBox.Text = name; valueBox.Text = ""; FormChanged(); };
+            replace.Checked += (_, _) =>
+            {
+                valueBox.PlaceholderText = "留空将保存为空值";
+                FormChanged();
+            };
+            replace.Unchecked += (_, _) =>
+            {
+                nameBox.Text = name;
+                valueBox.Text = "";
+                valueBox.PlaceholderText = "值存于服务设备";
+                FormChanged();
+            };
         }
         var row = new VariableRow(panel, nameBox, valueBox, replace);
         variableRows.Add(row);
@@ -359,7 +371,7 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
         refreshSources.IsEnabled = sources.IsEnabled;
         add.IsEnabled = canWrite;
         foreach (var child in rows.Children.OfType<Button>())
-            child.IsEnabled = idle && snapshot != null && !HasUnconfirmedWrite;
+            child.IsEnabled = IsRemote ? idle && snapshot != null && !HasUnconfirmedWrite : add.IsEnabled;
         form.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
         foreach (var field in form.Children.OfType<Control>()) field.IsEnabled = editable;
         prelude.IsEnabled = editable && keepPrelude.IsChecked != true;
