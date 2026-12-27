@@ -26,7 +26,7 @@ internal static class RegisteredFilesPath
     }
 }
 
-internal sealed record RegisteredFilesPrefill(string? Host, string? Directory, string[] Paths)
+internal sealed record RegisteredFilesPrefill(string? Host, string? Directory, string[] Paths, bool TransferNavigation = false)
 {
     internal static RegisteredFilesPrefill Parse(string tool, string arguments)
     {
@@ -38,7 +38,7 @@ internal sealed record RegisteredFilesPrefill(string? Host, string? Directory, s
         string? host = Text(root, "host");
         if (tool is "" or "registered_files" or "ssh_sftp_ls")
         {
-            string path = Text(root, "path") ?? ".";
+            string path = DirectoryPath(Text(root, "path") ?? ".");
             if (!RegisteredFilesPath.IsNavigation(path)) throw new IOException("请选择绝对远端目录或主目录（.）。");
             return new(host, path, []);
         }
@@ -63,10 +63,15 @@ internal sealed record RegisteredFilesPrefill(string? Host, string? Directory, s
             "ssh_sftp_upload" or "ssh_sftp_download" or "ssh_sftp_rename" or "ssh_sftp_mkdir" or
             "ssh_sftp_rm" or "ssh_sftp_rmdir" or "ssh_sftp_rm_rf"))
             throw new IOException("此操作没有登记文件窗口入口。");
+        bool transfer = tool is "ssh_sftp_upload" or "ssh_sftp_download";
         var file = Text(root, "remote_path") ?? Text(root, "path") ?? Text(root, "old_path");
-        if (file == null) return new(host, ".", []);
-        return new(host, RegisteredFilesPath.Parent(FilePath(file)), [file]);
+        if (file == null) return new(host, ".", [], transfer);
+        if (transfer && file.EndsWith('/') && RegisteredFilesPath.IsNavigation(DirectoryPath(file)))
+            return new(host, DirectoryPath(file), [], true);
+        return new(host, RegisteredFilesPath.Parent(FilePath(file)), [file], transfer);
     }
+
+    private static string DirectoryPath(string path) => path.Length > 1 && path.StartsWith('/') ? path.TrimEnd('/') : path;
 
     private static string FilePath(string? path) => path != "/" && RegisteredFilesPath.IsAbsolute(path) ? path! :
         throw new IOException("请选择绝对远端文件路径。");

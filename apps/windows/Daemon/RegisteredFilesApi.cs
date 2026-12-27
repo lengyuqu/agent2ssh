@@ -15,10 +15,9 @@ internal sealed record RegisteredFilesInventory(RegisteredConnectionSnapshot Sna
     bool Advanced, bool Tree, string[] Extensions, bool? AttachmentAccess = true)
 {
     internal RegisteredConnectionBinding Binding => Snapshot.Binding;
-    internal string? Issue => Files == false || AttachmentAccess == false ? "当前登记或令牌缺少文件权限。"
-        : Files == null || AttachmentAccess == null || !SupportsFile("sftp.browser.attach")
+    internal string? Issue => Files == null || AttachmentAccess == null || !SupportsFile("sftp.browser.attach")
         ? "登记文件浏览需要更新两端 daemon。"
-        : null;
+        : Files == false || AttachmentAccess == false ? "当前登记或令牌缺少文件权限。" : null;
 
     private bool SupportsFile(string capability) => Extensions.Contains(capability) &&
         Binding.Local.Capabilities?.Contains(capability) == true;

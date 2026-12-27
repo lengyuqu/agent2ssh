@@ -95,7 +95,13 @@ internal sealed partial class RegisteredFilesWindow : Window
             var prefill = pendingOpen;
             if (await Perform(ct => Connect(prefill?.Directory ?? ".", ct)) != null) return;
             pendingOpen = null;
-            if (prefill?.Paths is { Length: > 0 } paths) await OpenBatch(paths);
+            if (prefill?.Paths is not { Length: > 0 } paths) return;
+            if (prefill.TransferNavigation)
+            {
+                remote.SelectName(paths[0][(paths[0].LastIndexOf('/') + 1)..]);
+                SetStatus($"已定位远端路径 {paths[0]}。请选择传输项目并核对复制预览中的目标。");
+            }
+            else await OpenBatch(paths);
         };
         close.Click += (_, _) => Close();
         upload.Click += async (_, _) => await PrepareCopy(true);
@@ -386,6 +392,13 @@ internal sealed partial class RegisteredFilesWindow : Window
         {
             Path.IsEnabled = Go.IsEnabled = Entries.IsEnabled = enabled;
             Parent.IsEnabled = enabled && Listing != null;
+        }
+
+        internal void SelectName(string name)
+        {
+            if (Entries.Items.OfType<EntryItem>().FirstOrDefault(item => item.Entry.Name == name) is not { } selected) return;
+            Entries.SelectedItem = selected;
+            Entries.ScrollIntoView(selected);
         }
 
         private sealed record EntryItem(TerminalFileEntry Entry)

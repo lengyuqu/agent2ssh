@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
-using System.Net.Http.Json;
+using System.Net.Http;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using Agent2SSHNative;
 
 if (args.Length != 6) throw new ArgumentException("Usage: RegisteredFilesLive <package tools> <local source> <local destination> <peer SSH folder> <relay control origin> <peer SSH port>");
@@ -93,6 +95,27 @@ static async Task Verify(string[] args)
     var skipped = await ManagedFilePlanner.ConfirmAsync(planner, conflicts, new Dictionary<int, ManagedConflictChoice>(), token);
     Check(skipped.ItemCount == 0, "default conflict decision skips existing files");
 
+    string cancelFirst = "registered-cancel-first.bin", cancelNext = "registered-cancel-next.bin";
+    File.WriteAllBytes(Path.Combine(input, cancelFirst), RandomNumberGenerator.GetBytes(680_000));
+    File.WriteAllBytes(Path.Combine(input, cancelNext), RandomNumberGenerator.GetBytes(8192));
+    var cancelPlan = await Plan(local, input, [cancelFirst, cancelNext], ssh, remoteRoot);
+    bool cancelled = false;
+    Action cancelRemaining = () =>
+    {
+        if (cancelled || queue.Runs.FirstOrDefault() is not { } run || run.Plan != cancelPlan || run.Rows[0].Bytes == 0) return;
+        cancelled = true;
+        run.CancelRemaining();
+    };
+    queue.Changed += cancelRemaining;
+    queue.Start(source, cancelPlan, parallel: false);
+    await Idle();
+    queue.Changed -= cancelRemaining;
+    var cancelledRun = queue.Runs[0];
+    Check(cancelledRun.PeakCount == 1 && cancelledRun.Rows[0].State == ManagedFileState.Paused &&
+        cancelledRun.Rows[1].State == ManagedFileState.Cancelled, "cancellation pauses active file and skips queued file");
+    Check((await browse.List(remoteRoot, token)).Entries.All(entry => entry.Name != cancelFirst && entry.Name != cancelNext),
+        "cancelled files were not published");
+
     string[] paths = [RegisteredFilesPath.Join(remoteDir, "2.bin"), RegisteredFilesPath.Join(remoteDir, "0.bin")];
     var batch = RegisteredBatchRequest.Build(target, paths, "stat", _ => false);
     queue.SubmitBatch(source, target, batch);
@@ -105,7 +128,8 @@ static async Task Verify(string[] args)
     using var control = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(args[4]) };
     var fault = new { op = "set", rules = new Dictionary<string, object>
         { ["/sftp/terminal/"] = new { mode = "drop", method = "POST", operation = "finish", times = 1 } } };
-    using (var response = await control.PostAsJsonAsync("", fault, token)) response.EnsureSuccessStatusCode();
+    using (var content = new StringContent(JsonSerializer.Serialize(fault), Encoding.UTF8, "application/json"))
+    using (var response = await control.PostAsync("", content, token)) response.EnsureSuccessStatusCode();
     string uncertainName = "registered-lost-finish.bin";
     File.WriteAllBytes(Path.Combine(input, uncertainName), RandomNumberGenerator.GetBytes(2048));
     queue.Start(source, await Plan(local, input, [uncertainName], ssh, remoteRoot), parallel: false);
@@ -117,6 +141,17 @@ static async Task Verify(string[] args)
     Check(!uncertain.HasUnknown && uncertain.Rows[0].State == ManagedFileState.Succeeded, "read-only reconciliation of original transfer");
     Check(await browse.Fingerprint(RegisteredFilesPath.Join(remoteRoot, uncertainName), token) == Hash(Path.Combine(input, uncertainName)),
         "reconciled remote file has exact bytes");
+
+    File.WriteAllBytes(Path.Combine(input, uncertainName), RandomNumberGenerator.GetBytes(2049));
+    var replacement = await Preview(local, input, [uncertainName], ssh, remoteRoot);
+    Check(replacement.Preview!.Conflicts is [{ CanReplace: true }], "preview binds original upload destination digest");
+    var confirmed = await ManagedFilePlanner.ConfirmAsync(planner, replacement,
+        new Dictionary<int, ManagedConflictChoice> { [0] = ManagedConflictChoice.Replace }, token);
+    queue.Start(source, RegisteredTransferPlan.From(target, confirmed, browse.HostKey), parallel: false);
+    await Idle();
+    Check(queue.Runs[0].Rows is [{ State: ManagedFileState.Succeeded }] &&
+        await browse.Fingerprint(RegisteredFilesPath.Join(remoteRoot, uncertainName), token) == Hash(Path.Combine(input, uncertainName)),
+        "explicit overwrite publishes bytes bound to confirmed destination");
 
     var stale = bound.Binding with { Registry = bound.Binding.Registry with { Revision = new string('0', 64) } };
     try
