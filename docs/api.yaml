@@ -2120,6 +2120,136 @@ paths:
           content:
             text/plain:
               schema: { type: string }
+  /remote-service/sftp-attachment:
+    get:
+      summary: Open an independent SFTP attachment on a bound service
+      description: >
+        Requires sftp.browser.attach and the frozen SSH route as base64 JSON.
+        The WebSocket keeps a file-only connection open. Its files message
+        identifies the attachment id, host and host_key. No shell or PTY is
+        requested. Use that id on the existing SFTP attachment operations.
+        Each operation is authorized separately. Close the socket to release it.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string }
+        - name: host
+          in: query
+          required: true
+          schema: { type: string }
+        - name: X-Agent2SSH-Terminal-Route
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        "101":
+          description: Upgraded to a file attachment control socket.
+        "400":
+          description: Missing or invalid file target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires unrestricted management access and an open gate.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Stale host route, service or registration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Session limit reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Configuration unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The selected peer is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /remote-workflow/{alias}/{registry}/{instance}/sftp-attachment:
+    get:
+      summary: Proxy an independent SFTP attachment
+      description: >
+        Requires sftp.browser.attach and the frozen SSH route as base64 JSON.
+        The WebSocket keeps a file-only connection open. Its files message
+        identifies the attachment id, host and host_key. No shell or PTY is
+        requested. Use that id on the existing SFTP attachment operations.
+        Each operation is authorized separately. Close the socket to release it.
+      parameters:
+        - name: alias
+          in: path
+          required: true
+          schema: { type: string }
+        - name: registry
+          in: path
+          required: true
+          schema: { type: string }
+        - name: instance
+          in: path
+          required: true
+          schema: { type: string }
+        - name: host
+          in: query
+          required: true
+          schema: { type: string }
+        - name: X-Agent2SSH-Terminal-Route
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        "101":
+          description: Upgraded to a file attachment control socket.
+        "400":
+          description: Missing or invalid file target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Requires unrestricted management access and an open gate.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Stale host route, service or registration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Session limit reached.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Configuration unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The selected peer is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /remote-service/container-terminal:
     get:
       summary: Attach to a rediscovered container on a bound Unix peer
@@ -5827,6 +5957,11 @@ paths:
               properties:
                 operation: { type: string, enum: [begin, status, pause, resume, recover, upload_chunk, download_chunk, finish, verify] }
                 recoverable: { type: boolean, default: false }
+                directory_plan:
+                  type: object
+                  description: With sftp.terminal.client_directory, freeze the canonical parent. A replacement upload must carry the reviewed destination SHA-256.
+                  properties:
+                    overwrite_hash: { type: string }
                 expected_version:
                   type: object
                   properties:

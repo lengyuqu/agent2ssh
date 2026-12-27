@@ -299,7 +299,13 @@ final class IndependentFilePaneModel {
               let source = transferSource(entries: entries) else { return }
         error = nil
         if workspace.remoteServiceName != nil, source.endpoint.route == nil || destination.route == nil {
-            error = L("此服务的托管传输需要两个 SSH 端点。")
+            do {
+                try workspace.fileBrowser.preview(workspace: workspace, source: source,
+                    destination: destination, path: other.directory) { [weak self, weak other] in
+                        if self?.currentLocation == origin { self?.refresh() }
+                        if other?.currentLocation == target { other?.refresh() }
+                    }
+            } catch { self.error = error.localizedDescription }
             return
         }
         busy = true
