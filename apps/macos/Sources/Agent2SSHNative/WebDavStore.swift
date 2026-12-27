@@ -7,9 +7,16 @@ protocol WebDavService: AnyObject {
     func config() async throws -> DesktopWebDavConfigView
     func update(_ request: DesktopWebDavUpdateRequest) async throws -> DesktopWebDavConfigView
     func test() async throws -> DesktopWebDavStatus
+    func test(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus
     func push(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus
     func pull() async throws -> DesktopWebDavPullResult
+    func pull(expected: DesktopWebDavTarget) async throws -> DesktopWebDavPullResult
     func restore(downloadId: String?, expected: DesktopWebDavTarget?) async throws -> DesktopWebDavRestoreResult
+}
+
+extension WebDavService {
+    func test(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus { try await test() }
+    func pull(expected: DesktopWebDavTarget) async throws -> DesktopWebDavPullResult { try await pull() }
 }
 
 struct WebDavConfirmation: Identifiable, Equatable, Sendable {
@@ -128,9 +135,13 @@ final class WebDavStore {
 
     var isActing: Bool { busy != nil }
 
+    private var requiresExpectedTarget = false
+
     // MARK: Binding
 
-    func bind(_ service: (any WebDavService)?, revision: UUID?, capabilities: Set<String>) {
+    func bind(_ service: (any WebDavService)?, revision: UUID?, capabilities: Set<String>,
+              requiresExpectedTarget: Bool = false) {
+        self.requiresExpectedTarget = requiresExpectedTarget
         guard let service, let revision else {
             if self.service != nil || self.revision != nil { clearInstanceState() }
             self.service = nil
@@ -352,12 +363,13 @@ final class WebDavStore {
             actionError = L("有未保存的修改。请先保存配置，再测试连接（测试使用已保存的配置）。")
             return
         }
-        guard config != nil else {
+        guard let config else {
             actionError = L("尚未读取到 WebDAV 配置，请先刷新。")
             return
         }
         do {
-            let result = try await service.test()
+            let result = try await (requiresExpectedTarget
+                ? service.test(expected: DesktopWebDavTarget(config)) : service.test())
             guard current == epoch else { return }
             status = result
             actionNotice = L("连接测试成功。\(result.syncSummary)")
@@ -406,7 +418,8 @@ final class WebDavStore {
             return
         }
         do {
-            let result = try await service.pull()
+            let result = try await (requiresExpectedTarget
+                ? service.pull(expected: DesktopWebDavTarget(config)) : service.pull())
             guard current == epoch else { return }
             lastPull = result
             if !downloads.contains(where: { $0.id == result.id }) { downloads.insert(result, at: 0) }
@@ -448,9 +461,12 @@ final class WebDavStore {
             actionError = L("有未保存的修改。请先保存配置（或重新加载），再恢复配置。")
             return
         }
+        let target = requiresExpectedTarget ? config.map(DesktopWebDavTarget.init) : nil
+        if requiresExpectedTarget {
+            guard checkRemoteCapability(), target != nil else { return }
+        }
         pendingConfirmation = WebDavConfirmation(
-            id: UUID(), kind: .restoreDownload(download), epoch: epoch,
-            target: nil)
+            id: UUID(), kind: .restoreDownload(download), epoch: epoch, target: target)
     }
 
     func cancelConfirmation() {
@@ -492,7 +508,11 @@ final class WebDavStore {
                 actionError = L("下载副本已不在当前列表中，旧确认已失效，未发送请求。")
                 return false
             }
-            await performRestore(downloadId: download.id, target: nil, service: service)
+            if let target = plan.target, config.map(DesktopWebDavTarget.init) != target {
+                actionError = L("WebDAV 目标已变化，未发送请求。请核对后重新确认。")
+                return false
+            }
+            await performRestore(downloadId: download.id, target: plan.target, service: service)
             return true
         }
     }

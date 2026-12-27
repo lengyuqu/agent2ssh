@@ -6511,17 +6511,21 @@ async fn webdav_config_put(
 async fn webdav_test(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    body: axum::body::Bytes,
 ) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavStatus>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    agent2ssh::desktop_webdav::desktop_test_connection()
-        .await
-        .map(Json)
-        .map_err(webdav_error)
+    let request = optional_webdav_body::<WebDavTargetBody>(&body)?;
+    agent2ssh::desktop_webdav::desktop_test_connection(
+        request.as_ref().and_then(|b| b.expected_target.as_ref()),
+    )
+    .await
+    .map(Json)
+    .map_err(webdav_error)
 }
 
 #[derive(Deserialize)]
-struct WebDavPushBody {
+struct WebDavTargetBody {
     expected_target: Option<agent2ssh::desktop_webdav::ExpectedWebDavTarget>,
 }
 
@@ -6532,7 +6536,7 @@ async fn webdav_push_handler(
 ) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavStatus>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    let request = optional_webdav_body::<WebDavPushBody>(&body)?;
+    let request = optional_webdav_body::<WebDavTargetBody>(&body)?;
     agent2ssh::desktop_webdav::desktop_push(
         request.as_ref().and_then(|b| b.expected_target.as_ref()),
     )
@@ -6544,14 +6548,18 @@ async fn webdav_push_handler(
 async fn webdav_pull_handler(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    body: axum::body::Bytes,
 ) -> Result<Json<agent2ssh::desktop_webdav::DesktopWebDavPullResult>, (StatusCode, Json<ErrorBody>)>
 {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
-    agent2ssh::desktop_webdav::desktop_pull()
-        .await
-        .map(Json)
-        .map_err(webdav_error)
+    let request = optional_webdav_body::<WebDavTargetBody>(&body)?;
+    agent2ssh::desktop_webdav::desktop_pull(
+        request.as_ref().and_then(|b| b.expected_target.as_ref()),
+    )
+    .await
+    .map(Json)
+    .map_err(webdav_error)
 }
 
 #[derive(Deserialize, Default)]

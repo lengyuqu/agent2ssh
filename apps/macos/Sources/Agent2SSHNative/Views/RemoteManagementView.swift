@@ -13,7 +13,7 @@ struct RemoteManagementView: View {
     @State private var showingKeys = false
     @State private var netcattyTarget: RemoteServiceManagementTarget?
 
-    private enum Page: Hashable { case hosts, groups, proxies, environments, containers, review }
+    private enum Page: Hashable { case hosts, groups, proxies, environments, containers, settings, review }
     private struct Batch: Identifiable {
         let id = UUID()
         let plan: HostBatchPlan
@@ -48,6 +48,7 @@ struct RemoteManagementView: View {
                     Text(L("环境")).tag(Page.environments)
                     Text(L("容器")).tag(Page.containers)
                 }
+                Text(L("设置")).tag(Page.settings)
                 if workspace.approvalPolicyTarget != nil { Text(L("审阅")).tag(Page.review) }
             }
             .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 12)
@@ -64,6 +65,8 @@ struct RemoteManagementView: View {
                 RemoteServiceEnvironmentsView(workspace: workspace)
             case .containers:
                 RemoteServiceContainersView(workspace: workspace)
+            case .settings:
+                RemoteServiceSettingsView(workspace: workspace)
             case .review:
                 ApprovalReviewSettingsView(workspace: workspace)
             }

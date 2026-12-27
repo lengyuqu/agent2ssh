@@ -1127,8 +1127,11 @@ fn save_status_failure(config: &WebDavSyncConfig, action: &str, message: &str) {
     let _ = save_webdav_sync_status_core(&status);
 }
 
-pub async fn desktop_test_connection() -> Result<DesktopWebDavStatus, DesktopWebDavError> {
-    let config = load_webdav_sync_config_core();
+pub async fn desktop_test_connection(
+    expected: Option<&ExpectedWebDavTarget>,
+) -> Result<DesktopWebDavStatus, DesktopWebDavError> {
+    let _operation = DESKTOP_SYNC_OPERATION.lock().await;
+    let config = confirmed_config(expected)?;
     match test_webdav_sync_inner(&config).await {
         Ok(status) => Ok(save_status_success(&config, status).into()),
         Err(message) => {
@@ -1203,9 +1206,11 @@ fn validate_download_id(id: &str) -> Result<(), DesktopWebDavError> {
     Ok(())
 }
 
-pub async fn desktop_pull() -> Result<DesktopWebDavPullResult, DesktopWebDavError> {
+pub async fn desktop_pull(
+    expected: Option<&ExpectedWebDavTarget>,
+) -> Result<DesktopWebDavPullResult, DesktopWebDavError> {
     let _operation = DESKTOP_SYNC_OPERATION.lock().await;
-    let config = load_webdav_sync_config_core();
+    let config = confirmed_config(expected)?;
     let (encrypted, snapshot) = match fetch_desktop_backup(&config).await {
         Ok(value) => value,
         Err(message) => {

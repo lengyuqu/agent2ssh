@@ -14,6 +14,7 @@ struct RemoteWorkflowBinding: Decodable, Sendable {
     var management: Bool? = nil
     var privateManagement: Bool? = nil
     var serviceManagement: Bool? = nil
+    var serviceSettings: Bool? = nil
     var trustedServiceManagement: Bool? = nil
     var nonFile: Bool? = nil
     var advanced: Bool? = nil
@@ -34,6 +35,7 @@ struct RemoteWorkflowInventory: Decodable, Sendable {
     var management: Bool? = nil
     var privateManagement: Bool? = nil
     var serviceManagement: Bool? = nil
+    var serviceSettings: Bool? = nil
     var trustedServiceManagement: Bool? = nil
     var nonFile: Bool? = nil
     var advanced: Bool? = nil

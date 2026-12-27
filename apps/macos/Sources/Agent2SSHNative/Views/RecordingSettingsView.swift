@@ -59,7 +59,7 @@ struct RecordingSettingsView: View {
                 .accessibilityIdentifier("recording-delete-cancel")
         } message: { plan in
             let info = plan.recording
-            Text(L("将永久删除：「\(info.host)」（\(info.id)）\n创建：\(info.createdDisplay) · 时长：\(info.durationDisplay) · 大小：\(info.sizeDisplay) · 尺寸：\(info.dimensionDisplay)\n\n录制可能包含敏感终端输出，删除后无法恢复；不会删除其他录制。"))
+            Text(workspace.settingsConfirmation(L("将永久删除：「\(info.host)」（\(info.id)）\n创建：\(info.createdDisplay) · 时长：\(info.durationDisplay) · 大小：\(info.sizeDisplay) · 尺寸：\(info.dimensionDisplay)\n\n录制可能包含敏感终端输出，删除后无法恢复；不会删除其他录制。")))
         }
     }
 

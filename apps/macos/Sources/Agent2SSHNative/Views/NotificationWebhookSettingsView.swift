@@ -53,7 +53,7 @@ struct NotificationWebhookSettingsView: View {
         )) { plan in
             VStack(alignment: .leading, spacing: 16) {
                 Text(plan.title).font(.headline)
-                Text(plan.message).fixedSize(horizontal: false, vertical: true)
+                Text(workspace.settingsConfirmation(plan.message)).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
                     Button(L("取消"), role: .cancel) { store.cancelConfirmation() }

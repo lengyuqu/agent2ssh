@@ -124,12 +124,6 @@ fn recording_id(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id)
 }
 
-fn download_id(id: &str) -> bool {
-    id.starts_with("download-")
-        && id.len() <= 64
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
 fn validate_request(
     operation: Operation,
     query: Option<&str>,
@@ -148,15 +142,18 @@ fn validate_request(
     }
     // The compatibility form of the local routes accepts an empty request.
     // Remote backup jobs must be tied to what the operator confirmed.
-    let expected_target = body.get("expected_target").is_some_and(Value::is_object);
-    let confirmed_download = body["download_id"].as_str().is_some_and(download_id);
-    if (operation == Operation::WebDavPush && !expected_target)
-        || (operation == Operation::WebDavRestore && !expected_target && !confirmed_download)
+    if matches!(
+        operation,
+        Operation::WebDavTest
+            | Operation::WebDavPush
+            | Operation::WebDavPull
+            | Operation::WebDavRestore
+    ) && !body.get("expected_target").is_some_and(Value::is_object)
     {
         return Err(coded(
             StatusCode::PRECONDITION_FAILED,
             "remote_webdav_target_required",
-            "Confirm the selected service's saved WebDAV target or a downloaded backup first.",
+            "Confirm the selected service's saved WebDAV target first.",
         ));
     }
     Ok(())

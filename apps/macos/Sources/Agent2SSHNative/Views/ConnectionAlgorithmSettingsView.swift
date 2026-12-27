@@ -68,7 +68,7 @@ struct ConnectionAlgorithmSettingsView: View {
             Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
                 .accessibilityIdentifier("algo-cancel-reset")
         } message: { plan in
-            Text(plan.message)
+            Text(workspace.settingsConfirmation(plan.message))
         }
     }
 

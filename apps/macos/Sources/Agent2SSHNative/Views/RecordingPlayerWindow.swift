@@ -178,6 +178,7 @@ private struct ReplayTerminalRepresentable: NSViewRepresentable {
 
 struct RecordingPlayerView: View {
     let model: RecordingPlayerModel
+    var remoteService: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -198,6 +199,11 @@ struct RecordingPlayerView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.info.map { L("录制回放 · \($0.host)") } ?? L("录制回放"))
                     .font(.headline)
+                if let remoteService {
+                    Text(L("所选远程服务：\(remoteService)"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("recording-player-service")
+                }
                 if let info = model.info {
                     Text("\(info.id) · \(info.createdDisplay) · \(info.durationDisplay) · \(info.sizeDisplay) · \(info.dimensionDisplay)")
                         .font(.caption).foregroundStyle(.secondary)
@@ -317,7 +323,7 @@ final class RecordingPlayerWindowController: NSWindowController, NSWindowDelegat
         didSet { updateTitle() }
     }
 
-    init(model: RecordingPlayerModel) {
+    init(model: RecordingPlayerModel, remoteService: String? = nil) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 920, height: 600),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -326,7 +332,7 @@ final class RecordingPlayerWindowController: NSWindowController, NSWindowDelegat
         window.minSize = NSSize(width: 640, height: 420)
         window.isReleasedWhenClosed = false
         window.center()
-        let host = NSHostingView(rootView: RecordingPlayerView(model: model).nativeAppTheme())
+        let host = NSHostingView(rootView: RecordingPlayerView(model: model, remoteService: remoteService).nativeAppTheme())
         host.frame = NSRect(x: 0, y: 0, width: 920, height: 600)
         window.contentView = host
         super.init(window: window)
@@ -384,7 +390,7 @@ final class RecordingPlayerCoordinator {
         }
         let model = RecordingPlayerModel()
         self.model = model
-        let controller = RecordingPlayerWindowController(model: model)
+        let controller = RecordingPlayerWindowController(model: model, remoteService: workspace.remoteServiceName)
         self.controller = controller
         controller.titleHost = info.host
         controller.onClose = { [weak self, weak controller] in
