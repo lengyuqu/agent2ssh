@@ -426,7 +426,9 @@ struct TunnelsView: View {
                 }
                 stateBadge(tunnel)
                 Text(rule.label).fontWeight(.medium)
-                Text(rule.host).font(.caption).foregroundStyle(.secondary)
+                HostReferenceLink(workspace: workspace, alias: rule.host, source: .tunnel(rule),
+                                  identifier: "tunnel-locate-host-\(rule.id.uuidString)")
+                    .font(.caption)
                 if highlighted {
                     Text(L("拓扑目标")).font(.caption2).foregroundStyle(Color.accentColor)
                         .accessibilityIdentifier("topology-tunnel-match-\(rule.id.uuidString)")
@@ -480,6 +482,7 @@ struct TunnelsView: View {
         .overlay(RoundedRectangle(cornerRadius: 8)
             .strokeBorder(tunnel.stats?.state.isFailure == true
                           ? AnyShapeStyle(Color.orange.opacity(0.5)) : AnyShapeStyle(.quaternary)))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tunnel-row-\(rule.id.uuidString)")
     }
 

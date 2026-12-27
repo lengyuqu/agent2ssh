@@ -540,6 +540,25 @@ import Testing
 
 // MARK: - 入口与既有约束
 
+@Test func m1302TunnelRowsLocateTheirOwnHostInThePresentedWorkspace() throws {
+    let source = try repairSource("Views/TunnelsView.swift")
+    let row = try #require(source.range(of: "private func row(_ tunnel: Tunnel, highlighted: Bool)"))
+    let rowBody = source[row.upperBound...]
+    let nextMember = try #require(rowBody.range(of: "\n    private "))
+    let body = rowBody[..<nextMember.lowerBound]
+    let expectedLink = #"""
+        HostReferenceLink(workspace: workspace, alias: rule.host, source: .tunnel(rule),
+        identifier: "tunnel-locate-host-\(rule.id.uuidString)")
+        """#
+    let lines = body.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+    #expect(lines.contains("let rule = tunnel.rule"))
+    #expect(lines.joined(separator: "\n").contains(expectedLink))
+    #expect(lines.suffix(3).prefix(2).elementsEqual([
+        ".accessibilityElement(children: .contain)",
+        #".accessibilityIdentifier("tunnel-row-\(rule.id.uuidString)")"#
+    ]))
+}
+
 @MainActor @Test func pm01TheEntryPointsMatchTheCardAndAddNoNavigation() throws {
     // Host row menu → new tunnel.
     let sidebar = try repairSource("Views/HostSidebar.swift")
