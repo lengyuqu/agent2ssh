@@ -194,7 +194,7 @@ public sealed partial class MainWindow
     }
 
     private void CreatePane(HostEntry profile, TerminalPane? split = null, bool right = false,
-        TopologyHostBinding? topologyRoute = null)
+        TopologyHostBinding? topologyRoute = null, Guid? topologyInstance = null)
     {
         if (closed || exiting || closeDialog) return;
         if (client is not { } source || !CanOpenNewTerminal())
@@ -250,7 +250,7 @@ public sealed partial class MainWindow
                 if (!closed && Panes.Contains(created))
                     WarnTab(created, $"请核对远端当前行，勿直接重发 · {message}");
             });
-            created.Pump = ObserveTab(created, source, topologyRoute);
+            created.Pump = ObserveTab(created, source, topologyRoute, topologyInstance);
             redraw.Start();
             SelectTerminalTab(created);
             PresentTabs();
@@ -263,7 +263,8 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ObserveTab(TerminalPane tab, DaemonClient source, TopologyHostBinding? topologyRoute)
+    private async Task ObserveTab(TerminalPane tab, DaemonClient source, TopologyHostBinding? topologyRoute,
+        Guid? topologyInstance)
     {
         try
         {
@@ -274,7 +275,8 @@ public sealed partial class MainWindow
                 await Task.WhenAll(hosts, proxies);
                 if (!topologyRoute.Matches(TopologyHostBinding.Capture(tab.Host.Name, await hosts, await proxies)))
                     throw new System.IO.IOException("连接配置已变化，请在拓扑中刷新并重新选择主机。");
-            }));
+            }, topologyRoute == null ? null : new ExpectedExecRoute(topologyRoute.Profiles, topologyRoute.Proxies),
+                topologyInstance));
         }
         catch (Exception ex)
         {
@@ -282,6 +284,7 @@ public sealed partial class MainWindow
             var status = tab.Session.HttpStatus;
             WarnTab(tab, status switch
             {
+                HttpStatusCode.Conflict when topologyRoute != null => "主机路由或 daemon 实例已变化，请重新选择主机。",
                 HttpStatusCode.Unauthorized => "认证已失效，正在重新发现。请手动重开终端。",
                 HttpStatusCode.TooManyRequests => "达到速率或会话上限，请稍后再试",
                 HttpStatusCode.Forbidden => "请求被拒绝，请检查执行暂停状态与主机权限",

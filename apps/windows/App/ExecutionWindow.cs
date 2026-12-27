@@ -124,6 +124,7 @@ public sealed partial class ExecutionWindow : Window
             closed = true;
             targetClock.Stop();
             running?.Cancel();
+            pingNavigation?.Cancel();
             if (ReferenceEquals(Open, this)) Open = null;
         };
         Root.Loaded += (_, _) => CommandInput.Focus(FocusState.Programmatic);
@@ -186,6 +187,8 @@ public sealed partial class ExecutionWindow : Window
         string? tag = BatchTag.SelectedIndex > 0 ? BatchTag.SelectedItem as string : null;
         hosts = updated;
         if (updatedProxies != null) routeProxies = updatedProxies;
+        pingResults.InvalidateRoutes(hosts, routeProxies);
+        PaintPingRows();
         var names = hosts.Select(item => item.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
         refreshingHosts = filteringBatch = true;
         SingleTarget.ItemsSource = names;
@@ -533,7 +536,12 @@ public sealed partial class ExecutionWindow : Window
     {
         // SelectionChanged also bubbles from controls inside the Pivot. Only an actual change
         // of its selected mode invalidates a preview or an in-flight audit prefill.
-        if (ready && displayedMode != ModeTabs.SelectedIndex) InvalidatePreview();
+        if (ready && displayedMode != ModeTabs.SelectedIndex)
+        {
+            pingSelectionGeneration++;
+            pingNavigation?.Cancel();
+            InvalidatePreview();
+        }
     }
 
     /// <summary>
@@ -575,7 +583,7 @@ public sealed partial class ExecutionWindow : Window
         int hidden = batchSelection.Count - BatchTargets.SelectedItems.Count;
         BatchSelectionNote.Text = $"已选 {batchSelection.Count} 台" + (hidden > 0 ? $"（{hidden} 台被筛选隐藏）" : "");
         RunBatchButton.IsEnabled = batch && running == null && batchRoutesValid && commandValid && boundRoutes;
-        RunPingButton.IsEnabled = ping && running == null;
+        PaintPingControls(ping);
         bool tasks = client.Supports("exec.tasks");
         bool multiTasks = client.Supports("exec.multi_tasks");
         if (running == null && !ping && boundRoutes && !client.Supports("exec.tasks.bound_routes") &&
@@ -989,39 +997,6 @@ public sealed partial class ExecutionWindow : Window
         // A read-only TextBlock's text is not its automation Name, so the comparison is also
         // published as accessible help text — that is what a screen reader and the test read.
         AutomationProperties.SetHelpText(ComparisonBox, ComparisonBox.Text);
-    }
-
-    /// <summary>Ping is a probe, not an execution: it never increments the execution counter.</summary>
-    private async void RunPing(object sender, RoutedEventArgs e)
-    {
-        if (closed || running != null || ModeTabs.SelectedIndex != 2) return;
-        var targets = PingTargets.SelectedItems.OfType<string>().ToArray();
-        if (targets.Length == 0) { PingStatus.Text = "请选择至少一台主机"; return; }
-        using var cancel = running = new CancellationTokenSource();
-        activeRunKind = "ping";
-        PingStatus.Text = "正在探测…";
-        UpdateMode();
-        try
-        {
-            var results = await client.Ping(targets, TimeoutSeconds(), cancel.Token);
-            if (closed) return;
-            bool problemsOnly = PingProblemsOnly.IsChecked == true;
-            var shown = problemsOnly ? results.Where(item => !item.Reachable).ToArray() : results;
-            PingList.ItemsSource = shown.Select(item => item.Reachable
-                ? $"{item.Host}   可达   {item.LatencyMs?.ToString() ?? "—"} ms"
-                : $"{item.Host}   不可达   {item.Error}").ToArray();
-            PingStatus.Text = $"{results.Length} 台 · 可达 {results.Count(item => item.Reachable)} · " +
-                $"不可达 {results.Count(item => !item.Reachable)}";
-        }
-        catch (OperationCanceledException) { if (!closed) PingStatus.Text = "已取消探测"; }
-        catch (Exception ex) { if (!closed) PingStatus.Text = $"探测失败 · {SharedCoreModel.ErrorText(ex)}"; }
-        finally
-        {
-            running = null;
-            activeRunKind = null;
-            activeRequestId = null;
-            if (!closed) UpdateMode();
-        }
     }
 
     /// <summary>Freezes the host/jump/proxy route from this window's snapshot and rechecks it

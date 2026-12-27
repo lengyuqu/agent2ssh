@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -115,8 +117,65 @@ internal sealed partial class DaemonClient
         return ExecMultiParser.Parse(raw);
     }
 
-    internal Task<PingResult[]> Ping(string[] hosts, int? timeoutSecs, CancellationToken ct) =>
-        Manage<PingResult[]>(HttpMethod.Post, "ping", new { hosts, timeout_secs = timeoutSecs }, ct);
+    internal const string PingBindingUnsupported = "当前 daemon 不支持绑定 Ping 检测目标，请升级 daemon。";
+    internal const string TerminalBindingUnsupported = "当前 daemon 不支持按已核对路由打开终端，请升级 daemon。";
+
+    // Project only the public route fields expected by the daemon. The terminal header
+    // and the Ping request carry the same route without unrelated host metadata.
+    internal static object PublicConnectionRoute(ExpectedExecRoute route) => new
+    {
+        profiles = route.Profiles.Select(host => new
+        {
+            host.Name, host.Host, host.User, host.Port, host.KeyPath, host.JumpHost, host.ProxyId
+        }),
+        proxies = route.Proxies.Select(proxy => new
+        {
+            proxy.Id, proxy.Name, proxy.Protocol, proxy.Host, proxy.Port, proxy.Username
+        })
+    };
+
+    internal static string BoundTerminalRouteHeader(ExpectedExecRoute route) =>
+        Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(PublicConnectionRoute(route), ReviewJson));
+
+    private async Task<Guid> ReadRouteInstance(string capability, string unsupported,
+        Guid? expected, CancellationToken ct)
+    {
+        var health = await VerifyHealth(ct).ConfigureAwait(false);
+        if (!Supports("remote.workflow") || !Supports(capability) ||
+            !health.TryGetProperty("instance_id", out var field) || field.ValueKind != JsonValueKind.String ||
+            !field.TryGetGuid(out var instance) || instance == Guid.Empty)
+            throw new InvalidDataException(unsupported);
+        if (expected is { } pinned && pinned != instance) throw new DaemonInstanceChangedException();
+        return instance;
+    }
+
+    internal Task<Guid> PingInstance(CancellationToken ct, Guid? expected = null) =>
+        ReadRouteInstance("remote.workflow.advanced", PingBindingUnsupported, expected, ct);
+
+    internal Task<Guid> BoundTerminalInstance(CancellationToken ct, Guid? expected = null) =>
+        ReadRouteInstance("terminal.bound_route", TerminalBindingUnsupported, expected, ct);
+
+    internal async Task<(HostEntry[] Hosts, HostProxy[] Proxies)> PingDirectory(Guid instance, CancellationToken ct)
+    {
+        var hosts = MonitorGet<HostEntry[]>("hosts", instance, ct);
+        var proxies = MonitorGet<HostProxy[]>("proxies", instance, ct);
+        await Task.WhenAll(hosts, proxies).ConfigureAwait(false);
+        await PingInstance(ct, instance).ConfigureAwait(false);
+        return (await hosts.ConfigureAwait(false), await proxies.ConfigureAwait(false));
+    }
+
+    internal Task<PingResult[]> Ping(string[] hosts, int? timeoutSecs, ExpectedExecRoute[] routes,
+        Guid instance, CancellationToken ct) =>
+        Manage<PingResult[]>(HttpMethod.Post, "ping", new
+        {
+            hosts,
+            timeout_secs = timeoutSecs,
+            expected_routes = routes.Select(PublicConnectionRoute)
+        }, ct, readOnly: true, transport: filesHttp, workflowInstance: instance, sending: () =>
+        {
+            if (!Supports("remote.workflow") || !Supports("remote.workflow.advanced"))
+                throw new InvalidDataException(PingBindingUnsupported);
+        });
 
     internal Task<ExecPreview> Preview(object request, CancellationToken ct) =>
         Manage<ExecPreview>(HttpMethod.Post, "exec/preview", request, ct, readOnly: true);
