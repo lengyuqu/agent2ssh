@@ -91,6 +91,9 @@ internal sealed partial class DaemonClient
             throw new DaemonInstanceChangedException();
         }
     }
+    internal Task<ForwardStatus[]> ReadTunnelBatchStatuses(Guid instance, CancellationToken ct) =>
+        MonitorGet<ForwardStatus[]>("forwards/stats", instance, ct);
+
     internal Task<JsonElement> StartForward(Guid id, CancellationToken ct) =>
         Manage<JsonElement>(HttpMethod.Post, $"forwards/{id:D}/start", null, ct);
 

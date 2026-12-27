@@ -35,7 +35,7 @@ internal sealed record TunnelBatchRow(Guid Id, ForwardRequest Request, string? V
 }
 
 internal enum TunnelBatchOutcome { Sending, Created, Failed, Unknown, Unsent }
-internal sealed record TunnelBatchReceipt(TunnelBatchOutcome Outcome, string Text);
+internal sealed record TunnelBatchReceipt(TunnelBatchOutcome Outcome, string Text, Guid? RuleId = null);
 internal enum TunnelBatchStage { Editing, Reviewing, Running, Finished }
 
 internal sealed class TunnelBatchModel
@@ -147,7 +147,7 @@ internal sealed class TunnelBatchModel
                     var created = await add(plannedInstance, row);
                     if (created.Id == Guid.Empty || before.Rules.Any(rule => rule.Id == created.Id) || !row.Matches(created))
                         throw new InvalidDataException("daemon 回执与提交的规则不一致。");
-                    receipts[row.Id] = new(TunnelBatchOutcome.Created, $"规则 ID · {created.Id:D}");
+                    receipts[row.Id] = new(TunnelBatchOutcome.Created, $"规则 ID · {created.Id:D}", created.Id);
                 }
                 catch (DaemonApiException error) when (error.Code == "remote_instance_changed")
                 {
@@ -164,7 +164,8 @@ internal sealed class TunnelBatchModel
                     receipts[row.Id] = new(TunnelBatchOutcome.Unknown, "正在只读核对规则列表…");
                     changed();
                     string evidence = await ReadEvidence(before, row, read, isCurrent);
-                    receipts[row.Id] = new(TunnelBatchOutcome.Unknown, $"{error.Message}\n{evidence}");
+                    string detail = error is ManagementResultUnknownException ? "未收到可确认的创建回执。" : error.Message;
+                    receipts[row.Id] = new(TunnelBatchOutcome.Unknown, $"{detail}\n{evidence}");
                     break;
                 }
                 changed();
