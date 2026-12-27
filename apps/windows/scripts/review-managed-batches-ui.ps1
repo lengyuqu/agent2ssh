@@ -66,10 +66,10 @@ function Get-Label([string]$Id) {
 }
 function Wait-Ui([int]$ms = 250) { Start-Sleep -Milliseconds $ms }
 function Assert-View($Condition, [string]$Case) { if (!$Condition) { throw $Case } }
-function Wait-Review([scriptblock]$Condition, [string]$Case, [int]$Seconds = 20) {
+function Wait-Review([scriptblock]$Predicate, [string]$Case, [int]$Seconds = 20) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     do {
-        try { if (& $Condition) { return } } catch [System.Windows.Automation.ElementNotAvailableException] {}
+        try { if (& $Predicate) { return } } catch [System.Windows.Automation.ElementNotAvailableException] {}
         Wait-Ui 90
     } while ($watch.Elapsed.TotalSeconds -lt $Seconds)
     $status = try { Get-Label FileStatus } catch { '<no status>' }
