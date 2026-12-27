@@ -290,6 +290,7 @@ protocol PlaybookService: AnyObject {
     /// Saves and returns the daemon's normalised copy, so the caller shows what
     /// was stored rather than what was sent.
     func savePlaybook(_ document: PlaybookDocument) async throws -> PlaybookDocument
+    func savePlaybook(_ document: PlaybookDocument, expected: PlaybookDocument?) async throws -> PlaybookDocument
     func deletePlaybook(named name: String) async throws -> PlaybookDeleteResult
     /// `expected` is the document the preview must resolve against, or nil
     /// only in the explicit degraded mode used against a daemon without
@@ -309,6 +310,9 @@ extension PlaybookService {
     var supportsPlaybookRuntimeVariables: Bool { false }
     var needsBoundPlaybookRoute: Bool { false }
     func playbookRoute(for host: String) -> RemoteEditorRoutePayload? { nil }
+    func savePlaybook(_ document: PlaybookDocument, expected: PlaybookDocument?) async throws -> PlaybookDocument {
+        try await savePlaybook(document)
+    }
 }
 
 // MARK: - Path helpers

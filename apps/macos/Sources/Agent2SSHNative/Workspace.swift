@@ -3587,6 +3587,20 @@ extension Workspace: PlaybookService {
         return PlaybookDocument(raw: saved)
     }
 
+    func savePlaybook(_ document: PlaybookDocument, expected: PlaybookDocument?) async throws -> PlaybookDocument {
+        guard supportsShared("playbooks.documents_checked") else {
+            if document.hasExtensionFields || expected?.hasExtensionFields == true {
+                throw DaemonError(message: L("当前 daemon 无法完整保存剧本的扩展字段。草稿已保留。"))
+            }
+            return try await savePlaybook(document)
+        }
+        let (daemon, revision) = try playbookService()
+        let body = JSONValue.object(["document": document.raw, "expected": expected?.raw ?? .null])
+        let saved = try await daemon.postJSON(JSONValue.self, "/playbooks/documents", body: body,
+                                              revision: revision, timeout: PlaybookTimeouts.write)
+        return PlaybookDocument(raw: saved)
+    }
+
     func deletePlaybook(named name: String) async throws -> PlaybookDeleteResult {
         let (daemon, revision) = try playbookService()
         return try await daemon.mutate(PlaybookDeleteResult.self, PlaybookPath.delete(name),
