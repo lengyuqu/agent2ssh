@@ -19,7 +19,7 @@ func readyFixture() -> NSRunningApplication? {
         if let app = NSRunningApplication(processIdentifier: pid),
            app.bundleIdentifier?.hasPrefix("org.agent2ssh.fixture.m1005-") == true,
            app.isFinishedLaunching { return app }
-        Thread.sleep(forTimeInterval: 0.12)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
     }
     return nil
 }
@@ -53,8 +53,15 @@ func wait(_ description: String, _ matches: (AXUIElement) -> Bool) -> AXUIElemen
     let deadline = Date().addingTimeInterval(20)
     repeat {
         if let element = find(matches) { return element }
-        Thread.sleep(forTimeInterval: 0.1)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
     } while Date() < deadline
+    _ = find { element in
+        if let key = attribute(element, kAXIdentifierAttribute) as? String,
+           ["file-", "terminal", "work-", "host-", "queue", "managed-", "toggle-", "page-"].contains(where: key.hasPrefix) {
+            print("AX", key)
+        }
+        return false
+    }
     fail("Missing \(description)")
 }
 
@@ -66,6 +73,11 @@ func id(_ identifier: String, enabled: Bool = false) -> AXUIElement {
 }
 
 func press(_ element: AXUIElement) {
+    let end = Date().addingTimeInterval(6)
+    while NSWorkspace.shared.frontmostApplication?.processIdentifier != pid && Date() < end {
+        _ = application.activate()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+    }
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
           AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else {
         fail("Could not press \(attribute(element, kAXIdentifierAttribute) ?? "control" as CFString)")
@@ -83,16 +95,18 @@ func pressLabel(_ text: String) {
 
 let deadline = Date().addingTimeInterval(10)
 while Date() < deadline && application.bundleURL?.resolvingSymlinksInPath().path != bundle.path {
-    Thread.sleep(forTimeInterval: 0.1)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
 }
 guard application.bundleURL?.resolvingSymlinksInPath().path == bundle.path else {
     fail("The candidate process does not match the isolated bundle")
 }
 _ = application.activate()
 while Date() < deadline && NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
-    Thread.sleep(forTimeInterval: 0.1)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
 }
-press(id("page-activity"))
+_ = id("host-more-poc")
+RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+press(id("page-activity", enabled: true))
 pressLabel("Jobs")
 pressLabel("File Transfers")
 _ = id("managed-directory-recovery-" + managedID)
@@ -108,6 +122,11 @@ if phase == "quit" {
     press(id("page-terminal"))
     press(id("host-more-poc"))
     pressLabel("Open Terminal")
+    // A new pane may already have the file region expanded. Wait until
+    // the SSH attachment is ready before deciding whether to toggle it.
+    _ = id("terminal")
+    _ = id("toggle-terminal-files", enabled: true)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.4))
     let queueID = "terminal-directory-recovery-" + terminalID
     if find({ attribute($0, kAXIdentifierAttribute) as? String == "file-local-path" }) == nil {
         press(id("toggle-terminal-files", enabled: true))
