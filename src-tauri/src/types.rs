@@ -1040,6 +1040,7 @@ pub enum SftpFileAction {
     Readlink,
     Copy,
     Checksum,
+    Fingerprint,
     Search,
 }
 
@@ -1052,6 +1053,7 @@ impl SftpFileAction {
             Self::Readlink => "readlink",
             Self::Copy => "copy",
             Self::Checksum => "checksum",
+            Self::Fingerprint => "fingerprint",
             Self::Search => "search",
         }
     }
@@ -1077,6 +1079,7 @@ fn default_sftp_path() -> String {
 impl SftpFileRequest {
     pub fn command(&self) -> String {
         match self.action {
+            SftpFileAction::Fingerprint => format!("sftp read {}", self.path),
             SftpFileAction::Copy => format!(
                 "sftp copy {} -> {}",
                 self.path,

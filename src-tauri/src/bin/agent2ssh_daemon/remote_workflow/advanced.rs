@@ -66,9 +66,9 @@ impl Operation {
             Self::Content | Self::TreeEntries => file_target(body, hosts)?,
             Self::TreeResolve => {
                 file_target(body, hosts)?;
-                if body["action"] != "resolve" {
+                if !matches!(body["action"].as_str(), Some("resolve" | "fingerprint")) {
                     return Err(invalid(
-                        "Only path resolution is available through the tree route",
+                        "Only read-only preview operations are available through the tree route",
                     ));
                 }
             }
@@ -194,10 +194,22 @@ async fn check_access(
     target: &Target,
     instance: Uuid,
     operation: &Operation,
+    body: &Value,
 ) -> Result<(), Failure> {
     check_scope(&target.scope)?;
     let access = target.read("/remote-workflow/access", instance).await?;
     match access["advanced"].as_bool() {
+        Some(true)
+            if (*operation == Operation::TreeResolve && body["action"] == "fingerprint"
+                || *operation == Operation::TransferStart && !body["directory_copy"].is_null())
+                && access["managed_batch_preview"] != true =>
+        {
+            Err(coded(
+                StatusCode::PRECONDITION_FAILED,
+                "managed_batch_preview_unsupported",
+                "Update the selected daemon before sending a bound directory transfer.",
+            ))
+        }
         Some(true)
             if matches!(
                 operation,
@@ -235,13 +247,13 @@ pub(super) async fn dispatch(
     headers: &HeaderMap,
     bytes: &[u8],
 ) -> Result<Response, Failure> {
-    check_access(&target, instance, &operation).await?;
     if uri.query().is_some() {
         return Err(invalid(
             "This remote operation does not accept query parameters",
         ));
     }
     let mut body = parse_body(bytes)?;
+    check_access(&target, instance, &operation, &body).await?;
     let hosts = match operation {
         Operation::LocalExec
         | Operation::LocalRisk
