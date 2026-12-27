@@ -92,7 +92,7 @@ struct PM25PaletteTests {
                  .riskCheck, .fileProperties, .snippetRun,
                  .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .binaryFile, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
-                 .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .approvalReview, .remoteServices, .monitor:
+                 .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .approvalReview, .remoteServices, .remoteVersionCheck, .monitor:
                 break
             }
             #expect(command.destination != .approval("x") || command.isEnabled)
