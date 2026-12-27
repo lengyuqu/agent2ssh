@@ -358,11 +358,11 @@ def run_protocol(endpoint, ssh, http, args):
     return failures
 
 
-def native_workspace(endpoint):
+def native_workspace(endpoint, test_filter):
     test_log = endpoint.root / "swift.log"
     env = endpoint.env | {"AGENT2SSH_M8_05_ROOT": str(endpoint.root)}
     command = ["swift", "test", "--package-path", Path(__file__).resolve().parents[1], "--jobs", "3",
-               "--disable-automatic-resolution", "--filter", "M8TerminalLiveTests"]
+               "--disable-automatic-resolution", "--filter", test_filter]
     started = time.monotonic()
     try:
         with test_log.open("wb") as log:
@@ -379,6 +379,8 @@ def main():
     parser.add_argument("--fault-seconds", type=int, default=28, help="silent SSH detection deadline")
     parser.add_argument("--cycles", type=int, default=8, help="two simultaneous terminals per cycle")
     parser.add_argument("--swift-live", action="store_true", help="also drive the native Workspace without a window")
+    parser.add_argument("--swift-live-filter", default="M8TerminalLiveTests",
+                        help="Swift test filter when --swift-live is used")
     args = parser.parse_args()
     if not (1 <= args.seconds <= 3600 and 1 <= args.fault_seconds <= 90 and 1 <= args.cycles <= 100):
         parser.error("Use 1–3600 idle seconds, 1–90 fault seconds and 1–100 cycles")
@@ -399,7 +401,7 @@ def main():
                      daemon_pid=endpoint.process.pid, sshd_pid=endpoint.ssh.pid)
                 failures = run_protocol(endpoint, ssh, http, args)
                 if args.swift_live:
-                    native_workspace(endpoint)
+                    native_workspace(endpoint, args.swift_live_filter)
                 with ExitStack() as clients:
                     terminal, _, _ = open_terminal(clients, endpoint)
                     shell_pid, _ = shell_echo(terminal, 11000)
