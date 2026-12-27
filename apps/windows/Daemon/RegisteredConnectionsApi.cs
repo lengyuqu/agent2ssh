@@ -11,12 +11,13 @@ namespace Agent2SSHNative;
 internal sealed partial class DaemonClient
 {
     private sealed record RegisteredConnectionsBindReply([property: JsonRequired] MonitorHealth Health,
-        [property: JsonRequired] HostEntry[] Hosts, ExpectedExecRoute[]? Routes, bool? Management);
+        [property: JsonRequired] HostEntry[] Hosts, ExpectedExecRoute[]? Routes, bool? Management,
+        bool? Terminal, bool? TerminalBoundRoute);
     private sealed record RegisteredConnectionReceipt([property: JsonRequired] bool Ok);
 
     internal async Task<RegisteredConnectionSnapshot> ReadRegisteredConnections(string alias, CancellationToken ct,
         string? expectedRevision = null, Guid? expectedLocal = null, Guid? expectedPeer = null,
-        bool includeDirectory = false)
+        bool includeDirectory = false, bool includeStatus = true)
     {
         if (!Endpoint.IsLoopback) throw new MonitorReadException(MonitorIssue.Refused);
         var local = await ReadLocalMonitorHealth(ct).ConfigureAwait(false);
@@ -39,10 +40,14 @@ internal sealed partial class DaemonClient
             reply.Hosts.Select(host => host.Name).Distinct(StringComparer.Ordinal).Count() != reply.Hosts.Length)
             throw new MonitorReadException(MonitorIssue.InvalidResponse);
 
-        var binding = new RegisteredConnectionBinding(alias, registry, local, reply.Health, reply.Management);
+        var binding = new RegisteredConnectionBinding(alias, registry, local, reply.Health, reply.Management)
+        {
+            Terminal = reply.Terminal,
+            TerminalBoundRoute = reply.TerminalBoundRoute
+        };
         RegisteredConnectionStatus[]? statuses = null;
         MonitorIssue? statusIssue = null;
-        if (binding.CanReadStatus)
+        if (includeStatus && binding.CanReadStatus)
         {
             var read = await CaptureMonitor(() => Manage<RegisteredConnectionStatus[]>(HttpMethod.Get,
                 binding.Prefix + "connections", null, ct, readOnly: true, workflowInstance: instance), ct).ConfigureAwait(false);

@@ -51,9 +51,14 @@ public sealed partial class MainWindow
     /// <summary>The sidebar's selection, so the window opens on the host the user was looking at.</summary>
     private void ShowExecutionForSelectedHost(object sender, RoutedEventArgs e)
     {
+        if (currentPane is { IsLocal: false } && TerminalPage.Visibility == Visibility.Visible)
+        {
+            Warn("使用登记服务命令面板打开该主机的执行工作台。");
+            return;
+        }
         // A terminal selection prefills the command; without one this is the host-only entry.
         string? selected = SelectionText();
-        ShowExecutionForHost((HostList.SelectedItem as Item)?.Host ?? currentPane?.Host);
+        ShowExecutionForHost((HostList.SelectedItem as Item)?.Host ?? (currentPane is { IsLocal: true } pane ? pane.Host : null));
         if (selected is { Length: > 0 } && ExecutionWindow.Open is { } window) window.Prefill(selected);
     }
 

@@ -154,7 +154,8 @@ internal sealed class PtySession : IDisposable
     }
 
     internal async Task Run(DaemonClient daemon, Func<CancellationToken, Task>? checkRoute = null,
-        ExpectedExecRoute? expectedRoute = null, Guid? expectedInstance = null)
+        ExpectedExecRoute? expectedRoute = null, Guid? expectedInstance = null,
+        RegisteredTerminalTarget? registered = null)
     {
         try
         {
@@ -162,7 +163,10 @@ internal sealed class PtySession : IDisposable
             {
                 handshake.CancelAfter(TimeSpan.FromSeconds(30));
                 if (checkRoute != null) await checkRoute(handshake.Token);
-                await daemon.Connect(socket, Alias, handshake.Token, expectedRoute, expectedInstance);
+                if (registered == null)
+                    await daemon.Connect(socket, Alias, handshake.Token, expectedRoute, expectedInstance);
+                else
+                    await daemon.ConnectRegisteredTerminal(socket, registered, handshake.Token);
             }
             var send = SendLoop();
             var receive = ReceiveLoop();

@@ -859,7 +859,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async void ReplayAuditCommand(AuditEntry entry)
     {
-        if (currentPane is not { } tab || !tab.Session.Writable)
+        if (currentPane is not { IsLocal: true, Session.Writable: true } tab || tab.Source != client)
         {
             AuditStatus.Text = "没有可重放的终端窗格";
             return;
