@@ -820,6 +820,15 @@ actor Daemon {
         }
         if let localWorkflowInstance {
             request.setValue(localWorkflowInstance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
+            // The same instance-bound middleware verifies attachment ownership
+            // for both the local browser and requests forwarded through a broker.
+            if path.hasPrefix("/sftp/terminal/"), path.hasSuffix("/advanced") {
+                guard let requestBody = body as? SftpAdvancedRequest,
+                      let host = requestBody.expectedRoute?.profiles.first?.name, !host.isEmpty else {
+                    throw Self.bindingChanged
+                }
+                request.setValue("host=" + DaemonSettings.pathSegment(host), forHTTPHeaderField: "X-Agent2SSH-Workflow-Host")
+            }
         }
         if let body {
             let encoder = JSONEncoder()
