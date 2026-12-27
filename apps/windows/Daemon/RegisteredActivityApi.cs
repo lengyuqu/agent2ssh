@@ -13,7 +13,8 @@ namespace Agent2SSHNative;
 internal sealed partial class DaemonClient
 {
     private sealed record ActivityBindReply([property: JsonRequired] MonitorHealth Health,
-        [property: JsonRequired] HostEntry[] Hosts, ExpectedExecRoute[]? Routes, bool? Management, bool? NonFile);
+        [property: JsonRequired] HostEntry[] Hosts, ExpectedExecRoute[]? Routes, bool? Management, bool? NonFile,
+        bool? Terminal, bool? TerminalBoundRoute);
 
     internal async Task<RegisteredActivitySnapshot> OpenRegisteredActivity(string alias, MonitorRegistry registry,
         CancellationToken ct)
@@ -31,7 +32,12 @@ internal sealed partial class DaemonClient
         if (reply.Health.InstanceId is not { } peer || peer == Guid.Empty || peer == instance)
             throw new DaemonInstanceChangedException();
 
-        var binding = new RegisteredActivityBinding(new(alias, registry, local, reply.Health, reply.Management), reply.NonFile);
+        var target = new RegisteredConnectionBinding(alias, registry, local, reply.Health, reply.Management)
+        {
+            Terminal = reply.Terminal,
+            TerminalBoundRoute = reply.TerminalBoundRoute
+        };
+        var binding = new RegisteredActivityBinding(target, reply.NonFile);
         var inventory = ValidateActivityInventory(new(reply.Hosts, reply.Routes, reply.Management, reply.NonFile));
         return await ReadRegisteredActivity(binding, inventory, ct).ConfigureAwait(false);
     }
@@ -77,22 +83,94 @@ internal sealed partial class DaemonClient
         var remote = await MonitorGet<MonitorHealth>(binding.Prefix + "health", binding.Local.InstanceId, ct)
             .ConfigureAwait(false);
         ValidateMonitorHealth(remote);
-        if (remote.RestartedSince(binding.Peer) || remote.Version != binding.Peer.Version)
+        if (!RegisteredOverviewNavigation.SameRelease(remote, binding.Peer))
             throw new DaemonInstanceChangedException();
-        await ReadLocalMonitorHealth(ct, binding.Local).ConfigureAwait(false);
+        var local = await ReadLocalMonitorHealth(ct, binding.Local).ConfigureAwait(false);
+        if (!RegisteredOverviewNavigation.SameRelease(local, binding.Local))
+            throw new DaemonInstanceChangedException();
     }
+
+    private Task<MonitorRead<T>> OptionalActivityRead<T>(RegisteredActivityBinding scope, string path,
+        MonitorIssue? issue, Func<T, bool> valid, CancellationToken ct) where T : class =>
+        issue is { } reason ? Task.FromResult(new MonitorRead<T>(null, reason)) : CaptureMonitor(async () =>
+        {
+            var binding = scope.Target;
+            var value = await MonitorGet<T>(binding.Prefix + path, binding.Local.InstanceId, ct).ConfigureAwait(false);
+            if (!valid(value)) throw new MonitorReadException(MonitorIssue.InvalidResponse);
+            return value;
+        }, ct);
+
+    internal async Task<RegisteredOverviewReview> ReadRegisteredOverview(RegisteredActivityBinding scope,
+        RegisteredOverviewReview? previous, bool forceAudit, CancellationToken ct)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var window = OverviewAuditWindow.EndingAt(now);
+        bool readAudit = forceAudit || previous == null || now - previous.AuditReadAt >= TimeSpan.FromMinutes(1);
+        var approvals = OptionalActivityRead<Approval[]>(scope, "approvals", scope.OperationsIssue,
+            rows => rows.All(row => row is { Status.Length: > 0, TtlSecs: >= 0 } && row.Id != Guid.Empty &&
+                row.RequestedAt != default && row.TtlSecs <= (DateTimeOffset.MaxValue - row.RequestedAt).TotalSeconds) &&
+                rows.Select(row => row.Id).Distinct().Count() == rows.Length, ct);
+        var gate = OptionalActivityRead<GateStatus>(scope, "gate", scope.OperationsIssue,
+            value => value.Mode is "active" or "paused", ct);
+        var audit = readAudit ? ReadAudit() : Task.FromResult(previous!.Audit);
+        await Task.WhenAll(approvals, gate, audit).ConfigureAwait(false);
+        if (new[] { approvals.Result.Issue, gate.Result.Issue, audit.Result.Issue }.Contains(MonitorIssue.Changed))
+            throw new DaemonInstanceChangedException();
+        await VerifyActivityBinding(scope.Target, ct).ConfigureAwait(false);
+        return new(approvals.Result, gate.Result, audit.Result, readAudit ? now : previous!.AuditReadAt);
+
+        async Task<MonitorRead<OverviewAuditSample>> ReadAudit()
+        {
+            var read = await OptionalActivityRead<AuditEntry[]>(scope, window.Query.Path(), scope.OperationsIssue,
+                rows => rows.Length <= OverviewAuditWindow.Limit &&
+                    rows.All(row => row is { Host: not null, Command: not null } && row.Ts != default), ct)
+                .ConfigureAwait(false);
+            return new(read.Value is { } entries ? OverviewAuditSample.From(entries, window) : null, read.Issue);
+        }
+    }
+
+    internal async Task<bool> ConfirmRegisteredOverviewNavigation(RegisteredOverviewNavigation target, CancellationToken ct)
+    {
+        var scope = target.Snapshot.Binding;
+        var binding = scope.Target;
+        var inventory = await ReadActivityInventory(scope, ct).ConfigureAwait(false);
+        bool matches = true;
+        if (target.Node is { Kind: TopologyKind.Host } host)
+        {
+            matches = target.Snapshot.TryResolveHost(host.Key, inventory, out _);
+            if (matches && target.Action == "terminal")
+            {
+                var latest = await ReadRegisteredConnections(binding.Alias, ct, binding.Registry.Revision,
+                    binding.Local.InstanceId, binding.Peer.InstanceId, includeStatus: false).ConfigureAwait(false);
+                matches = RegisteredTerminalTarget.Refusal(latest.Binding) == null &&
+                    RegisteredOverviewNavigation.SameHost(target.Snapshot.Connections.Find(host.Key), latest.Find(host.Key));
+            }
+        }
+        else if (target.Action == "proxy")
+        {
+            var proxies = await MonitorGet<HostProxy[]>(binding.Prefix + "proxies", binding.Local.InstanceId, ct).ConfigureAwait(false);
+            matches = ValidActivityProxies(proxies) && target.Related?.MatchesProxy(proxies) == true;
+        }
+        else if (target.Action == "tunnels")
+        {
+            var rules = await MonitorGet<ForwardRule[]>(binding.Prefix + "forwards", binding.Local.InstanceId, ct).ConfigureAwait(false);
+            matches = ValidActivityRules(rules) && target.MatchesTunnels(rules);
+        }
+        await VerifyActivityBinding(binding, ct).ConfigureAwait(false);
+        return matches;
+    }
+
+    private static bool ValidActivityProxies(HostProxy[] rows) =>
+        rows.All(row => row is { Id.Length: > 0, Protocol.Length: > 0, Host.Length: > 0 });
+
+    private static bool ValidActivityRules(ForwardRule[] rows) =>
+        rows.All(row => row is { Host.Length: > 0, TargetHost.Length: > 0 } && row.Id != Guid.Empty);
 
     private async Task<RegisteredActivitySnapshot> ReadRegisteredActivity(RegisteredActivityBinding scope,
         RegisteredActivityInventory inventory, CancellationToken ct)
     {
-        var binding = scope.Target;
         Task<MonitorRead<T>> Optional<T>(string path, MonitorIssue? issue, Func<T, bool> valid) where T : class =>
-            issue is { } reason ? Task.FromResult(new MonitorRead<T>(null, reason)) : CaptureMonitor(async () =>
-            {
-                var value = await MonitorGet<T>(binding.Prefix + path, binding.Local.InstanceId, ct).ConfigureAwait(false);
-                if (!valid(value)) throw new MonitorReadException(MonitorIssue.InvalidResponse);
-                return value;
-            }, ct);
+            OptionalActivityRead(scope, path, issue, valid, ct);
 
         var connections = Optional<RegisteredConnectionStatus[]>("connections", scope.ManagementIssue,
             rows => rows.All(row => row is { Host.Length: > 0, State.Length: > 0 }) &&
@@ -100,13 +178,11 @@ internal sealed partial class DaemonClient
         var usage = Optional<ActivityUsage>("sessions/usage", scope.UsageIssue,
             report => report.Sessions != null && report.Sessions.All(row =>
                 row is { Source: not null, Host: not null, Tags: not null, Kind: not null } && row.Id != Guid.Empty));
-        var proxies = Optional<HostProxy[]>("proxies", scope.ManagementIssue,
-            rows => rows.All(row => row is { Id.Length: > 0, Protocol.Length: > 0, Host.Length: > 0 }));
-        var forwards = Optional<ForwardRule[]>("forwards", scope.OperationsIssue,
-            rows => rows.All(row => row is { Host.Length: > 0, TargetHost.Length: > 0 } && row.Id != Guid.Empty));
+        var proxies = Optional<HostProxy[]>("proxies", scope.ManagementIssue, ValidActivityProxies);
+        var forwards = Optional<ForwardRule[]>("forwards", scope.OperationsIssue, ValidActivityRules);
         var stats = Optional<ForwardStatus[]>("forwards/stats",
             scope.OperationsIssue ?? (scope.PeerSupports("forwards.stats") ? null : MonitorIssue.Unsupported),
-            rows => rows.All(row => row != null));
+            rows => rows.All(row => row is { State.Length: > 0, Host.Length: > 0 } && row.Id != Guid.Empty));
         await Task.WhenAll(connections, usage, proxies, forwards, stats).ConfigureAwait(false);
         var report = await usage.ConfigureAwait(false);
         var usageRead = new MonitorRead<SessionOccupancyReport>(report.Value is { } value
@@ -117,7 +193,7 @@ internal sealed partial class DaemonClient
         var statsRead = await stats.ConfigureAwait(false);
         if (new[] { connectionRead.Issue, usageRead.Issue, proxyRead.Issue, forwardRead.Issue, statsRead.Issue }
             .Contains(MonitorIssue.Changed)) throw new DaemonInstanceChangedException();
-        await VerifyActivityBinding(binding, ct).ConfigureAwait(false);
+        await VerifyActivityBinding(scope.Target, ct).ConfigureAwait(false);
         return RegisteredActivitySnapshot.Create(scope, inventory, connectionRead, usageRead, proxyRead, forwardRead, statsRead);
     }
 

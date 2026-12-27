@@ -53,6 +53,7 @@ internal sealed partial class RegisteredActivityWindow
         NotificationContext(route);
         if (selection!.Events.Find(route.Key.Id) is not { } row || row.Host != route.Host || row.Timestamp != route.Timestamp)
             throw new RegisteredNotificationException(RegisteredNotificationProblem.Gone);
+        ShowView(ActivityView.Activity);
         PaintEvents();
         filter.Text = "";
         if (events.ItemsSource is not RegisteredActivityEvent[] rows || !rows.Contains(row))

@@ -48,11 +48,13 @@ internal sealed partial class RegisteredActivityWindow
         credentialRead = null;
         credentials.IsEnabled = false;
         credentialSummary.Text = "";
+        overviewCredential = null;
         if (closed || value == null || selection is not { } selected || !Owns(selected)) return;
         if (value.Binding.Target.Local.Capabilities?.Contains("remote.workflow.extended_settings") != true ||
             value.Binding.Target.Peer.Capabilities?.Contains("remote.workflow.extended_settings") != true)
         {
             credentialSummary.Text = "凭据摘要不可用 · 请升级两端服务。";
+            overviewCredential = new(null, MonitorIssue.Unsupported);
             return;
         }
         credentialSummary.Text = "正在读取凭据状态…";
@@ -70,11 +72,20 @@ internal sealed partial class RegisteredActivityWindow
             var status = await selected.Source.ReadRegisteredCredentialSummary(binding, request.Token);
             if (!Current()) return;
             credentialSummary.Text = "凭据 · " + status.Label;
+            overviewCredential = new(status, null);
             credentials.IsEnabled = !openingCredentials;
+            PaintOverview();
         }
         catch (Exception error)
         {
-            if (Current()) credentialSummary.Text = "凭据摘要不可用 · " + DaemonClient.MonitorFailure(error).Message();
+            if (Current())
+            {
+                var issue = error is DaemonApiException { StatusCode: System.Net.HttpStatusCode.Forbidden or
+                    System.Net.HttpStatusCode.Unauthorized } ? MonitorIssue.Refused : DaemonClient.MonitorFailure(error);
+                credentialSummary.Text = "凭据摘要不可用 · " + issue.Message();
+                overviewCredential = new(null, issue);
+                PaintOverview();
+            }
         }
         finally
         {

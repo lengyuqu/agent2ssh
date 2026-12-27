@@ -43,6 +43,11 @@ internal sealed record RegisteredActivitySnapshot(RegisteredActivityBinding Bind
     MonitorRead<SessionOccupancyReport> Usage, HostProxy[] Proxies, ForwardRule[] Rules, Retained[]? Retained, ForwardStatus[]? Stats,
     string[] TopologyNotices, DateTimeOffset ReadAt)
 {
+    internal MonitorRead<HostProxy[]> ProxyRead { get; init; } = new(null, MonitorIssue.Unsupported);
+    internal MonitorRead<ForwardRule[]> ForwardRead { get; init; } = new(null, MonitorIssue.Unsupported);
+    internal MonitorRead<ForwardStatus[]> ForwardStatsRead { get; init; } = new(null, MonitorIssue.Unsupported);
+    internal RegisteredOverviewReview? Overview { get; init; }
+
     internal bool TryResolveHost(string alias, RegisteredActivityInventory inventory, out HostEntry? host)
     {
         var previous = Connections.Find(alias);
@@ -81,7 +86,12 @@ internal sealed record RegisteredActivitySnapshot(RegisteredActivityBinding Bind
         return new(binding, rows, connections, usage, proxies.Value ?? routeProxies, rules, retained, stats.Value, new[] {
             Notice("连接状态", connections.Issue), Notice("代理目录", proxies.Issue),
             Notice("隧道规则", forwards.Issue), forwards.Value != null ? Notice("隧道状态", stats.Issue) : null
-        }.OfType<string>().ToArray(), DateTimeOffset.Now);
+        }.OfType<string>().ToArray(), DateTimeOffset.Now)
+        {
+            ProxyRead = proxies,
+            ForwardRead = forwards,
+            ForwardStatsRead = stats
+        };
     }
 }
 
