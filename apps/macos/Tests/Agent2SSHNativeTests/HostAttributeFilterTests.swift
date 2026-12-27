@@ -66,7 +66,10 @@ struct HostAttributeFilterTests {
         #expect(catalog.env.hasUnset, "nil 与空白环境都必须产生未设置选项")
         #expect(catalog.role.values.filter { $0 == "数据库" }.count == 1)
         #expect(catalog.role.hasUnset, "空字符串角色算未设置")
-        #expect(catalog.owner.values == ["李四", "王五", "张三"])
+        let owners = ["李四", "王五", "张三"].sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+        #expect(catalog.owner.values == owners)
         #expect(catalog.owner.hasUnset)
         #expect(Set(catalog.tags.values) == Set(["主库", "核心", "只读", "对外", "测试"]))
         #expect(catalog.tags.hasUnset, "空数组和纯空白标签都算无标签")
