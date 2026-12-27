@@ -4192,16 +4192,50 @@ extension Workspace: ConfigSyncService {
                                         preserveHTTPError: true)
     }
 
+    var registeredSyncToolsTarget: RegisteredSyncToolsTarget? {
+        guard supportsExtendedSettings, let remoteServiceName else { return nil }
+        return .init(serviceName: remoteServiceName, instance: instanceToken, hostRevision: hostRevision)
+    }
+
     func sshSyncDiff() async throws -> SshSyncDiff {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.get(SshSyncDiff.self, "/ssh-sync/diff", revision: revision)
+        let target = registeredSyncToolsTarget
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        let diff = try await daemon.get(SshSyncDiff.self, "/ssh-sync/diff", revision: revision,
+                                        timeout: settingsRequestTimeout(8))
+        guard revision == self.revision, target == registeredSyncToolsTarget else {
+            throw DaemonError(message: L("登记服务或主机配置已变化。请重新读取 SSH 差异并确认。"))
+        }
+        return diff
     }
 
     func sshSyncExport() async throws -> SshSyncExportResult {
         let (daemon, revision) = try configSyncService()
-        return try await daemon.mutateDefinitive(
-            SshSyncExportResult.self, "/ssh-sync/export", method: "POST",
+        return try await settingsMutation(
+            SshSyncExportResult.self, "/ssh-sync/export", daemon: daemon, method: "POST",
             revision: revision, timeout: 20)
+    }
+
+    func sshSyncExport(expected target: RegisteredSyncToolsTarget) async throws -> SshSyncExportResult {
+        guard target == registeredSyncToolsTarget else {
+            throw DaemonError(message: L("登记服务或主机配置已变化。请重新读取 SSH 差异并确认。"))
+        }
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        return try await settingsMutation(
+            SshSyncExportResult.self, "/ssh-sync/export", daemon: daemon, method: "POST",
+            revision: revision, timeout: 20)
+    }
+
+    func registeredServiceDoctor(target: RegisteredSyncToolsTarget) async throws -> RegisteredServiceDoctorReport {
+        guard target == registeredSyncToolsTarget else {
+            throw DaemonError(message: L("登记服务已变化。请重新运行 Doctor。"))
+        }
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        let report = try await daemon.get(RegisteredServiceDoctorReport.self, "/doctor", revision: revision,
+                                          timeout: settingsRequestTimeout(8))
+        guard revision == self.revision, target == registeredSyncToolsTarget else {
+            throw DaemonError(message: L("登记服务已变化。请重新运行 Doctor。"))
+        }
+        return report
     }
 }
 
