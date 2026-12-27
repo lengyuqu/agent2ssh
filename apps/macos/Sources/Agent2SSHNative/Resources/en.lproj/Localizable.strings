@@ -5010,3 +5010,15 @@
 "已安装版本：%@（构建 %@）" = "Installed version: %@ (build %@)";
 "源码提交" = "Source commit";
 "%@（含本地修改）" = "%@ (with local changes)";
+
+"拓扑节点已失效，请在当前服务中重新选择。" = "This topology node is out of date. Select a node for the current service.";
+"当前服务中无法定位该代理。" = "This proxy could not be located in the current service.";
+"当前服务中找不到该端点可定位的隧道。" = "No tunnels for this endpoint could be located in the current service.";
+"当前服务没有可用的管理页面入口。" = "The management page is unavailable for the current service.";
+"打开代理管理" = "Open Proxy Management";
+"打开活动" = "Open Activity";
+"拓扑代理：%@（%@）" = "Proxy from topology: %@ (%@)";
+"服务离线，显示缓存的拓扑位置。" = "The service is offline. Showing the last known topology location.";
+"拓扑目标 %@ · 定位 %@ 条隧道" = "Topology destination %@ · Tunnels located: %@";
+"%@ 条关联隧道已无法定位。" = "Related tunnels no longer located: %@.";
+"拓扑目标" = "Topology Destination";
