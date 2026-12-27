@@ -137,6 +137,8 @@ private struct IndependentFilePane: View {
                 listing
             }
         }
+        .relatedNavigation(.files, workspace: model.workspace, host: model.endpoint?.route?.host.name,
+                           identifier: "\(id)-related-navigation")
         .frame(minWidth: 310, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)

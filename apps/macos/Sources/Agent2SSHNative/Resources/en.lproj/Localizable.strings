@@ -5010,3 +5010,10 @@
 "已安装版本：%@（构建 %@）" = "Installed version: %@ (build %@)";
 "源码提交" = "Source commit";
 "%@（含本地修改）" = "%@ (with local changes)";
+
+/* Module navigation */
+"导航" = "Navigate";
+"关联导航" = "Related modules";
+"打开当前服务中的模块" = "Open the module on the current service";
+"当前服务不提供此模块" = "This module is unavailable on the current service";
+"导航来源已变化，请重新选择。" = "The navigation source changed. Choose it again.";

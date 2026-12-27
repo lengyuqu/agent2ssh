@@ -175,6 +175,7 @@ struct TopologyView: View {
             Divider()
             legendAndIssues
         }
+        .relatedNavigation(.topology, workspace: workspace, host: selectedID.flatMap(graph.node)?.alias)
         .background(NativeAppColors.canvas)
         .task(id: signature) { await recompute() }
         .onAppear {

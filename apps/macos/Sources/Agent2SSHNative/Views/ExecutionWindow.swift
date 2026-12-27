@@ -166,6 +166,7 @@ struct ExecutionWindow: View {
             Divider()
             footer
         }
+        .relatedNavigation(.execute, workspace: workspace, host: navigationHost)
         .background(NativeAppColors.canvas)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("execution-window")
@@ -198,6 +199,11 @@ struct ExecutionWindow: View {
         .onChange(of: workspace.approvals.map(\.id)) { _, _ in
             model.observeApprovals(workspace.approvals)
         }
+    }
+
+    private var navigationHost: String? {
+        guard model.mode == .single, case let .host(alias) = model.singleTarget else { return nil }
+        return alias
     }
 
     private var header: some View {

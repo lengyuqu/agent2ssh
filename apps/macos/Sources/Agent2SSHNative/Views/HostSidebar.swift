@@ -7,6 +7,7 @@ struct HostSidebar: View {
     let open: (String, Bool) -> Void
     @Bindable var layout: LayoutPreferences
     var compact = false
+    var onSearchFocusChange: (Bool) -> Void = { _ in }
     @State private var search = ""
     /// The temporary attribute filter. Deliberately `@State` only: it is never
     /// written to preferences, unlike the display-field choice below.
@@ -108,6 +109,8 @@ struct HostSidebar: View {
             }
         }
         .nativeSidebarTheme()
+        .onChange(of: searchFocused) { _, focused in onSearchFocusChange(focused) }
+        .onDisappear { if searchFocused { onSearchFocusChange(false) } }
         .onChange(of: workspace.searchFocus) {
             searchFocused = true
         }
