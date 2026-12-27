@@ -13,6 +13,7 @@ public sealed partial class ExecutionWindow
     private ContainerSelection? captureSelection;
     private bool choosingCapture;
     private string captureNotice = "";
+    private bool RemoteCaptureRunning => running != null && captureSelection?.Service != null;
 
     private void OpenLocalEnvironmentEditorClick(object sender, RoutedEventArgs e) =>
         MainWindow.Active?.OpenLocalEnvironmentEditor();
