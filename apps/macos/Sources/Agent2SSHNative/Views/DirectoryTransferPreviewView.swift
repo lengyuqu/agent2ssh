@@ -24,7 +24,10 @@ struct DirectoryTransferPreviewView: View {
                         ForEach(preview.conflicts) { conflict in
                             HStack(alignment: .center, spacing: 14) {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(conflict.path).textSelection(.enabled)
+                                    Text(conflict.sourcePath ?? conflict.path).textSelection(.enabled)
+                                    if let existing = conflict.duplicateSource {
+                                        Text(existing).font(.caption.monospaced()).textSelection(.enabled)
+                                    }
                                     Text(detail(conflict)).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -77,6 +80,7 @@ struct DirectoryTransferPreviewView: View {
     }
 
     private func detail(_ conflict: DirectoryTransferPreview.Conflict) -> String {
+        if conflict.duplicateSource != nil { return L("多个来源使用同一个目标文件名。") }
         if conflict.options.count == 1 { return L("源符号链接与特殊文件会跳过") }
         if let destination = conflict.destination {
             return L("源：\(kind(conflict.source)) · 目标：\(kind(destination))")

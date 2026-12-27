@@ -5000,3 +5000,8 @@
 "当前选择" = "Current selection";
 "已复制脱敏后的命令" = "Redacted command copied";
 "来源服务" = "Service";
+"选择目录" = "Choose Folder";
+"追加本机文件" = "Add Local Files";
+"已追加 %lld 个本机文件" = "%lld local files added";
+"多个来源使用同一个目标文件名。" = "Multiple source files have the same destination name.";
+"预览权限变更" = "Preview Permission Changes";

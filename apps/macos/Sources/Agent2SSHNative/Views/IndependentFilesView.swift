@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -87,7 +88,7 @@ struct IndependentFilesView: View {
     private func transferButton(_ title: String, symbol: String, id: String,
                                 from: IndependentFilePaneModel, to: IndependentFilePaneModel) -> some View {
         Button(title, systemImage: symbol) {
-            guard let intent = IndependentFileTransferIntent(from: from, to: to) else { return }
+            guard let intent = IndependentFileTransferIntent(from: from, to: to, includingAppended: true) else { return }
             Task { await from.previewTransfer(to: to, intent: intent) }
         }
         .disabled(!from.canPreviewTransfer(to: to))
@@ -103,6 +104,7 @@ private struct IndependentFilePane: View {
     let id: String
     @State private var pending: IndependentFilePaneModel.PendingChange?
     @State private var name = ""
+    @State private var directoryChoice: IndependentRemoteDirectoryPicker.Target?
 
     private var browser: FileBrowser { model.browser }
 
@@ -112,6 +114,7 @@ private struct IndependentFilePane: View {
                 endpoints
                 navigation
                 controls
+                if !model.appendedFiles.isEmpty { appendedFiles }
                 let problem = model.error ?? browser.failure?.policyExplanation ?? browser.error
                 if let problem {
                     Text(problem).font(.caption).foregroundStyle(.red)
@@ -126,6 +129,10 @@ private struct IndependentFilePane: View {
                     detail: model.preview.detail, clipboard: model.workspace.clipboard, reportCopy: { message, failed in
                         if failed { model.workspace.noteError(message) } else { model.workspace.noteAction(message) }
                     }, close: model.preview.close)
+                if model.canEdit {
+                    Button(L("编辑"), systemImage: "square.and.pencil") { Task { await model.openEditor() } }
+                        .accessibilityIdentifier(id + "-preview-edit")
+                }
             } else {
                 listing
             }
@@ -134,8 +141,16 @@ private struct IndependentFilePane: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
         .onChange(of: model.binding, initial: true) { _, _ in model.synchronize() }
+        .onChange(of: model.permissionTarget) { _, _ in model.permissions.invalidate(ifChanged: model) }
         .onDisappear(perform: model.dismiss)
         .sheet(item: $pending) { change in confirmation(change) }
+        .sheet(isPresented: Binding(get: { model.permissions.presented },
+                                    set: { if !$0 { model.permissions.close() } })) {
+            IndependentFilePermissionsView(pane: model, id: id)
+        }
+        .sheet(item: $directoryChoice) { target in
+            IndependentRemoteDirectoryPicker(model: model, target: target, id: id) { directoryChoice = nil }
+        }
     }
 
     private var endpoints: some View {
@@ -171,6 +186,8 @@ private struct IndependentFilePane: View {
             icon(L("返回上级目录"), "arrow.up", "up", disabled: !browser.hasListing || model.directory == "/" || model.busy,
                  model.up)
             icon(L("刷新"), "arrow.clockwise", "refresh", disabled: model.busy, model.refresh)
+            icon(L("选择目录"), "folder.badge.gearshape", "choose-directory",
+                 disabled: model.busy || model.currentLocation == nil, chooseDirectory)
             TextField(L("目录路径"), text: $browser.draft)
                 .font(.system(.body, design: .monospaced))
                 .onSubmit { model.navigate(to: browser.draft) }
@@ -194,6 +211,14 @@ private struct IndependentFilePane: View {
                           systemImage: "arrow.up.arrow.down")
                 }
                 .accessibilityIdentifier(id + "-sort")
+                Picker(L("类型"), selection: $model.typeFilter) {
+                    ForEach(IndependentFilePaneModel.TypeFilter.allCases, id: \.self) { filter in
+                        Text(filter.title).tag(filter)
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityIdentifier(id + "-type-filter")
                 Toggle(L("显示隐藏文件"), isOn: $browser.showHidden)
                     .toggleStyle(.checkbox)
                     .accessibilityIdentifier(id + "-hidden")
@@ -203,6 +228,18 @@ private struct IndependentFilePane: View {
                     if let entry = model.selectedDirectory { model.open(entry) }
                 }
                 icon(L("预览"), "doc.text.magnifyingglass", "preview", disabled: !model.canPreviewFile, model.openPreview)
+                icon(L("编辑"), "square.and.pencil", "edit", disabled: !model.canEdit) {
+                    Task { await model.openEditor() }
+                }
+                if model.choice != .local {
+                    icon(L("远端权限"), "key", "permissions", disabled: model.permissionTarget == nil) {
+                        model.permissions.open(in: model)
+                    }
+                }
+                if model.choice == .local {
+                    icon(L("追加本机文件"), "doc.badge.plus", "append-files",
+                         disabled: model.busy || model.currentLocation == nil, appendFiles)
+                }
                 icon(L("新建目录"), "folder.badge.plus", "mkdir", disabled: !model.canMkdir) { prepare(.mkdir) }
                 icon(L("重命名"), "pencil", "rename", disabled: !model.canChange || model.selectedEntries.count != 1) {
                     prepare(.rename)
@@ -229,15 +266,71 @@ private struct IndependentFilePane: View {
 
     private var listing: some View {
         IndependentFileTable(model: model, other: other, drag: drag, id: id,
-                             entries: browser.visible, selection: browser.selection,
+                             entries: model.visibleEntries, selection: browser.selection,
                              enabled: model.currentLocation != nil)
             .overlay {
-                if browser.hasListing, !browser.loading, browser.visible.isEmpty {
+                if browser.hasListing, !browser.loading, model.visibleEntries.isEmpty {
                     Text(browser.entries.isEmpty ? L("目录为空") : L("没有符合筛选条件的文件"))
                         .foregroundStyle(.secondary)
                         .allowsHitTesting(false)
                 }
             }
+    }
+
+    private var appendedFiles: some View {
+        DisclosureGroup(L("已追加 \(model.appendedFiles.count) 个本机文件")) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(model.appendedFiles) { file in
+                        HStack {
+                            Text(file.path).lineLimit(1).truncationMode(.middle)
+                                .help(file.path).textSelection(.enabled)
+                            Spacer()
+                            Button(L("移除"), systemImage: "minus.circle") { model.removeAppendedFile(file.id) }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .help(L("移除"))
+                        }
+                    }
+                }
+            }.frame(maxHeight: 92)
+        }
+        .font(.caption)
+        .accessibilityIdentifier(id + "-appended-files")
+    }
+
+    private func chooseDirectory() {
+        guard let location = model.currentLocation else { return }
+        if model.choice == .local {
+            let panel = NSOpenPanel()
+            panel.title = L("选择目录")
+            panel.prompt = L("选择目录")
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.directoryURL = URL(fileURLWithPath: model.directory, isDirectory: true)
+            panel.begin { response in
+                if response == .OK, let url = panel.url { model.chooseLocalDirectory(url, at: location) }
+            }
+        } else {
+            directoryChoice = .init(location: location, directory: model.directory)
+        }
+    }
+
+    private func appendFiles() {
+        guard let location = model.currentLocation, model.choice == .local else { return }
+        let panel = NSOpenPanel()
+        panel.title = L("追加本机文件")
+        panel.prompt = L("追加本机文件")
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        panel.resolvesAliases = false
+        panel.directoryURL = URL(fileURLWithPath: model.directory, isDirectory: true)
+        panel.begin { response in
+            guard response == .OK else { return }
+            let urls = panel.urls
+            Task { await model.appendLocalFiles(urls, at: location) }
+        }
     }
 
     private func prepare(_ kind: IndependentFilePaneModel.PendingChange.Kind) {

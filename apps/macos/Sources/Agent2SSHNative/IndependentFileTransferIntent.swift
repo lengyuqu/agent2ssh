@@ -8,11 +8,14 @@ struct IndependentFileTransferIntent {
         let sort: FileSort
         let filter: Data
         let showHidden: Bool
+        let typeFilter: IndependentFilePaneModel.TypeFilter
 
-        @MainActor init(_ browser: FileBrowser) {
+        @MainActor init(_ pane: IndependentFilePaneModel) {
+            let browser = pane.browser
             sort = browser.sort
             filter = Data(browser.filter.utf8)
             showHidden = browser.showHidden
+            typeFilter = pane.typeFilter
         }
     }
 
@@ -26,11 +29,14 @@ struct IndependentFileTransferIntent {
     private let originOptions: PaneOptions
     private let targetOptions: PaneOptions
     private let usesSelection: Bool
+    private let selected: [Data]
+    private let appendedRevision: UUID?
 
-    init?(from: IndependentFilePaneModel, to: IndependentFilePaneModel, entries: [FileEntry]? = nil) {
+    init?(from: IndependentFilePaneModel, to: IndependentFilePaneModel, entries: [FileEntry]? = nil,
+          includingAppended: Bool = false) {
         guard from !== to, from.workspace === to.workspace, !from.busy, !to.busy,
               let origin = from.currentLocation, let target = to.currentLocation,
-              let source = from.transferSource(entries: entries), let destination = to.endpoint,
+              let source = from.transferSource(entries: entries, includingAppended: includingAppended), let destination = to.endpoint,
               source.endpoint.route != nil || destination.route != nil else { return nil }
         self.source = source
         self.destination = destination
@@ -39,9 +45,11 @@ struct IndependentFileTransferIntent {
         targetPane = ObjectIdentifier(to)
         self.origin = origin
         self.target = target
-        originOptions = PaneOptions(from.browser)
-        targetOptions = PaneOptions(to.browser)
+        originOptions = PaneOptions(from)
+        targetOptions = PaneOptions(to)
         usesSelection = entries == nil
+        selected = (entries ?? from.selectedEntries).map(\.id)
+        appendedRevision = includingAppended ? from.appendedRevision : nil
     }
 
     func matchesDirection(from: IndependentFilePaneModel, to: IndependentFilePaneModel) -> Bool {
@@ -51,9 +59,13 @@ struct IndependentFileTransferIntent {
     func isCurrent(from: IndependentFilePaneModel, to: IndependentFilePaneModel) -> Bool {
         guard matchesDirection(from: from, to: to),
               from.currentLocation == origin, to.currentLocation == target,
-              PaneOptions(from.browser) == originOptions, PaneOptions(to.browser) == targetOptions,
-              let current = from.transferSource(entries: source.entries) else { return false }
-        return !usesSelection || from.selectedEntries.map(\.id) == current.entries.map(\.id)
+              PaneOptions(from) == originOptions, PaneOptions(to) == targetOptions,
+              appendedRevision.map({ $0 == from.appendedRevision }) ?? true else { return false }
+        if usesSelection {
+            guard selected == from.selectedEntries.map(\.id) else { return false }
+            return from.transferSource(includingAppended: appendedRevision != nil) != nil
+        }
+        return from.transferSource(entries: source.entries) != nil
     }
 }
 

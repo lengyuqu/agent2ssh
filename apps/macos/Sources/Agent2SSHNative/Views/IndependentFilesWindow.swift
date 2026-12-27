@@ -7,6 +7,93 @@ import SwiftUI
 final class IndependentFilesWindow: NSObject, NSWindowDelegate {
     @ObservationIgnored private var window: NSWindow?
     private(set) var transfer: BrowserStreamTransfer?
+    private(set) var editor: RemoteDraftModel?
+    private(set) var openingEditor = false
+    @ObservationIgnored private var editorPane: UUID?
+    @ObservationIgnored private var editorLink: BrowserFileLink?
+    @ObservationIgnored private var editorOpenTicket = UUID()
+
+    func edit(workspace: Workspace, pane: IndependentFilePaneModel, location: IndependentFilePaneModel.Location,
+              endpoint: ManagedFileEndpoint, entry: FileEntry) async throws {
+        guard window != nil, editor == nil, !openingEditor,
+              entry.kind == .regular, FilePath.validName(entry.name) else { return }
+        let directory = pane.directory
+        let path = FilePath.join(directory, entry.name)
+        guard path.hasPrefix("/") else { throw IndependentFileAPI.directoryChanged }
+        let ticket = editorOpenTicket
+        openingEditor = true
+        editorPane = pane.id
+        defer {
+            if editorOpenTicket == ticket {
+                openingEditor = false
+                if editor == nil {
+                    editorLink?.close()
+                    editorLink = nil
+                    editorPane = nil
+                }
+            }
+        }
+
+        if let route = endpoint.route {
+            guard let revision = location.binding.revision else { throw IndependentFileAPI.unavailable }
+            let link: BrowserFileLink?
+            let attachment: UUID?
+            if workspace.remoteServiceName != nil {
+                let connection = BrowserFileLink()
+                editorLink = connection
+                let api = try await connection.open(workspace: workspace, route: route, revision: revision)
+                link = connection
+                attachment = api.terminal
+            } else {
+                link = nil
+                attachment = nil
+            }
+            guard window != nil, editorOpenTicket == ticket, pane.currentLocation == location,
+                  pane.selectedFile?.id == entry.id else { throw IndependentFileAPI.directoryChanged }
+            let target = RemoteEditorTarget(paneID: pane.id, attachmentID: attachment,
+                originTitle: L("文件管理"), host: route.host.name, path: path, name: entry.name,
+                revision: revision, route: route, daemonInstanceID: workspace.daemonHealth?.instanceId,
+                serviceBinding: location.binding.serviceBinding)
+            editor = workspace.remoteEditors.openBrowserDraft(remote: target) { [weak self, weak pane, weak link] in
+                guard let self, let pane, self.window != nil, self.editorOpenTicket == ticket,
+                      pane.binding == location.binding else { return false }
+                return attachment == nil || link?.isConnected == true
+            }
+        } else {
+            let target = LocalEditorTarget(paneID: pane.id, originTitle: L("文件管理"),
+                                           url: URL(fileURLWithPath: path))
+            editor = workspace.remoteEditors.openBrowserDraft(local: target, originAlive: { [weak self] in
+                self?.window != nil
+            }, refresh: { [weak pane] savedDirectory in
+                if pane?.currentLocation == location, Data(savedDirectory.path.utf8) == location.directory {
+                    pane?.refresh()
+                }
+            })
+        }
+    }
+
+    func invalidateEditorLink(paneID: UUID) {
+        guard editorPane == paneID else { return }
+        editorOpenTicket = UUID()
+        openingEditor = false
+        editorLink?.close()
+        editorLink = nil
+        editorPane = nil
+    }
+
+    func editorDidClose(_ id: UUID) {
+        guard editor?.id == id else { return }
+        if let pane = editorPane { invalidateEditorLink(paneID: pane) }
+        editor = nil
+    }
+
+    func revealEditor(_ draft: RemoteDraftModel, workspace: Workspace) {
+        guard editor == nil || editor?.id == draft.id else { return }
+        editor = draft
+        open(workspace)
+        draft.focusText()
+    }
+
     /// Only the visible destination on this workspace is refreshed. The
     /// source selection and another directory opened meanwhile stay intact.
     private(set) var completedBatch = UUID()
@@ -47,7 +134,8 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         guard (source.endpoint.route == nil) != (destination.route == nil),
               let route = source.endpoint.route ?? destination.route else { throw DirectoryQueueIssue.stale }
         let plan = FileTransferPlan(direction: source.endpoint.route == nil ? .local : .remote,
-                                    source: source.directory, destination: path, entries: source.entries, replacing: [])
+                                    source: source.directory, destination: path, entries: source.entries,
+                                    replacing: [], sourceRoots: source.sourceRoots)
         try attach(workspace: workspace, route: route, revision: source.revision, plan: plan, refresh: refresh)
     }
 
@@ -92,9 +180,17 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         window?.close()
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool { transfer == nil }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard transfer == nil else { return false }
+        if let editor {
+            if editor.diffPresented { editor.dismissDiff() }
+            if !editor.requestClose() { return false }
+        }
+        return true
+    }
 
     func windowWillClose(_ notification: Notification) {
+        if let pane = editorPane { invalidateEditorLink(paneID: pane) }
         dismiss()
         completedLocation = nil
         window?.contentView = nil
@@ -107,7 +203,18 @@ private struct BrowserContent: View {
 
     var body: some View {
         let owner = workspace.fileBrowser
-        IndependentFilesView(workspace: workspace)
+        ZStack {
+            IndependentFilesView(workspace: workspace)
+                .opacity(owner.editor == nil ? 1 : 0)
+                .allowsHitTesting(owner.editor == nil)
+                .accessibilityHidden(owner.editor != nil)
+            if let editor = owner.editor {
+                RemoteEditorView(model: editor, previewAllowed: false, onPreview: nil, onDownload: nil,
+                                 recoveryStore: workspace.remoteEditors)
+                    .id(editor.id)
+                    .accessibilityIdentifier("independent-file-editor")
+            }
+        }
             .sheet(item: Binding(get: { owner.transfer }, set: { if $0 == nil { owner.dismiss() } })) { transfer in
                 BrowserStreamSheet(transfer: transfer, owner: owner)
                     .interactiveDismissDisabled()
