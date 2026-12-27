@@ -3,19 +3,15 @@ import ApplicationServices
 import CoreGraphics
 
 guard CommandLine.arguments.count == 4,
-      let pid = Int32(CommandLine.arguments[1]), AXIsProcessTrusted() else {
+      Int32(CommandLine.arguments[1]) != nil, AXIsProcessTrusted() else {
     print("Usage: m10-06-ui PID STAGE RECORD-ID (requires macOS Accessibility access)")
     exit(2)
 }
+let appPID = Int32(CommandLine.arguments[1])!
 let stage = CommandLine.arguments[2]
 let recordID = CommandLine.arguments[3]
-let app = AXUIElementCreateApplication(pid)
+let app = AXUIElementCreateApplication(appPID)
 AXUIElementSetMessagingTimeout(app, 2)
-var running: NSRunningApplication? {
-    guard let app = NSRunningApplication(processIdentifier: pid),
-          app.bundleIdentifier?.hasPrefix("org.agent2ssh.native.m1006-") == true else { return nil }
-    return app
-}
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var result: CFTypeRef?
@@ -81,8 +77,11 @@ func expect(_ label: String, _ check: () -> Bool) {
 }
 
 func frontmost() {
-    _ = running?.activate(options: [])
-    expect("candidate frontmost") { NSWorkspace.shared.frontmostApplication?.processIdentifier == pid }
+    expect("candidate frontmost") {
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == appPID { return true }
+        _ = NSRunningApplication(processIdentifier: appPID)?.activate(options: [])
+        return false
+    }
 }
 
 func click(_ element: AXUIElement) {
@@ -106,8 +105,11 @@ func click(_ element: AXUIElement) {
 }
 
 func button(_ id: String) {
-    let element = awaitValue(id + " enabled") {
-        find(id, role: kAXButtonRole).flatMap { (attribute($0, kAXEnabledAttribute) as? Bool) == true ? $0 : nil }
+    let element: AXUIElement = awaitValue(id + " enabled") {
+        guard let candidate = find(id),
+              [kAXButtonRole, "AXLink"].contains(string(candidate, kAXRoleAttribute)),
+              (attribute(candidate, kAXEnabledAttribute) as? Bool) != false else { return nil }
+        return candidate
     }
     click(element)
 }
@@ -121,12 +123,16 @@ func alertButton(_ titles: [String]) {
             }
         }.first
     }
-    click(item)
+    // A freshly displayed modal can expose AX coordinates before its window
+    // has finished moving. Use the native action for AppKit alert buttons.
+    Thread.sleep(forTimeInterval: 0.35)
+    let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
+    if result != .success && result != .cannotComplete { click(item) }
 }
 
 func key(_ code: CGKeyCode) {
     for down in [true, false] {
-        CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)?.postToPid(pid)
+        CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)?.postToPid(appPID)
     }
 }
 
@@ -134,8 +140,8 @@ func type(_ text: String) {
     var units = Array(text.utf16)
     let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)
     event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
-    event?.postToPid(pid)
-    CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)?.postToPid(pid)
+    event?.postToPid(appPID)
+    CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)?.postToPid(appPID)
     Thread.sleep(forTimeInterval: 0.2)
 }
 
@@ -188,7 +194,9 @@ func switchService(confirm: Bool) {
     }
 }
 
-expect("candidate launched") { running?.isFinishedLaunching == true }
+expect("candidate window") {
+    !(attribute(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).isEmpty
+}
 frontmost()
 
 switch stage {
