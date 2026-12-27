@@ -221,6 +221,11 @@ final class Workspace {
     private(set) var available = false
     private(set) var daemonHealth: Health?
     private(set) var eventStreamOnline = false
+    private var systemConnectionRecovery: SystemConnectionRecovery<Section>?
+    var systemConnectionRecoveryTitle: String? { systemConnectionRecovery?.title }
+    var systemConnectionNeedsCheck: Bool {
+        systemConnectionRecovery.map { $0.phase != .verified } ?? false
+    }
     private(set) var status = L("正在查找本地 daemon…")
     /// The last successful `/health` this window bound to. Diagnostics shows
     /// its version/PID/config dir even when an old daemon omits capabilities.
@@ -571,12 +576,37 @@ final class Workspace {
         guard lifecycle == nil else { return }
         let id = UUID()
         lifecycleID = id
-        lifecycle = Task { [weak self] in await self?.run(lifecycleID: id, skipInitialPrepare: true) }
+        let revalidate = systemConnectionNeedsCheck
+        lifecycle = Task { [weak self] in
+            await self?.run(lifecycleID: id, skipInitialPrepare: true, revalidate: revalidate)
+        }
         ensurePeriodicRefresh()
+    }
+
+    func recoverSystemConnection(_ trigger: SystemConnectionTrigger) {
+        // A deliberate daemon stop clears the periodic lifecycle. A wake must
+        // not start it again or use the startup path that can start a daemon.
+        guard periodicTask != nil, daemon != nil, !discovering, !lifecycleBusy else { return }
+        systemConnectionRecovery = SystemConnectionRecovery(trigger: trigger)
+        if eventStreamOnline { review.markGap() }
+        eventStreamOnline = false
+        eventError = nil
+        lifecycle?.cancel()
+        let id = UUID()
+        lifecycleID = id
+        lifecycle = Task { [weak self] in
+            await self?.run(lifecycleID: id, skipInitialPrepare: true, revalidate: true)
+        }
+        for session in tabs.live { session.probeAfterSystemChange() }
+        if let remote = remoteWorkflow.active {
+            for session in remote.tabs.live { session.probeAfterSystemChange() }
+            Task { [weak self] in await self?.remoteWorkflow.refreshActive() }
+        }
     }
 
     func retry() {
         if available {
+            if !eventStreamOnline { ensureEventStreamRunning() }
             refresh()
         } else if !discovering {
             lifecycle?.cancel()
@@ -691,6 +721,7 @@ final class Workspace {
                 periodicTask?.cancel()
                 periodicTask = nil
                 eventError = nil
+                systemConnectionRecovery = nil
                 lifecycleError = nil
                 recovery.resolved(.serviceUnavailable)
                 recovery.resolved(.eventStreamDisconnected)
@@ -700,6 +731,7 @@ final class Workspace {
     }
 
     func stop() {
+        systemConnectionRecovery = nil
         if remoteServiceName != nil {
             playbooks.closeWindow()
             available = false
@@ -732,7 +764,7 @@ final class Workspace {
         if let daemon { Task { await daemon.cancel() } }
     }
 
-    private func run(lifecycleID: UUID, skipInitialPrepare: Bool) async {
+    private func run(lifecycleID: UUID, skipInitialPrepare: Bool, revalidate: Bool = false) async {
         defer {
             if self.lifecycleID == lifecycleID {
                 self.lifecycle = nil
@@ -768,48 +800,58 @@ final class Workspace {
             discovering = false
         }
         var delay = 500
+        var prepareBeforeStream = revalidate
         while !Task.isCancelled {
-            do {
-                let bytes = try await daemon.eventBytes()
-                var parser = EventStreamParser()
-                for try await byte in bytes {
-                    guard !Task.isCancelled else { return }
-                    if let event = try parser.consume(byte) {
-                        if event.eventType == "stream_connected" { delay = 500 }
-                        accept(event)
+            let ready = prepareBeforeStream ? await revalidateDaemon(daemon) : true
+            if ready && !Task.isCancelled {
+                do {
+                    let bytes = try await daemon.eventBytes()
+                    defer { bytes.task.cancel() }
+                    var parser = EventStreamParser()
+                    for try await byte in bytes {
+                        guard !Task.isCancelled else { return }
+                        if let event = try parser.consume(byte) {
+                            if event.eventType == "stream_connected" { delay = 500 }
+                            accept(event)
+                        }
                     }
+                    throw DaemonError(message: L("事件流已断开。"))
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    if eventStreamOnline { review.markGap() }
+                    eventStreamOnline = false
+                    eventError = error.localizedDescription
+                    if systemConnectionNeedsCheck { systemConnectionRecovery?.reconnect() }
+                    recovery.capture(.eventStreamDisconnected, status: (error as? DaemonError)?.status)
                 }
-                throw DaemonError(message: L("事件流已断开。"))
-            } catch {
-                guard !Task.isCancelled else { return }
-                if eventStreamOnline { review.markGap() }
-                eventStreamOnline = false
-                eventError = error.localizedDescription
-                recovery.capture(.eventStreamDisconnected, status: (error as? DaemonError)?.status)
             }
-
+            prepareBeforeStream = true
             try? await Task.sleep(for: .milliseconds(delay))
-            guard !Task.isCancelled else { return }
-            do {
-                let health = try await daemon.prepare()
-                guard !Task.isCancelled else { return }
-                updateDaemon(health)
-            } catch {
-                guard !Task.isCancelled else { return }
-                if available {
-                    available = false
-                    daemonHealth = nil
-                    // A reconnect must re-read the host list before first-use
-                    // onboarding can appear again; old data is not "loaded".
-                    hostsLoaded = false
-                    hostsReadError = nil
-                    invalidateInFlight()
-                    tabs.endAll()
-                }
-                recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
-                status = error.localizedDescription
-            }
             delay = min(delay * 2, 8_000)
+        }
+    }
+
+    private func revalidateDaemon(_ daemon: Daemon) async -> Bool {
+        do {
+            let health = try await daemon.prepare()
+            guard !Task.isCancelled else { return false }
+            updateDaemon(health)
+            return true
+        } catch {
+            guard !Task.isCancelled else { return false }
+            if available {
+                available = false
+                daemonHealth = nil
+                // The next snapshot must establish the current inventory
+                // before onboarding can appear.
+                hostsLoaded = false
+                hostsReadError = nil
+                invalidateInFlight()
+                tabs.endAll()
+            }
+            recovery.capture(.serviceUnavailable, status: (error as? DaemonError)?.status)
+            status = error.localizedDescription
+            return false
         }
     }
 
@@ -993,6 +1035,7 @@ final class Workspace {
             recovery.resolved(.eventStreamDisconnected)
             eventStreamOnline = true
             eventError = nil
+            systemConnectionRecovery?.begin(Set(Section.allCases))
             refresh()
         case "approval_requested", "approval_responded":
             refresh([.approvals])
@@ -1079,6 +1122,7 @@ final class Workspace {
         defer { if self.generation == generation { refreshTask = nil } }
         while !pendingRefresh.isEmpty, generation == self.generation, !Task.isCancelled {
             let requested = pendingRefresh
+            let recoveryPass = systemConnectionRecovery?.pass
             pendingRefresh.removeAll()
             for section in Section.allCases where requested.contains(section) {
                 do {
@@ -1125,8 +1169,6 @@ final class Workspace {
                             guard generation == self.generation else { return }
                             proxies = []
                             proxiesLoaded = true
-                            readErrors.removeValue(forKey: section)
-                            continue
                         }
                     case .approvals:
                         let result = try await daemon.get([Approval].self, "/approvals", revision: revision)
@@ -1149,8 +1191,12 @@ final class Workspace {
                         }
                     }
                     readErrors.removeValue(forKey: section)
+                    if !pendingRefresh.contains(section) {
+                        systemConnectionRecovery?.record(section, pass: recoveryPass, succeeded: true)
+                    }
                 } catch {
                     guard generation == self.generation else { return }
+                    systemConnectionRecovery?.record(section, pass: recoveryPass, succeeded: false)
                     readErrors[section] = error.localizedDescription
                     recovery.capture(.snapshotReadFailed, status: (error as? DaemonError)?.status)
                     if section == .hosts { hostsReadError = error.localizedDescription }

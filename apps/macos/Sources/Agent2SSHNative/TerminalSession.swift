@@ -120,6 +120,7 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
     @ObservationIgnored private var receiveTask: Task<Void, Never>?
     @ObservationIgnored private var sendTask: Task<Void, Never>?
+    @ObservationIgnored private var recoveryProbe: (id: UUID, timeout: Task<Void, Never>)?
     @ObservationIgnored private var pending = [URLSessionWebSocketTask.Message]()
     @ObservationIgnored private var pendingBytes = 0
     @ObservationIgnored private var nextSize: String?
@@ -323,6 +324,32 @@ final class TerminalSession: Identifiable {
         }
     }
 
+    /// The pong verifies only the daemon WebSocket. SSH still reports its own
+    /// keepalive/closure through terminal events. No shell input is involved.
+    func probeAfterSystemChange() {
+        guard isAttached, recoveryProbe == nil, let socket else { return }
+        let id = UUID()
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.finishRecoveryProbe(id, failed: true)
+        }
+        recoveryProbe = (id, timeout)
+        socket.sendPing { [weak self] error in
+            let failed = error != nil
+            Task { @MainActor in self?.finishRecoveryProbe(id, failed: failed) }
+        }
+    }
+
+    private func finishRecoveryProbe(_ id: UUID, failed: Bool) {
+        guard let probe = recoveryProbe, probe.id == id else { return }
+        probe.timeout.cancel()
+        recoveryProbe = nil
+        if failed {
+            error = L("系统连接变化后，终端连接未响应。可手动重新连接。")
+            close()
+        }
+    }
+
     func close() {
         guard phase != .closed else { return }
         visible = false
@@ -336,6 +363,8 @@ final class TerminalSession: Identifiable {
         receiveTask = nil
         sendTask?.cancel()
         sendTask = nil
+        recoveryProbe?.timeout.cancel()
+        recoveryProbe = nil
         socket?.cancel(with: .goingAway, reason: nil)
         socket = nil
         network?.invalidateAndCancel()

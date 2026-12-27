@@ -4823,3 +4823,11 @@
 "传输检查点已过期。请核对原始位置。" = "The transfer checkpoint expired. Check the original locations.";
 "凭据库仍锁定。请重新检查并填写旧库主密码。" = "The credential store is locked. Review again and enter the legacy store password.";
 "旧库主密码（自动解锁时留空）" = "Legacy store password (leave blank for automatic unlock)";
+
+"唤醒后连接" = "Wake recovery";
+"网络变化后连接" = "Network recovery";
+"正在重新连接服务" = "Reconnecting to service";
+"正在核对服务状态" = "Checking service state";
+"服务状态核对未完成" = "Service state check incomplete";
+"服务状态已核对" = "Service state checked";
+"系统连接变化后，终端连接未响应。可手动重新连接。" = "The terminal connection stopped responding after the system connection changed. Reconnect the terminal to continue.";
