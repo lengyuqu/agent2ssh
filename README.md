@@ -62,7 +62,7 @@ The project maintains native clients for Apple Silicon Macs (arm64) and Windows 
 | What to run | How to get it |
 | --- | --- |
 | **Native macOS 0.7.0** · Apple Silicon | Build the app bundle from the source tree with `apps/macos/scripts/build-app.sh release`. CI verifies the arm64 ZIP and DMG. [macOS build and launch guide](apps/macos/README.md) |
-| **Native Windows** · Windows 11 x64 | CI builds the WinUI x64 ZIP. To build locally, run `./apps/windows/scripts/build.ps1` in PowerShell. [Windows build and launch guide](apps/windows/README.md) |
+| **Native Windows 0.7.0** · Windows 11 x64 | CI builds the WinUI x64 ZIP. To build locally, run `./apps/windows/scripts/build.ps1` in PowerShell. [Windows build and launch guide](apps/windows/README.md) |
 | **Earlier releases** | Find previous Tauri and standalone tool packages in [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases). Existing installations can continue using the CLI, MCP server and browser console. [Web console guide](docs/guides/web-console-guide.md) |
 
 Download native builds from the Artifacts section of the corresponding GitHub Actions run. Both packages include the CLI, daemon and MCP server from the same Rust source. To build all three command-line binaries from the same checkout, run the following commands from the repository root.

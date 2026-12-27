@@ -1,12 +1,16 @@
 #requires -Version 7.3
 [CmdletBinding()]
-param([string]$OutputDirectory)
+param([string]$OutputDirectory, [switch]$Archive)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path $PSScriptRoot
+$project = Join-Path $root 'App/Agent2SSHNative.csproj'
+$versionNode = ([xml](Get-Content -LiteralPath $project -Raw)).SelectSingleNode('/Project/PropertyGroup/Version')
+$appVersion = $versionNode.InnerText.Trim()
+if ($appVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a three-part Windows client version' }
 if (!$OutputDirectory) {
-    $OutputDirectory = Join-Path $root "artifacts/Agent2SSH W10 工作区 $(Get-Date -Format yyyyMMdd-HHmmss)"
+    $OutputDirectory = Join-Path $root "artifacts/Agent2SSH Native $appVersion win-x64 $(Get-Date -Format yyyyMMdd-HHmmss)"
 }
 $out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if (Test-Path -LiteralPath $out) { throw "Choose a new output directory: $out" }
@@ -14,7 +18,6 @@ if (Test-Path -LiteralPath $out) { throw "Choose a new output directory: $out" }
 Push-Location $root
 try {
     & "$PSScriptRoot/prepare-ghostty.ps1"
-    $project = 'App/Agent2SSHNative.csproj'
     dotnet restore $project --locked-mode
     $rust = @('build', '--locked', '--release', '--manifest-path', '../../src-tauri/Cargo.toml',
               '--target-dir', "$root/.build/rust", '--no-default-features')
@@ -30,9 +33,10 @@ try {
     $commit = try { (git rev-parse HEAD 2>$null).Trim() } catch { '' }
     if (!$commit) { $commit = 'nogit' }
     $dirty = try { [bool](git status --porcelain 2>$null) } catch { $false }
-    $buildVersion = if ($dirty) { "0.6.0-w10+$commit.dirty" } else { "0.6.0-w10+$commit" }
+    $buildVersion = "$appVersion+$commit"
+    if ($dirty) { $buildVersion += '.dirty' }
     dotnet publish $project -c Release --no-restore -o $out `
-        -p:Version="$buildVersion" -p:InformationalVersion="$buildVersion"
+        -p:InformationalVersion="$buildVersion"
     if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed' }
 
     $tools = New-Item -ItemType Directory -Path "$out/tools"
@@ -66,7 +70,8 @@ try {
     $dllHash = (Get-FileHash -LiteralPath "$out/ghostty-vt.dll").Hash
     if ($dllHash -ne (Get-FileHash "$vt/bin/ghostty-vt.dll").Hash) { throw 'Published Ghostty DLL mismatch' }
     [ordered]@{
-        phase = 'W10'
+        appVersion = $appVersion
+        informationalVersion = $buildVersion
         baseCommit = $commit
         workingTreeModified = $dirty
         architecture = 'win-x64'
@@ -80,7 +85,25 @@ try {
         cli = (& "$out/tools/agent2ssh.exe" --version)
         daemon = (& "$out/tools/agent2ssh-daemon.exe" --version)
     } | ConvertTo-Json | Set-Content -LiteralPath "$out/versions.json" -Encoding utf8
-    Write-Host "W10 release: $out"
+    $assembly = [Reflection.AssemblyName]::GetAssemblyName("$out/Agent2SSHNative.dll")
+    if ($assembly.Version.ToString() -cne "$appVersion.0") { throw 'Assembly version mismatch' }
+    foreach ($name in 'Agent2SSHNative.exe','Agent2SSHNative.dll') {
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo("$out/$name")
+        if ($info.FileVersion -cne "$appVersion.0" -or $info.ProductVersion -cne $buildVersion) {
+            throw "Version mismatch in $name ($($info.FileVersion), $($info.ProductVersion))"
+        }
+    }
+    if ($Archive) {
+        $zip = Join-Path (Split-Path $out) "Agent2SSH-Native-$appVersion-win-x64.zip"
+        if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath "$zip.sha256")) {
+            throw "Choose a new archive directory: $zip"
+        }
+        [IO.Compression.ZipFile]::CreateFromDirectory($out, $zip)
+        $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText("$zip.sha256", "$hash  $(Split-Path -Leaf $zip)`n", [Text.Encoding]::ASCII)
+        Write-Host "Windows archive: $zip"
+    }
+    Write-Host "Windows Native $appVersion release: $out"
 }
 finally {
     Pop-Location

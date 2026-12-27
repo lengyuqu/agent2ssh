@@ -1,8 +1,8 @@
-# Agent2SSH Native for Windows · W10
+# Agent2SSH Native for Windows · 0.7.0
 
 Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 1.1.0 维护屏幕和输入模式，Win2D 绘制网格。启动进入离线样例，打开「主机」「审批」或「活动」时才发现本地 daemon，必要时使用包内版本启动。打开远端终端后，**输入会真实发送给 SSH 主机**。
 
-**W10 为隔离测试版。** 主机和凭据管理、终端文件管理均依据 daemon 在 `/health` 声明的能力启用。终端文件管理需要 `sftp.terminal`。旧进程也可能报告版本 0.6.0，复用时请核对其构建来源。
+**Windows 原生客户端版本为 0.7.0。** 主机和凭据管理、终端文件管理均依据 daemon 在 `/health` 声明的能力启用。终端文件管理需要 `sftp.terminal`。旧进程也可能报告版本 0.6.0，复用时请核对其构建来源。
 
 ## 三种布局与 17 个可收放区域
 
@@ -244,7 +244,7 @@ Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 
 ./apps/windows/scripts/test-pty.ps1 -Package $package -SftpTabs -Container
 # W9 同标签双向分屏及 SSH、SFTP、关闭隔离
 ./apps/windows/scripts/test-pty.ps1 -Package $package -Splits -Container
-# W10 在同一窗口完成侧栏分屏、SFTP 和 PTY 审批
+# 在同一窗口完成侧栏分屏、SFTP 和 PTY 审批
 ./apps/windows/scripts/test-pty.ps1 -Package $package -Workspace -Container
 ```
 
@@ -324,18 +324,19 @@ Windows 11 x64、Ghostty 1.1.0、CLI / daemon 0.6.0、WSL2 Ubuntu 26.04 OpenSSH 
 
 ## 发布目录
 
-`versions.json` 记录基线提交、工作区是否有改动、运行库及辅助程序版本、DLL 摘要。两个辅助程序放在 `tools/`，供 W3 发现和启动匹配的 daemon。许可与来源见 `licenses/`。
+`versions.json` 分别记录客户端 `appVersion`、带提交号的 `informationalVersion`、工作区状态、运行库、辅助程序版本及 DLL 摘要。`tools/` 包含 CLI、daemon 与 MCP server，它们沿用共享 Rust 包版本。许可与来源见 `licenses/`。
 
 ## 从源码发布
 
 使用 PowerShell 7.3 或更高版本，从仓库根目录运行。需要 .NET SDK 11.0.101 或同一功能带更新补丁（见 global.json），.NET 10 目标包、Windows 11 SDK 26100、Rust stable MSVC、Visual Studio C++ 构建工具和 Git。首次还原需要访问 NuGet、GitHub、Ghostty 和 Cargo 依赖源。构建脚本在 Windows 工程目录内选择 SDK，目标为 net10.0-windows10.0.26100.0 / win-x64。
 
 ```powershell
-$package = Join-Path $PWD "apps/windows/artifacts/Agent2SSH W10 工作区 $(Get-Date -Format yyyyMMdd-HHmmss)"
+$package = Join-Path $PWD "apps/windows/artifacts/Agent2SSH Native win-x64 $(Get-Date -Format yyyyMMdd-HHmmss)"
 ./apps/windows/scripts/build.ps1 -OutputDirectory $package
 ./apps/windows/scripts/smoke.ps1 -Package $package
 ```
 
+- 按需为 `build.ps1` 添加 `-Archive`，在输出目录的上一级生成 `Agent2SSH-Native-0.7.0-win-x64.zip` 及 SHA-256 文件。请使用新的归档目录。
 - 发布到新目录，不覆盖旧版本。省略 `-OutputDirectory` 时使用带时间戳的默认目录。运行包包含 .NET 与 Windows App SDK。系统级组件仍需在独立机器上复验。
 - `prepare-ghostty.ps1` 在忽略的 `.build/` 下载并校验 Minisign，使用 [Ghostty 官方公钥](https://lib.ghostty.org/vt/installing.html) 验证发布清单签名，再按固定 SHA-256 校验 x64 压缩包。使用该包的 DLL、头文件和许可证。首次构建应用前可以单独运行此脚本。
 - `build.ps1` 按锁文件还原 NuGet 和 Cargo 依赖。Rust 构建输出隔离在 `.build/rust/`，不从 Tauri 的目标目录复用二进制。发布时显式包含应用 PRI 和两个 XBF 资源，缺失这些资源会导致窗口启动失败。

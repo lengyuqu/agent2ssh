@@ -29,6 +29,8 @@ public sealed partial class MainWindow
 
     private void DiagnosticsPaneLoaded(object sender, RoutedEventArgs e) => PaintDiagnostics();
 
+    private static string WindowsVersion => $"Agent2SSH Windows {typeof(MainWindow).Assembly.GetName().Version!.ToString(3)}";
+
     private void HelpPaneLoaded(object sender, RoutedEventArgs e) => PaintHelp();
 
     /// <summary>Reads health, config directory and the log tail in one pass.</summary>
@@ -39,7 +41,7 @@ public sealed partial class MainWindow
             var health = await source.Health(CancellationToken.None);
             if (closed || client != source) return;
             diagnosticsNotice = null;
-            DiagnosticsVersion.Text = $"Agent2SSH {health.Version} · daemon {health.Pid}";
+            DiagnosticsVersion.Text = $"{WindowsVersion} · daemon {health.Version} · PID {health.Pid}";
             AutomationProperties.SetHelpText(DiagnosticsVersion, DiagnosticsVersion.Text);
             DiagnosticsEndpoint.Text = $"地址 {source.Endpoint}";
             DiagnosticsConfig.Text = $"配置目录 {health.ConfigDir}";
@@ -61,7 +63,8 @@ public sealed partial class MainWindow
         {
             if (closed) return;
             diagnosticsNotice = $"读取诊断失败 · {ex.Message}";
-            DiagnosticsVersion.Text = "读取失败";
+            DiagnosticsVersion.Text = $"{WindowsVersion} · daemon 版本读取失败";
+            AutomationProperties.SetHelpText(DiagnosticsVersion, DiagnosticsVersion.Text);
             PaintDiagnostics();
         }
     }
@@ -211,7 +214,7 @@ public sealed partial class MainWindow
     private void PaintHelp()
     {
         if (HelpChecklist == null) return;
-        HelpVersion.Text = $"Agent2SSH Windows {typeof(MainWindow).Assembly.GetName().Version}";
+        HelpVersion.Text = WindowsVersion;
         // The checklist is derived from state, not stored: an item is done when it is true.
         var items = new[]
         {
