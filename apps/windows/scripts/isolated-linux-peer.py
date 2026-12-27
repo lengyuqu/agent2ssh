@@ -26,7 +26,8 @@ def run(exe, port):
             {"name":"b17-linux-only","host":"192.0.2.41","port":2222,"user":"fixture"}]}))
         ssh = home / ".ssh"
         ssh.mkdir()
-        sentinel = "Host local-untouched\n    HostName 192.0.2.22\n"
+        sentinel = ("Host local-untouched\n    HostName 192.0.2.22\n"
+                    "Host b17-linux-only\n    HostName 192.0.2.42\n")
         (ssh / "config").write_text(sentinel)
         output = ssh / "config.d" / "agent2ssh.conf"
         env = dict(os.environ, HOME=root, AGENT2SSH_CONFIG_DIR=str(config), AGENT2SSH_DAEMON_ADDR=addr)
@@ -58,7 +59,8 @@ def run(exe, port):
                     assert output.resolve().is_relative_to(home)
                     text = output.read_text() if output.is_file() else ""
                     reply(exists=output.is_file(), path=str(output), content=text,
-                          original=(ssh/"config").read_text()==sentinel, host_count=len(json.loads(hosts.read_text())["hosts"]))
+                          ssh_config=(ssh/"config").read_text(), original=(ssh/"config").read_text()==sentinel,
+                          host_count=len(json.loads(hosts.read_text())["hosts"]))
             finally:
                 if child.poll() is None:
                     child.terminate()
