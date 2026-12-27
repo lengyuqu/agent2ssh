@@ -50,6 +50,32 @@ final class Workspace {
     var hosts: [Host] = []
     private(set) var remoteServiceName: String?
     private(set) var remoteAllowsTerminal = true
+    private var remoteContainerProxy = false
+    private(set) var remoteContainerPTY = false
+    private(set) var containerTerminal: TerminalSession?
+
+    var remoteContainerActions: Bool {
+        remoteContainerProxy && remoteServiceManagementSupported && remoteServiceTransportTrusted &&
+            daemonHealth?.supports("remote.workflow.container_actions") == true
+    }
+
+    func openContainerTerminal(_ target: ContainerDiscoveryTarget) {
+        guard containerTerminal == nil, remoteContainerActions, remoteContainerPTY,
+              let daemon, let revision, remoteServiceName != nil, remoteAllowsTerminal,
+              containers.containers.contains(target), !target.isStopped else { return }
+        let identity = ContainerCaptureTarget(target)
+        let session = TerminalSession(profile: Host(name: identity.host, host: target.containerName), number: 1)
+        session.view.copyCenter = clipboard
+        session.view.setAccessibilityLabel(L("容器终端") + " " + target.containerName)
+        session.view.activatePane = { [weak session] in session?.focus() }
+        containerTerminal = session
+        session.start(on: daemon, revision: revision, container: identity)
+    }
+
+    func closeContainerTerminal() {
+        containerTerminal?.close()
+        containerTerminal = nil
+    }
     private var remoteOperationsUpgradeRequired = false
     private(set) var remoteTaskRequests = 0
     let remoteWorkflow = RemoteWorkflowStore()
@@ -354,6 +380,8 @@ final class Workspace {
         workspace.remoteServiceName = alias
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
+        workspace.remoteContainerPTY = binding.containerTerminal == true
+        workspace.remoteContainerProxy = hostCapabilities.contains("remote.workflow.container_actions")
         try workspace.adoptRemote(binding)
         let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
         let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
@@ -700,6 +728,7 @@ final class Workspace {
     }
 
     func stop() {
+        closeContainerTerminal()
         if remoteServiceName != nil {
             playbooks.closeWindow()
             available = false

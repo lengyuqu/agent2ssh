@@ -848,10 +848,17 @@ actor Daemon {
     }
 
     func terminalRequest(host: String, revision: UUID? = nil,
-                         restoredRoute: RemoteEditorRoutePayload? = nil) throws -> URLRequest {
+                         restoredRoute: RemoteEditorRoutePayload? = nil, container: ContainerCaptureTarget? = nil) throws -> URLRequest {
         try requireRevision(revision ?? credentials?.health.revision)
         let encodedHost = DaemonSettings.pathSegment(host)
         var request = try authenticated("/terminal?host=\(encodedHost)")
+        if let container {
+            guard remoteWorkflow != nil, restoredRoute == nil, host == container.host else { throw Self.bindingChanged }
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            request.setValue(try encoder.encode(container).base64EncodedString(),
+                             forHTTPHeaderField: "X-Agent2SSH-Container-Target")
+        }
         if let restoredRoute {
             let encoder = JSONEncoder()
             encoder.keyEncodingStrategy = .convertToSnakeCase

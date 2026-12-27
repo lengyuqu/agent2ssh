@@ -1795,7 +1795,7 @@ async fn health() -> Json<serde_json::Value> {
                          "integrations.skills", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file",
-                         remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY],
+                         "remote.workflow.container_actions", remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY],
         "instance_id": *APPROVAL_INSTANCE,
         "pid": std::process::id(),
         // Which config directory this daemon serves. A stop decision is made on
@@ -8611,14 +8611,36 @@ async fn terminal_attach(
         });
     })
     .on_upgrade(move |socket| {
-        handle_terminal(socket, host, snapshot, auth, tags, source, s, terminal_id)
+        handle_terminal(
+            socket,
+            host,
+            TerminalBackend::Ssh(snapshot),
+            auth,
+            tags,
+            source,
+            s,
+            terminal_id,
+        )
     })
+}
+
+#[cfg(unix)]
+use remote_workflow::container_pty::attach as container_terminal_attach;
+#[cfg(not(unix))]
+async fn container_terminal_attach() -> StatusCode {
+    StatusCode::NOT_IMPLEMENTED
+}
+
+enum TerminalBackend {
+    Ssh(Option<agent2ssh::types::AppConfig>),
+    #[cfg(unix)]
+    Container(agent2ssh::container_discovery::ContainerDiscoveryTarget),
 }
 
 async fn handle_terminal(
     socket: axum::extract::ws::WebSocket,
     host: agent2ssh::HostProfile,
-    snapshot: Option<agent2ssh::types::AppConfig>,
+    backend: TerminalBackend,
     auth: AuthContext,
     tags: Vec<String>,
     source: String,
@@ -8630,8 +8652,15 @@ async fn handle_terminal(
     use futures_util::{SinkExt, StreamExt};
     let host_name = host.name.clone();
     let (attachment_tx, mut attachment_rx) = tokio::sync::oneshot::channel();
-    let (terminal_tx, terminal_rx) =
-        spawn_terminal_bound(host.clone(), 80, 24, Some(attachment_tx), snapshot);
+    let (terminal_tx, terminal_rx) = match backend {
+        TerminalBackend::Ssh(snapshot) => {
+            spawn_terminal_bound(host.clone(), 80, 24, Some(attachment_tx), snapshot)
+        }
+        #[cfg(unix)]
+        TerminalBackend::Container(target) => {
+            remote_workflow::container_pty::spawn(target, host_name.clone())
+        }
+    };
     let mut recorder = if agent2ssh::load_recording_config().enabled {
         match agent2ssh::Recorder::new(&host_name, 80, 24) {
             Ok(recorder) => Some(recorder),
@@ -9985,6 +10014,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/tasks/{id}/output", post(task_poll))
         .route("/tasks/{id}/result", get(task_result))
         .route("/tasks/{id}/stop", post(task_stop))
+        .route(
+            "/remote-service/container-terminal",
+            get(container_terminal_attach),
+        )
         .route("/terminal", get(terminal_attach))
         .route(
             "/terminal/broadcast/preview",

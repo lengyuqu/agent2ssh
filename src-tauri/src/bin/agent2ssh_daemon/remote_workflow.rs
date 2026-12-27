@@ -30,8 +30,12 @@ mod non_file;
 #[path = "remote_workflow/management.rs"]
 pub(super) mod management;
 
+#[cfg(unix)]
+#[path = "remote_workflow/container_pty.rs"]
+pub(super) mod container_pty;
 #[path = "remote_workflow/service_management.rs"]
 pub(super) mod service_management;
+const CONTAINER_HEADER: &str = "x-agent2ssh-container-target";
 
 pub(super) const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
 const HOST_HEADER: &str = "x-agent2ssh-workflow-host";
@@ -267,6 +271,7 @@ pub(super) async fn access(
         })
         .collect::<Vec<_>>();
     Ok(Json(json!({
+        "container_terminal": cfg!(unix) && auth.scope.is_none(),
         "terminal": !command_limited(&auth.scope),
         "files": auth.scope.is_none(),
         "routes": routes,
@@ -337,6 +342,8 @@ pub(super) async fn bind(
         "service_management": target.scope.is_none() && permissions["service_management"] == true
             && has_capability(&health, service_management::CAPABILITY),
         "trusted_service_management": service_management::trusted_transport(&target),
+        "container_terminal": target.scope.is_none() && permissions["container_terminal"] == true
+            && service_management::trusted_transport(&target) && has_capability(&health, "remote.workflow.container_actions"),
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
         "health": health,
         "hosts": hosts,
@@ -961,6 +968,7 @@ pub(super) async fn terminal(
     }
     let registration = Registration { alias, registry };
     let target = registration.target()?;
+    let container = headers.get(CONTAINER_HEADER);
     let host = query_host(&uri)?;
     if command_limited(&target.scope) {
         return Err(err(
@@ -968,15 +976,31 @@ pub(super) async fn terminal(
             "Command-scoped registrations cannot open an interactive terminal",
         ));
     }
-    allow_command(&target, &target.hosts(instance).await?, &host, "terminal")?;
+    let endpoint = if container.is_some() {
+        non_file::require_unrestricted(&target.scope)?;
+        if !service_management::trusted_transport(&target) {
+            return Err(err(
+                StatusCode::FORBIDDEN,
+                "Container terminal requires HTTPS or loopback",
+            ));
+        }
+        "/remote-service/container-terminal"
+    } else {
+        allow_command(&target, &target.hosts(instance).await?, &host, "terminal")?;
+        "/terminal"
+    };
     let key = websocket::handshake::client::generate_key();
     let request = target
-        .bound_request(Method::GET, "/terminal", instance)?
+        .bound_request(Method::GET, endpoint, instance)?
         .query(&[("host", host)])
         .header(header::CONNECTION, "Upgrade")
         .header(header::UPGRADE, "websocket")
         .header(header::SEC_WEBSOCKET_VERSION, "13")
         .header(header::SEC_WEBSOCKET_KEY, &key);
+    let request = match container {
+        Some(value) => request.header(CONTAINER_HEADER, value),
+        None => request,
+    };
     let request = match headers.get(super::TERMINAL_ROUTE_HEADER) {
         Some(route) => request.header(super::TERMINAL_ROUTE_HEADER, route),
         None => request,

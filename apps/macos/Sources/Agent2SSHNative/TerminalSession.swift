@@ -172,11 +172,11 @@ final class TerminalSession: Identifiable {
 
     func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = [],
                expectedFileRoute: RemoteEditorRoutePayload? = nil, restoredRoute: RemoteEditorRoutePayload? = nil,
-               streamRecoveryScope: StreamRecoveryScope? = nil) {
+               streamRecoveryScope: StreamRecoveryScope? = nil, container: ContainerCaptureTarget? = nil) {
         receiveTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute)
+                let request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute, container: container)
                 guard !Task.isCancelled else { return }
                 let network = Daemon.session(requestTimeout: 30)
                 let socket = network.webSocketTask(with: request)
@@ -235,7 +235,7 @@ final class TerminalSession: Identifiable {
             updateCommands()
             status = L("SSH 已连接")
             terminalId = control.terminalId
-            if let revision, let id = control.terminalId.flatMap(UUID.init(uuidString:)) {
+            if capabilities.contains("sftp.terminal"), let revision, let id = control.terminalId.flatMap(UUID.init(uuidString:)) {
                 // The capabilities travel with the attachment so a preview or a
                 // resume is always gated by the instance that will answer it.
                 files.bind(TerminalFileAPI(daemon: daemon, revision: revision, terminal: id,

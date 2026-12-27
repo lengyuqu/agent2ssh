@@ -2112,6 +2112,37 @@ paths:
           content:
             text/plain:
               schema: { type: string }
+  /remote-service/container-terminal:
+    get:
+      summary: Attach to a rediscovered container on a bound Unix peer
+      description: >
+        Requires an unrestricted administrator and the selected instance.
+        The peer validates the discovery identity and uses the runtime's own
+        interactive argv. The WebSocket supports terminal input, resize and output,
+        with the existing terminal gate, command authorization, session accounting
+        and recording settings. No SSH file attachment is created.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-Agent2SSH-Container-Target
+          in: header
+          required: true
+          description: Base64 of the selected ContainerOpenRequest JSON.
+          schema: { type: string, format: byte }
+        - name: host
+          in: query
+          required: true
+          description: The local runtime and container identifier matching the selection.
+          schema: { type: string }
+      responses:
+        "101":
+          description: Upgraded to a terminal WebSocket.
+        "409":
+          description: Instance or selected container identity changed.
+        "501":
+          description: Interactive container PTY transport unavailable on this platform.
   /remote-service/netcatty:
     post:
       summary: Preview or apply a Netcatty migration on the selected service
@@ -5116,12 +5147,19 @@ paths:
 
   /remote-workflow/{alias}/{registry}/{instance}/terminal:
     get:
-      summary: Attach an interactive SSH terminal through a registered daemon
+      summary: Attach an SSH or container terminal through a registered daemon
       description: >
         Upgrade to WebSocket with the local admin bearer and an explicit SSH host.
         The remote instance must still match the selected service. Keep terminal_id
         from the connected frame for file requests against that same service.
       parameters:
+        - name: X-Agent2SSH-Container-Target
+          in: header
+          required: false
+          description: >
+            Base64 ContainerOpenRequest on a binding with container_terminal true.
+            Use the matching local runtime host instead of an SSH alias.
+          schema: { type: string, format: byte }
         - name: X-Agent2SSH-Terminal-Route
           in: header
           required: false
@@ -5199,6 +5237,9 @@ paths:
         operations the host query must identify the attached SSH host. Use client-stream or client-bytes
         to transfer data between the GUI and the SSH target. Do not pass a Mac path as
         a path on the daemon machine. Never retry a mutation automatically after a disconnect.
+        When both daemons provide remote.workflow.container_actions, the management
+        client can explicitly POST containers/start-service with a runtime identifier
+        over HTTPS or loopback. The target service must support explicit startup.
       parameters:
         - name: alias
           in: path
@@ -5311,6 +5352,9 @@ paths:
         operations the host query must identify the attached SSH host. Use client-stream or client-bytes
         to transfer data between the GUI and the SSH target. Do not pass a Mac path as
         a path on the daemon machine. Never retry a mutation automatically after a disconnect.
+        When both daemons provide remote.workflow.container_actions, the management
+        client can explicitly POST containers/start-service with a runtime identifier
+        over HTTPS or loopback. The target service must support explicit startup.
       parameters:
         - name: alias
           in: path
