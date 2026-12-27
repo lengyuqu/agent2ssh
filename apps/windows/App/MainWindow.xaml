@@ -1534,6 +1534,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <Button x:Name="KeyGenerate" Content="生成密钥" Click="GenerateKey" IsEnabled="False"/>
@@ -1542,8 +1543,19 @@
                             </StackPanel>
                             <ListView Grid.Row="1" x:Name="KeyList" SelectionMode="Single"
                                       SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="受管 SSH 密钥"/>
-                            <TextBox Grid.Row="2" x:Name="KeyDetails" Header="路径、公钥与引用" IsReadOnly="True"
-                                     AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="132"/>
+                            <TextBox Grid.Row="2" x:Name="KeyDetails" Header="路径与公钥" IsReadOnly="True"
+                                     AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="96"/>
+                            <StackPanel Grid.Row="3" Spacing="4">
+                                <TextBlock x:Name="KeyReferenceStatus" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="KeyReferenceStatus"/>
+                                <Button x:Name="KeyReferenceToggle" Content="展开引用主机" Visibility="Collapsed"
+                                        AutomationProperties.AutomationId="KeyReferenceToggle" Click="ToggleManagementReferences"/>
+                                <ScrollViewer x:Name="KeyReferenceScroll" MaxHeight="112" Visibility="Collapsed">
+                                    <StackPanel x:Name="KeyReferenceRows" Spacing="4"/>
+                                </ScrollViewer>
+                                <TextBlock x:Name="KeyReferenceNotice" TextWrapping="Wrap" Visibility="Collapsed"
+                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="KeyReferenceNotice"/>
+                            </StackPanel>
                         </Grid>
                     </PivotItem>
                     <PivotItem Header="主机分组">
@@ -1566,6 +1578,7 @@
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <Button x:Name="ProxyCreate" Content="新增代理" Click="CreateProxy" IsEnabled="False"/>
@@ -1574,6 +1587,17 @@
                             </StackPanel>
                             <ListView Grid.Row="1" x:Name="ProxyList" SelectionMode="Single"
                                       SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="SSH 代理"/>
+                            <StackPanel Grid.Row="2" Spacing="4">
+                                <TextBlock x:Name="ProxyReferenceStatus" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ProxyReferenceStatus"/>
+                                <Button x:Name="ProxyReferenceToggle" Content="展开引用主机" Visibility="Collapsed"
+                                        AutomationProperties.AutomationId="ProxyReferenceToggle" Click="ToggleManagementReferences"/>
+                                <ScrollViewer x:Name="ProxyReferenceScroll" MaxHeight="112" Visibility="Collapsed">
+                                    <StackPanel x:Name="ProxyReferenceRows" Spacing="4"/>
+                                </ScrollViewer>
+                                <TextBlock x:Name="ProxyReferenceNotice" TextWrapping="Wrap" Visibility="Collapsed"
+                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ProxyReferenceNotice"/>
+                            </StackPanel>
                         </Grid>
                     </PivotItem>
                     <PivotItem Header="SSH 信任">

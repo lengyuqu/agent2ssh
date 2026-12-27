@@ -69,7 +69,11 @@ public sealed partial class MainWindow
         if (ManagementPage.Visibility == Visibility.Visible && client is { } source) _ = LoadManagement(source);
     }
 
-    private void ManagementSelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateManagementActions();
+    private void ManagementSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        UpdateManagementActions();
+        ReferenceSelectionChanged(sender);
+    }
 
     private bool syncingManagementPicker;
 
@@ -103,6 +107,8 @@ public sealed partial class MainWindow
         promptNotice = null;
         managementRead++;
         if (closed) return;
+        BeginManagementReferences(ManagementTabs.SelectedItem as PivotItem);
+        InvalidateManagementReferences("本地 daemon 已断开，请重新连接。");
         KeyList.ItemsSource = null;
         GroupList.ItemsSource = null;
         ProxyList.ItemsSource = null;
@@ -121,6 +127,7 @@ public sealed partial class MainWindow
         int request = ++managementRead;
         var page = ManagementTabs.SelectedItem as PivotItem;
         var ct = connection.Token;
+        BeginManagementReferences(directoryOnly ? null : page);
         if (!directoryOnly) ManagementStatus.Text = "正在读取…";
         try
         {
@@ -144,7 +151,10 @@ public sealed partial class MainWindow
         catch (Exception ex)
         {
             if (IsCurrentReview(connection) && request == managementRead)
+            {
                 ManagementStatus.Text = $"读取失败 · {ex.Message}";
+                InvalidateManagementReferences(ReferencesReadFailed);
+            }
         }
         finally
         {
@@ -162,17 +172,12 @@ public sealed partial class MainWindow
             credentials = status;
             await ReadPrompts(connection);
         }
-        else if (ReferenceEquals(page, KeysPane) && source.Supports("keys.manage"))
+        else if (page != null && IsReferencePane(page))
         {
-            var keys = await source.Keys(ct);
-            if (!IsCurrentReview(connection) || request != managementRead) return;
-            SetItems(KeyList, keys, (KeyList.SelectedItem as ManagedKey)?.Name, item => item.Name);
-        }
-        else if (ReferenceEquals(page, ProxyPane) && source.Supports("proxies.write"))
-        {
-            var proxies = await source.Proxies(ct);
-            if (!IsCurrentReview(connection) || request != managementRead) return;
-            SetItems(ProxyList, proxies, (ProxyList.SelectedItem as HostProxy)?.Id, item => item.Id);
+            if (source.Supports(page == KeysPane ? "keys.manage" : "proxies.write"))
+                await LoadManagementReferences(connection, request, page, ct);
+            else
+                InvalidateManagementReferences("当前 daemon 未提供此资源目录。");
         }
         else if (ReferenceEquals(page, RecordingPane))
         {
@@ -286,7 +291,7 @@ public sealed partial class MainWindow
         KeyGenerate.IsEnabled = KeyImport.IsEnabled = ready && Supports("keys.manage");
         var key = KeyList.SelectedItem as ManagedKey;
         KeyDelete.IsEnabled = ready && Supports("keys.delete") && key != null;
-        KeyDetails.Text = key == null ? "" : $"{key.PrivatePath}\n{key.PublicKey}\n{References(HostsReferencingKey(key))}";
+        KeyDetails.Text = key == null ? "" : $"{key.PrivatePath}\n{key.PublicKey}";
         GroupCreate.IsEnabled = ready && Supports("host-groups.write");
         GroupEdit.IsEnabled = GroupCreate.IsEnabled && GroupList.SelectedItem is HostGroup;
         GroupDelete.IsEnabled = GroupEdit.IsEnabled && (GroupList.SelectedItem as HostGroup)?.Id != "default";
@@ -355,6 +360,7 @@ public sealed partial class MainWindow
     {
         if (managementBusy || review is not { } connection || closed) return;
         managementBusy = true;
+        CancelManagementReferenceLocation();
         var source = connection.Client;
         var ct = connection.Token;
         var notice = ManagementPage.Visibility == Visibility.Visible ? ManagementStatus : HostManagementNotice;

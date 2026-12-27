@@ -20,6 +20,7 @@ public sealed partial class MainWindow
     private void ScheduleRuntimeRefreshAfterConfigChange(ReviewConnection connection)
     {
         if (closed || !IsCurrentReview(connection)) return;
+        InvalidateManagementReferences(ReferencesStale);
         if (configRefreshTimer == null)
         {
             configRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1000) };
