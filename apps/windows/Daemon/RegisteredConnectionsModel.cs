@@ -105,6 +105,8 @@ internal sealed record RegisteredConnectionRow(HostEntry Host, ExpectedExecRoute
 internal sealed record RegisteredConnectionSnapshot(RegisteredConnectionBinding Binding,
     RegisteredConnectionRow[] Rows, string? Notice)
 {
+    internal HostGroup[]? Groups { get; init; }
+    internal string? GroupNotice { get; init; }
     internal RegisteredConnectionRow? Find(string? alias) => Rows.FirstOrDefault(row => row.Host.Name == alias);
 
     internal IEnumerable<RegisteredConnectionRow> Filter(string query, bool byState)

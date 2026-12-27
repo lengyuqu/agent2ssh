@@ -1,0 +1,141 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+
+namespace Agent2SSHNative;
+
+internal sealed class RegisteredDirectoryPreferences
+{
+    public bool SortByState { get; set; }
+    public HashSet<string> FoldedGroups { get; set; } = new(StringComparer.Ordinal);
+    public HashSet<HostAttribute> DisplayFields { get; set; } = new();
+}
+
+internal sealed class RegisteredDirectoryPreferencesStore
+{
+    private readonly string path;
+    private readonly Dictionary<string, RegisteredDirectoryPreferences> services;
+
+    internal RegisteredDirectoryPreferencesStore(string? directory = null)
+    {
+        path = Path.Combine(new LayoutStore(directory).Directory, "registered-directory.json");
+        try
+        {
+            services = JsonSerializer.Deserialize<Dictionary<string, RegisteredDirectoryPreferences>>(File.ReadAllText(path))
+                ?? new(StringComparer.Ordinal);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            services = new(StringComparer.Ordinal);
+        }
+    }
+
+    internal RegisteredDirectoryPreferences ForService(string alias)
+    {
+        if (services.TryGetValue(alias, out var preferences) && preferences != null)
+        {
+            preferences.FoldedGroups ??= new(StringComparer.Ordinal);
+            preferences.DisplayFields ??= new();
+            preferences.DisplayFields.IntersectWith(HostAttributes.All);
+            return preferences;
+        }
+        return services[alias] = new();
+    }
+
+    internal bool Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            string temporary = path + ".tmp";
+            File.WriteAllText(temporary, JsonSerializer.Serialize(services));
+            File.Move(temporary, path, overwrite: true);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+}
+
+internal sealed record RegisteredDirectoryGroup(string Id, string Title, RegisteredConnectionRow[] Rows, bool Expanded);
+
+internal sealed record RegisteredDirectoryView(RegisteredDirectoryGroup[] Groups, int MatchCount, bool RevealsNonMatch)
+{
+    internal IEnumerable<RegisteredConnectionRow> VisibleRows =>
+        Groups.Where(group => group.Expanded).SelectMany(group => group.Rows);
+}
+
+internal sealed class RegisteredDirectoryState(RegisteredDirectoryPreferences preferences)
+{
+    private RegisteredConnectionBinding? selectedBinding;
+    private RegisteredConnectionRow? selection;
+
+    internal RegisteredDirectoryPreferences Preferences { get; } = preferences;
+    internal HostAttributeFilter Filter { get; } = new();
+    internal string Query { get; set; } = "";
+    internal string? SelectedHost => selection?.Host.Name;
+    internal string? RevealedHost { get; private set; }
+    internal bool IsFiltering => HostDirectoryView.IsFiltering(Query, Filter);
+
+    internal void Select(RegisteredConnectionSnapshot snapshot, RegisteredConnectionRow row, bool reveal = false)
+    {
+        selectedBinding = snapshot.Binding;
+        selection = row;
+        RevealedHost = reveal ? row.Host.Name : null;
+    }
+
+    internal void ValidateSelection(RegisteredConnectionSnapshot snapshot)
+    {
+        if (selection == null) return;
+        var row = snapshot.Find(SelectedHost);
+        if (selectedBinding?.SameTarget(snapshot.Binding) == true && row != null &&
+            !selection.Host.ChangesConnection(row.Host) && SameRoute(selection.Route, row.Route)) return;
+        selectedBinding = null;
+        selection = null;
+        RevealedHost = null;
+    }
+
+    private static bool SameRoute(ExpectedExecRoute? left, ExpectedExecRoute? right) =>
+        left == null || right == null ? left == right : RegisteredConnectionOperation.SameRoute(left, right);
+
+    internal void EndReveal() => RevealedHost = null;
+
+    internal void ClearFilters()
+    {
+        Query = "";
+        Filter.Clear();
+        EndReveal();
+    }
+
+    internal RegisteredDirectoryView Build(RegisteredConnectionSnapshot snapshot)
+    {
+        var groupNames = (snapshot.Groups ?? []).ToDictionary(group => group.Id, StringComparer.Ordinal);
+        static string GroupId(RegisteredConnectionRow row) =>
+            string.IsNullOrWhiteSpace(row.Host.Group) ? "default" : row.Host.Group;
+        string GroupName(string id) => groupNames.GetValueOrDefault(id)?.Name is { } name &&
+            (id != "default" || name != "Default") ? name : id == "default" ? "默认分组" : id;
+        var matches = snapshot.Rows.Where(row =>
+            Filter.Matches(row.Host) && row.Host.Matches(Query, GroupName(GroupId(row)))).ToArray();
+        var revealed = snapshot.Find(RevealedHost);
+        bool revealsNonMatch = revealed != null && !matches.Contains(revealed);
+        var rows = revealsNonMatch && revealed != null ? matches.Append(revealed) : matches;
+        var groups = rows.GroupBy(GroupId, StringComparer.Ordinal)
+            .OrderBy(group => groupNames.GetValueOrDefault(group.Key)?.SortOrder ?? int.MaxValue)
+            .ThenBy(group => GroupName(group.Key), StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(group => group.Key, StringComparer.Ordinal)
+            .Select(group => new RegisteredDirectoryGroup(group.Key, GroupName(group.Key), Sort(group),
+                IsFiltering || !Preferences.FoldedGroups.Contains(group.Key) || group.Any(row => row == revealed)))
+            .ToArray();
+        return new(groups, matches.Length, revealsNonMatch);
+    }
+
+    private RegisteredConnectionRow[] Sort(IEnumerable<RegisteredConnectionRow> rows) =>
+        (Preferences.SortByState
+            ? rows.OrderBy(row => row.State).ThenBy(row => row.Host.Name, StringComparer.OrdinalIgnoreCase)
+            : rows.OrderBy(row => row.Host.Name, StringComparer.OrdinalIgnoreCase))
+        .ThenBy(row => row.Host.Name, StringComparer.Ordinal).ToArray();
+}

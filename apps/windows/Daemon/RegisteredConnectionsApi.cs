@@ -15,7 +15,8 @@ internal sealed partial class DaemonClient
     private sealed record RegisteredConnectionReceipt([property: JsonRequired] bool Ok);
 
     internal async Task<RegisteredConnectionSnapshot> ReadRegisteredConnections(string alias, CancellationToken ct,
-        string? expectedRevision = null, Guid? expectedLocal = null, Guid? expectedPeer = null)
+        string? expectedRevision = null, Guid? expectedLocal = null, Guid? expectedPeer = null,
+        bool includeDirectory = false)
     {
         if (!Endpoint.IsLoopback) throw new MonitorReadException(MonitorIssue.Refused);
         var local = await ReadLocalMonitorHealth(ct).ConfigureAwait(false);
@@ -50,11 +51,43 @@ internal sealed partial class DaemonClient
             if (statusIssue == MonitorIssue.Changed || (expectedPeer != null && statusIssue == MonitorIssue.Offline))
                 throw new MonitorReadException(statusIssue.Value);
         }
+        var groups = includeDirectory
+            ? await ReadRegisteredConnectionGroups(binding, ct).ConfigureAwait(false) : null;
         await ReadLocalMonitorHealth(ct, local).ConfigureAwait(false);
         var hosts = reply.Hosts.Where(host => host.Name != "local" &&
             !(host.Name.StartsWith("local:", StringComparison.Ordinal) && host.Name.Length > "local:".Length)).ToArray();
         return RegisteredConnectionSnapshot.Create(binding, hosts, reply.Routes, statuses,
-            statusIssue?.Message(), statusIssue is MonitorIssue.Unsupported or MonitorIssue.Refused);
+            statusIssue?.Message(), statusIssue is MonitorIssue.Unsupported or MonitorIssue.Refused) with
+        {
+            Groups = groups?.Value,
+            GroupNotice = groups?.Issue switch
+            {
+                MonitorIssue.Refused => "当前登记或令牌缺少分组读取权限，按主机记录的分组编号显示。",
+                MonitorIssue.Unsupported => "服务版本不支持读取分组，按主机记录的分组编号显示。",
+                not null => "分组资料暂不可读，按主机记录的分组编号显示。",
+                _ => null
+            }
+        };
+    }
+
+    private async Task<MonitorRead<HostGroup[]>> ReadRegisteredConnectionGroups(
+        RegisteredConnectionBinding binding, CancellationToken ct)
+    {
+        if (!binding.CanReadStatus)
+            return new(null, binding.Management == false ? MonitorIssue.Refused : MonitorIssue.Unsupported);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(8));
+        var result = await CaptureMonitor(async () =>
+        {
+            var groups = await Manage<HostGroup[]>(HttpMethod.Get, binding.Prefix + "host-groups", null,
+                budget.Token, readOnly: true, workflowInstance: binding.Local.InstanceId).ConfigureAwait(false);
+            if (groups.Any(group => string.IsNullOrWhiteSpace(group?.Id) || string.IsNullOrWhiteSpace(group.Name)) ||
+                groups.Select(group => group.Id).Distinct(StringComparer.Ordinal).Count() != groups.Length)
+                throw new MonitorReadException(MonitorIssue.InvalidResponse);
+            return groups;
+        }, ct).ConfigureAwait(false);
+        if (result.Issue == MonitorIssue.Changed) throw new DaemonInstanceChangedException();
+        return result;
     }
 
     internal async Task ChangeRegisteredConnection(RegisteredConnectionOperation operation, CancellationToken ct, Action sending)
