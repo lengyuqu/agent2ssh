@@ -40,6 +40,10 @@ internal static class RegisteredFilesTests
         Refused(() => RegisteredFilesPrefill.Parse("ssh_sftp_download", """{"host":"same","path":"C:\\data\\z"}"""));
         var open = RegisteredFilesPrefill.Parse("ssh_sftp_ls", """{"host":"same","path":"/home/user"}""");
         Check(open.Host == "same" && open.Paths.Length == 0 && open.Directory == "/home/user", "file panel terminal entry");
+        var download = RegisteredFilesPrefill.Parse("ssh_sftp_download", """{"host":"same","remote_path":"/src/z.bin"}""");
+        Check(download.TransferNavigation && download.Directory == "/src" && download.Paths is ["/src/z.bin"], "download locates the SSH file pane");
+        var upload = RegisteredFilesPrefill.Parse("ssh_sftp_upload", """{"host":"same","remote_path":"/out/"}""");
+        Check(upload.TransferNavigation && upload.Directory == "/out" && upload.Paths.Length == 0, "upload can locate a target directory");
 
         var request = RegisteredBatchRequest.Build(target, prefill.Paths, "stat", _ => false);
         Check(request.Items.All(item => item.Operation == "stat" && item.Host == "same"), "batch defaults to properties");

@@ -321,7 +321,10 @@ allowed_hosts = ["$hostAlias"]
 
     $trace = (Invoke-RestMethod "http://$($peer.control)/stats" -NoProxy -TimeoutSec 3).requests
     $pages = @($trace | Where-Object { $_.path -like '*/client-stream' })
-    Check ($pages.Count -gt 10 -and @($pages | Where-Object { $_.mode -eq 'drop' }).Count -eq 1) 'Missing page transfer or repeated lost write.'
+    $dropped = @($pages | Where-Object { $_.mode -eq 'drop' })
+    Check ($pages.Count -gt 10 -and $dropped.Count -eq 1) 'Missing page transfer or repeated lost write.'
+    Check (@($pages | Where-Object { $_.sha256 -eq $dropped[0].sha256 }).Count -eq 1) 'The lost publication request body was replayed.'
+    Pass 'Relay saw exactly one submission of the lost publication request body.'
     $trace | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $evidence 'peer-wire.json') -Encoding utf8NoBOM
 } catch {
     $failure = $_
