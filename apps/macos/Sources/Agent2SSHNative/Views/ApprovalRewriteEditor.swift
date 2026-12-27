@@ -100,8 +100,8 @@ struct ApprovalRewriteEditor: View {
 }
 
 
-/// Both entry points carry the same command. Only Copy writes the redacted
-/// result to the clipboard; Execution gets the editable command and its target.
+/// Copy writes the redacted command. Prefill carries the editable command and
+/// its target to the execution window of the issuing service.
 struct ApprovalDraftActions: View {
     let workspace: Workspace
     let request: Approval
@@ -112,15 +112,22 @@ struct ApprovalDraftActions: View {
     @State private var task: Task<Void, Never>?
     @State private var feedback: String?
 
+    private enum Action {
+        case copy, prefill, copyAndPrefill
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Button(L("复制命令")) { start(copy: true) }
+                Button(L("复制命令")) { start(.copy) }
                     .accessibilityIdentifier(plan == nil ? "approval-copy-command" : "approval-rewrite-copy-command")
-                Button(L("预填到执行窗口…")) { start(copy: false) }
+                Button(L("预填到执行窗口…")) { start(.prefill) }
                     .accessibilityIdentifier(plan == nil ? "approval-prefill-execution" : "approval-rewrite-prefill-execution")
             }
-            .disabled(!workspace.available || task != nil)
+            if plan == nil, request.context?.rewritable != true {
+                Button(L("复制并预填到执行窗口…")) { start(.copyAndPrefill) }
+                    .accessibilityIdentifier("approval-copy-and-prefill")
+            }
             if let feedback {
                 Text(feedback)
                     .font(.caption)
@@ -129,34 +136,38 @@ struct ApprovalDraftActions: View {
                     .accessibilityIdentifier("approval-copy-feedback")
             }
         }
+        .disabled(!workspace.available || task != nil)
         .onDisappear {
             task?.cancel()
             workspace.clipboard.cancel(sourceId: sourceID)
         }
     }
 
-    private func start(copy: Bool) {
+    private func start(_ action: Action) {
         guard task == nil else { return }
         let window = NSApp.keyWindow
         let sourceIsOpen = { window?.isVisible == true }
         feedback = nil
         task = Task {
             defer { task = nil }
-            if copy {
+            if action != .prefill {
                 let result = await workspace.copyApprovalCommand(request, draft: draft, plan: plan,
                                                                  sourceID: sourceID, sourceIsOpen: sourceIsOpen)
                 guard !Task.isCancelled, sourceIsOpen() else { return }
                 switch result {
                 case .copied: feedback = L("已复制脱敏后的命令")
-                case .failed(let message): feedback = message
-                case .superseded: break
+                case .failed(let message):
+                    feedback = message
+                    return
+                case .superseded:
+                    return
                 }
-            } else {
-                let opened = await workspace.openApprovalInExecution(request, draft: draft, plan: plan,
-                                                                     sourceIsOpen: sourceIsOpen)
-                guard !Task.isCancelled, sourceIsOpen(), !opened else { return }
-                feedback = L("当前服务无法定位审批的执行目标。")
             }
+            guard action != .copy else { return }
+            let opened = await workspace.openApprovalInExecution(request, draft: draft, plan: plan,
+                                                                 sourceIsOpen: sourceIsOpen)
+            guard !Task.isCancelled, sourceIsOpen(), !opened else { return }
+            feedback = L("当前服务无法定位审批的执行目标。")
         }
     }
 }

@@ -262,6 +262,10 @@ struct ApprovalPanel: View {
         }
     }
 
+    // On macOS the physical Backspace key reports U+007F. SwiftUI's
+    // KeyEquivalent.delete also matches U+0008 on some keyboard paths.
+    private static let backwardDelete = KeyEquivalent("\u{7f}")
+
     private var keyboardListFocus: some View {
         Button {
             selectedApprovalID = selectedApprovalID ?? filtered.first?.id
@@ -277,7 +281,8 @@ struct ApprovalPanel: View {
         .onChange(of: approvalListFocused) { _, focused in
             if focused, selectedApprovalID == nil { selectedApprovalID = filtered.first?.id }
         }
-        .onKeyPress(keys: [.upArrow, .downArrow, .return, .delete], phases: [.down, .repeat]) {
+        .onKeyPress(keys: [.upArrow, .downArrow, .return, .delete, Self.backwardDelete],
+                    phases: [.down, .repeat]) {
             handleListKey($0)
         }
         .padding(.horizontal, 12).padding(.vertical, 4)
@@ -289,7 +294,9 @@ struct ApprovalPanel: View {
               NSApp.modalWindow == nil, !gateMenu, modeConfirmation.pending == nil,
               batchPlan == nil, !batch.running, rewritePlan == nil, keyboardReview == nil,
               decisionReview.plan == nil, !decisionReview.loading, !decisionReview.submitting,
-              !(window.firstResponder is NSTextInputClient) else { return .ignored }
+              !(window.firstResponder is NSTextView), !(window.firstResponder is NSTextField),
+              !(window.firstResponder is TerminalInputView),
+              !NativeKeyboardInput.hasMarkedText(window.firstResponder) else { return .ignored }
         let modifiers = press.modifiers.intersection([.command, .control, .option, .shift])
         let rows = filtered
         if modifiers.isEmpty, press.key == .upArrow || press.key == .downArrow {
@@ -304,7 +311,7 @@ struct ApprovalPanel: View {
             keyboardReview = request
         } else if press.key == .return, modifiers == .command {
             decide(request, .approve)
-        } else if press.key == .delete, modifiers.isEmpty {
+        } else if (press.key == .delete || press.key == Self.backwardDelete), modifiers.isEmpty {
             decide(request, .reject)
         } else {
             return .ignored
