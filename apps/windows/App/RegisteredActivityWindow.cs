@@ -16,6 +16,7 @@ internal sealed partial class RegisteredActivityWindow : Window
     private sealed class Selection(DaemonClient source)
     {
         internal DaemonClient Source { get; } = source;
+        internal Guid Identity { get; } = Guid.NewGuid();
         internal CancellationTokenSource Stop { get; } = new();
         internal RegisteredActivityEvents Events { get; } = new();
     }
@@ -34,7 +35,7 @@ internal sealed partial class RegisteredActivityWindow : Window
     private readonly ListView usageList = List("UsageList", "登记服务的会话占用");
     private readonly TextBox filter = Id(new TextBox { PlaceholderText = "按事件类型、主机或描述筛选" }, "Filter");
     private readonly TextBlock eventStatus = Text("EventStatus");
-    private readonly ListView events = List("Events", "登记服务的实时事件");
+    private readonly ListView events = List("Events", "登记服务的实时事件", ListViewSelectionMode.Single);
     private readonly TextBlock topologyStatus = Text("TopologyStatus");
     private readonly ListView topology = List("Topology", "登记服务的连接拓扑", ListViewSelectionMode.Single);
     private readonly TextBlock topologyDetail = Text("TopologyDetail");
@@ -140,7 +141,9 @@ internal sealed partial class RegisteredActivityWindow : Window
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         var eventPanel = new Grid { RowSpacing = 7 };
-        AddRow(eventPanel, new TextBlock { Text = "实时活动", FontSize = 18 });
+        var notices = Button("通知中心", "Notifications");
+        notices.Click += (_, _) => owner.OpenRegisteredNotifications();
+        AddRow(eventPanel, Bar(new TextBlock { Text = "实时活动", FontSize = 18 }, notices));
         AddRow(eventPanel, filter);
         AddRow(eventPanel, eventStatus);
         AddRow(eventPanel, events, fill: true);
@@ -227,8 +230,10 @@ internal sealed partial class RegisteredActivityWindow : Window
         visibleEvents = [];
     }
 
-    private void Invalidate(string reason)
+    private void Invalidate(string reason, MonitorIssue? issue = null)
     {
+        if (selection is { } current)
+            endedNotificationSelection = (current.Identity, issue);
         StopSelection();
         changingServices = true;
         services.SelectedIndex = -1;
@@ -283,7 +288,11 @@ internal sealed partial class RegisteredActivityWindow : Window
         }
         catch (Exception error)
         {
-            if (Owns(current)) Invalidate($"登记服务「{alias}」 · {DaemonClient.MonitorFailure(error).Message()}。");
+            if (Owns(current))
+            {
+                var issue = DaemonClient.MonitorFailure(error);
+                Invalidate($"登记服务「{alias}」 · {issue.Message()}。", issue);
+            }
         }
         finally
         {
@@ -294,7 +303,7 @@ internal sealed partial class RegisteredActivityWindow : Window
         }
     }
 
-    private static async Task WatchStream(Selection current, RegisteredActivityBinding binding, CancellationToken ct)
+    private async Task WatchStream(Selection current, RegisteredActivityBinding binding, CancellationToken ct)
     {
         if (binding.EventIssue is { } reason)
         {
@@ -308,7 +317,8 @@ internal sealed partial class RegisteredActivityWindow : Window
                 await current.Source.FollowRegisteredActivity(binding, value =>
                 {
                     if (value.Type == "stream_connected") current.Events.SetState(RegisteredActivityStreamState.Online);
-                    else current.Events.Add(value);
+                    else if (current.Events.Add(value) && value.NeedsNotification)
+                        DispatcherQueue.TryEnqueue(() => ObserveRegisteredNotification(current, binding, value));
                 }, ct).ConfigureAwait(false);
             }
             catch (Exception error)
@@ -409,7 +419,7 @@ internal sealed partial class RegisteredActivityWindow : Window
         if (read.Events == null) return;
         if (read.Issue == MonitorIssue.Changed)
         {
-            Invalidate(MonitorIssue.Changed.Message());
+            Invalidate(MonitorIssue.Changed.Message(), MonitorIssue.Changed);
             return;
         }
         eventRevision = read.Revision;
@@ -426,8 +436,10 @@ internal sealed partial class RegisteredActivityWindow : Window
 
     private void PaintEventList()
     {
+        var selectedId = (events.SelectedItem as RegisteredActivityEvent)?.Id;
         var filtered = visibleEvents.Where(value => value.Matches(filter.Text)).ToArray();
         events.ItemsSource = filtered;
+        events.SelectedItem = selectedId.HasValue ? filtered.FirstOrDefault(value => value.Id == selectedId) : null;
         AutomationProperties.SetHelpText(events, $"显示 {filtered.Length} / {visibleEvents.Length} 条事件，最多保留 {RegisteredActivityEvents.Limit} 条。");
     }
 

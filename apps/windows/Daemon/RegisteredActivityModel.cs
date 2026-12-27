@@ -87,6 +87,10 @@ internal sealed record RegisteredActivitySnapshot(RegisteredActivityBinding Bind
 
 internal sealed record RegisteredActivityEvent(Guid? Id, string Type, DateTimeOffset? Timestamp, string Text)
 {
+    internal Guid? ApprovalId { get; init; }
+    internal string? Host { get; init; }
+    internal bool NeedsNotification { get; init; }
+
     internal static RegisteredActivityEvent? Parse(string data)
     {
         using var document = JsonDocument.Parse(data);
@@ -105,7 +109,18 @@ internal sealed record RegisteredActivityEvent(Guid? Id, string Type, DateTimeOf
         var details = new[] { value.Detail("host"), value.Detail("action"), value.Detail("decision"),
             value.Detail("status"), value.Detail("mode"), value.Detail("source"), value.Detail("reason"), value.Detail("message") }
             .Where(field => !string.IsNullOrWhiteSpace(field)).Select(field => field!.Length > 240 ? field[..240] + "…" : field);
-        return new(value.Id, value.EventType, value.Timestamp, string.Join(" · ", details.Distinct()));
+        return new(value.Id, value.EventType, value.Timestamp, string.Join(" · ", details.Distinct()))
+        {
+            ApprovalId = value.ApprovalId,
+            Host = value.Detail("host"),
+            NeedsNotification = value.EventType switch
+            {
+                "approval_requested" or "anomaly_detected" or "gate_changed" or "exec_failed" or "session_failed" => true,
+                "approval_responded" => value.Detail("status") == "rejected",
+                _ => value.Data.ValueKind == JsonValueKind.Object && value.Data.TryGetProperty("exit_code", out var code) &&
+                    code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out int exitCode) && exitCode != 0
+            }
+        };
     }
 
     public override string ToString() => string.Join(" · ", new[] { Timestamp?.ToLocalTime().ToString("HH:mm:ss"),
@@ -139,14 +154,20 @@ internal sealed class RegisteredActivityEvents
         }
     }
 
-    internal void Add(RegisteredActivityEvent value)
+    internal bool Add(RegisteredActivityEvent value)
     {
         lock (events)
         {
-            if (value.Id is { } id && !ids.Add(id)) return;
+            if (value.Id is { } id && !ids.Add(id)) return false;
             Enqueue(value);
             revision++;
+            return true;
         }
+    }
+
+    internal RegisteredActivityEvent? Find(Guid id)
+    {
+        lock (events) return events.FirstOrDefault(value => value.Id == id);
     }
 
     private void Enqueue(RegisteredActivityEvent value)
