@@ -199,9 +199,11 @@ struct DirectoryTransferStep: Codable, Sendable {
     let destination: String
     let version: FileVersionHint
     let overwriteSHA256: String?
+    let targetVersion: FileVersionHint?
 
     init(id: UUID = UUID(), kind: Kind, relativePath: String, source: String,
-         destination: String, version: FileVersionHint, overwriteSHA256: String?) {
+         destination: String, version: FileVersionHint, overwriteSHA256: String?,
+         targetVersion: FileVersionHint? = nil) {
         self.id = id
         self.kind = kind
         self.relativePath = relativePath
@@ -209,6 +211,7 @@ struct DirectoryTransferStep: Codable, Sendable {
         self.destination = destination
         self.version = version
         self.overwriteSHA256 = overwriteSHA256
+        self.targetVersion = targetVersion
     }
 }
 
