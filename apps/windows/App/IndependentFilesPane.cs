@@ -93,9 +93,10 @@ internal sealed class IndependentFilesPane
             Switch(choice);
             await Load(browser.Draft);
         };
-        path.TextChanged += (_, _) =>
+        // Invalidate the outstanding listing synchronously. Its response can be
+        // queued ahead of TextChanged and must not overwrite a newly typed path.
+        path.TextChanging += (_, _) =>
         {
-            // A WinUI TextChanged can arrive after ShowPath returns.
             if (painting || string.Equals(path.Text, browser.Draft, StringComparison.Ordinal)) return;
             StopRead();
             browser.SetDraft(path.Text);

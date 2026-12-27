@@ -53,12 +53,16 @@ function Select-Endpoint([string]$side,[string]$aliasName) {
     } "Endpoint $aliasName absent"
     $found.item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     try { $expand.Collapse() } catch [Windows.Automation.ElementNotAvailableException],[InvalidOperationException] {}
-    Wait-Until { (Ui "IndependentFiles$($side)Go" -popup).Current.IsEnabled -and
+    Wait-Until { (Ui "IndependentFiles$($side)Entries" -popup).Current.IsEnabled -and
         (Label "IndependentFiles$($side)Address") -like "*$aliasName*" } "Endpoint selection $aliasName did not settle" 30
 }
 function Go-Directory([string]$side,[string]$dir,[string]$marker) {
     $prefix = "IndependentFiles$side"
     Set-Field "$($prefix)Path" $dir
+    Wait-Until {
+        $edit = Ui "$($prefix)Path" -popup
+        $edit -and $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $dir
+    } "$side did not retain the requested path"
     Invoke-Ui "$($prefix)Go"
     Wait-Until { (Ui "$($prefix)Entry:$marker" -popup) -and (Ui "$($prefix)Go" -popup).Current.IsEnabled } "$side did not show $marker in $dir" 30
 }

@@ -21,6 +21,7 @@ try
     RegisteredSettingsTests.Verify();
     ApprovalRewriteTests.Verify();
     IndependentFilesTests.Verify();
+    Console.WriteLine("PASS independent file selection, operation binding and preview checks");
     DirectoryMergeTests.Verify();
     Console.WriteLine("PASS terminal directory merge plans and wire conditions");
     TerminalTransferTests.Verify();
