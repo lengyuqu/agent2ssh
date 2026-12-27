@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -21,9 +21,15 @@ internal sealed record HostProxy(string Id, string Name, string Protocol, string
     public override string ToString() => $"{Name} · {Protocol} · {Host}:{Port}";
 }
 
+internal sealed record ManagedKeyHostReference(string Alias, string KeyPath);
+
 internal sealed record ManagedKey(string Name, string PrivatePath, string PublicPath, string? PublicKey,
-    string KeyType, DateTimeOffset? CreatedAt)
+    string KeyType, DateTimeOffset? CreatedAt, ManagedKeyHostReference[]? HostReferences = null)
 {
+    internal bool SameInventoryEntry(ManagedKey current) =>
+        Name == current.Name && PrivatePath == current.PrivatePath && PublicPath == current.PublicPath &&
+        PublicKey == current.PublicKey && KeyType == current.KeyType && CreatedAt == current.CreatedAt;
+
     public override string ToString() => $"{Name} · {KeyType}";
 }
 
