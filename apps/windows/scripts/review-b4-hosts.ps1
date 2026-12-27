@@ -9,7 +9,7 @@ param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory,
     [switch]$B5Cross, [switch]$B6Cross, [switch]$B7Cross, [switch]$B8Cross,
     [switch]$B9Cross, [switch]$B10Cross, [switch]$B11Cross,
     [switch]$B12Files, [switch]$B12Sort, [switch]$B12Cross,
-    [switch]$B13Ping, [switch]$B13References, [switch]$B13Cross)
+    [switch]$B13Ping, [switch]$B13References, [switch]$B13Cross, [switch]$B14Cross)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -367,6 +367,10 @@ ttl_secs = 60
     Start-App
     Ensure-Sidebar
     Wait-Until { (Host-Row 'prod-api') -and (Visible 'HostGroup-alpha') } 'Initial fixture inventory did not render'
+    if ($B14Cross) {
+        & "$PSScriptRoot/review-b14-cross.ps1"
+        return
+    }
     if ($B13Ping) {
         & "$PSScriptRoot/review-b13-ping.ps1"
         return
