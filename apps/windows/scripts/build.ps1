@@ -84,6 +84,7 @@ try {
         rustc = (rustc --version)
         cli = (& "$out/tools/agent2ssh.exe" --version)
         daemon = (& "$out/tools/agent2ssh-daemon.exe" --version)
+        mcp = (& "$out/tools/agent2ssh-mcp.exe" --version)
     } | ConvertTo-Json | Set-Content -LiteralPath "$out/versions.json" -Encoding utf8
     $assembly = [Reflection.AssemblyName]::GetAssemblyName("$out/Agent2SSHNative.dll")
     if ($assembly.Version.ToString() -cne "$appVersion.0") { throw 'Assembly version mismatch' }
