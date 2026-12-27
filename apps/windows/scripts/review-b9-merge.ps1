@@ -20,7 +20,7 @@ public static class MergeReviewWindow {
 $packageRoot = (Resolve-Path -LiteralPath $Package).Path
 $exe = Join-Path $packageRoot 'Agent2SSHNative.exe'
 $cli = Join-Path $packageRoot 'tools/agent2ssh.exe'
-$docker = (Get-Command $DockerExe -CommandType Application).Source
+$docker = (Get-Command $DockerExe -CommandType Application | Select-Object -First 1).Source
 foreach ($binary in $exe, $cli) { if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing package executable $binary" } }
 $run = [Guid]::NewGuid().ToString('N').Substring(0, 10)
 $alias = "b9-merge-$run"
