@@ -269,6 +269,9 @@ allowed_hosts = ["$hostAlias"]
         $app = Run-Process $appPath @() $broker
         $null = Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'Packaged WinUI did not open.'
         $main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+        $null = Await {
+            (Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue) -match 'event stream client connected'
+        } 'The Windows client has not connected to the isolated local broker.'
         Open-Files
         $peerLogins = Login-Count $right
         Select-Combo Service 'b16-limited'

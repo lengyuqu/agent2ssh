@@ -144,6 +144,7 @@ public sealed partial class MainWindow
                 case "ssh_doctor":
                     // Opening a palette entry should not read the account's SSH
                     // files. The operator requests the actual diff from the page.
+                    if (tool == "ssh_doctor" && arguments == bound.Alias) arguments = "";
                     return await SyncWorkspace().OpenAsync(bound, tool == "ssh_sync_diff" ? "sync" : tool, arguments);
                 case "palette":
                     return await PaletteWorkspace().OpenAsync(bound, arguments);

@@ -33,6 +33,7 @@ Wait-Until { Visible RegisteredManagementService } 'No registered management ser
 $managementHandle = (Tool-Window RegisteredManagementService).Current.NativeWindowHandle
 B16-Pick RegisteredManagementService $peerAlias
 B16-Pick RegisteredManagementHosts stage-worker
+& "$PSScriptRoot/review-b17-links.ps1"
 B16-Click Snapshots
 Wait-Until {
     (Label RegisteredSettingsSource) -like "*$peerAlias*" -and (Label RegisteredSettingsStatus) -like '*配置快照*'
