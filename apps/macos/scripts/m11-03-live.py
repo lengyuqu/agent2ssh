@@ -330,6 +330,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--baseline", type=Path, help="compare against a previously built native package")
+    parser.add_argument("--preserve-baseline", action="store_true", help="exercise rollback to the exact signed baseline")
     parser.add_argument("--build-info", type=Path, help="also exercise M14 acceptance with package-local.py build-info.json")
     parser.add_argument("--source-revision", help="the accepted Git revision, required with --build-info")
     args = parser.parse_args()
@@ -337,6 +338,8 @@ def main():
         parser.error("requires macOS and enabled assertions")
     if bool(args.build_info) != bool(args.source_revision):
         parser.error("--build-info and --source-revision must be supplied together")
+    if args.preserve_baseline and not args.baseline:
+        parser.error("--preserve-baseline requires an explicit --baseline")
     release_args = (["--build-info", str(args.build_info.resolve(strict=True)), "--source-revision", args.source_revision]
                     if args.build_info else [])
     candidate = args.app.resolve(strict=True)
@@ -350,11 +353,12 @@ def main():
             item.mkdir(mode=0o700)
         installed = apps / "Agent2SSH Native.app"
         UPGRADE.copy_tree(baseline, installed)
-        (installed / UPGRADE.INSTALLER).unlink(missing_ok=True)
-        installed_info = installed / "Contents/Info.plist"
-        installed_metadata = plistlib.loads(installed_info.read_bytes())
-        installed_metadata.pop("NativeUpdateChannel", None)
-        installed_info.write_bytes(plistlib.dumps(installed_metadata))
+        if not args.preserve_baseline:
+            (installed / UPGRADE.INSTALLER).unlink(missing_ok=True)
+            installed_info = installed / "Contents/Info.plist"
+            installed_metadata = plistlib.loads(installed_info.read_bytes())
+            installed_metadata.pop("NativeUpdateChannel", None)
+            installed_info.write_bytes(plistlib.dumps(installed_metadata))
         snapshot = backups / "snapshot"
         with available_listener() as available:
             address = f"127.0.0.1:{available.getsockname()[1]}"
@@ -368,6 +372,10 @@ def main():
         verify_gui_guard(root, installed, common, candidate_args, env)
         verify_activity(root, installed, common, candidate_args, profile, env)
         verify_transactions(root, installed, common, candidate_args, snapshot, profile, env, release_args)
+        if args.preserve_baseline:
+            assert UPGRADE.tree_digest(installed)["sha256"] == UPGRADE.tree_digest(baseline)["sha256"]
+            UPGRADE.command("/usr/bin/codesign", "--verify", "--deep", "--strict", installed)
+            print("PASS rollback exactly restored the signed baseline package", flush=True)
 
 
 if __name__ == "__main__":
