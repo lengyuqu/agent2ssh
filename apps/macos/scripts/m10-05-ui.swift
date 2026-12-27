@@ -14,10 +14,19 @@ guard arguments.count == 5, let pid = pid_t(arguments[1]), AXIsProcessTrusted() 
 let bundle = URL(fileURLWithPath: arguments[2]).resolvingSymlinksInPath()
 let root = URL(fileURLWithPath: arguments[3]).resolvingSymlinksInPath()
 let phase = arguments[4]
+func readyFixture() -> NSRunningApplication? {
+    for _ in 0..<100 {
+        if let app = NSRunningApplication(processIdentifier: pid),
+           app.bundleIdentifier?.hasPrefix("org.agent2ssh.fixture.m1005-") == true,
+           app.isFinishedLaunching { return app }
+        Thread.sleep(forTimeInterval: 0.12)
+    }
+    return nil
+}
 guard root.deletingLastPathComponent().resolvingSymlinksInPath().path == URL(fileURLWithPath: "/private/tmp", isDirectory: true).resolvingSymlinksInPath().path,
       root.lastPathComponent.hasPrefix("a2s-m10-05-"),
       bundle.deletingLastPathComponent().path == root.path,
-      let application = NSRunningApplication(processIdentifier: pid),
+      let application = readyFixture(),
       let manifest = try? JSONSerialization.jsonObject(with: Data(contentsOf: root.appending(path: "queues.json"))) as? [String: Any],
       let managedID = manifest["managed"] as? String, let terminalID = manifest["terminal"] as? String else {
     fail("Missing isolated fixture identity")
