@@ -20,6 +20,8 @@ fi
 revision="$(git -C "$repo" rev-parse HEAD)"
 build_number="${AGENT2SSH_NATIVE_BUILD_NUMBER:-$(git -C "$repo" rev-list --count "$revision")}"
 max_build_number=9223372036854775807
+# Compare equal-length decimal strings to avoid overflowing Bash arithmetic.
+# shellcheck disable=SC2071
 if [[ ! "$build_number" =~ ^[1-9][0-9]{0,18}$ ||
       ( ${#build_number} == 19 && "$build_number" > "$max_build_number" ) ]]; then
     echo "AGENT2SSH_NATIVE_BUILD_NUMBER must be a positive 64-bit integer without leading zeros." >&2
