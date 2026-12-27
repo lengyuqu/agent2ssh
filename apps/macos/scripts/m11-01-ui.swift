@@ -97,6 +97,14 @@ func click(_ element: AXUIElement) {
           bounds.width > 0, bounds.height > 0 else { fail("Control has no clickable bounds") }
     point.x += bounds.width / 2
     point.y += bounds.height / 2
+    // SwiftUI can expose an off-screen control in a scroll area. Never send
+    // fallback clicks through the fixture window into another application.
+    var hit: AXUIElement?
+    var hitPID: pid_t = 0
+    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
+          let hit, AXUIElementGetPid(hit, &hitPID) == .success, hitPID == pid else {
+        fail("The control is outside the active fixture window")
+    }
     for edge in [CGEventType.leftMouseDown, .leftMouseUp] {
         CGEvent(mouseEventSource: nil, mouseType: edge, mouseCursorPosition: point,
                 mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -248,12 +256,19 @@ case "draft":
     guard args.count == 8 else { fail("Draft phase needs the fixed request ID and command") }
     let fixed = args[6]
     let existing = args[7]
+    // Locate each card before using its actions. Short windows cannot show
+    // the entire second card while the first card is selected.
+    tap("approval-select-" + fixed)
+    _ = wait("approval-keyboard-selected-" + fixed)
     _ = card("approval-copy-command", on: fixed)
     _ = card("approval-copy-and-prefill", on: fixed)
     press(card("approval-prefill-execution", on: fixed))
     text("exec-command", is: existing)
     closeExecution()
 
+    tap("approval-select-" + id)
+    _ = wait("approval-keyboard-selected-" + id)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.3))
     press(card("approval-rewrite-open"))
     let draft = "echo M11_MANUAL_DRAFT >> events"
     enter(draft, into: "approval-rewrite-command")
