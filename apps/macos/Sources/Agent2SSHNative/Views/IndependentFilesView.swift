@@ -6,6 +6,15 @@ struct IndependentFilesView: View {
     @State private var left: IndependentFilePaneModel
     @State private var right: IndependentFilePaneModel
     @State private var choseInitialRight = false
+    @State private var queueError: String?
+
+    private var resumable: [SavedDirectoryQueue] {
+        guard workspace.remoteServiceName != nil else { return [] }
+        return workspace.directoryQueueRecovery.saved.filter {
+            if case .terminal = $0.record.plan { return true }
+            return false
+        }
+    }
 
     init(workspace: Workspace) {
         self.workspace = workspace
@@ -21,6 +30,27 @@ struct IndependentFilesView: View {
                 Text(workspace.remoteServiceName.map { L("远程服务 · \($0)") } ?? L("本机服务"))
                     .accessibilityIdentifier("independent-files-service")
                 Spacer()
+                if !resumable.isEmpty {
+                    Menu(L("可恢复的目录队列")) {
+                        ForEach(resumable) { queue in
+                            if case let .terminal(saved) = queue.record.plan {
+                                Button(saved.host + " · " + saved.name + " → " + saved.destination) {
+                                    do {
+                                        try workspace.fileBrowser.inspect(workspace: workspace, queue: queue) {
+                                            left.refresh()
+                                            right.refresh()
+                                        }
+                                    } catch { queueError = error.localizedDescription }
+                                }
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("independent-files-restore")
+                }
+                Button(L("文件传输"), systemImage: "tray.full") {
+                    workspace.sharedFiles.openTransferHistory(workspace: workspace)
+                }
+                .accessibilityIdentifier("independent-files-tasks")
                 transferButton(L("复制到左栏"), symbol: "arrow.left", id: "right-to-left", from: right, to: left)
                 transferButton(L("复制到右栏"), symbol: "arrow.right", id: "left-to-right", from: left, to: right)
             }
@@ -34,6 +64,10 @@ struct IndependentFilesView: View {
         .frame(minWidth: 660, minHeight: 370)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("independent-files")
+        .alert(L("无法核对目录队列"), isPresented: Binding(get: { queueError != nil },
+                set: { if !$0 { queueError = nil } })) {
+            Button(L("关闭")) { queueError = nil }
+        } message: { Text(queueError ?? "") }
         .onChange(of: initialRight, initial: true) { _, endpoint in
             guard !choseInitialRight, let endpoint else { return }
             choseInitialRight = true

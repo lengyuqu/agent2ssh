@@ -26,19 +26,31 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
 
     func preview(workspace: Workspace, source: ManagedFileBatchSource, destination: ManagedFileEndpoint,
                  path: String, refresh: @escaping () -> Void) throws {
+        guard (source.endpoint.route == nil) != (destination.route == nil),
+              let route = source.endpoint.route ?? destination.route else { throw DirectoryQueueIssue.stale }
+        let plan = FileTransferPlan(direction: source.endpoint.route == nil ? .local : .remote,
+                                    source: source.directory, destination: path, entries: source.entries, replacing: [])
+        try attach(workspace: workspace, route: route, revision: source.revision, plan: plan, refresh: refresh)
+    }
+
+    func inspect(workspace: Workspace, queue: SavedDirectoryQueue, refresh: @escaping () -> Void) throws {
+        guard case let .terminal(saved) = queue.record.plan,
+              let revision = workspace.hostRevision, let route = workspace.sharedHostRoute(saved.host),
+              FileDraftRecord.routeSHA256(route) == saved.routeDigest else { throw DirectoryQueueIssue.stale }
+        try attach(workspace: workspace, route: route, revision: revision, plan: nil, refresh: refresh)
+    }
+
+    private func attach(workspace: Workspace, route: SharedHostRoute, revision: UUID, plan: FileTransferPlan?,
+                        refresh: @escaping () -> Void) throws {
         guard transfer == nil, workspace.remoteServiceName != nil, workspace.available,
-              source.revision == workspace.hostRevision,
-              (source.endpoint.route == nil) != (destination.route == nil),
-              let route = source.endpoint.route ?? destination.route,
+              revision == workspace.hostRevision, workspace.matchesDirectoryQueueProfile,
               workspace.sharedHostRoute(route.host.name).map(RemoteEditorRoutePayload.init) == RemoteEditorRoutePayload(route: route),
               workspace.supportsShared("sftp.browser.attach"),
               workspace.supportsShared("sftp.terminal.client_directory"),
               let scope = workspace.browserRecoveryScope else {
             throw DaemonError(message: L("此服务未就绪或不支持独立文件传输，请核对服务和主机后重试。"))
         }
-        let (daemon, revision) = try workspace.managementService(true, revision: source.revision)
-        let plan = FileTransferPlan(direction: source.endpoint.route == nil ? .local : .remote,
-                                    source: source.directory, destination: path, entries: source.entries, replacing: [])
+        let (daemon, _) = try workspace.managementService(true, revision: revision)
         let item = BrowserStreamTransfer(host: route.host.name, plan: plan, refresh: refresh)
         let name = route.host.name
         item.files.bindDirectoryRecovery(workspace.directoryQueueRecovery, host: name,
@@ -93,14 +105,14 @@ final class BrowserStreamTransfer: Identifiable {
     let id = UUID()
     let files = TerminalFiles()
     let host: String
-    let plan: FileTransferPlan
+    let plan: FileTransferPlan?
     private(set) var problem: String?
     @ObservationIgnored private let refresh: () -> Void
     @ObservationIgnored private var listener: Task<Void, Never>?
     @ObservationIgnored private var network: URLSession?
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
 
-    init(host: String, plan: FileTransferPlan, refresh: @escaping () -> Void) {
+    init(host: String, plan: FileTransferPlan?, refresh: @escaping () -> Void) {
         self.host = host
         self.plan = plan
         self.refresh = refresh
@@ -134,7 +146,7 @@ final class BrowserStreamTransfer: Identifiable {
                     capabilities: capabilities, remoteHost: host, expectedRoute: route, recoveryScope: scope)
                 guard api.supportsDirectoryCopy else { throw FileDraftRecoveryError.unavailable }
                 files.bind(api, hostKey: key)
-                files.previewBrowserTransfer(plan, host: host)
+                if let plan { files.previewBrowserTransfer(plan, host: host) }
                 _ = try await ws.receive()
                 throw RemoteClientFile.invalidReply
             } catch {
@@ -165,7 +177,11 @@ private struct BrowserStreamSheet: View {
         let files = transfer.files
         VStack(alignment: .leading, spacing: 10) {
             Text("SFTP · " + transfer.host).font(.title3)
-            Text(transfer.plan.source + " → " + transfer.plan.destination).textSelection(.enabled)
+            if let plan = transfer.plan {
+                Text(plan.source + " → " + plan.destination).textSelection(.enabled)
+            } else if files.connected {
+                TerminalDirectoryRecoveryView(files: files)
+            }
             if let issue = transfer.problem { Text(issue).foregroundStyle(.orange) }
             if let preview = files.directoryPreview {
                 DirectoryTransferPreviewView(preview: preview, confirm: files.confirmDirectoryTransfer,

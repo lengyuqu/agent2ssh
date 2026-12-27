@@ -4955,3 +4955,4 @@
 "仍有传输需要核对，请稍后重试。" = "Some transfers are still awaiting verification. Check again later.";
 "没有可继续的项目，请核对待确认的文件。" = "No items can continue. Check the files awaiting verification.";
 "已取消未开始项" = "Undispatched items cancelled";
+"无法核对目录队列" = "Unable to verify directory queue";
