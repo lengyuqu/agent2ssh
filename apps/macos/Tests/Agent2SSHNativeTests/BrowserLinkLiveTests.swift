@@ -37,7 +37,7 @@ struct BrowserLinkLiveTests {
                 var body = request
                 body.expectedRoute = RemoteEditorRoutePayload(route: route)
                 return try await workspace.sharedPost(type, target, capability: "sftp.terminal.advanced",
-                    revision: revision, body: body, timeout: 20)
+                    revision: revision, body: body, timeout: 20, bindLocalInstance: true)
             }
             let initial = try await action(SftpStatReply.self, .init(operation: .stat, paths: [path]))
             let selected = try #require(initial.entries.first?.target)
