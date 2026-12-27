@@ -18,7 +18,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
     private readonly MainWindow owner;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Grid root = Id(new Grid { Padding = new Thickness(16), RowSpacing = 10 }, "Root");
-    private readonly ComboBox services = Id(new ComboBox { Header = "登记服务", PlaceholderText = "选择登记服务", MinWidth = 218 }, "Service");
+    private readonly ComboBox services = Id(new ComboBox { Header = "登记服务", PlaceholderText = "选择登记服务", MinWidth = 158 }, "Service");
     private readonly Button refreshServices = Button("刷新服务", "RefreshServices");
     private readonly TextBox search = Id(new TextBox { Header = "搜索", PlaceholderText = "主机、地址、分组或属性（空格分隔）", MinWidth = 120 }, "Search");
     private readonly ComboBox sort = Id(new ComboBox { Header = "排序", MinWidth = 110 }, "Sort");
@@ -81,9 +81,11 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         sort.SelectedIndex = 0;
 
         AddRow(Bar(services, refreshServices));
-        var searchRow = new Grid { ColumnSpacing = 8 };
+        var searchRow = new Grid { ColumnSpacing = 8, RowSpacing = 6 };
         searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        searchRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        searchRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         searchRow.Children.Add(search);
         Grid.SetColumn(sort, 1);
         searchRow.Children.Add(sort);
@@ -102,7 +104,15 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         root.Height = 525;
         var viewport = new ScrollViewer { Content = root, HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        viewport.SizeChanged += (_, args) => root.Height = Math.Max(args.NewSize.Width < 430 ? 575 : 525, args.NewSize.Height);
+        viewport.SizeChanged += (_, args) =>
+        {
+            bool stackSearch = args.NewSize.Width < 350;
+            Grid.SetColumn(sort, stackSearch ? 0 : 1);
+            Grid.SetRow(sort, stackSearch ? 1 : 0);
+            searchRow.ColumnSpacing = stackSearch ? 0 : 8;
+            searchRow.RowSpacing = stackSearch ? 6 : 0;
+            root.Height = Math.Max(args.NewSize.Width < 430 ? 610 : 525, args.NewSize.Height);
+        };
         Content = viewport;
 
         services.SelectionChanged += async (_, _) =>
