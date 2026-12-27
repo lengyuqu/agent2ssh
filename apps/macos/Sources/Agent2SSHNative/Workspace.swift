@@ -125,6 +125,7 @@ final class Workspace {
         let openTerminal: Bool
     }
     private(set) var hostReveal: HostReveal?
+    @ObservationIgnored var presentedHostRevealID: UUID?
 
     var isPresentedService: Bool {
         if remoteServiceName == nil {
@@ -883,6 +884,7 @@ final class Workspace {
     }
 
     func stop() {
+        hostReveal = nil
         fileBrowser.close()
         quickTerminal.close()
         closeContainerTerminal()

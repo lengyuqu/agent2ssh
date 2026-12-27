@@ -383,6 +383,22 @@ struct MainWindow: View {
                 localBody
             }
         }
+        .onChange(of: workspace.hostReveal) { _, request in
+            presentInspection(request, in: workspace)
+        }
+        .onChange(of: workspace.remoteWorkflow.active?.hostReveal) { _, request in
+            if let remote = workspace.remoteWorkflow.active { presentInspection(request, in: remote) }
+        }
+    }
+
+    private func presentInspection(_ request: Workspace.HostReveal?, in source: Workspace) {
+        guard let request, source.isPresentedService, source.selected == request.alias else { return }
+        if source === workspace {
+            page = .terminal
+            if !request.openTerminal { revealSidebarForNavigation() }
+        }
+        lifecycle?.showMainWindow()
+        if request.openTerminal { source.terminal?.focus() }
     }
 
     private var localBody: some View {
@@ -643,8 +659,7 @@ struct MainWindow: View {
                 workspace.noteAction(L("该主机已不在当前主机列表中。"))
                 return
             }
-            revealSidebarForNavigation()
-            workspace.selected = host
+            workspace.navigateToInspectedHost(host, openTerminal: false)
         case .selectSession(let id):
             guard let session = workspace.tabs.sessions.first(where: { $0.id == id }),
                   !session.isClosed, workspace.tabs.containing(session) != nil else {
@@ -780,17 +795,10 @@ struct MainWindow: View {
     /// window, selecting nodes and filtering never call any of these.
     private func bindTopologyCallbacks() {
         workspace.topology.onLocateHost = { host in
-            guard workspace.hosts.contains(where: { $0.name == host }) else { return }
-            revealSidebarForNavigation()
-            workspace.selected = host
-            workspace.searchFocus = UUID()
-            page = .terminal
+            workspace.navigateToInspectedHost(host, openTerminal: false)
         }
         workspace.topology.onOpenTerminal = { host in
-            guard workspace.hosts.contains(where: { $0.name == host }) else { return }
-            page = .terminal
-            workspace.tabs.displayed = true
-            workspace.openTerminal(for: host)
+            workspace.navigateToInspectedHost(host, openTerminal: true)
         }
         workspace.topology.onOpenExecution = { host in
             guard workspace.hosts.contains(where: { $0.name == host }) else { return }

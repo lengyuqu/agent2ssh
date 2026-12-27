@@ -337,7 +337,8 @@ struct RemoteWorkflowView: View {
                 .focused($searching)
                 .padding(6)
                 .accessibilityIdentifier("remote-workflow-host-search")
-            List(shownHosts) { host in
+            ScrollViewReader { reader in
+                List(shownHosts) { host in
                 Button {
                     workspace.selected = host.name
                     if workspace.remoteAllowsTerminal {
@@ -356,6 +357,18 @@ struct RemoteWorkflowView: View {
                 .buttonStyle(.plain)
                 .disabled(!workspace.available)
                 .accessibilityIdentifier("remote-workflow-host-\(host.name)")
+                .id(host.name)
+                }
+                .onChange(of: workspace.hostReveal) { _, request in
+                    guard let request, workspace.isPresentedService, request.alias == workspace.selected else { return }
+                    page = .terminal
+                    if !shownHosts.contains(where: { $0.name == request.alias }) { hostQuery = "" }
+                    Task { @MainActor in
+                        await Task.yield()
+                        guard workspace.hostReveal == request, workspace.isPresentedService else { return }
+                        reader.scrollTo(request.alias, anchor: .center)
+                    }
+                }
             }
             if !workspace.remoteAllowsTerminal {
                 Text(L("此服务的命令范围允许受控执行。交互终端需要允许交互的登记及令牌。"))

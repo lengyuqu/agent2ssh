@@ -8,6 +8,13 @@ struct HostSidebar: View {
     @Bindable var layout: LayoutPreferences
     var compact = false
     @State private var search = ""
+    @State private var revealedGroup: String?
+    @State private var scrollRequest: Workspace.HostReveal?
+    private var foldedGroups: Set<String> {
+        var groups = layout.profile.foldedGroups
+        if let revealedGroup { groups.remove(revealedGroup) }
+        return groups
+    }
     /// The temporary attribute filter. Deliberately `@State` only: it is never
     /// written to preferences, unlike the display-field choice below.
     @State private var filter = HostAttributeFilter()
@@ -108,6 +115,18 @@ struct HostSidebar: View {
             }
         }
         .nativeSidebarTheme()
+        .onChange(of: workspace.hostReveal, initial: true) { _, request in
+            guard let request, !request.openTerminal,
+                  workspace.presentedHostRevealID != request.id, request.alias == workspace.selected,
+                  let host = workspace.hosts.first(where: { $0.name == request.alias }) else { return }
+            workspace.presentedHostRevealID = request.id
+            if !directory.matches.contains(where: { $0.name == request.alias }) {
+                clearSearchAndFilters()
+            }
+            let group = host.group ?? "default"
+            revealedGroup = layout.profile.foldedGroups.contains(group) ? group : nil
+            scrollRequest = request
+        }
         .onChange(of: workspace.searchFocus) {
             searchFocused = true
         }
@@ -493,7 +512,7 @@ struct HostSidebar: View {
                             .padding(.horizontal, 8).padding(.top, 6)
                         if HostDirectory.isSectionExpanded(sectionId: section.id, query: search,
                                                            attributeFilter: filter,
-                                                           foldedGroups: layout.profile.foldedGroups) {
+                                                           foldedGroups: foldedGroups) {
                             ForEach(section.hosts) { host in
                                 hostRow(host, in: section.hosts)
                                     .id(host.name)
@@ -516,6 +535,12 @@ struct HostSidebar: View {
                 .padding(.vertical, 2)
             }
             .accessibilityIdentifier("host-list")
+            .task(id: scrollRequest) {
+                guard let request = scrollRequest else { return }
+                await Task.yield()
+                guard !Task.isCancelled, workspace.selected == request.alias else { return }
+                reader.scrollTo(request.alias, anchor: .center)
+            }
             .onChange(of: workspace.selected) { _, name in
                 if let name { reader.scrollTo(name, anchor: .center) }
             }
@@ -527,9 +552,10 @@ struct HostSidebar: View {
     private func groupHeader(_ section: HostSection) -> some View {
         let folded = !HostDirectory.isSectionExpanded(sectionId: section.id, query: search,
                                                       attributeFilter: filter,
-                                                      foldedGroups: layout.profile.foldedGroups)
+                                                      foldedGroups: foldedGroups)
         return Button {
-            layout.toggleGroup(section.id)
+            if revealedGroup == section.id { revealedGroup = nil }
+            else { layout.toggleGroup(section.id) }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: folded ? "chevron.right" : "chevron.down")
@@ -746,7 +772,7 @@ struct HostSidebar: View {
             .filter {
                 HostDirectory.isSectionExpanded(sectionId: $0.id, query: search,
                                                 attributeFilter: filter,
-                                                foldedGroups: layout.profile.foldedGroups)
+                                                foldedGroups: foldedGroups)
             }
             .flatMap { $0.hosts.map(\.name) })
     }
