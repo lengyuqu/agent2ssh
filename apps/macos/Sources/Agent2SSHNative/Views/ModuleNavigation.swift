@@ -127,7 +127,7 @@ struct ModuleNavigationScope {
         guard workspace === current, instance == current.instanceToken else { return false }
         guard [.files, .execute, .hosts].contains(module), let host else { return true }
         guard let route, let currentRoute = current.sharedHostRoute(host),
-              RemoteEditorRoutePayload(currentRoute) == route else { return false }
+              RemoteEditorRoutePayload(route: currentRoute) == route else { return false }
         guard let pane else { return true }
         return !pane.isClosed && pane.matches(currentRoute.host) &&
             pane.recoveryRouteDigest == FileDraftRecord.routeSHA256(currentRoute)
