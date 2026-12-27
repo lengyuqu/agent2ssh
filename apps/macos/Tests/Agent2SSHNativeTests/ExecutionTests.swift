@@ -1031,13 +1031,16 @@ struct M12PingTests {
         let service = MockExecutionService()
         let model = ExecutionModel(service: service, hosts: [host("target"), host("other")])
         let pending = AsyncStream.makeStream(of: [PingResult].self)
+        var oldRequestReturned = false
         service.pingHandler = { request in
             if request.hosts == ["target"] {
                 // Deliberately let a cancelled request send a late reply.
-                return await Task.detached {
+                let reply = await Task.detached {
                     var replies = pending.stream.makeAsyncIterator()
                     return await replies.next() ?? []
                 }.value
+                oldRequestReturned = true
+                return reply
             }
             return [PingResult(host: "other", reachable: false, latencyMs: nil, error: "fixture refused"),
                     PingResult(host: "unexpected", reachable: true, latencyMs: 1, error: nil)]
@@ -1051,7 +1054,7 @@ struct M12PingTests {
         await model.waitForPingToFinish()
         pending.continuation.yield([PingResult(host: "target", reachable: true, latencyMs: 1, error: nil)])
         pending.continuation.finish()
-        await Task.yield()
+        try await waitUntil("old ping request returned") { oldRequestReturned }
         model.recheckPing(host: "other", runID: old)
         #expect(!model.pingBusy)
         #expect(service.pingRequests.count == 2)

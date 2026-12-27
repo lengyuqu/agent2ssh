@@ -5075,3 +5075,4 @@
 "拓扑目标 %@ · 定位 %@ 条隧道" = "Topology destination %@ · Tunnels located: %@";
 "%@ 条关联隧道已无法定位。" = "Related tunnels no longer located: %@.";
 "拓扑目标" = "Topology Destination";
+"当前远程服务不支持连通性检查。" = "This registered service does not support connectivity checks.";

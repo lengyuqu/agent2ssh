@@ -155,6 +155,14 @@ struct ExecutionWindow: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if workspace.available, !model.allowsPing {
+                Text(L("当前远程服务不支持连通性检查。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.bottom, 8)
+                    .background(NativeAppColors.chrome)
+                    .accessibilityIdentifier("m12-ping-unavailable")
+            }
             Divider()
             HStack(spacing: 0) {
                 ExecutionHostPicker(model: model, workspace: workspace)
