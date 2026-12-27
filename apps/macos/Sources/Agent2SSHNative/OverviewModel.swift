@@ -80,6 +80,7 @@ struct OverviewInputs {
     var remoteApprovalsKnown = false
     var remoteConnectionsKnown = false
     var remoteEventsSupported = false
+    var remoteCredentialsAvailable = false
     var available = false
     var hostsLoaded = false
     var hostsReadError: String?
@@ -119,6 +120,8 @@ enum OverviewModel {
             inputs.remoteApprovalsKnown = workspace.remoteOverviewApprovalsLoaded
             inputs.remoteConnectionsKnown = workspace.connectionsLoaded
             inputs.remoteEventsSupported = workspace.remoteEventsSupported
+            inputs.remoteCredentialsAvailable = workspace.supportsExtendedSettings
+                && workspace.credentials.canRead
         } else {
             inputs.available = workspace.available
         }
@@ -157,8 +160,8 @@ enum OverviewModel {
                 ? .unavailable(.anomalies, route: .anomalies) : anomaliesCard(inputs),
             remote && !inputs.remoteOperationsAllowed
                 ? .unavailable(.executions, route: .audit) : executionsCard(inputs),
-            remote
-                ? .unavailable(.credentials, route: .credentials, detail: L("登记服务概览未提供凭据状态。"))
+            remote && (!inputs.available || !inputs.remoteCredentialsAvailable)
+                ? .unavailable(.credentials, route: .credentials, detail: L("当前无法查询登记服务的凭据状态。"))
                 : credentialsCard(inputs),
             daemonCard(inputs)
         ], online: inputs.available, generatedAt: (remote && !inputs.available) ? nil : inputs.syncedAt ?? inputs.lastOnlineAt)

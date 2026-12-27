@@ -993,6 +993,7 @@ final class Workspace {
     func markRemoteOffline(preserveTerminals: Bool) {
         guard remoteServiceName != nil else { return }
         available = false
+        credentials.reset()
         stopRemoteEventStream()
         invalidateRemoteConnections()
         connections.removeAll()
@@ -1567,7 +1568,7 @@ final class Workspace {
 
     func refreshOverview() {
         if remoteServiceName != nil, !isPresentedService { return }
-        if remoteServiceName == nil { credentials.refresh() }
+        credentials.refresh()
         if remoteServiceName == nil || remoteOperationsSupported { refresh([.approvals, .gate]) }
         refreshTopology()
         refreshOverviewAudit()
@@ -3757,14 +3758,85 @@ final class Workspace {
         }
     }
 
+    func configureRemoteCredentials(health: Health) {
+        guard let service = remoteServiceName else { return }
+        guard supportsExtendedSettings, health.supports("remote.workflow.extended_settings"),
+              let daemon, daemon.remoteWorkflow?.alias == service, let revision else {
+            if credentials.revision != nil { credentials.reset() }
+            return
+        }
+        let instance = instanceToken
+        credentials.bindRegistered(daemon, revision: revision) { [weak self] in
+            guard let self else { return false }
+            return self.supportsExtendedSettings && self.instanceToken == instance
+                && self.hostRevision == revision
+        }
+    }
+
+    var remoteCredentialContext: RemoteCredentialContext? {
+        guard supportsExtendedSettings, credentials.canRead, let service = remoteServiceName,
+              let hostRevision, credentials.revision == hostRevision else { return nil }
+        return .init(service: service, instance: instanceToken, revision: hostRevision, binding: credentials.bindingID)
+    }
+
+    var canCacheRegisteredPassphrase: Bool {
+        remoteCredentialContext != nil && daemonHealth?.supports("passphrase-cache.write") == true
+    }
+
+    func passphraseCacheHost(_ alias: String) -> PassphraseCacheHost? {
+        guard hosts.contains(where: { $0.canUsePath && $0.name.utf8.elementsEqual(alias.utf8) }) else { return nil }
+        if remoteServiceName == nil { return .init(id: alias, route: nil) }
+        guard canCacheRegisteredPassphrase, let route = sharedHostRoute(alias),
+              route.host.name.utf8.elementsEqual(alias.utf8) else { return nil }
+        return .init(id: alias, route: RemoteEditorRoutePayload(route: route))
+    }
+
     enum PassphraseChange {
         case remember(host: String, value: String)
         case forget(host: String)
         case clear
+
+        var host: String? {
+            switch self {
+            case let .remember(host, _), let .forget(host): host
+            case .clear: nil
+            }
+        }
     }
 
     func changePassphrase(_ change: PassphraseChange, revision: UUID?) async throws {
-        let (daemon, revision) = try managementService(canCachePassphrase, revision: revision)
+        let (daemon, revision) = try managementService(remoteServiceName == nil && canCachePassphrase,
+                                                       revision: revision)
+        try await sendPassphraseChange(change, to: daemon, revision: revision)
+    }
+
+    func changeRegisteredPassphrase(_ change: PassphraseChange, target: PassphraseCacheHost?,
+                                    context: RemoteCredentialContext) async throws {
+        let changed = DaemonError(message: L("服务或主机访问已变化，请重新选择目标。"))
+        guard remoteCredentialContext == context, canCacheRegisteredPassphrase,
+              let daemon, daemon.remoteWorkflow?.alias == context.service,
+              target?.id == change.host else { throw changed }
+        do {
+            let inventory = try await daemon.get(RemoteWorkflowInventory.self, "/access", revision: context.revision)
+            guard remoteCredentialContext == context, canCacheRegisteredPassphrase else { throw changed }
+            guard inventory.serviceSettings == true, inventory.trustedServiceManagement == true else {
+                credentials.reset()
+                throw changed
+            }
+            if let alias = change.host {
+                guard let target, passphraseCacheHost(alias) == target,
+                      let route = try inventory.hostRoutes()[alias],
+                      target.matches(alias, route: route) else { throw changed }
+            }
+            try Task.checkCancellation()
+            try await sendPassphraseChange(change, to: daemon, revision: context.revision)
+        } catch {
+            if remoteCredentialContext == context { credentials.invalidateRegisteredAccess(ifDenied: error) }
+            throw error
+        }
+    }
+
+    private func sendPassphraseChange(_ change: PassphraseChange, to daemon: Daemon, revision: UUID) async throws {
         let reply: Acknowledgment
         switch change {
         case let .remember(host, value):
