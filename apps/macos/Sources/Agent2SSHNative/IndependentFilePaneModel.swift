@@ -288,15 +288,19 @@ final class IndependentFilePaneModel {
     }
 
     func canPreviewTransfer(to other: IndependentFilePaneModel) -> Bool {
-        guard !busy, !other.busy, workspace === other.workspace, let source = transferSource(),
-              let target = other.endpoint, other.currentLocation != nil else { return false }
-        return source.endpoint.route != nil || target.route != nil
+        IndependentFileTransferIntent(from: self, to: other) != nil
     }
 
-    func previewTransfer(to other: IndependentFilePaneModel, entries: [FileEntry]? = nil) async {
-        guard !busy, !other.busy, workspace === other.workspace, let origin = currentLocation,
-              let target = other.currentLocation, let destination = other.endpoint,
-              let source = transferSource(entries: entries) else { return }
+    func previewTransfer(to other: IndependentFilePaneModel, entries: [FileEntry]? = nil,
+                         intent: IndependentFileTransferIntent? = nil) async {
+        guard !busy, !other.busy, let frozen = intent ?? IndependentFileTransferIntent(
+            from: self, to: other, entries: entries) else { return }
+        guard frozen.isCurrent(from: self, to: other) else {
+            error = Self.stale.localizedDescription
+            return
+        }
+        let source = frozen.source
+        let destination = frozen.destination
         error = nil
         if workspace.remoteServiceName != nil, source.endpoint.route == nil || destination.route == nil {
             error = L("此服务的托管传输需要两个 SSH 端点。")
@@ -306,10 +310,9 @@ final class IndependentFilePaneModel {
         defer { busy = false }
         do {
             let plan = try await ManagedFilePlanner.build(workspace: workspace, source: source,
-                                                          destination: destination, destinationPath: other.directory)
-            guard currentLocation == origin, other.currentLocation == target,
-                  let current = transferSource(entries: entries),
-                  current.entries.map(\.id) == source.entries.map(\.id) else { throw Self.stale }
+                                                          destination: destination, destinationPath: frozen.destinationDirectory)
+            try Task.checkCancellation()
+            guard frozen.isCurrent(from: self, to: other) else { throw Self.stale }
             workspace.sharedFiles.openTransferBatch(workspace: workspace, plan: plan)
         } catch {
             self.error = (error as? DaemonError)?.policyExplanation ?? error.localizedDescription
