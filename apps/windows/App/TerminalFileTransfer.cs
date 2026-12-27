@@ -19,7 +19,8 @@ internal enum TransferFileState
     Cancelled,
     Resumable,
     RestartRequired,
-    Unconfirmed
+    Unconfirmed,
+    Skipped
 }
 
 /// <summary>A directory tree step. It has no transfer_id: only an actual regular file
@@ -30,6 +31,8 @@ internal enum TransferDirectoryState
     Planning,
     Creating,
     Created,
+    Reused,
+    Skipped,
     Failed,
     Cancelled
 }
@@ -124,7 +127,7 @@ internal sealed class TransferFile : TransferItem
 
     internal string Source => Upload ? LocalPath : RemotePath;
     internal string Destination => Upload ? RemotePath : LocalPath;
-    internal bool IsDone => State == TransferFileState.Done;
+    internal bool IsDone => State is TransferFileState.Done or TransferFileState.Skipped;
 
     /// <summary>Whether a continue may reuse this record's original id now. Deliberately narrow:
     /// a cancel in flight, an unknown outcome and a refused partial all fail it.</summary>
@@ -149,15 +152,16 @@ internal sealed class TransferFile : TransferItem
         TransferFileState.Resumable => "可继续",
         TransferFileState.RestartRequired => "需重新开始",
         TransferFileState.Unconfirmed => "结果待确认",
+        TransferFileState.Skipped => "已跳过",
         _ => "未知"
     };
 
     /// <summary>The one wire request for this record. `resume` is omitted entirely on daemons
     /// that never declared sftp.terminal.resume: an older daemon answers 422 for a field it
     /// does not know, and a full copy must not claim to be a continuation.</summary>
-    internal TerminalFileRequest CopyRequest() =>
+    internal TerminalFileRequest CopyRequest(DirectoryCopyCondition? directoryCopy = null) =>
         new(Upload ? "upload" : "download", RemotePath, LocalPath: LocalPath,
-            TransferId: Id, Replace: Replace, Resume: ResumeCapable ? true : (bool?)null);
+            TransferId: Id, Replace: Replace, Resume: ResumeCapable ? true : (bool?)null, DirectoryCopy: directoryCopy);
 
     internal void BeginAttempt(bool resuming)
     {
@@ -221,7 +225,7 @@ internal sealed class TransferDirectory : TransferItem
     internal TransferDirectoryState State { get; set; } = TransferDirectoryState.Waiting;
     internal string? Reason { get; set; }
 
-    internal bool IsCreated => State == TransferDirectoryState.Created;
+    internal bool IsCreated => State is TransferDirectoryState.Created or TransferDirectoryState.Reused;
     internal bool Retryable => State is TransferDirectoryState.Waiting or TransferDirectoryState.Failed
         or TransferDirectoryState.Cancelled;
 
@@ -233,6 +237,8 @@ internal sealed class TransferDirectory : TransferItem
         TransferDirectoryState.Planning => "读取目录",
         TransferDirectoryState.Creating => "创建目录",
         TransferDirectoryState.Created => "已创建",
+        TransferDirectoryState.Reused => "沿用目标目录",
+        TransferDirectoryState.Skipped => "已跳过",
         TransferDirectoryState.Failed => "失败",
         TransferDirectoryState.Cancelled => "已取消",
         _ => "未知"
@@ -264,7 +270,8 @@ internal sealed class TransferTask
     internal string RemoteRoot { get; }
     internal int TopLevelCount { get; }
     internal bool ResumeCapable { get; }
-    internal string Action => Upload ? "上传" : "下载";
+    internal bool IsDirectoryMerge { get; init; }
+    internal string Action => (IsDirectoryMerge ? "合并" : "") + (Upload ? "上传" : "下载");
     internal List<TransferItem> Items { get; } = [];
     internal string? BatchFailure { get; set; }
     internal bool BatchCancelled { get; set; }
@@ -364,26 +371,12 @@ internal sealed class TransferTask
 
     internal int CompletedFiles => Files.Count(file => file.State == TransferFileState.Done);
 
-    internal int CompletedTopLevelCount
+    internal int CompletedTopLevelCount => Items.GroupBy(item => item.TopLevel).Count(group => group.All(item => item switch
     {
-        get
-        {
-            int completed = 0;
-            for (int index = 0; index < TopLevelCount; index++)
-            {
-                var items = Items.Where(item => item.TopLevel == index).ToArray();
-                if (items.Length == 0) continue;
-                bool done = items.All(item => item switch
-                {
-                    TransferFile file => file.State == TransferFileState.Done,
-                    TransferDirectory directory => directory.State == TransferDirectoryState.Created,
-                    _ => false
-                });
-                if (done) completed++;
-            }
-            return completed;
-        }
-    }
+        TransferFile file => file.IsDone,
+        TransferDirectory directory => directory.IsCreated || directory.State == TransferDirectoryState.Skipped,
+        _ => false
+    }));
 
     internal int WaitingCount => Files.Count(file => file.State == TransferFileState.Waiting) +
         Directories.Count(directory => directory.Retryable && !directory.Expanded);
@@ -393,8 +386,8 @@ internal sealed class TransferTask
         Directories.Count(directory => directory.Retryable);
 
     internal bool CanContinue => ContinuableCount > 0;
-    internal bool CanRestart => Files.Any(file => file.State == TransferFileState.RestartRequired);
-    internal bool CanVerify => Files.Any(file => file.State == TransferFileState.Unconfirmed);
+    internal bool CanRestart => !IsDirectoryMerge && Files.Any(file => file.State == TransferFileState.RestartRequired);
+    internal bool CanVerify => (IsDirectoryMerge && BatchUnconfirmed) || Files.Any(file => file.State == TransferFileState.Unconfirmed);
 
     internal bool IsRunning => Items.Any(item => item switch
     {
@@ -462,13 +455,13 @@ internal sealed class TransferTask
     {
         foreach (var file in Files)
         {
-            if (file.State is TransferFileState.Done or TransferFileState.Unconfirmed) continue;
+            if (file.IsDone || file.State == TransferFileState.Unconfirmed) continue;
             file.State = TransferFileState.RestartRequired;
             file.Reason = reason;
         }
         foreach (var directory in Directories)
         {
-            if (directory.State == TransferDirectoryState.Created) continue;
+            if (directory.IsCreated || directory.State == TransferDirectoryState.Skipped) continue;
             directory.State = TransferDirectoryState.Failed;
             directory.Reason = reason;
         }

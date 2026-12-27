@@ -68,6 +68,7 @@ internal sealed class TerminalFileWorkspace
     internal string Filter = "";
     internal string? Status = null;
     internal FileTransferJob? Transfer = null;
+    internal CancellationTokenSource? MergePreparation = null;
 
     /// <summary>The batch this pane last ran or is running. It outlives the job, because the
     /// job only covers one attempt while the per-file records (and their ids) have to survive
@@ -82,6 +83,7 @@ internal sealed class TerminalFileWorkspace
         Local.Reading?.Cancel();
         Remote.Reading?.Cancel();
         Transfer?.Stop.Cancel();
+        MergePreparation?.Cancel();
     }
 }
 

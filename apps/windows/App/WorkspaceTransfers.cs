@@ -144,7 +144,8 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(card.Title,
             $"batch_id={task.Id:D}|pane={task.Binding.PaneId}|terminal_id={task.Binding.TerminalId:D}|state={task.State}");
         card.Locate.IsEnabled = attached;
-        card.Continue.Visibility = current && task.CanContinue && !working && !task.CanVerify
+        card.Continue.Visibility = current && !working && (task.IsDirectoryMerge ?
+            HasDirectoryMergeRemaining(task) : task.CanContinue && !task.CanVerify)
             ? Visibility.Visible : Visibility.Collapsed;
         card.Cancel.Visibility = current && pane!.Files.Transfer != null ? Visibility.Visible : Visibility.Collapsed;
         card.Cancel.IsEnabled = pane?.Files.Transfer?.Stop.IsCancellationRequested == false;
@@ -208,7 +209,7 @@ public sealed partial class MainWindow
 
     private async void ContinueWorkspaceSerial(object sender, RoutedEventArgs e)
     {
-        if (WorkspaceSerialOwner(sender) is { } pane && pane.Files.Task?.CanVerify == false)
+        if (WorkspaceSerialOwner(sender) is { } pane && pane.Files.Task is { } task && (task.IsDirectoryMerge || !task.CanVerify))
             await ResumeFileTransfer(pane);
     }
 
@@ -230,7 +231,12 @@ public sealed partial class MainWindow
         if (sender is not Button { Tag: Guid id } || !workspaceSerial.TryGetValue(id, out var task) ||
             !task.CanVerify || OriginalTransferDaemon(task) is not { } source || !detachedTransferReads.Add(id)) return;
         PaintWorkspaceTransfers();
-        try { await ReconcileUnknown(task, source, null); }
+        try
+        {
+            if (task.IsDirectoryMerge)
+                await ReconcileDirectoryMerge(task, new TerminalFileApi(source, task.Binding.TerminalId), CancellationToken.None);
+            else await ReconcileUnknown(task, source, null);
+        }
         finally
         {
             detachedTransferReads.Remove(id);

@@ -34,6 +34,9 @@ internal sealed record TerminalFileEntry(string Name, string Kind, ulong? Size, 
 
 internal sealed record TerminalFileListing(string Path, TerminalFileEntry[] Entries);
 
+internal sealed record DirectoryCopyVersion(ulong? Size, double? ModifiedUnix);
+internal sealed record DirectoryCopyCondition(DirectoryCopyVersion? Source = null, string? OverwriteHash = null);
+
 internal sealed record TerminalFileRequest(string Operation, string Path,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? To = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Directory = null,
@@ -45,7 +48,8 @@ internal sealed record TerminalFileRequest(string Operation, string Path,
     // Both fields are only sent when the daemon declares the matching capability, because an
     // older daemon answers 422 for an operation or field it does not know.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxBytes = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Resume = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Resume = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DirectoryCopyCondition? DirectoryCopy = null);
 
 /// <summary>
 /// The read result. `Content` is present only when the daemon could return text; a binary file or
@@ -59,6 +63,7 @@ internal sealed record TerminalFileResult(bool Ok, ulong? Bytes,
     // PA03: the offset the daemon actually resumed from. Zero means the transfer started at the
     // beginning, so it must never be reported as a continuation.
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ulong? ResumedFrom = null);
+internal sealed record TerminalDirectoryFingerprint(bool Ok, string? Sha256);
 internal sealed record TerminalFileProgress(ulong Bytes, ulong? Total, ulong? ResumedFrom = null);
 
 /// <summary>Read-only reconciliation for an interrupted request whose reply was lost. A null
@@ -89,6 +94,14 @@ internal sealed class TerminalFileApi(DaemonClient daemon, Guid terminal)
     internal Task<TerminalFilePreview> Read(string path, int maxBytes, CancellationToken ct) =>
         daemon.TerminalFiles<TerminalFilePreview>(Route,
             new TerminalFileRequest("read", path, MaxBytes: maxBytes), ct, readOnly: true);
+
+    internal async Task<string> DirectoryFingerprint(string path, CancellationToken ct)
+    {
+        var result = await daemon.TerminalFiles<TerminalDirectoryFingerprint>(Route,
+            new TerminalFileRequest("directory_fingerprint", path), ct, readOnly: true).ConfigureAwait(false);
+        return result is { Ok: true, Sha256: { Length: 64 } hash } ? hash :
+            throw new InvalidDataException($"无法核对目标文件 · {path}");
+    }
 
     internal async Task<TerminalFileResult> Run(TerminalFileRequest request, CancellationToken ct)
     {

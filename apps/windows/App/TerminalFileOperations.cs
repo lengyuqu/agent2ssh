@@ -135,7 +135,7 @@ public sealed partial class MainWindow
                 if (reviewed == null) return;
                 plan = reviewed;
             }
-            if (files.Task is { CanContinue: true } &&
+            if (files.Task is { } previous && (previous.CanContinue || previous.CanVerify || HasDirectoryMergeRemaining(previous)) &&
                 !await ConfirmTerminalAction($"替换未完成的{(upload ? "上传" : "下载")}记录？",
                     "当前窗格还有可继续的传输项。开始新的传输会替换这些继续记录；已写入的部分文件和正式目标都保持原样。", "替换"))
                 return;
@@ -223,6 +223,13 @@ public sealed partial class MainWindow
         SyncFiles();
         try
         {
+            if (directoryMerges.TryGetValue(task, out var merge))
+            {
+                await ExecuteDirectoryMerge(tab, api, job, merge);
+                ReportFileStatus(tab, $"{action}完成 · 已处理 {merge.Completed} 项 · 跳过 {merge.Skipped} 项" +
+                    (task.CanVerify ? " · 有结果待核对" : ""));
+                return;
+            }
             await ExecuteBatch(tab, api, job);
             if (continuing)
             {
@@ -240,7 +247,12 @@ public sealed partial class MainWindow
         catch (Exception error)
         {
             RecordBatchFailure(task, job, error);
-            ReportFileStatus(tab, DescribeFailure(task, job, error, continuing));
+            if (directoryMerges.TryGetValue(task, out var merge))
+            {
+                string detail = job.Stop.IsCancellationRequested ? "已取消" : merge.ReviewRow != null ? "需要复核" : "已停止";
+                ReportFileStatus(tab, $"{action}{detail} · 已处理 {merge.Completed} 项 · {error.Message}");
+            }
+            else ReportFileStatus(tab, DescribeFailure(task, job, error, continuing));
         }
         finally
         {
@@ -414,6 +426,11 @@ public sealed partial class MainWindow
             return;
         }
         if (FileApi(tab) is not { } api) { ReportFileStatus(tab, "等待 SSH 终端连接"); return; }
+        if (directoryMerges.TryGetValue(task, out var merge))
+        {
+            await ContinueDirectoryMerge(tab, api, task, merge);
+            return;
+        }
         if (!task.CanContinue)
         {
             ReportFileStatus(tab, "没有可继续的传输项");
@@ -430,7 +447,7 @@ public sealed partial class MainWindow
     /// id (the old partial stays on disk) and runs the unfinished items from there.</summary>
     private async void RestartFileTransfer(object sender, RoutedEventArgs e)
     {
-        if (currentPane is not { } tab || tab.Files.Working || tab.Files.Task is not { } task) return;
+        if (currentPane is not { } tab || tab.Files.Working || tab.Files.Task is not { } task || task.IsDirectoryMerge) return;
         if (!BindingAlive(tab, task))
         {
             task.InvalidateConnection("原终端连接已失效，无法在这条连接上继续。请重新开始传输。");
@@ -471,6 +488,12 @@ public sealed partial class MainWindow
         SyncFiles();
         try
         {
+            if (task.IsDirectoryMerge)
+            {
+                await ReconcileDirectoryMerge(task, new TerminalFileApi(tab.Source, task.Binding.TerminalId), CancellationToken.None);
+                ReportFileStatus(tab, task.CanVerify ? "核对完成 · 有合并结果仍待确认" : "核对完成 · 可继续合并");
+                return;
+            }
             await ReconcileUnknown(task, tab.Source, BindingAlive(tab, task) ? FileApi(tab) : null);
             int pending = task.Files.Count(file => file.State == TransferFileState.Unconfirmed);
             int done = task.Files.Count(file => file.State == TransferFileState.Done);
@@ -585,6 +608,12 @@ public sealed partial class MainWindow
 
     private void CancelFileTransfer(TerminalPane tab)
     {
+        if (tab.Files.MergePreparation is { IsCancellationRequested: false } preparation)
+        {
+            preparation.Cancel();
+            ReportFileStatus(tab, "正在取消合并预览…");
+            return;
+        }
         if (tab.Files.Transfer is not { } job || job.Stop.IsCancellationRequested) return;
         job.Stop.Cancel();
         if (job.ActiveFile is { } file && file.State is TransferFileState.Transferring or TransferFileState.Resuming)
@@ -662,10 +691,10 @@ public sealed partial class MainWindow
     /// gets no `resume` field at all. The record owns the id, so a later attempt reuses it.
     /// </summary>
     private async Task CopyFile(TerminalPane tab, TerminalFileApi api, FileTransferJob job,
-        TransferFile file, string label)
+        TransferFile file, string label, DirectoryCopyCondition? directoryCopy = null)
     {
         bool resuming = file.Attempts > 1;
-        var copy = api.Run(file.CopyRequest(), CancellationToken.None);
+        var copy = api.Run(file.CopyRequest(directoryCopy), CancellationToken.None);
         using var stopPolling = new CancellationTokenSource();
         var poll = PollFileProgress(tab, api, job, file, label, stopPolling.Token);
         try
