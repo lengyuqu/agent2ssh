@@ -272,7 +272,9 @@ internal sealed partial class RegisteredFilesWindow : Window
     private async Task LoadInitialLocal()
     {
         if (closed || local.Listing != null) return;
-        await Perform(ct => ReadPane(local, WindowsTerminalFiles.Home(), ct));
+        // Initial local I/O should not replace the selected service, host or
+        // refusal notice. Report explicit folder navigation as before.
+        await Perform(ct => ReadPane(local, WindowsTerminalFiles.Home(), ct, initial: true));
     }
 
     private void WirePane(FilePane pane)
@@ -297,7 +299,7 @@ internal sealed partial class RegisteredFilesWindow : Window
         };
     }
 
-    private async Task ReadPane(FilePane pane, string path, CancellationToken ct)
+    private async Task ReadPane(FilePane pane, string path, CancellationToken ct, bool initial = false)
     {
         if (pane.Remote && !RegisteredFilesPath.IsNavigation(path))
             throw new IOException("请输入绝对远端目录或主目录（.）。");
@@ -308,7 +310,7 @@ internal sealed partial class RegisteredFilesWindow : Window
         ct.ThrowIfCancellationRequested();
         if (pane.Remote && (attached != link || source != owner.RegisteredSettingsSource)) throw new DaemonInstanceChangedException();
         pane.Show(listing);
-        SetStatus($"已读取 {listing.Entries.Length} 项。");
+        if (!initial) SetStatus($"已读取 {listing.Entries.Length} 项。");
     }
 
     private void CheckOwner(DaemonClient current, CancellationToken ct)

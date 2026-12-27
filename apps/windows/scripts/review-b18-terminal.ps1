@@ -353,11 +353,16 @@ function Active-Pty([string]$alias) {
 }
 function Send-RealKeys([string]$command) {
     $editor = Await { $item = Control Input; if ($item.Current.IsEnabled) { $item } } 'Terminal keyboard input unavailable.'
-    $editor.SetFocus()
     $handle = [IntPtr]$main.Current.NativeWindowHandle
     [void][B18TerminalDesktop]::SetForegroundWindow($handle)
     $null = Await { [B18TerminalDesktop]::GetForegroundWindow() -eq $handle } 'Windows did not grant foreground focus to the fixture app.'
-    [System.Windows.Forms.SendKeys]::SendWait($command)
+    $editor.SetFocus()
+    $null = Await { (Control Input).Current.HasKeyboardFocus } 'The real PTY did not receive keyboard focus.'
+    Start-Sleep -Milliseconds 150
+    Check ([B18TerminalDesktop]::GetForegroundWindow() -eq $handle) 'Foreground changed before typing.'
+    [B18TerminalDesktop]::TypeText($handle, $command)
+    Start-Sleep -Milliseconds 250
+    Check ([B18TerminalDesktop]::GetForegroundWindow() -eq $handle) 'Foreground changed before Enter.'
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
 }
 function WinUI-RoundTrip($ssh, [string]$side) {
@@ -431,6 +436,25 @@ using System;
 using System.Runtime.InteropServices;
 public static class B18TerminalDesktop
 {
+    // KEYEVENTF_UNICODE exercises real input dispatch without a physical
+    // keyboard layout or an active IME changing the shell punctuation.
+    [StructLayout(LayoutKind.Explicit, Size=40)]
+    private struct Input {
+        [FieldOffset(0)] public uint Kind;
+        [FieldOffset(10)] public ushort Scan;
+        [FieldOffset(12)] public uint Flags;
+    }
+    [DllImport("user32.dll", SetLastError=true)]
+    private static extern uint SendInput(uint count, Input[] data, int size);
+    public static void TypeText(IntPtr owner, string text) {
+        if (IntPtr.Size != 8) throw new PlatformNotSupportedException();
+        foreach (char c in text) {
+            if (GetForegroundWindow() != owner) throw new InvalidOperationException("The test window lost focus.");
+            var pair = new[] { new Input { Kind=1, Scan=c, Flags=4 }, new Input { Kind=1, Scan=c, Flags=6 } };
+            if (SendInput(2, pair, Marshal.SizeOf<Input>()) != 2) throw new InvalidOperationException("Input failed.");
+            System.Threading.Thread.Sleep(9);
+        }
+    }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 }
