@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -218,7 +219,7 @@ internal sealed partial class LocalEnvironmentEditorWindow
                 VerifySource(source, alias);
             }
 
-            string summary = RemoteSummary(binding, edit, preview, action, target);
+            string summary = RemoteSummary(binding, edit, preview, RemoteFields(original), action, target);
             if (!await Confirm($"{action}登记服务的执行环境？", summary, deleting ? "确认删除" : "确认保存"))
             {
                 if (!closed) status.Text = "已取消，服务配置未更改。";
@@ -259,7 +260,7 @@ internal sealed partial class LocalEnvironmentEditorWindow
     }
 
     private static string RemoteSummary(RemoteEnvironmentBinding binding, RemoteEnvironmentEdit edit,
-        RemoteEnvironmentSnapshot preview, string action, string target)
+        RemoteEnvironmentSnapshot preview, RemoteEnvironmentDefinition? original, string action, string target)
     {
         string summary = $"{action}环境「{target}」\n登记服务 · {binding.Alias}\n{binding.File}";
         if (edit.Request.Definition is not { } definition) return summary;
@@ -269,8 +270,16 @@ internal sealed partial class LocalEnvironmentEditorWindow
         summary += $"\n基底 Shell：{visible.Base ?? "default"}" +
             (visible.Distro == null ? "" : $" · {visible.Distro}") +
             $"\n工作目录：{visible.Cwd ?? "默认"}" +
-            $"\n前置命令：{(edit.RetainPrelude ? "保留隐藏命令" : visible.HasPrelude ? "设置新命令" : "未设置")}" +
-            $"\n保存后的变量：{(visible.EnvNames.Length == 0 ? "无" : string.Join("、", visible.EnvNames))}";
+            $"\n前置命令：{(edit.RetainPrelude ? "保留隐藏命令" : visible.HasPrelude ? "设置新命令" : "未设置")}";
+        foreach (var (label, names) in new (string, IEnumerable<string>)[]
+        {
+            ("保留隐藏变量", edit.RetainEnv), ("设置变量值", definition.Env.Keys),
+            ("移除变量", (original?.EnvNames ?? []).Except(visible.EnvNames, StringComparer.Ordinal))
+        })
+        {
+            string list = string.Join("、", names);
+            if (list.Length > 0) summary += $"\n{label}：{list}";
+        }
         return summary;
     }
 
