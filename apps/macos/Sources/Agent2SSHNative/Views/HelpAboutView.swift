@@ -8,16 +8,10 @@ struct HelpAboutView: View {
     @State private var documentMessage: String?
     @State private var copyMessage: String?
 
-    private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
-    }
-
-    private var appBuild: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "—"
-    }
+    private let installedBuild = NativeBuildInfo.current
 
     private var comparison: (title: String, message: String, differs: Bool) {
-        DiagnosticsReport.versionComparison(app: appVersion, daemon: workspace.daemonVersion)
+        DiagnosticsReport.versionComparison(app: installedBuild.version, daemon: workspace.daemonVersion)
     }
 
     var body: some View {
@@ -49,7 +43,9 @@ struct HelpAboutView: View {
                     }
                     Spacer()
                 }
-                infoRow(L("应用版本"), L("\(appVersion)（构建 \(appBuild)）"), identifier: "help-app-version")
+                infoRow(L("应用版本"), L("\(installedBuild.version)（构建 \(installedBuild.build)）"),
+                        identifier: "help-app-version")
+                infoRow(L("源码提交"), installedBuild.revisionLabel, identifier: "help-source-revision")
                 infoRow(L("daemon 版本"), workspace.daemonVersion ?? L("未连接 / 未知"), identifier: "help-daemon-version")
                 Label(comparison.message, systemImage: comparison.differs ? "exclamationmark.triangle.fill" : "checkmark.circle")
                     .font(.caption)

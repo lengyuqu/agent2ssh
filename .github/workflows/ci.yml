@@ -81,6 +81,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0 # Native build numbers use the reachable commit count.
 
       - name: Select native Xcode
         run: |

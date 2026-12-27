@@ -17,6 +17,20 @@ if [[ -n "${AGENT2SSH_NATIVE_UPDATE_FEED:-}${AGENT2SSH_NATIVE_UPDATE_PUBLIC_KEY:
     exit 2
 fi
 
+revision="$(git -C "$repo" rev-parse HEAD)"
+build_number="${AGENT2SSH_NATIVE_BUILD_NUMBER:-$(git -C "$repo" rev-list --count "$revision")}"
+max_build_number=9223372036854775807
+if [[ ! "$build_number" =~ ^[1-9][0-9]{0,18}$ ||
+      ( ${#build_number} == 19 && "$build_number" > "$max_build_number" ) ]]; then
+    echo "AGENT2SSH_NATIVE_BUILD_NUMBER must be a positive 64-bit integer without leading zeros." >&2
+    exit 2
+fi
+source_dirty=false
+source_status="$(git -C "$repo" status --porcelain)"
+if [[ -n "$source_status" ]]; then
+    source_dirty=true
+fi
+
 # Keep these binaries together so the CLI can find the daemon on startup.
 #
 # `agent2ssh-mcp` belongs in this list for a different reason: the MCP client
@@ -59,6 +73,12 @@ localization_resource_root "$resource_bundle" >/dev/null
 rm -rf "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 cp -R "$resource_bundle" "$app/Contents/Resources/Agent2SSHNative_Agent2SSHNative.bundle"
 install -m 644 "$project/Info.plist" "$app/Contents/Info.plist"
+plist="$app/Contents/Info.plist"
+/usr/libexec/PlistBuddy \
+    -c "Set :CFBundleVersion $build_number" \
+    -c "Add :Agent2SSHSourceRevision string $revision" \
+    -c "Add :Agent2SSHSourceDirty bool $source_dirty" \
+    "$plist"
 install -m 644 "$repo/src-tauri/icons/icon.icns" "$app/Contents/Resources/icon.icns"
 install -m 644 "$project/LICENSE-Ghostty.txt" "$app/Contents/Resources/LICENSE-Ghostty.txt"
 codesign --force --sign "$identity" "$app"
