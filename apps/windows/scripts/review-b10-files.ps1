@@ -16,8 +16,8 @@ $cli = Join-Path $pkg 'tools/agent2ssh.exe'
 foreach ($file in $exe, $cli, (Join-Path $pkg 'tools/agent2ssh-daemon.exe')) {
     if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing package binary $file" }
 }
-$docker = (Get-Command docker.exe -ErrorAction SilentlyContinue).Source
-if (!$docker -and (Test-Path 'D:/workbuddy/tools/docker-cli/docker/docker.exe')) {
+$docker = (Get-Command docker.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if ((!$docker -or $env:DOCKER_HOST) -and (Test-Path 'D:/workbuddy/tools/docker-cli/docker/docker.exe')) {
     $docker = 'D:/workbuddy/tools/docker-cli/docker/docker.exe'
 }
 if (!$docker) { throw 'Docker CLI not found.' }
@@ -89,7 +89,7 @@ function Fixture([string]$Side) {
         PassThru = $true; RedirectStandardOutput = $log; RedirectStandardError = Join-Path $outDir "ssh-$Side.err" }
     $process = Start-Process @parameters
     $processes.Add($process)
-    Await { !$process.HasExited -and (Get-Content -LiteralPath $log -TotalCount 1) -eq 'READY fixture' } "OpenSSH $Side not ready."
+    Await { !$process.HasExited -and (Get-Content -LiteralPath $log -TotalCount 1) -eq 'READY fixture' } "OpenSSH $Side not ready." 55
     DockerRun @('cp',('{0}:/tmp/fixture-client' -f $name),$key) | Out-Null
     $seed = 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); p.mkdir(); (p/"same.txt").write_text("fixture-"+sys.argv[2]); (p/"second.txt").write_text("second-"+sys.argv[2]); (p/"nested").mkdir(); (p/"nested"/"inside.txt").write_text(sys.argv[2])'
     DockerRun @('exec','-u','fixture',$name,'python3','-c',$seed,$folder,$Side) | Out-Null
@@ -118,16 +118,28 @@ function Fault([string]$Path, [string]$Mode, [int]$Seconds = 0) {
 function Trace { (Invoke-RestMethod "http://127.0.0.1:$control/stats" -NoProxy -TimeoutSec 5).requests }
 function Mutations { @(Trace | Where-Object { $_.method -eq 'POST' -and $_.path -eq '/sftp/batch' }).Count }
 
-function Find([string]$Id, [string]$Name, [switch]$Button) {
+function Find([string]$Id, [string]$Name, [switch]$Button, [switch]$ListItem) {
     $type = [System.Windows.Automation.AutomationElement]
+    $scope = [System.Windows.Automation.TreeScope]
     $pidMatch = [System.Windows.Automation.PropertyCondition]::new($type::ProcessIdProperty, $app.Id)
     $prop = if ($Id) { $type::AutomationIdProperty } else { $type::NameProperty }
     $value = if ($Id) { $Id } else { $Name }
     $attribute = [System.Windows.Automation.PropertyCondition]::new($prop, $value)
-    $nodes = $type::RootElement.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-        [System.Windows.Automation.AndCondition]::new($pidMatch, $attribute))
-    $nodes | Where-Object { !$_.Current.IsOffscreen -and (!$Button -or $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) } |
-        Select-Object -First 1
+    $controlType = if ($Button) { [System.Windows.Automation.ControlType]::Button }
+        elseif ($ListItem) { [System.Windows.Automation.ControlType]::ListItem }
+    if ($controlType) {
+        $control = [System.Windows.Automation.PropertyCondition]::new($type::ControlTypeProperty, $controlType)
+        $attribute = [System.Windows.Automation.AndCondition]::new($attribute, $control)
+    }
+    foreach ($surface in $type::RootElement.FindAll($scope::Children, $pidMatch)) {
+        foreach ($node in $surface.FindAll($scope::Descendants, $attribute)) {
+            if (!$node.Current.IsOffscreen) { return $node }
+        }
+    }
+    if ($ListItem -or $Button) {
+        $type::RootElement.FindAll($scope::Descendants, [System.Windows.Automation.AndCondition]::new($pidMatch, $attribute)) |
+            Where-Object { !$_.Current.IsOffscreen } | Select-Object -First 1
+    }
 }
 function Label([string]$Id) { if ($node = Find $Id) { $node.Current.Name } }
 function Click([string]$Id, [string]$Name) {
@@ -145,8 +157,8 @@ function Choose([string]$Pane, [string]$Alias) {
     $combo = Find "$($Pane)Endpoint"
     $expand = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     $expand.Expand()
-    Await { Find -Name $Alias } "Missing endpoint $Alias."
-    $item = Find -Name $Alias
+    Await { Find -Name $Alias -ListItem } "Missing endpoint $Alias."
+    $item = Find -Name $Alias -ListItem
     $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     $expand.Collapse()
 }
@@ -218,7 +230,7 @@ try {
         Check ($denied.StatusCode -eq 409 -and $denied.Content -match 'route_changed') 'Changed route was not refused.'
         Pass 'ordered mutations and replaced route' @{ id = $id; successful = $report.successful; status = [int]$denied.StatusCode }
     } else {
-        $python = (Get-Command python.exe).Source
+        $python = (Get-Command python.exe | Select-Object -First 1).Source
         $null = Spawn $python @('-u',(Join-Path $PSScriptRoot 'fixture-proxy.py'),'--listen',"$proxy",'--upstream',
             $real,'--control',"$control",'--semantic-trace')
         Await { (Invoke-RestMethod "http://127.0.0.1:$proxy/health" -NoProxy -TimeoutSec 3).ok } 'Proxy unavailable.'
@@ -230,6 +242,7 @@ try {
         Click OpenIndependentFilesButton
         Await { (Find "$($left)Entry:local.txt") -and (Find "$($right)Entry:local.txt") } 'Local defaults did not load.'
         Check (@(Trace | Where-Object path -like '/sftp/*').Count -eq 0) 'Opening local files contacted SSH.'
+        Await { (Find IndependentFilesRefreshHosts).Current.IsEnabled } 'Host inventory did not settle.'
         Choose $left $a.profile.name
         Choose $right $b.profile.name
         Navigate $left $folder
