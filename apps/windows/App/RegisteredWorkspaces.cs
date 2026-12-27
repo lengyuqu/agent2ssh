@@ -8,12 +8,28 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
+    private RegisteredCredentialsWindow? registeredCredentials;
     private RegisteredTeamWindow? registeredTeam;
     private RegisteredSyncWindow? registeredSync;
     private RegisteredPaletteWindow? registeredPalette;
     private RegisteredFilesWindow? registeredFiles;
     private RegisteredManagementWindow? registeredManagement;
     private bool registeredNavigating;
+
+    private RegisteredCredentialsWindow CredentialsWorkspace()
+    {
+        if (registeredCredentials is { } existing) return existing;
+        var window = new RegisteredCredentialsWindow(this);
+        window.Closed += (_, _) => { if (window == registeredCredentials) registeredCredentials = null; };
+        return registeredCredentials = window;
+    }
+
+    private void OpenRegisteredCredentials() { if (MayOpenServiceTools) CredentialsWorkspace().Activate(); }
+    private void OpenRegisteredCredentialsClick(object sender, RoutedEventArgs e) => OpenRegisteredCredentials();
+    private void OpenRegisteredNotificationsClick(object sender, RoutedEventArgs e) => OpenRegisteredNotifications();
+
+    internal Task<string?> ShowActivityCredentials(RegisteredConnectionBinding binding, Func<bool> current) =>
+        NavigateRegistered(binding, "credentials", "", current);
 
     private RegisteredTeamWindow TeamWorkspace()
     {
@@ -82,6 +98,8 @@ public sealed partial class MainWindow
 
     private void CloseServiceWorkspaces()
     {
+        CloseRegisteredNotificationsForExit();
+        registeredCredentials?.ForceClose();
         registeredTeam?.ForceClose();
         registeredSync?.ForceClose();
         registeredPalette?.ForceClose();
@@ -132,6 +150,9 @@ public sealed partial class MainWindow
                     return await ActivityWorkspace().ShowService(source, bound, Current, ct);
                 case "containers":
                     return await ShowRegisteredContainers(source, bound, Current, ct);
+                case "credentials":
+                case "prompts":
+                    return await CredentialsWorkspace().OpenAsync(bound, tool, arguments);
                 case "team":
                 case "templates":
                 case "ssh_config_import":

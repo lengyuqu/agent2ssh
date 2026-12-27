@@ -33,7 +33,7 @@ internal sealed record RegisteredManagementBinding(RegisteredConnectionBinding C
 
     internal string? RouteBlock(string tool) => tool switch
     {
-        "team" or "templates" or "sync" or "ssh_doctor" when !CanExtendSettings =>
+        "credentials" or "prompts" or "team" or "templates" or "sync" or "ssh_doctor" when !CanExtendSettings =>
             "需要两端支持扩展设置、完整管理权限和可信连接。",
         "keys" when !PrivateManagement || !Trusted || !Both(RegisteredKeyBinding.Capability) => Unsupported,
         "connections" when !Connection.CanReadStatus => Unsupported,
@@ -70,7 +70,7 @@ internal static class RegisteredManagementModel
     internal const string MenuId = "MenuRegisteredManagement";
 
     internal static bool Delegated(string tool) => tool is "keys" or "connections" or "recordings" or
-        "snapshots" or "activity" or "containers" or "ssh_sftp_ls" or "palette" or "team" or "templates" or "sync" or "ssh_doctor";
+        "snapshots" or "activity" or "containers" or "ssh_sftp_ls" or "palette" or "team" or "templates" or "sync" or "ssh_doctor" or "credentials" or "prompts";
 
     internal static string? WebDavBlock(DesktopWebDavConfigView view, RegisteredWebDavAction action)
     {

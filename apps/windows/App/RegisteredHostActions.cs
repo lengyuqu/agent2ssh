@@ -87,7 +87,7 @@ internal sealed partial class RegisteredPaletteWindow
         if (Busy || preparedHost is not { } picked) return;
         var b = picked.Scope.Binding;
         var host = picked.Row.Host;
-        bool Current() => NavigationCurrent(b) && scope == picked.Scope && hostRows.SelectedItem == picked.Row;
+        bool Current() => NavigationCurrent(b) && scope == picked.Scope && ReferenceEquals(hostRows.SelectedItem, picked.Row);
         if (!Current()) { status.Text = RegisteredTerminalTarget.Changed; return; }
         busy = true;
         Paint();

@@ -216,14 +216,15 @@ public sealed partial class MainWindow
             Add(ExitSubject.InflightOrUnknownOperation, "registered-connection", "登记服务连接", 1,
                 ExitImpact.ResultUnknown, "连接操作未确认，请在原登记服务核对主机状态，不要重复提交。");
 
-        if (registeredTeam?.HasDraft == true || registeredPalette?.HasDraft == true || registeredManagement?.HasDraft == true)
+        if (registeredCredentials?.HasDraft == true || registeredTeam?.HasDraft == true || registeredPalette?.HasDraft == true || registeredManagement?.HasDraft == true)
             Add(ExitSubject.RegisteredWorkspaceDraft, "registered-workspace-draft", "登记服务操作与管理", 1,
                 ExitImpact.UnsavedDraft, "退出会丢弃尚未提交的登记服务草稿。");
 
         if (AutoBackupUnknown)
             Add(ExitSubject.InflightOrUnknownOperation, "webdav-auto", "本机自动备份", 1,
                 ExitImpact.ResultUnknown, "自动备份结果待核对，请在原账户确认。");
-        if (registeredTeam?.HasUnknown == true || registeredSync?.HasUnknown == true ||
+        if (registeredCredentials?.HasUnknown == true || RegisteredNotificationsUnknown ||
+            registeredTeam?.HasUnknown == true || registeredSync?.HasUnknown == true ||
             registeredPalette?.HasUnknown == true || registeredManagement?.HasUnknown == true ||
             registeredFiles?.HasUnknown == true || RegisteredFilesWindow.HasUnknownQueue(this))
             Add(ExitSubject.InflightOrUnknownOperation, "registered-workspace-write", "登记服务操作与传输", 1,
@@ -516,6 +517,13 @@ public sealed partial class MainWindow
         {
             SetExitStatusText("请先在登记服务连接窗口完成确认，或等待本次请求返回。");
             connections.Activate();
+            return true;
+        }
+        if (registeredCredentials?.Busy == true || RegisteredNotificationsBusy)
+        {
+            SetExitStatusText("请等待登记服务凭据或通知操作结束后再退出。");
+            if (registeredCredentials?.Busy == true) registeredCredentials.Activate();
+            else OpenRegisteredNotifications();
             return true;
         }
         if (AutoBackupBusy)

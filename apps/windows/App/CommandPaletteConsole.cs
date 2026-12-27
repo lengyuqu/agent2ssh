@@ -543,6 +543,8 @@ public sealed partial class MainWindow
             case "nav-registered-management": OpenRegisteredManagement(); break;
             case "nav-registered-team": OpenRegisteredTeam(); break;
             case "nav-registered-sync": OpenRegisteredSync(); break;
+            case "nav-registered-credentials": OpenRegisteredCredentials(); break;
+            case "nav-registered-notifications": OpenRegisteredNotifications(); break;
             case "nav-registered-activity": OpenRegisteredActivity(); break;
             case "nav-registered-connections": OpenRegisteredConnections(); break;
             case "nav-registered-keys": OpenRegisteredKeys(); break;

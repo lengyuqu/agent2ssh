@@ -801,6 +801,8 @@ internal static class FeatureTests
             ("登记服务文件", "nav-registered-files"), ("登记服务管理", "nav-registered-management"),
             ("登记服务团队配置", "nav-registered-team"),
             ("登记服务 SSH 同步与诊断", "nav-registered-sync"),
+            ("登记服务凭据", "nav-registered-credentials"),
+            ("登记服务通知", "nav-registered-notifications"),
             ("登记服务活动", "nav-registered-activity"),
             ("registered activity", "nav-registered-activity"), ("登记服务拓扑", "nav-registered-activity"),
             ("登记服务概览", "nav-registered-activity"), ("活动概览", "nav-overview"),

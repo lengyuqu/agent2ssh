@@ -41,6 +41,8 @@ internal sealed partial class RegisteredManagementWindow : Window
         (Button("代理", "Proxies"), "proxies"),
         (Button("密钥", "Keys"), "keys"),
         (Button("终端录制", "Recordings"), "recordings"),
+        (Button("凭据状态", "Credentials"), "credentials"),
+        (Button("SSH 交互提示", "Prompts"), "prompts"),
         (Button("团队配置", "Team"), "team"),
         (Button("内置模板", "Templates"), "templates"),
         (Button("SSH 同步", "Sync"), "sync"),

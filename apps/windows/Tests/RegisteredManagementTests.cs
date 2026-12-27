@@ -37,7 +37,7 @@ internal static class RegisteredManagementTests
             Local = local with { Capabilities = [.. capabilities, "remote.workflow.extended_settings"] },
             Peer = peer with { Capabilities = [.. capabilities, "remote.workflow.extended_settings"] }
         }};
-        foreach (var page in new[] { "team", "templates", "sync", "ssh_doctor" })
+        foreach (var page in new[] { "team", "templates", "sync", "ssh_doctor", "credentials", "prompts" })
         {
             Check(RegisteredManagementModel.Delegated(page) && upgraded.RouteBlock(page) == null &&
                 binding.RouteBlock(page) != null && (upgraded with { Settings = false }).RouteBlock(page) != null &&

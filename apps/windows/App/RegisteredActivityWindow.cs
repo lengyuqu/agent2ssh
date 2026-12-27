@@ -70,6 +70,7 @@ internal sealed partial class RegisteredActivityWindow : Window
         AddRow(root, Bar(services, refreshServices, refresh, close));
         AddRow(root, status);
         AddRow(root, summary);
+        AddRow(root, CredentialRow());
         AddRow(root, usage);
         usageList.MaxHeight = 102;
         AddRow(root, usageList);
@@ -331,6 +332,7 @@ internal sealed partial class RegisteredActivityWindow : Window
     {
         var selected = (topology.SelectedItem as TopologyNode)?.Id;
         snapshot = value;
+        UpdateCredentialState(value);
         graph = value == null ? TopologyGraph.Empty : BuildGraph(value);
         if (value == null)
         {
