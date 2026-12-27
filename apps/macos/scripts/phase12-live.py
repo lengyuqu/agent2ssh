@@ -36,7 +36,7 @@ def seed(service, second):
         shell.write_text(shell.read_text().replace("echo PTY-", "touch shell-opened; echo PTY-"))
 
 
-def drive(args, driver, case, setup=None, check=None):
+def drive(args, driver, case, setup=None, check=None, expected_shells=None):
     helpers = args.app / "Contents/Helpers"
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="a12-") as tmp, ExitStack() as stack:
         root = Path(tmp)
@@ -72,7 +72,9 @@ def drive(args, driver, case, setup=None, check=None):
         subprocess.run([driver, str(gui.pid), app, case], check=True, timeout=125)
         assert gui.poll() is None
         shells = [item.label for item in endpoints if (item.files / "shell-opened").exists()]
-        if case == "tabs" and check is not None:
+        if expected_shells is not None:
+            assert shells == expected_shells.get(case, []), (case, shells)
+        elif case == "tabs" and check is not None:
             assert shells == ["peer", "remote-beta"], shells
         elif case == "session-read" and check is not None:
             assert shells == ["peer"], shells
@@ -92,7 +94,7 @@ def drive(args, driver, case, setup=None, check=None):
         print("PASS", case, "verified SSH target and no unintended dispatch", flush=True)
 
 
-def main(*, suite="phase12", setup=None, check=None):
+def main(*, suite="phase12", setup=None, check=None, expected_shells=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, required=True)
     parser.add_argument("--evidence", type=Path, required=True)
@@ -116,7 +118,7 @@ def main(*, suite="phase12", setup=None, check=None):
         for case in args.cases:
             print("START", case, flush=True)
             try:
-                drive(args, driver, case, setup, check)
+                drive(args, driver, case, setup, check, expected_shells)
             except Exception as error:
                 print("FAIL", case, error, flush=True)
                 failures.append(case)
