@@ -139,6 +139,23 @@ case "peer-oneshot":
     tap("remote-resident-one-shot")
     text("remote-workflow-execution-source", is: "远程服务 · qa-peer")
     _ = wait("exec-single-target")
+case "peer-topology", "peer-topology-tunnel", "peer-topology-proxy":
+    tap("remote-workflow-topology")
+    _ = wait("topology-list-daemon")
+    if phase == "peer-topology" {
+        tap("topology-list-host:poc-b")
+        tap("topology-prefill-execution")
+        text("remote-workflow-execution-source", is: "远程服务 · qa-peer")
+        text("exec-single-target", is: "poc-b")
+    } else if phase == "peer-topology-tunnel" {
+        tap("topology-list-endpoint:127.0.0.1:8222")
+        tap("topology-open-endpoint-tunnels")
+        _ = wait("topology-tunnel-reveal")
+    } else {
+        tap("topology-list-proxy:fixture-proxy")
+        tap("topology-open-proxy-management")
+        _ = wait("remote-management-proxy-reveal")
+    }
 case "peer-overview":
     key(19, [.maskCommand, .maskControl])
     _ = wait("overview-value-hosts")
@@ -146,7 +163,7 @@ case "peer-overview":
     _ = wait("overview")
 case "peer-events":
     key(25, [.maskCommand, .maskControl])
-    _ = wait("activity-list")
+    _ = wait("remote-activity-stream-online")
     checkpoint("listening")
     _ = wait("activity-gate_changed")
     tap("activity-filter-toggle")
