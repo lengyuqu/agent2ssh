@@ -645,6 +645,9 @@ struct MainWindow: View {
         case .remoteServices:
             RemoteDaemonPanelNavigation.request(for: workspace)
             openSettings()
+        case .remoteVersionCheck(let alias):
+            RemoteDaemonPanelNavigation.request(for: workspace, showVersion: true, alias: alias)
+            openSettings()
         case .hostConnect(let host):
             guard workspace.hosts.contains(where: { $0.name == host }) else {
                 workspace.noteAction(L("该主机已不在当前主机列表中。"))
