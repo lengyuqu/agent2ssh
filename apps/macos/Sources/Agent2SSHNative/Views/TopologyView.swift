@@ -29,7 +29,7 @@ final class TopologyCoordinator {
 
     func navigate(_ request: TopologyNavigationRequest, in workspace: Workspace,
                   from scope: TopologyNavigationScope) -> TopologyNavigationIssue? {
-        guard self.workspace === workspace else { return .snapshotChanged }
+        guard self.workspace === workspace, workspace.isPresentedService else { return .snapshotChanged }
         switch TopologyModel.navigation(request, in: workspace, from: scope) {
         case .failure(let issue): return issue
         case .success(let destination):
@@ -737,7 +737,7 @@ struct TopologyView: View {
     }
 
     private func withCurrentNode(host: String? = nil, tunnel: String? = nil, _ action: () -> Void) {
-        guard graphScope == TopologyNavigationScope(workspace),
+        guard workspace.isPresentedService, graphScope == TopologyNavigationScope(workspace),
               host.map({ alias in workspace.hosts.contains { $0.name == alias } }) ?? true,
               tunnel.map({ id in workspace.tunnels.rules.contains { TopologyModel.tunnelID($0.id) == id } }) ?? true
         else {

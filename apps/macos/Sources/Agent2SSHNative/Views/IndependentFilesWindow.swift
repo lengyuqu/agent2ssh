@@ -183,7 +183,7 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
 
     private func targetIssue(_ target: IndependentFileHostTarget, workspace: Workspace) -> String? {
         guard target.resolve(in: workspace) != nil else { return target.unavailableMessage }
-        guard (workspace.remoteServiceName != nil || workspace.remoteWorkflow.active == nil),
+        guard workspace.isPresentedService,
               IndependentFileAPI.listingAvailable(workspace) else {
             return IndependentFileAPI.unavailable.localizedDescription
         }

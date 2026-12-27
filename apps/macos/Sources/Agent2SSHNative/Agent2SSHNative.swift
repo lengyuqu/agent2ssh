@@ -690,9 +690,9 @@ struct MainWindow: View {
     /// closing restores focus where the user was. Re-triggering while open
     /// never creates a second panel; it just keeps focus in the search field.
     private func openCommandPalette(mcpDirectory: Bool = false) {
-        guard !commandPaletteOpen, !servicePickerOpen, !workspace.remoteWorkflow.busy,
-              !workspace.remoteWorkflow.needsReselection,
-              ModuleNavigationInput.allowsNavigation(), let window = NSApp.keyWindow else { return }
+        guard !commandPaletteOpen, let window = NSApp.keyWindow else { return }
+        guard !servicePickerOpen, !workspace.remoteWorkflow.busy, !workspace.remoteWorkflow.needsReselection,
+              ModuleNavigationInput.allowsNavigation() else { return }
         let scope = workspace.remoteWorkflow.active.map { ModuleNavigationScope.current($0, onTerminal: $0.tabs.displayed) }
             ?? navigationScope
         paletteNavigationScope = scope

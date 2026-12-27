@@ -94,7 +94,8 @@ def main():
     args.app = args.app.resolve(strict=True)
     args.evidence = args.evidence.resolve()
     args.evidence.mkdir(mode=0o700, parents=True, exist_ok=False)
-    assert __debug__ and all(c.replace("-", "").isalnum() for c in args.cases)
+    if not __debug__ or not all(c.replace("-", "").isalnum() for c in args.cases):
+        parser.error("Use valid case names with Python assertions enabled")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", args.app], check=True)
     driver = args.evidence / "phase12-ui"
     subprocess.run(["xcrun", "swiftc", HERE / "phase12-ui.swift", "-o", driver], check=True, timeout=75)
