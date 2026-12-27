@@ -193,6 +193,8 @@ struct ExecutionWindow: View {
         .onChange(of: workspace.hosts) { _, hosts in
             model.sync(hosts: hosts, groups: workspace.hostGroups)
         }
+        .onChange(of: workspace.proxies) { _, _ in model.reconcilePingRoutes() }
+        .onChange(of: workspace.syncedAt) { _, _ in model.reconcilePingRoutes() }
         .onChange(of: workspace.hostGroups.map { "\($0.id)|\($0.name)|\($0.color)|\($0.sortOrder)" }) { _, _ in
             model.sync(hosts: workspace.hosts, groups: workspace.hostGroups)
         }
@@ -1925,12 +1927,7 @@ private struct ExecutionPingPane: View {
                 .frame(maxWidth: .infinity, minHeight: 170)
                 .accessibilityIdentifier("exec-ping-empty")
         } else if !model.pingLastHosts.isEmpty {
-            let hosts = model.pingDisplayHosts.filter { host in
-                if model.pingProblemsOnly {
-                    return model.pingResults[host]?.reachable != true
-                }
-                return true
-            }
+            let hosts = model.visiblePingHosts
             if hosts.isEmpty {
                 Text(model.pingProblemsOnly ? L("没有异常目标。") : L("没有检查结果。"))
                     .foregroundStyle(.secondary)
@@ -1950,36 +1947,62 @@ private struct ExecutionPingPane: View {
     private func pingRow(_ host: String) -> some View {
         let result = model.pingResults[host]
         let reachable = result?.reachable == true
-        return HStack(spacing: 8) {
-            Image(systemName: result == nil ? "questionmark.circle" : (reachable ? "checkmark.circle.fill" : "xmark.octagon.fill"))
-                .foregroundStyle(result == nil ? Color.secondary : (reachable ? .green : .red))
-            Text(host).fontWeight(.medium).frame(minWidth: 120, alignment: .leading)
-            if let result {
-                Text(reachable ? L("可达") : L("不可达"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(reachable ? .green : .red)
-                if reachable, let latency = result.latencyMs {
-                    Text("\(latency) ms").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("exec-ping-latency-\(host)")
+        let runID = model.pingRunID
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Image(systemName: result == nil ? "questionmark.circle" : (reachable ? "checkmark.circle.fill" : "xmark.octagon.fill"))
+                    .foregroundStyle(result == nil ? Color.secondary : (reachable ? .green : .red))
+                Text(host).fontWeight(.medium).frame(minWidth: 120, alignment: .leading)
+                if let result {
+                    Text(reachable ? L("可达") : L("不可达"))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(reachable ? .green : .red)
+                    if reachable, let latency = result.latencyMs {
+                        Text("\(latency) ms").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("exec-ping-latency-\(host)")
+                    }
+                } else {
+                    Text(L("尚未返回结果")).font(.callout).foregroundStyle(.secondary)
                 }
-                if let error = result.error, !error.isEmpty {
-                    Text(error).font(.caption).foregroundStyle(.red)
-                        .textSelection(.enabled).lineLimit(3)
-                        .accessibilityIdentifier("exec-ping-reason-\(host)")
+                Spacer(minLength: 0)
+                if result != nil, let runID {
+                    pingNavigationButton(host, runID: runID, openTerminal: false)
+                    pingNavigationButton(host, runID: runID, openTerminal: true)
                 }
-            } else {
-                Text(L("尚未返回结果")).font(.callout).foregroundStyle(.secondary)
+                Button(L("重查")) { model.recheckPing(host: host, runID: runID) }
+                    .buttonStyle(.borderless).font(.caption)
+                    .disabled(model.pingBusy)
+                    .accessibilityIdentifier("m12-ping-recheck-\(host)")
             }
-            Spacer(minLength: 0)
-            Button(L("重查")) { model.recheckPing(host: host) }
-                .buttonStyle(.borderless).font(.caption)
-                .disabled(model.pingBusy)
-                .accessibilityIdentifier("exec-ping-recheck-\(host)")
+            if let error = result?.error, !error.isEmpty {
+                Text(error).font(.caption).foregroundStyle(.red)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("exec-ping-reason-\(host)")
+            }
+            if result != nil, let status = model.pingActionErrors[host]
+                ?? model.pingNavigationRestriction(host, openTerminal: true) {
+                Text(status).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("m12-ping-action-status-\(host)")
+            }
         }
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 9).padding(.vertical, 6)
         .background((result == nil ? Color.secondary : (reachable ? Color.green : Color.red)).opacity(0.08),
                     in: RoundedRectangle(cornerRadius: 6))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("exec-ping-result-\(host)")
+    }
+
+    private func pingNavigationButton(_ host: String, runID: UUID, openTerminal: Bool) -> some View {
+        let label = openTerminal ? L("打开终端") : L("定位主机")
+        return Button(label) {
+            Task { await model.navigateToPingResult(host, runID: runID, openTerminal: openTerminal) }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(model.pingActionRequests[host] != nil
+                  || model.pingNavigationRestriction(host, openTerminal: openTerminal) != nil)
+        .accessibilityLabel("\(label) \(host)")
+        .accessibilityIdentifier(openTerminal ? "m12-ping-terminal-\(host)" : "m12-ping-locate-\(host)")
     }
 }

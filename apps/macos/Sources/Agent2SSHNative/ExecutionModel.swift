@@ -378,6 +378,11 @@ final class ExecutionModel {
     private(set) var pingLastHosts: [String] = []
     private(set) var pingError: String?
     private(set) var pingFormError: String?
+    private var pingInspection: PingInspection?
+    var pingRunID: UUID? { pingInspection?.id }
+    private(set) var pingActionErrors: [String: String] = [:]
+    private(set) var pingActionRequests: [String: UUID] = [:]
+    private var pingWorkspace: Workspace? { service as? Workspace }
     var pingProblemsOnly = false
 
     // Approval observation for the active request. The contract offers no field
@@ -833,8 +838,7 @@ final class ExecutionModel {
         let names = Set(newHosts.map(\.name))
         batchSelection.formIntersection(names)
         pingSelection.formIntersection(names)
-        pingResults = pingResults.filter { names.contains($0.key) }
-        pingLastHosts = pingLastHosts.filter { names.contains($0) }
+        reconcilePingRoutes()
         if case .host(let name) = singleTarget, !names.contains(name) {
             singleTarget = newHosts.first.map { .host($0.name) } ?? .local
             if singleRun?.phase.isActive != true { singleRun = nil }
@@ -1408,15 +1412,20 @@ final class ExecutionModel {
     @discardableResult
     func runPing(hosts requested: [String]? = nil) -> Bool {
         guard allowsPing, !pingBusy else { return false }
-        let names: [String]
-        if let requested {
-            var seen = Set<String>()
-            names = requested.filter { seen.insert($0).inserted }
-        } else {
-            names = selectedPingTargets
+        let workspace = pingWorkspace
+        if let workspace, !workspace.isPresentedService {
+            pingFormError = L("请切回发起检查的服务。")
+            return false
         }
+        var seen = Set<String>()
+        let names = (requested ?? selectedPingTargets).filter { seen.insert($0).inserted }
         guard !names.isEmpty else {
             pingFormError = L("请至少选择一台主机。")
+            return false
+        }
+        let currentNames = Set((workspace?.hosts ?? hosts).map(\.name))
+        guard names.allSatisfy(currentNames.contains) else {
+            pingFormError = L("检查目标已变化，请重新选择主机。")
             return false
         }
         let timeout: Int?
@@ -1425,47 +1434,133 @@ final class ExecutionModel {
             pingFormError = (error as? ValidationError)?.message ?? error.localizedDescription
             return false
         }
-        let routes = sshOnly ? names.compactMap { sshRoute?($0) } : nil
-        if let routes, routes.count != names.count {
+        var routes: [String: SharedHostRoute] = [:]
+        for name in names { routes[name] = workspace?.sharedHostRoute(name) }
+        // This capability shipped with expected_routes on /ping. Older local
+        // daemons still provide verdicts, but those verdicts cannot open a host.
+        let canBindRoutes = workspace?.hasSharedCapability("remote.workflow.advanced") == true
+        let expected = canBindRoutes && routes.count == names.count
+            ? names.compactMap { routes[$0].map(RemoteEditorRoutePayload.init) } : nil
+        if workspace?.remoteServiceName != nil, expected == nil {
             pingFormError = L("远程主机路由不可用。请刷新服务并重新选择主机。")
             return false
         }
+        let inspection = PingInspection(workspace: workspace, routes: routes, routesBound: expected != nil)
+        pingInspection = inspection
+        pingActionErrors.removeAll()
+        pingActionRequests.removeAll()
         pingFormError = nil
         pingError = nil
         pingLastHosts = names
         pingResults = [:]
         pingPhase = .running
         pingTask?.cancel()
-        let request = PingRequest(hosts: names, timeoutSecs: timeout, expectedRoutes: routes)
+        let request = PingRequest(hosts: names, timeoutSecs: timeout, expectedRoutes: expected)
         pingTask = Task { [weak self] in
-            await self?.performPing(request: request, names: names)
+            await self?.performPing(request: request, runID: inspection.id)
         }
         return true
     }
 
+    func reconcilePingRoutes() {
+        guard let workspace = pingWorkspace else { return }
+        pingInspection?.invalidateChangedRoutes(in: workspace)
+    }
+
+    private func pingTargetChange(_ host: String, inspection: PingInspection,
+                                  workspace: Workspace) -> String? {
+        guard workspace.isPresentedService else { return L("请切回发起检查的服务。") }
+        guard inspection.service == PingInspection.Service(workspace),
+              inspection.hasCurrentRoute(host, in: workspace) else {
+            return L("检查目标已变化，请重新选择主机。")
+        }
+        return nil
+    }
+
+    func pingNavigationRestriction(_ host: String, openTerminal: Bool) -> String? {
+        guard let workspace = pingWorkspace, let inspection = pingInspection else { return nil }
+        guard inspection.routesBound else { return L("此检查结果没有已核对的 SSH 路由。") }
+        if let reason = pingTargetChange(host, inspection: inspection, workspace: workspace) { return reason }
+        guard workspace.available else { return L("daemon 未连接。") }
+        if openTerminal, !workspace.remoteAllowsTerminal || !workspace.hasSharedCapability("terminal.bound_route") {
+            return L("当前服务不支持打开已核对路由的 SSH 终端。")
+        }
+        return nil
+    }
+
     func recheckPing() {
-        guard !pingLastHosts.isEmpty else { return }
-        _ = runPing(hosts: pingLastHosts)
+        recheckPingTargets(pingLastHosts)
     }
 
-    func recheckPing(host: String) {
-        _ = runPing(hosts: [host])
+    func recheckPing(host: String, runID: UUID? = nil) {
+        guard runID == nil || runID == pingRunID else { return }
+        recheckPingTargets([host])
     }
 
-    private func performPing(request: PingRequest, names: [String]) async {
+    private func recheckPingTargets(_ names: [String]) {
+        guard !names.isEmpty, !pingBusy, names.allSatisfy(pingLastHosts.contains) else { return }
+        if let workspace = pingWorkspace, let inspection = pingInspection {
+            for name in names {
+                if let reason = pingTargetChange(name, inspection: inspection, workspace: workspace) {
+                    pingFormError = reason
+                    return
+                }
+            }
+        }
+        _ = runPing(hosts: names)
+    }
+
+    func navigateToPingResult(_ host: String, runID: UUID, openTerminal: Bool) async {
+        guard let workspace = pingWorkspace, let inspection = pingInspection, inspection.id == runID,
+              pingResults[host] != nil, pingActionRequests[host] == nil,
+              let route = inspection.routes[host] else { return }
+        if let reason = pingNavigationRestriction(host, openTerminal: openTerminal) {
+            pingActionErrors[host] = reason
+            return
+        }
+        let requestID = UUID()
+        pingActionRequests[host] = requestID
+        pingActionErrors[host] = nil
+        defer {
+            if pingActionRequests[host] == requestID { pingActionRequests[host] = nil }
+        }
+        do {
+            // Nothing can open a terminal while the check is suspended. The
+            // terminal handoff carries the same route through the WS handshake.
+            try await workspace.verifySharedHostRoutes([route], revision: inspection.service?.revision, strict: true)
+        } catch {
+            if pingActionRequests[host] == requestID { pingActionErrors[host] = error.localizedDescription }
+            return
+        }
+        guard !Task.isCancelled, pingActionRequests[host] == requestID, pingRunID == runID else { return }
+        if let reason = pingNavigationRestriction(host, openTerminal: openTerminal) {
+            pingActionErrors[host] = reason
+        } else if !workspace.navigateToInspectedHost(host, openTerminal: openTerminal, expectedRoute: route) {
+            pingActionErrors[host] = L("检查目标已变化，请重新选择主机。")
+        }
+    }
+
+    private func performPing(request: PingRequest, runID: UUID) async {
+        if let workspace = pingWorkspace, let inspection = pingInspection,
+           !workspace.isPresentedService || inspection.service != PingInspection.Service(workspace) {
+            pingPhase = .serviceUnavailable(L("请切回发起检查的服务。"))
+            return
+        }
         do {
             let results = try await service.pingHosts(
                 request, timeout: Self.pingRequestTimeout(request.timeoutSecs))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, pingRunID == runID else { return }
+            let names = Set(request.hosts)
             var byHost: [String: PingResult] = [:]
-            for result in results where byHost[result.host] == nil { byHost[result.host] = result }
+            for result in results where names.contains(result.host) && byHost[result.host] == nil {
+                byHost[result.host] = result
+            }
             pingResults = byHost
-            let reachable = names.filter { byHost[$0]?.reachable == true }.count
-            pingPhase = .pingFinished(reachable: reachable, total: names.count)
+            let reachable = byHost.values.filter(\.reachable).count
+            pingPhase = .pingFinished(reachable: reachable, total: request.hosts.count)
         } catch {
-            guard !Task.isCancelled else { return }
-            let phase = Self.classifyFailure(error)
-            pingPhase = phase
+            guard !Task.isCancelled, pingRunID == runID else { return }
+            pingPhase = Self.classifyFailure(error)
             pingError = error.localizedDescription
         }
     }
@@ -1547,6 +1642,7 @@ final class ExecutionModel {
             run.finishedAt = Date()
             batchRun = run
         } else { batchTask?.cancel(); batchTask = nil }
+        pingActionRequests.removeAll()
         if pingPhase == .running {
             pingTask?.cancel(); pingTask = nil
             pingPhase = .unknown(L("窗口已关闭，连通性检查已取消。"))
