@@ -25,7 +25,7 @@ func until<T>(_ label: String, timeout: Double = 8, _ read: () -> T?) -> T {
         if attribute(node, kAXRoleAttribute) as? String == kAXButtonRole,
            let title = attribute(node, kAXTitleAttribute) as? String, !title.isEmpty { print("Button", title.prefix(40)) }
         if let value = attribute(node, kAXIdentifierAttribute) as? String,
-           ["tab-", "activity-", "file-", "overview-", "m15-", "webdav-", "approval", "host-", "selected-", "independent-", "exec-", "remote-", "playbook", "topology", "related-", "page-", "settings-", "proxy-", "key-", "tunnel", "palette-", "snippet-"].contains(where: value.hasPrefix) {
+           ["registered-", "trust-", "ssh-sync-", "credential-", "cache-", "config-", "editor-", "tab-", "activity-", "file-", "overview-", "m15-", "webdav-", "approval", "host-", "selected-", "independent-", "exec-", "remote-", "playbook", "topology", "related-", "page-", "settings-", "proxy-", "key-", "tunnel", "palette-", "snippet-"].contains(where: value.hasPrefix) {
             print("AX", value, attribute(node, kAXRoleAttribute) as? String ?? "")
         }
         return false
