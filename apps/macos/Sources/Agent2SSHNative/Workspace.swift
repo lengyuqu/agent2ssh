@@ -112,7 +112,24 @@ final class Workspace {
     var canWriteProxies: Bool { available && hostCapabilities.contains("proxies.write") }
     var canDeleteKeys: Bool { available && hostCapabilities.contains("keys.delete") }
     var canImportTrust: Bool { available && hostCapabilities.contains("known-hosts.import") }
-    var canForgetSystemTrust: Bool { available && hostCapabilities.contains("known-hosts.system-forget") }
+    var canForgetSystemTrust: Bool {
+        remoteServiceName == nil && available && hostCapabilities.contains("known-hosts.system-forget")
+    }
+    let systemTrustDraft = SystemTrustDraft()
+
+    @discardableResult
+    func showSystemTrust(for target: LocalSystemTrustTarget) -> Bool {
+        guard target.matches(self) else {
+            noteAction(L("主机连接配置已变化，请重新选择目标。"))
+            return false
+        }
+        if systemTrustDraft.previewHostRevision != hostRevision {
+            systemTrustDraft.setPreview(nil)
+        }
+        systemTrustDraft.reveal(target)
+        settingsSection = .trust
+        return true
+    }
     var selected: String?
     var searchFocus = UUID()
 
@@ -570,7 +587,12 @@ final class Workspace {
 
     /// In-memory registered-service fixture for navigation and confirmation tests.
     func seedRegisteredPresentationForTest(alias: String, workflow: RemoteWorkflowStore,
-                                           settingsAllowed: Bool, trustedTransport: Bool) {
+                                           settingsAllowed: Bool, trustedTransport: Bool,
+                                           terminalAllowed: Bool = true) {
+        remoteAllowsTerminal = terminalAllowed
+        remoteRoutes = hosts.reduce(into: [:]) { routes, host in
+            routes[host.name] = SharedHostRoute(alias: host.name, hosts: hosts, proxies: proxies)
+        }
         remoteServiceName = alias
         parentWorkflow = workflow
         extendedSettingsProxy = hasSharedCapability("remote.workflow.extended_settings")
@@ -3091,8 +3113,9 @@ final class Workspace {
             self.execution.launch(host: session.host, command: text)
         }
         let expectedFileRoute = remoteServiceName == nil ? nil : sharedHostRoute(session.host).map(RemoteEditorRoutePayload.init)
+        let terminalRoute = restoredRoute ?? (hasSharedCapability("terminal.bound_route") ? expectedFileRoute : nil)
         session.start(on: daemon, revision: revision, capabilities: hostCapabilities,
-                      expectedFileRoute: expectedFileRoute, restoredRoute: restoredRoute,
+                      expectedFileRoute: expectedFileRoute, restoredRoute: terminalRoute,
                       streamRecoveryScope: streamRecoveryScope)
     }
 
@@ -3336,8 +3359,18 @@ final class Workspace {
                                      body: TrustImport(path: path, preview: preview), revision: revision)
     }
 
-    func systemTrust(_ request: SystemTrustRequest, revision: UUID?) async throws -> SystemTrustResult {
+    func systemTrust(_ request: SystemTrustRequest, revision: UUID?,
+                     target: LocalSystemTrustTarget? = nil) async throws -> SystemTrustResult {
         let (daemon, revision) = try managementService(canForgetSystemTrust, revision: revision)
+        if let target {
+            guard target.matches(self), request.hostName == target.hostName, request.port == target.port else {
+                throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
+            }
+            let current = try await daemon.get([Host].self, "/hosts", revision: revision)
+            guard target.matches(hosts: current), target.matches(self) else {
+                throw DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
+            }
+        }
         return try await daemon.post(SystemTrustResult.self, "/known-hosts/system/forget",
                                      body: request, revision: revision)
     }

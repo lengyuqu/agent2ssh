@@ -49,6 +49,7 @@ struct RemotePaletteHost: Equatable {
 struct RemotePaletteRequest: Equatable {
     static let notification = Notification.Name("Agent2SSH.remotePalette")
     enum HostAction: Equatable { case locate, execute, files, ping, backgroundTask, remove }
+    enum HostTerminalAction: Equatable { case open, focus(UUID) }
 
     enum FileAction: Equatable {
         case properties, read, write, advanced, batch, list, upload, download, mkdir, rename, remove, rmdir, removeTree
@@ -63,6 +64,7 @@ struct RemotePaletteRequest: Equatable {
     enum Action: Equatable {
         case module(NavigationModule)
         case host(HostAction, RemotePaletteHost)
+        case hostTerminal(HostTerminalAction, RemotePaletteHost)
         case terminal(UUID, RemotePaletteHost)
         case approval(Approval, RemotePaletteHost?)
         case tasks(String?)
@@ -133,6 +135,24 @@ enum RemotePaletteModel {
                 }
                 return executionAvailability(workspace.execution.model, host: host.alias)
             }
+        case .hostTerminal(let operation, let host):
+            guard workspace.remoteServiceName != nil, workspace.remoteAllowsTerminal else { return unavailable }
+            guard workspace.available else { return offline }
+            guard host.matches(workspace), let route = host.route else { return changed }
+            guard workspace.hasSharedCapability("terminal.bound_route") else {
+                return capability("terminal.bound_route", in: workspace)
+            }
+            switch operation {
+            case .open:
+                guard workspace.tabs.existing(for: route.host, matching: { $0.matchesBoundRoute(route) }) == nil else {
+                    return .disabled(L("该主机已有终端或正在连接，请重新选择。"))
+                }
+            case .focus(let id):
+                guard boundPane(id, route: route, in: workspace) != nil else {
+                    return .disabled(L("目标窗格或标签已关闭，未切换焦点。"))
+                }
+            }
+            return .enabled
         case .terminal(let id, let host):
             guard workspace.remoteAllowsTerminal, host.matches(workspace),
                   let session = workspace.tabs.sessions.first(where: { $0.id == id }),
@@ -329,6 +349,10 @@ enum RemotePaletteModel {
         }
     }
 
+    static func boundPane(_ id: UUID, route: SharedHostRoute, in workspace: Workspace) -> TerminalSession? {
+        workspace.tabs.sessions.first { $0.id == id && $0.isAttached && $0.matchesBoundRoute(route) }
+    }
+
     static func executionAvailability(_ model: ExecutionModel?, host: String) -> PaletteAvailability {
         executionAvailability(model, target: .host(host))
     }
@@ -405,10 +429,18 @@ enum RemotePaletteModel {
             let target = RemotePaletteHost(host.name, workspace: workspace)
             let keywords = [host.name, host.host, host.user ?? "", host.group ?? "", host.env ?? "",
                             host.role ?? "", host.owner ?? "", "host", L("主机")] + (host.tags ?? [])
+            let pane = target.route.flatMap { route in
+                workspace.tabs.existing(for: route.host, matching: { $0.isAttached && $0.matchesBoundRoute(route) })
+            }
+            let terminalAction = pane.map { RemotePaletteRequest.HostTerminalAction.focus($0.id) } ?? .open
+            let terminalTitle = pane == nil ? L("打开主机终端：\(host.name)") : L("聚焦主机终端：\(host.name)")
             rows += [
                 row("host-locate:\(host.name)", .hosts, L("在主机栏定位：\(host.name)"),
                     host.address, "sidebar.left", keywords + ["locate", L("定位")],
                     .host(.locate, target), scope, workspace),
+                row("host-terminal:\(host.name)", .hosts, terminalTitle,
+                    host.address, "terminal", keywords + ["ssh", "terminal", L("终端")],
+                    .hostTerminal(terminalAction, target), scope, workspace),
                 row("host-execution:\(host.name)", .hosts, L("预填主机执行：\(host.name)"),
                     host.address, "play.rectangle", keywords + ["exec", L("执行")],
                     .host(.execute, target), scope, workspace),

@@ -118,6 +118,7 @@ struct RemoteWorkflowView: View {
     @State private var page: Page = .terminal
     @State private var operationDetails: OperationDetailsDestination?
     @State private var paletteForm: RemotePaletteForm?
+    @State private var paletteTerminalRequest: UUID?
     @State private var auditPrefill: AuditPrefill?
     @State private var binaryFiles = BinaryFileWindowCoordinator()
     @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
@@ -246,6 +247,10 @@ struct RemoteWorkflowView: View {
                 await workflow.refreshActive()
             }
         }
+        .onChange(of: navigationBlocked) { _, blocked in
+            if blocked { paletteTerminalRequest = nil }
+        }
+        .onChange(of: page) { _, _ in paletteTerminalRequest = nil }
         .focusedSceneValue(\.moduleNavigation, moduleNavigation)
         .onReceive(NotificationCenter.default.publisher(for: ModuleNavigationRequest.notification)) { notice in
             guard let request = notice.object as? ModuleNavigationRequest,
@@ -408,12 +413,50 @@ struct RemoteWorkflowView: View {
         page = .terminal
     }
 
+    private var canNavigatePalette: Bool {
+        workflow.active === workspace && workspace.isPresentedService && !navigationBlocked && !workspace.isCommandPaletteOpen
+            && operationDetails == nil && paletteForm == nil
+            && !workspace.broadcastPresented && !workspace.remoteSnippetsPresented
+            && workspace.pendingSnippet == nil && ModuleNavigationInput.allowsNavigation()
+    }
+
+    private func navigateHostTerminal(_ operation: RemotePaletteRequest.HostTerminalAction,
+                                      route: SharedHostRoute, request: RemotePaletteRequest) {
+        let navigation = UUID()
+        let origin = page
+        paletteTerminalRequest = navigation
+        Task {
+            defer { if paletteTerminalRequest == navigation { paletteTerminalRequest = nil } }
+            do {
+                try await workspace.verifySharedHostRoutes([route], revision: request.scope.revision, strict: true)
+                guard !Task.isCancelled, paletteTerminalRequest == navigation, canNavigatePalette,
+                      page == origin, !(page == .sessions && sessionDraftActive) else { return }
+                if let reason = request.availability(in: workspace).reason {
+                    workspace.noteAction(reason)
+                    return
+                }
+                switch operation {
+                case .open:
+                    guard workspace.navigateToInspectedHost(route.host.name, openTerminal: true,
+                                                            expectedRoute: route) else { return }
+                    page = .terminal
+                case .focus(let id):
+                    guard let pane = RemotePaletteModel.boundPane(id, route: route, in: workspace) else { return }
+                    page = .terminal
+                    workspace.tabs.displayed = true
+                    workspace.selectTerminal(pane)
+                    pane.focus()
+                }
+            } catch {
+                guard !Task.isCancelled, paletteTerminalRequest == navigation, canNavigatePalette, page == origin else { return }
+                workspace.noteAction(error.localizedDescription)
+            }
+        }
+    }
+
     private func navigatePalette(_ request: RemotePaletteRequest) {
-        guard workflow.active === workspace, !workflow.busy, !workflow.needsReselection,
-              workspace.isPresentedService, !navigationBlocked, !workspace.isCommandPaletteOpen,
-              operationDetails == nil, paletteForm == nil,
-              !workspace.broadcastPresented, !workspace.remoteSnippetsPresented,
-              workspace.pendingSnippet == nil, ModuleNavigationInput.allowsNavigation() else { return }
+        guard canNavigatePalette else { return }
+        paletteTerminalRequest = nil
         if let reason = request.availability(in: workspace).reason {
             workspace.noteAction(reason)
             return
@@ -433,6 +476,9 @@ struct RemoteWorkflowView: View {
         case .host(.locate, let host):
             guard let route = host.route else { return }
             navigatingHosts = workspace.navigateToInspectedHost(host.alias, openTerminal: false, expectedRoute: route)
+        case .hostTerminal(let operation, let host):
+            guard let route = host.route else { return }
+            navigateHostTerminal(operation, route: route, request: request)
         case .host(.remove, let host):
             paletteForm = .removeHost(host, request.scope)
         case .host(.execute, let host), .host(.backgroundTask, let host):

@@ -5254,3 +5254,7 @@
 "请先解锁 macOS，再查看登记服务通知。" = "Unlock macOS before opening a registered service notification.";
 "请先处理当前确认或草稿，再查看登记服务通知。" = "Finish the current confirmation or draft before opening the registered service notification.";
 "这条通知的快捷操作已打开，请在应用内核对。" = "This notification action was already opened. Review it in the app.";
+"聚焦主机终端：%@" = "Focus Terminal for Host: %@";
+"该主机已有终端或正在连接，请重新选择。" = "This host has an active or connecting terminal. Select the action again.";
+"移除 OpenSSH 信任记录…" = "Remove OpenSSH Trust Record…";
+"已保留当前核对草稿。请先完成核对，或清空地址并将端口改回 22，再从主机菜单选择。" = "Your current draft was kept. Finish reviewing it, or clear the address and reset the port to 22 before choosing a host again.";
