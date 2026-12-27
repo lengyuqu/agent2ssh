@@ -68,6 +68,9 @@ internal sealed class DaemonApiException(string message, System.Net.HttpStatusCo
 
 internal sealed partial class DaemonClient
 {
+    internal async Task<Guid?> ManagementReferenceInstance(CancellationToken ct) =>
+        ApprovalInstance(await VerifyHealth(ct).ConfigureAwait(false));
+
     internal Task<HostEntry[]> Hosts(CancellationToken ct) => ReadReview<HostEntry[]>("hosts", ct);
     internal Task<HostGroup[]> Groups(CancellationToken ct) => ReadReview<HostGroup[]>("host-groups", ct);
     internal Task<HostProxy[]> Proxies(CancellationToken ct) => ReadReview<HostProxy[]>("proxies", ct);
