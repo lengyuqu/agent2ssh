@@ -25,7 +25,8 @@ struct ExecutionStdinFile: Sendable {
 
     static func load(_ url: URL) throws -> Self {
         let data = try read(url)
-        guard let text = String(validating: data, as: UTF8.self) else {
+        let text = String(decoding: data, as: UTF8.self)
+        guard data.elementsEqual(text.utf8) else {
             throw Issue.invalidUTF8
         }
         return Self(text: text, byteCount: data.count)
