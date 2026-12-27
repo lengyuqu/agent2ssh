@@ -127,7 +127,7 @@ struct M1606HostActionsTests {
         #expect(remote.systemTrustDraft.hostName.isEmpty)
     }
 
-    private func registered(_ workflow: RemoteWorkflowStore, hosts: [Host], capability: Bool = true,
+    private func registered(_ workflow: RemoteWorkflowStore, hosts: [Agent2SSHNative.Host], capability: Bool = true,
                             terminalAllowed: Bool = true) -> Workspace {
         let workspace = Workspace()
         workspace.seedForTest(hosts: hosts, capabilities: capability ? ["terminal.bound_route"] : [])
