@@ -160,6 +160,18 @@ final class TunnelStore {
 
     // MARK: Reading
 
+    func invalidateSnapshot() {
+        readTask?.cancel()
+        readTask = nil
+        stopPolling()
+        rules = []
+        stats = [:]
+        loaded = false
+        loading = false
+        polling = false
+        error = nil
+    }
+
     /// Reads the rules, then the statistics when the daemon offers them.
     ///
     /// The rules read decides whether the routes exist at all: a 404 there means
@@ -170,6 +182,7 @@ final class TunnelStore {
         loading = true
         error = nil
         readTask?.cancel()
+        polling = false
         readTask = Task { [weak self] in
             do {
                 let list = try await daemon.get([ForwardRule].self, "/forwards", revision: revision)
@@ -178,6 +191,7 @@ final class TunnelStore {
                 loaded = true
                 capability = capability == .unsupported ? .withoutStats : capability
                 await readStats(daemon: daemon, revision: revision)
+                guard !Task.isCancelled else { return }
                 loading = false
                 uncertain = false
             } catch {
@@ -197,12 +211,12 @@ final class TunnelStore {
     /// Reads only the statistics. Called by the poll timer and after every
     /// mutation, so a row's counters are never the client's own arithmetic.
     func refreshStats() {
-        guard let daemon, let revision, capability == .live, loaded else { return }
+        guard let daemon, let revision, capability == .live, loaded, !loading, !polling else { return }
         polling = true
         readTask?.cancel()
         readTask = Task { [weak self] in
             await self?.readStats(daemon: daemon, revision: revision)
-            self?.polling = false
+            if !Task.isCancelled { self?.polling = false }
         }
     }
 
@@ -221,11 +235,13 @@ final class TunnelStore {
                 failures.removeValue(forKey: id)
             }
         } catch let error as DaemonError where error.status == 404 {
+            guard !Task.isCancelled else { return }
             // The daemon lost the route between reads: degrade instead of
             // showing the last counters as if they were current.
             capability = .withoutStats
             stats = [:]
         } catch {
+            guard !Task.isCancelled else { return }
             // A statistics read failure must not blank the rule list.
             self.error = error.localizedDescription
         }
@@ -462,6 +478,7 @@ final class TunnelStore {
                                 stats: Dictionary(uniqueKeysWithValues: joined.map { ($0.id, $0) }),
                                 statsAvailable: true)
         } catch {
+            guard !Task.isCancelled else { return }
             // A statistics read that fails leaves the live state unknown, which
             // the planner handles by stopping first rather than guessing.
             return LiveSnapshot(rules: list, stats: [:], statsAvailable: false)

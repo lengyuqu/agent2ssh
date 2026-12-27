@@ -29,6 +29,7 @@ struct TunnelsView: View {
     }
 
     private func matchingRules(for target: TopologyTunnelTarget) -> Set<UUID> {
+        if let matches = target.matches(workspace.tunnels.rules) { return matches }
         let request = TopologyNavigationRequest.endpoint(nodeID: target.nodeID, address: target.address)
         guard case .success(.tunnels(let current)) = TopologyModel.navigation(
             request, in: workspace, from: TopologyNavigationScope(workspace)) else { return [] }

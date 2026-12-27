@@ -117,7 +117,10 @@ struct RemoteWorkflowView: View {
     @State private var playbookRunNavigation = UUID()
     @State private var sessionDraftActive = false
 
-    private enum Page { case terminal, tasks, playbookRuns, sessions, containers, tunnels, audit, approvals, management }
+    private enum Page {
+        case terminal, dashboard, activity, topology
+        case tasks, playbookRuns, sessions, containers, tunnels, audit, approvals, management
+    }
     @State private var hostQuery = ""
     @State private var connectionConfirmation: RemoteConnectionPlan?
     @AppStorage(HostSortOrder.remoteWorkflowDefaultsKey) private var hostSortOrder: HostSortOrder = .defaultOrder
@@ -136,6 +139,7 @@ struct RemoteWorkflowView: View {
         VStack(spacing: 0) {
             controls
             Divider()
+            observationControls
             operationControls
             RelatedNavigation(source: navigationSource, workspace: workspace) { module in
                 navigateModule(ModuleNavigationRequest(module: module, scope: scope))
@@ -240,6 +244,9 @@ struct RemoteWorkflowView: View {
         switch page {
         case .terminal:
             return workspace.terminal == nil || workspace.selected != workspace.terminal?.host ? .hosts : .terminal
+        case .dashboard: return .dashboard
+        case .activity: return .activity
+        case .topology: return .topology
         case .tasks, .playbookRuns: return .execute
         case .containers: return .containers
         case .sessions: return .residentSessions
@@ -269,6 +276,10 @@ struct RemoteWorkflowView: View {
             workspace.noteAction(L("导航来源已变化，请重新选择。"))
             return
         }
+        if [.dashboard, .activity, .topology].contains(module), page == .sessions, sessionDraftActive {
+            workspace.noteAction(L("请先处理当前会话草稿，再切换观测页面。"))
+            return
+        }
         navigatingHosts = module == .hosts
         if revealMainWindow { revealWindowForNavigation() }
         switch module {
@@ -292,12 +303,13 @@ struct RemoteWorkflowView: View {
         case .residentSessions:
             workspace.sessions.navigate(to: .resident(id: nil))
             page = .sessions
+        case .dashboard: page = .dashboard
+        case .activity: page = .activity
+        case .topology: page = .topology
         case .proxies, .recordings, .keys, .sync, .config, .containers:
             if let destination = RemoteManagementDestination(module: module) {
                 openRemoteManagement(destination)
             }
-        case .dashboard, .activity, .topology:
-            break
         }
     }
 
@@ -496,9 +508,125 @@ struct RemoteWorkflowView: View {
         .background(NativeAppColors.chrome)
     }
 
+    private var observationControls: some View {
+        HStack(spacing: 8) {
+            ForEach([NavigationModule.dashboard, .activity, .topology]) { module in
+                Button(module.title, systemImage: module.icon) {
+                    navigateModule(ModuleNavigationRequest(module: module, scope: navigationScope))
+                }
+                .disabled(!module.isAvailable(in: workspace))
+                .accessibilityIdentifier("remote-workflow-\(module.id)")
+            }
+            Spacer(minLength: 0)
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 8).padding(.vertical, 5)
+    }
+
+    private func canNavigateRemoteOverview(_ route: OverviewRoute) -> Bool {
+        guard workspace.isPresentedService, workspace.available else { return false }
+        switch route {
+        case .hosts, .topology: return true
+        case .approvals: return NavigationModule.approvals.isAvailable(in: workspace)
+        case .anomalies, .audit: return NavigationModule.audit.isAvailable(in: workspace)
+        case .tunnels: return NavigationModule.tunnels.isAvailable(in: workspace)
+        case .credentials, .diagnostics: return false
+        }
+    }
+
+    private func navigateRemoteOverview(_ route: OverviewRoute, from scope: TopologyNavigationScope) {
+        guard page == .dashboard, scope == TopologyNavigationScope(workspace),
+              canNavigateRemoteOverview(route) else { return }
+        let module: NavigationModule
+        switch route {
+        case .hosts:
+            page = .terminal
+            navigatingHosts = true
+            searching = true
+            return
+        case .topology: module = .topology
+        case .approvals: module = .approvals
+        case .anomalies, .audit:
+            auditPrefill = nil
+            module = .audit
+        case .tunnels: module = .tunnels
+        case .credentials, .diagnostics: return
+        }
+        navigateModule(ModuleNavigationRequest(module: module, scope: .init(workspace)))
+    }
+
+    private func navigateRemoteTopology(_ destination: RemoteTopologyDestination,
+                                        from scope: TopologyNavigationScope) -> TopologyNavigationIssue? {
+        guard page == .topology, workspace.available, workspace.isPresentedService,
+              scope.revision != nil, scope == TopologyNavigationScope(workspace),
+              !navigationBlocked, !workspace.isCommandPaletteOpen, workspace.pendingSnippet == nil,
+              ModuleNavigationInput.allowsNavigation() else { return .snapshotChanged }
+        switch destination {
+        case .host(let action, let alias, let expected):
+            guard let current = workspace.sharedHostRoute(alias), RemoteEditorRoutePayload(route: current) == expected
+            else { return .snapshotChanged }
+            switch action {
+            case .locate:
+                guard workspace.navigateToInspectedHost(alias, openTerminal: false, expectedRoute: current)
+                else { return .snapshotChanged }
+                navigatingHosts = true
+            case .terminal:
+                guard workspace.canOpenRemoteTopologyTerminal(alias) else { return .destinationUnavailable }
+                if let terminal = workspace.existingRemoteTopologyTerminal(for: current) {
+                    workspace.selectTerminal(terminal)
+                } else {
+                    guard workspace.navigateToInspectedHost(alias, openTerminal: true, expectedRoute: current)
+                    else { return .snapshotChanged }
+                }
+                page = .terminal
+            case .execute:
+                guard NavigationModule.execute.isAvailable(in: workspace) else { return .destinationUnavailable }
+                workspace.execution.launch(target: .host(alias))
+            }
+        case .link(.activity):
+            page = .activity
+        case .link(.proxy(let proxy)):
+            guard openRemoteManagement(.proxy(proxy)) else { return .proxyUnavailable }
+        case .link(.tunnels(let target)):
+            guard NavigationModule.tunnels.isAvailable(in: workspace),
+                  target.matches(workspace.tunnels.rules) == Set(target.ruleIDs) else { return .tunnelsUnavailable }
+            workspace.topology.showTunnels(target, from: scope)
+            page = .tunnels
+        }
+        return nil
+    }
+
     @ViewBuilder private var selectedPage: some View {
         switch page {
         case .terminal: EmptyView()
+        case .dashboard:
+            let scope = TopologyNavigationScope(workspace)
+            OverviewView(workspace: workspace,
+                         navigate: { navigateRemoteOverview($0, from: scope) },
+                         canNavigate: canNavigateRemoteOverview,
+                         refreshRemote: {
+                             Task {
+                                 await workflow.refreshActive()
+                                 guard scope == TopologyNavigationScope(workspace),
+                                       workspace.isPresentedService else { return }
+                                 workspace.refreshOverview()
+                             }
+                         })
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("remote-workflow-dashboard-page")
+        case .activity:
+            registeredActivity
+        case .topology:
+            if workspace.available, workspace.isPresentedService {
+                TopologyView(workspace: workspace, navigateRemote: navigateRemoteTopology)
+                    .id(TopologyNavigationScope(workspace))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("remote-workflow-topology-page")
+            } else {
+                ContentUnavailableView(L("连接拓扑"), systemImage: "point.3.connected.trianglepath.dotted",
+                                       description: Text(L("当前无法读取所选登记服务。")))
+                    .accessibilityIdentifier("remote-topology-unavailable")
+            }
         case .tasks:
             SharedTasksView(workspace: workspace, locateFromMCP: true)
                 .accessibilityElement(children: .contain)
@@ -530,6 +658,23 @@ struct RemoteWorkflowView: View {
         default:
             Text(workspace.remoteOperationsUnavailableMessage)
         }
+    }
+
+    private var registeredActivity: some View {
+        Group {
+            if workspace.isPresentedService, workspace.remoteEventsSupported {
+                ActivityView(review: workspace.review, online: workspace.eventStreamOnline,
+                             layout: layout, workspace: workspace, registeredEventsOnly: true)
+                    .id(TopologyNavigationScope(workspace))
+            } else {
+                ContentUnavailableView(L("实时活动"), systemImage: "waveform.path",
+                                       description: Text(workspace.available && workspace.isPresentedService
+                                           ? L("当前登记的实时活动不可用。") : L("当前无法读取所选登记服务。")))
+                    .accessibilityIdentifier("remote-activity-unavailable")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("remote-workflow-activity-page")
     }
 
     @ViewBuilder private var operationControls: some View {

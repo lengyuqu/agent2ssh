@@ -5144,3 +5144,16 @@
 "未能核对 WebDAV 服务和目标，请刷新后重新选择。" = "Could not verify the WebDAV service and destination. Refresh and select the action again.";
 "在所选服务一次性运行…" = "Run Once on Selected Service…";
 "执行目标已变化，或执行窗口已有需要处理的内容。" = "The execution target changed or the workbench already has work in progress.";
+"当前登记无法读取此摘要。" = "This summary is unavailable for the selected registration.";
+"登记服务概览未提供凭据状态。" = "Credential status is unavailable in the registered service overview.";
+"连接状态未知 · 终端会话 %@ 个" = "Connection status unknown · %@ terminal sessions";
+"登记服务离线，主机与连接状态无法确认。" = "The registered service is offline. Host and connection status could not be confirmed.";
+"当前登记的实时活动不可用。" = "Live activity is unavailable for the selected registration.";
+"尚未连接到登记服务。" = "The registered service has not connected yet.";
+"登记服务 · %@" = "Registered service · %@";
+"登记服务 %@ 在线" = "Registered service %@ is online";
+"登记服务 %@ 离线" = "Registered service %@ is offline";
+"当前无法读取所选登记服务。" = "The selected registered service is currently unavailable.";
+"请先处理当前会话草稿，再切换观测页面。" = "Finish or clear the current session draft before switching views.";
+"登记服务" = "Registered service";
+"此登记服务暂无可见的主机、代理或隧道。" = "This registered service has no visible hosts, proxies, or tunnels.";

@@ -192,9 +192,10 @@ struct TopologyDaemonFacts: Equatable, Sendable {
     var version: String?
     var pid: Int?
     var lastOnlineAt: Date?
+    var service: String?
 }
 
-struct TopologyNavigationScope: Equatable, Sendable {
+struct TopologyNavigationScope: Hashable, Sendable {
     let instance: UUID
     let revision: UUID?
     let service: String?
@@ -218,6 +219,22 @@ struct TopologyTunnelTarget: Equatable {
     let address: String
     let ruleIDs: [UUID]
     let unavailableCount: Int
+    var frozenRules: [ForwardRule]? = nil
+
+    func matches(_ rules: [ForwardRule]) -> Set<UUID>? {
+        guard let frozenRules else { return nil }
+        let byID = Dictionary(grouping: rules, by: \.id)
+        return Set(frozenRules.filter { byID[$0.id] == [$0] }.map(\.id))
+    }
+}
+
+enum RemoteTopologyHostAction {
+    case locate, terminal, execute
+}
+
+enum RemoteTopologyDestination {
+    case host(RemoteTopologyHostAction, alias: String, route: RemoteEditorRoutePayload)
+    case link(TopologyNavigationDestination)
 }
 
 enum TopologyNavigationDestination: Equatable {
@@ -262,11 +279,14 @@ enum TopologyModel {
     static func navigation(_ request: TopologyNavigationRequest, in workspace: Workspace,
                            from scope: TopologyNavigationScope) -> Result<TopologyNavigationDestination, TopologyNavigationIssue> {
         guard TopologyNavigationScope(workspace) == scope else { return .failure(.snapshotChanged) }
+        if scope.service != nil, !workspace.available || !workspace.isPresentedService {
+            return .failure(.snapshotChanged)
+        }
         switch request {
         case .activity:
             return .success(.activity)
         case .proxy(let nodeID):
-            let matches = workspace.proxies.filter { proxyID($0.id) == nodeID }
+            let matches = workspace.topologyProxies.filter { proxyID($0.id) == nodeID }
             guard matches.count == 1, let proxy = matches.first else { return .failure(.proxyUnavailable) }
             return .success(.proxy(proxy))
         case .endpoint(let nodeID, let address):
@@ -279,15 +299,25 @@ enum TopologyModel {
             guard !valid.isEmpty else { return .failure(.tunnelsUnavailable) }
             let ids = valid.map(\.id).sorted { $0.uuidString < $1.uuidString }
             return .success(.tunnels(TopologyTunnelTarget(
-                nodeID: nodeID, address: address, ruleIDs: ids, unavailableCount: matching.count - ids.count)))
+                nodeID: nodeID, address: address, ruleIDs: ids, unavailableCount: matching.count - ids.count,
+                frozenRules: scope.service == nil ? nil : valid)))
         }
+    }
+
+    static func visibleProxies(projected: [HostProxy], managed: [HostProxy]) -> [HostProxy] {
+        // A management snapshot wins over route projections for the same ID.
+        // Projections alone describe the proxies in the hosts the service exposes.
+        var byID: [String: HostProxy] = [:]
+        for proxy in projected { byID[proxy.id] = proxy }
+        for proxy in managed { byID[proxy.id] = proxy }
+        return byID.values.sorted { $0.id < $1.id }
     }
 
     /// Builds the read-only graph from the state the workspace already holds.
     /// Nothing is written, nothing is connected and no request is sent.
     @MainActor
     static func graph(of workspace: Workspace) -> TopologyGraph {
-        build(hosts: workspace.hosts, proxies: workspace.proxies,
+        build(hosts: workspace.hosts, proxies: workspace.topologyProxies,
               rules: workspace.tunnels.rules, stats: workspace.tunnels.stats,
               statsAvailable: workspace.tunnels.capability == .live,
               connections: workspace.connections, online: workspace.available,
@@ -310,7 +340,8 @@ enum TopologyModel {
             daemonFacts.append(TopologyFact(label: L("最后在线"),
                                             value: last.formatted(date: .numeric, time: .standard)))
         }
-        nodes.append(TopologyNode(id: daemonID, kind: .daemon, label: L("本地 daemon"),
+        let serviceLabel = daemon.service.map { L("登记服务 · \($0)") } ?? L("本地 daemon")
+        nodes.append(TopologyNode(id: daemonID, kind: .daemon, label: serviceLabel,
                                   subtitle: daemon.address ?? "", runtime: online ? .online : .offline,
                                   jumpHost: nil, viaHost: nil, missingReferences: [], inCycle: false,
                                   alias: nil, facts: daemonFacts))
