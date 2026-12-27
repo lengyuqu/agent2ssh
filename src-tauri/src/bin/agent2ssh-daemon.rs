@@ -103,6 +103,8 @@ mod agent2ssh_daemon_trace;
 mod exec_tasks;
 #[path = "agent2ssh_daemon/remote_workflow.rs"]
 mod remote_workflow;
+#[path = "agent2ssh_daemon/doctor.rs"]
+mod service_doctor;
 #[path = "agent2ssh_daemon/sftp_batch.rs"]
 mod sftp_batch;
 #[path = "agent2ssh_daemon/terminal_file_editor.rs"]
@@ -10087,6 +10089,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/console", get(serve_console))
         .route("/health", get(health))
+        .route("/doctor", get(service_doctor::report))
         .route("/metrics", get(metrics))
         .route("/metrics/trend", get(metrics_trend))
         .route("/containers/runtimes", get(container_runtimes))

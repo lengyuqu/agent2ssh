@@ -613,6 +613,12 @@ pub(crate) fn resolve_config_for_retag(config: &mut AppConfig) {
     internalize_secrets(config, true);
 }
 
+/// Validate a host configuration using the normal schema without creating a
+/// profile, resolving credentials, or populating the runtime cache.
+pub fn validate_hosts_config_file(path: &Path) -> Result<()> {
+    load_config_without_resolving(path).map(|_| ())
+}
+
 fn load_config_without_resolving(path: &Path) -> Result<AppConfig> {
     let raw = fs::read_to_string(path).context("failed to read hosts config")?;
     let config: AppConfig = serde_json::from_str(&raw).context("failed to parse hosts config")?;
