@@ -58,6 +58,7 @@ public sealed partial class MainWindow
     private ReviewConnection? review;
     private readonly GateControlModel gateModel = new();
     private ContentDialog? gateDialog;
+    private bool rejectingVisibleApprovals;
     private Guid? locatedApprovalId;
     private readonly Brush locatedBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 114, 227, 192));
 
@@ -479,6 +480,7 @@ public sealed partial class MainWindow
         var now = DateTimeOffset.UtcNow;
         int pending = connection?.Snapshot?.Approvals.Where(item => item.Status == "pending" && item.ExpiresAt > now)
             .Select(item => item.Id).Distinct().Count() ?? 0;
+        bool decisionSending = connection?.Decisions.ContainsValue(WriteStage.Sending) == true;
         foreach (var card in cards.Values)
         {
             var approval = card.Approval;
@@ -486,12 +488,12 @@ public sealed partial class MainWindow
             bool expired = approval.ExpiresAt <= now;
             WriteStage? stage = connection != null && connection.Decisions.TryGetValue(approval.Id, out var write) ? write : null;
             bool unknownRewrite = IsRewriteUncertain(connection, approval.Id);
-            bool available = connection is { SnapshotError: null } && !expired && stage == null;
+            bool available = ApprovalActionsAvailable && connection is { SnapshotError: null } && !expired && stage == null;
             card.Approve.IsEnabled = card.Reject.IsEnabled = available && !unknownRewrite;
             bool rewritable = connection?.Snapshot?.ApprovalInstance != null && approval.Context?.Rewritable == true;
             card.Rewrite.Visibility = rewritable ? Visibility.Visible : Visibility.Collapsed;
             card.Rewrite.IsEnabled = available && rewritable && !unknownRewrite && connection?.Snapshot?.Gate.Paused == false;
-            card.Prefill.IsEnabled = available && connection?.Snapshot?.ApprovalInstance != null &&
+            card.Prefill.IsEnabled = available && !unknownRewrite && !decisionSending && connection?.Snapshot?.ApprovalInstance != null &&
                 inventory is { } hosts && ApprovalPrefillTarget.Resolve(approval, hosts.Hosts) != null;
             card.Status.Text = stage switch
             {
@@ -504,6 +506,8 @@ public sealed partial class MainWindow
                 _ => $"待审批 · {approval.ExpiresAt.ToLocalTime():HH:mm:ss} 到期"
             };
         }
+        if (RejectVisible is { } rejectVisible)
+            rejectVisible.IsEnabled = cards.Values.Any(card => card.Approval.Status == "pending" && card.Reject.IsEnabled);
         refreshApprovalRewrite?.Invoke();
         // The rail shows a bare count; the established "审批 (N)" text stays available so the
         // existing approval-count assertions keep their meaning.
@@ -588,7 +592,6 @@ public sealed partial class MainWindow
             : $"显示 {shown} / {total} 项待审批";
         AutomationProperties.SetHelpText(ApprovalFilterSummary, ApprovalFilterSummary.Text);
         // The batch action applies to what the filter shows, never to the hidden remainder.
-        RejectVisible.IsEnabled = shown > 0 && review?.SnapshotError == null;
         RejectVisible.Content = shown == 0 ? "拒绝全部…" : $"拒绝全部（{shown}）…";
     }
 
@@ -607,7 +610,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async void RejectVisibleApprovals(object sender, RoutedEventArgs e)
     {
-        if (review is not { SnapshotError: null, Snapshot: { } snapshot } connection || closeDialog) return;
+        if (!ApprovalActionsAvailable || review is not { SnapshotError: null, Snapshot: { } snapshot } connection) return;
         var targets = snapshot.Approvals
             .Where(item => item.Status == "pending" && item.ExpiresAt > DateTimeOffset.UtcNow)
             .Where(item => !IsRewriteUncertain(connection, item.Id))
@@ -621,8 +624,23 @@ public sealed partial class MainWindow
         foreach (var item in targets)
             summary.AppendLine($"· {item.Host} · {RiskLabel(item.RiskLevel)} · {Shorten(item.Command)}");
         summary.Append("每项都按请求 ID 单独提交；不会自动批准任何请求。");
-        if (!await ConfirmManagement($"拒绝 {targets.Length} 项待审批？", "全部拒绝", summary.ToString(),
-                () => Task.CompletedTask, connection.Token)) return;
+        rejectingVisibleApprovals = true;
+        UpdateCardActions(connection);
+        try
+        {
+            if (await ConfirmManagement($"拒绝 {targets.Length} 项待审批？", "全部拒绝", summary.ToString(),
+                    () => Task.CompletedTask, connection.Token))
+                await RejectApprovals(connection, targets);
+        }
+        finally
+        {
+            rejectingVisibleApprovals = false;
+            if (!closed) UpdateCardActions(review);
+        }
+    }
+
+    private async Task RejectApprovals(ReviewConnection connection, Approval[] targets)
+    {
         // Re-check each id right before its POST: another client may have decided it meanwhile,
         // and a stale decision would be a wrong decision.
         // Four outcomes, not two: a write whose reply was lost is "awaiting confirmation", and
@@ -755,7 +773,8 @@ public sealed partial class MainWindow
 
     private async Task Decide(Approval item, bool approve)
     {
-        if (review is not { SnapshotError: null, Snapshot: { } snapshot } connection || item.ExpiresAt <= DateTimeOffset.UtcNow ||
+        if (!ApprovalActionsAvailable || review is not { SnapshotError: null, Snapshot: { } snapshot } connection ||
+            item.ExpiresAt <= DateTimeOffset.UtcNow ||
             !snapshot.Approvals.Any(current => current.Id == item.Id && current.Status == "pending") ||
             IsRewriteUncertain(connection, item.Id) ||
             !connection.Decisions.TryAdd(item.Id, WriteStage.Sending)) return;
