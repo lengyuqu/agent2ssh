@@ -32,6 +32,7 @@ struct ManagedFileUnit: Identifiable, Sendable {
 }
 
 struct ManagedFileBatchPlan: Identifiable, Sendable {
+    static let dispatchGroupSize = 32
     let id = UUID()
     let source: ManagedFileEndpoint
     let sourceDirectory: String
@@ -45,12 +46,16 @@ struct ManagedFileBatchPlan: Identifiable, Sendable {
     var replacements: [ManagedFileUnit] { files.filter { $0.request.replace } }
     var isExchange: Bool { source.route != nil && destination.route != nil }
     var itemCount: Int { directories.count + files.count }
+    var dispatchGroupCount: Int {
+        (files.count + Self.dispatchGroupSize - 1) / Self.dispatchGroupSize
+    }
 }
 
 private struct RemoteFileListRequest: Encodable, Sendable {
     let host: String
     let path: String
     let offset: Int
+    let expectedRoute: RemoteEditorRoutePayload?
     let limit = 1000
     let source = "native"
 }
@@ -82,6 +87,7 @@ private struct RemoteFilePage: Decodable, Sendable {
 private struct ResolveRemotePath: Encodable, Sendable {
     let host: String
     let path: String
+    let expectedRoute: RemoteEditorRoutePayload?
     let action = "resolve"
     let source = "native"
 }
@@ -91,6 +97,7 @@ private struct ResolvedRemotePath: Decodable, Sendable { let path: String }
 private struct ExclusiveRemoteDirectory: Encodable, Sendable {
     let host: String
     let path: String
+    let expectedRoute: RemoteEditorRoutePayload?
     let exclusive = true
     let source = "native"
 }
@@ -99,17 +106,20 @@ private struct ExclusiveRemoteDirectory: Encodable, Sendable {
 /// its own durable transfer ID, and directories appear before their children.
 @MainActor
 enum ManagedFilePlanner {
+    static let remoteTreeCapability = "sftp.managed_exchange_tree"
+
     static func list(workspace: Workspace, endpoint: ManagedFileEndpoint,
                      path: String, revision: UUID, resolve: Bool = false) async throws -> FileListing {
         switch endpoint {
         case .local:
             return try await Task.detached { try LocalFiles.list(path) }.value
         case let .remote(route):
+            let bound = workspace.remoteServiceName.map { _ in RemoteEditorRoutePayload(route: route) }
             let directory: String
             if resolve || !path.hasPrefix("/") {
                 let result = try await workspace.sharedPost(ResolvedRemotePath.self, "/sftp/file",
-                    capability: "sftp.file_ops", revision: revision,
-                    body: ResolveRemotePath(host: route.host.name, path: path), timeout: 60)
+                    capability: bound == nil ? "sftp.file_ops" : remoteTreeCapability, revision: revision,
+                    body: ResolveRemotePath(host: route.host.name, path: path, expectedRoute: bound), timeout: 60)
                 directory = result.path
             } else {
                 directory = path
@@ -121,8 +131,9 @@ enum ManagedFilePlanner {
             repeat {
                 try Task.checkCancellation()
                 let page = try await workspace.sharedPost(RemoteFilePage.self, "/sftp/entries",
-                    capability: "sftp.metadata", revision: revision,
-                    body: RemoteFileListRequest(host: route.host.name, path: directory, offset: entries.count),
+                    capability: bound == nil ? "sftp.metadata" : remoteTreeCapability, revision: revision,
+                    body: RemoteFileListRequest(host: route.host.name, path: directory,
+                                               offset: entries.count, expectedRoute: bound),
                     timeout: 60)
                 guard page.offset == entries.count, page.nextOffset == page.offset + page.entries.count,
                       page.nextOffset <= page.total, expectedTotal == nil || expectedTotal == page.total else {
@@ -156,6 +167,7 @@ enum ManagedFilePlanner {
         var directories: [String] = []
         var files: [ManagedFileUnit] = []
         var selectedIds = Set<Data>()
+        let pinDestination = workspace.supportsShared(remoteTreeCapability)
         for chosen in source.entries {
             guard selectedIds.insert(chosen.id).inserted,
                   let entry = from.entries.first(where: { $0.id == chosen.id && $0.kind == chosen.kind }) else {
@@ -166,7 +178,8 @@ enum ManagedFilePlanner {
                 throw DaemonError(message: L("目标已有同名项目「\(entry.name)」。请先另选目录或更名。"))
             }
             if entry.isDirectory {
-                guard destination.route == nil || workspace.supportsShared("sftp.mkdir_exclusive") else {
+                let mkdirCapability = workspace.remoteServiceName == nil ? "sftp.mkdir_exclusive" : remoteTreeCapability
+                guard destination.route == nil || workspace.supportsShared(mkdirCapability) else {
                     throw DaemonError(message: L("当前服务不支持并行创建目录。"))
                 }
                 var pending: [(String, Int)] = [(entry.name, 0)]
@@ -193,7 +206,8 @@ enum ManagedFilePlanner {
                 }
             } else {
                 files.append(try unit(source.endpoint, from.path, destination, to.path, entry.name,
-                    entry.size, replace: existing != nil))
+                    entry.size, replace: existing != nil,
+                    expectedDestination: pinDestination ? existing.map(ManagedTransferRequest.DestinationHint.init) : nil))
             }
             guard directories.count + files.count <= 10_000 else {
                 throw DaemonError(message: L("单个批次最多传输 10,000 项。"))
@@ -206,7 +220,8 @@ enum ManagedFilePlanner {
     }
 
     private static func unit(_ source: ManagedFileEndpoint, _ from: String, _ destination: ManagedFileEndpoint,
-                             _ to: String, _ relative: String, _ size: UInt64?, replace: Bool) throws -> ManagedFileUnit {
+                             _ to: String, _ relative: String, _ size: UInt64?, replace: Bool,
+                             expectedDestination: ManagedTransferRequest.DestinationHint? = nil) throws -> ManagedFileUnit {
         let sourcePath = FilePath.join(from, relative)
         let destinationPath = FilePath.join(to, relative)
         let request: ManagedTransferRequest
@@ -223,7 +238,9 @@ enum ManagedFilePlanner {
             }
             request = ManagedTransferRequest(host: sourceRoute.host.name, operation: "exchange", path: sourcePath,
                 localPath: nil, transferId: UUID(), replace: replace,
-                destinationHost: destinationRoute.host.name, destinationPath: destinationPath)
+                destinationHost: destinationRoute.host.name, destinationPath: destinationPath,
+                expectedRoutes: [sourceRoute, destinationRoute].map(RemoteEditorRoutePayload.init),
+                expectedDestination: expectedDestination)
         default:
             throw DaemonError(message: L("请选择远端传输目标。"))
         }
@@ -238,9 +255,10 @@ enum ManagedFilePlanner {
                 try LocalFiles.change(FileRequest(operation: .mkdir, path: path))
             }.value
         case let .remote(route):
+            let bound = workspace.remoteServiceName.map { _ in RemoteEditorRoutePayload(route: route) }
             let result = try await workspace.sharedPost(ExecResult.self, "/sftp/mkdir",
-                capability: "sftp.mkdir_exclusive", revision: revision,
-                body: ExclusiveRemoteDirectory(host: route.host.name, path: path), timeout: 600)
+                capability: bound == nil ? "sftp.mkdir_exclusive" : remoteTreeCapability, revision: revision,
+                body: ExclusiveRemoteDirectory(host: route.host.name, path: path, expectedRoute: bound), timeout: 600)
             guard result.exitCode == 0 else {
                 throw DaemonError(message: result.stderr.isEmpty ? L("创建目录失败。") : result.stderr)
             }

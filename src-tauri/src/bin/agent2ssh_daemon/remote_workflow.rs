@@ -338,6 +338,8 @@ pub(super) async fn bind(
             && has_capability(&health, service_management::CAPABILITY),
         "trusted_service_management": service_management::trusted_transport(&target),
         "terminal_bound_route": has_capability(&health, "terminal.bound_route"),
+        "managed_exchange_tree": target.scope.is_none() && permissions["advanced"] == true
+            && has_capability(&health, "sftp.managed_exchange_tree"),
         "health": health,
         "hosts": hosts,
         "routes": permissions["routes"],

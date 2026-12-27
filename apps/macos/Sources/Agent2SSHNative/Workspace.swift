@@ -390,10 +390,13 @@ final class Workspace {
             binding.health.capabilities?.contains("remote.workflow.non_file") != true
         configureRemoteOperations(binding.nonFile == true)
         configureRemoteManagement(binding.management == true, sensitive: binding.privateManagement == true, health: binding.health)
+        remoteExchangeTreeAllowed = binding.managedExchangeTree == true
         configureAdvancedWorkflow(binding.advanced == true)
         configureRemoteServiceManagement(binding.serviceManagement == true,
                                          trusted: binding.trustedServiceManagement == true, health: binding.health)
     }
+
+    private var remoteExchangeTreeAllowed = false
 
     private func configureAdvancedWorkflow(_ permitted: Bool) {
         let capabilities = Set(daemonHealth?.capabilities ?? [])
@@ -402,11 +405,13 @@ final class Workspace {
             "sftp.batch", "sftp.batch.bound_route", "sftp.batch.stop_on_error",
         ]
         let transfers: Set<String> = ["sftp.managed_transfers", "sftp.managed_exchange"]
-        var refreshed = hostCapabilities.subtracting(filesAndExecution.union(transfers))
+        let tree = "sftp.managed_exchange_tree"
+        var refreshed = hostCapabilities.subtracting(filesAndExecution.union(transfers).union([tree]))
         if permitted, capabilities.contains("remote.workflow.advanced") {
             refreshed.formUnion(capabilities.intersection(filesAndExecution))
             if capabilities.contains("remote.workflow.managed_transfers") {
                 refreshed.formUnion(capabilities.intersection(transfers))
+                if remoteExchangeTreeAllowed, capabilities.contains(tree) { refreshed.insert(tree) }
             }
         }
         if refreshed != hostCapabilities { hostCapabilities = refreshed }

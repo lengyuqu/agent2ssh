@@ -184,12 +184,20 @@ pub(super) enum Operation {
         transfer_id: Uuid,
         #[serde(default)]
         replace: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_destination: Option<ExchangeDestinationHint>,
     },
     Read {
         path: String,
         #[serde(default, rename = "maxBytes", alias = "max_bytes")]
         max_bytes: Option<u64>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct ExchangeDestinationHint {
+    size: Option<u64>,
+    modified_unix: Option<u64>,
 }
 
 impl Operation {
@@ -260,8 +268,14 @@ impl Operation {
                 path,
                 destination_host,
                 destination_path,
+                replace,
+                expected_destination,
                 ..
             } => {
+                ensure!(
+                    *replace || expected_destination.is_none(),
+                    "destination expectation requires replacement"
+                );
                 validate_entry(path)?;
                 validate_entry(destination_path)?;
                 ensure!(
@@ -318,16 +332,23 @@ impl Operation {
                 destination_host,
                 destination_path,
                 replace,
+                expected_destination,
                 ..
-            } => super::work_receipts::fingerprint(&(
-                "exchange",
-                route.source,
-                route.destination,
-                path,
-                destination_host,
-                destination_path,
-                replace,
-            )),
+            } => {
+                let identity = (
+                    "exchange",
+                    route.source,
+                    route.destination,
+                    path,
+                    destination_host,
+                    destination_path,
+                    replace,
+                );
+                match expected_destination {
+                    Some(version) => super::work_receipts::fingerprint(&(identity, version)),
+                    None => super::work_receipts::fingerprint(&identity),
+                }
+            }
             _ => Err(err(StatusCode::BAD_REQUEST, "transfer operation required")),
         }
     }
@@ -1183,6 +1204,7 @@ async fn run_exchange(
         destination_path,
         transfer_id,
         replace,
+        expected_destination,
     } = operation
     else {
         bail!("exchange operation required");
@@ -1199,8 +1221,17 @@ async fn run_exchange(
             agent2ssh::core::open_bound_managed_sftp(destination_host, 10, dest_route).await?;
         let destination = destination_path.clone();
         let track = transfer.clone();
+        let expected = expected_destination.clone();
         let version = tokio::task::spawn_blocking(move || {
-            remote_destination_version(&sftp, Path::new(&destination), true, &track)
+            let actual = remote_destination_version(&sftp, Path::new(&destination), true, &track)?;
+            if let Some(expected) = expected {
+                ensure!(
+                    matches!(&actual, DestinationVersion::Existing { size, modified, .. }
+                        if *size == expected.size && modified.map(|(seconds, _)| seconds) == expected.modified_unix),
+                    "the remote destination changed since preview"
+                );
+            }
+            Ok::<_, anyhow::Error>(actual)
         })
         .await??;
         stage.pin_destination(&version)?;

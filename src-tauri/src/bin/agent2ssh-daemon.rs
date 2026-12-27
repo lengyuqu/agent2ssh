@@ -1787,7 +1787,7 @@ async fn health() -> Json<serde_json::Value> {
         "ssh_available": true,
         "capabilities": ["sftp.terminal", "secrets.unlock", "hosts.write", "hosts.import_path", "hosts.fingerprint", "keys.manage", "passphrase-cache.write",
                          "host-groups.write", "proxies.write", "keys.delete", "known-hosts.import", "known-hosts.system-forget",
-                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.client_stream_recovery", "sftp.terminal.resume", "sftp.terminal.large_download", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
+                         "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.client_stream_recovery", "sftp.terminal.resume", "sftp.terminal.large_download", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.managed_exchange_tree", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
@@ -4069,24 +4069,28 @@ async fn sftp_entries(
 ) -> Result<Json<SftpListPage>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let req = body.request;
-    let command = format!("sftp ls {}", req.path);
-    let pf = preflight_guarded_request(
-        &s,
-        &auth,
-        &req.host,
-        host_tags(&req.host),
-        source_or_env_for_request(body.source, "daemon")?,
-        &command,
-        None,
-        false,
-        None,
-        None,
-    )
-    .await?;
-    sftp_list_metadata(req, Some(pf.source))
-        .await
-        .map(Json)
-        .map_err(sftp_err)
+    let bind_host = req.host.clone();
+    sftp_batch::with_bound_route(&bind_host, body.expected_route, async {
+        let command = format!("sftp ls {}", req.path);
+        let pf = preflight_guarded_request(
+            &s,
+            &auth,
+            &req.host,
+            host_tags(&req.host),
+            source_or_env_for_request(body.source, "daemon")?,
+            &command,
+            None,
+            false,
+            None,
+            None,
+        )
+        .await?;
+        sftp_list_metadata(req, Some(pf.source))
+            .await
+            .map(Json)
+            .map_err(sftp_err)
+    })
+    .await
 }
 async fn sftp_metadata(
     State(s): State<AppState>,
@@ -4332,23 +4336,27 @@ async fn sftp_file_operation(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let req = body.request;
-    let pf = preflight_guarded_request(
-        &s,
-        &auth,
-        &req.host,
-        host_tags(&req.host),
-        source_or_env_for_request(body.source, "daemon")?,
-        &req.command(),
-        None,
-        false,
-        None,
-        None,
-    )
-    .await?;
-    agent2ssh::core::sftp_file_operation_core(req, Some(pf.source))
-        .await
-        .map(Json)
-        .map_err(sftp_err)
+    let bind_host = req.host.clone();
+    sftp_batch::with_bound_route(&bind_host, body.expected_route, async {
+        let pf = preflight_guarded_request(
+            &s,
+            &auth,
+            &req.host,
+            host_tags(&req.host),
+            source_or_env_for_request(body.source, "daemon")?,
+            &req.command(),
+            None,
+            false,
+            None,
+            None,
+        )
+        .await?;
+        agent2ssh::core::sftp_file_operation_core(req, Some(pf.source))
+            .await
+            .map(Json)
+            .map_err(sftp_err)
+    })
+    .await
 }
 
 async fn sftp_upload(
@@ -4462,6 +4470,8 @@ struct SftpMkdirBody {
     source: Option<String>,
     #[serde(default)]
     exclusive: bool,
+    #[serde(default)]
+    expected_route: Option<agent2ssh::route_binding::ExpectedRoute>,
 }
 
 async fn sftp_mkdir(
@@ -4470,33 +4480,38 @@ async fn sftp_mkdir(
     Json(body): Json<SftpMkdirBody>,
 ) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    let command = format!("sftp mkdir {}", body.path);
-    let PreflightResult { source, .. } = preflight_guarded_request(
-        &s,
-        &auth,
-        &body.host,
-        host_tags(&body.host),
-        source_or_env_for_request(body.source.clone(), "daemon")?,
-        &command,
-        None,
-        false,
-        None,
-        None,
-    )
-    .await
-    .map_err(terminal_sftp::managed_preflight_error)?;
-    let outcome = if body.exclusive {
-        agent2ssh::core::sftp_mkdir_exclusive_core_with_source(
+    let bind_host = body.host.clone();
+    sftp_batch::with_bound_route(&bind_host, body.expected_route, async {
+        let command = format!("sftp mkdir {}", body.path);
+        let PreflightResult { source, .. } = preflight_guarded_request(
+            &s,
+            &auth,
             &body.host,
-            &body.path,
-            body.timeout_secs,
-            Some(source),
+            host_tags(&body.host),
+            source_or_env_for_request(body.source.clone(), "daemon")?,
+            &command,
+            None,
+            false,
+            None,
+            None,
         )
         .await
-    } else {
-        sftp_mkdir_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source)).await
-    };
-    finish_sftp_operation(outcome)
+        .map_err(terminal_sftp::managed_preflight_error)?;
+        let outcome = if body.exclusive {
+            agent2ssh::core::sftp_mkdir_exclusive_core_with_source(
+                &body.host,
+                &body.path,
+                body.timeout_secs,
+                Some(source),
+            )
+            .await
+        } else {
+            sftp_mkdir_core_with_source(&body.host, &body.path, body.timeout_secs, Some(source))
+                .await
+        };
+        finish_sftp_operation(outcome)
+    })
+    .await
 }
 
 /// Shared body of the four destructive SFTP handlers below.

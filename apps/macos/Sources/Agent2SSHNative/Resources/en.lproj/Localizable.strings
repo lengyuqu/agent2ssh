@@ -4823,3 +4823,9 @@
 "传输检查点已过期。请核对原始位置。" = "The transfer checkpoint expired. Check the original locations.";
 "凭据库仍锁定。请重新检查并填写旧库主密码。" = "The credential store is locked. Review again and enter the legacy store password.";
 "旧库主密码（自动解锁时留空）" = "Legacy store password (leave blank for automatic unlock)";
+
+"每行一个文件或目录名" = "One file or folder name per line";
+"请选择不同的 SSH 主机、绝对目录和有效的文件或目录名。" = "Select two different SSH hosts and enter absolute directories and valid file or folder names.";
+"源目录中找不到「%@」。" = "“%@” was not found in the source directory.";
+"文件将分成 %lld 批，每批最多 32 个。" = "Files will be transferred in %lld groups of up to 32.";
+"文件批次 %lld/%lld" = "File group %lld/%lld";

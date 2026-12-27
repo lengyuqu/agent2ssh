@@ -3,6 +3,9 @@ use super::*;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Operation {
     Content,
+    TreeEntries,
+    TreeResolve,
+    TreeMkdir,
     Batch,
     BatchResult,
     Ping,
@@ -17,6 +20,9 @@ impl Operation {
     pub(super) fn parse(method: &Method, path: &str) -> Option<Self> {
         match (method, path) {
             (&Method::POST, "sftp/read" | "sftp/write") => Some(Self::Content),
+            (&Method::POST, "sftp/entries") => Some(Self::TreeEntries),
+            (&Method::POST, "sftp/file") => Some(Self::TreeResolve),
+            (&Method::POST, "sftp/mkdir") => Some(Self::TreeMkdir),
             (&Method::POST, "sftp/batch") => Some(Self::Batch),
             (&Method::POST, "ping") => Some(Self::Ping),
             (&Method::POST, "local-exec") => Some(Self::LocalExec),
@@ -57,7 +63,21 @@ impl Operation {
             return Err(invalid("Expected a workflow request object"));
         }
         match self {
-            Self::Content => file_target(body, hosts)?,
+            Self::Content | Self::TreeEntries => file_target(body, hosts)?,
+            Self::TreeResolve => {
+                file_target(body, hosts)?;
+                if body["action"] != "resolve" {
+                    return Err(invalid(
+                        "Only path resolution is available through the tree route",
+                    ));
+                }
+            }
+            Self::TreeMkdir => {
+                file_target(body, hosts)?;
+                if body["exclusive"] != true {
+                    return Err(invalid("Remote tree creation requires an exclusive mkdir"));
+                }
+            }
             Self::Batch => {
                 let items = array(body, "items", 32)?;
                 for item in items {

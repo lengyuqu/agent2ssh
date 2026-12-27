@@ -3441,6 +3441,7 @@ where
     F: FnOnce(&crate::transport::Sftp, String, u64) -> Result<(String, T)> + Send + 'static,
     T: Send + 'static,
 {
+    let snapshot = snapshot.or_else(|| BATCH_SFTP_CONFIG.try_with(Clone::clone).ok());
     let source = source.unwrap_or_else(|| source_from_env("core"));
     let command = sftp_operation_command(operation, path);
     let classified =
