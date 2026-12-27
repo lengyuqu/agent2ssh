@@ -1560,7 +1560,7 @@ final class Workspace {
     }
 
     /// Resolve an approval's target within this workbench's service.
-    func approvalPrefillTarget(_ request: Approval) -> SingleTarget? {
+    private func approvalPrefillTarget(_ request: Approval) -> SingleTarget? {
         guard available else { return nil }
         let catalog = execution.model?.localEnvironments ?? localEnvironments
         let mapping = AuditTargetMapping.of(host: request.host, hosts: hosts, environments: catalog)
@@ -1572,16 +1572,21 @@ final class Workspace {
         return target
     }
 
-    func openApprovalInExecution(_ request: Approval) async {
+    func approvalExecutionPrefill(_ request: Approval) async -> (target: SingleTarget, command: String)? {
         let instance = instanceToken
         let frozenRevision = revision
         if request.host.hasPrefix("local:") { await refreshLocalEnvironments() }
         guard instanceToken == instance, revision == frozenRevision,
-              review.pending.contains(request), let target = approvalPrefillTarget(request) else {
+              review.pending.contains(request), let target = approvalPrefillTarget(request) else { return nil }
+        return (target, request.command)
+    }
+
+    func openApprovalInExecution(_ request: Approval) async {
+        guard let prefill = await approvalExecutionPrefill(request) else {
             noteError(L("当前服务无法定位审批的执行目标。"))
             return
         }
-        execution.launch(target: target, command: request.command)
+        execution.launch(target: prefill.target, command: prefill.command)
     }
 
     var canReviewApprovalNotifications: Bool {

@@ -49,14 +49,12 @@ import Testing
         let host = Agent2SSHNative.Host(name: "poc", host: "127.0.0.1", user: "fixture", port: 2222)
         let local = try request(host: "local", rewritable: false)
         let workspace = Workspace()
-        defer { workspace.execution.shutdown() }
         workspace.seedForTest(hosts: [host], approvals: [local])
-        workspace.execution.launch(target: .host("poc"), command: "echo keep this")
-        let model = try #require(workspace.execution.model)
-
-        await workspace.openApprovalInExecution(local)
-
-        let pending = try #require(model.pendingPrefill)
+        let model = ExecutionModel(workspace: workspace)
+        model.launchPrefill(target: .host("poc"), command: "echo keep this")
+        let mapping = await workspace.approvalExecutionPrefill(local)
+        let prefill = try #require(mapping)
+        let pending = model.launchPrefill(target: prefill.target, command: prefill.command)
         #expect(pending.target == .local)
         #expect(pending.command == local.command)
         #expect(pending.needsConfirmation)
@@ -68,8 +66,8 @@ import Testing
         #expect(model.singleTarget == .host("poc"))
         #expect(model.singleCommand == "echo keep this")
 
-        await workspace.openApprovalInExecution(local)
-        model.applyPrefill(try #require(model.pendingPrefill))
+        let accepted = model.launchPrefill(target: prefill.target, command: prefill.command)
+        model.applyPrefill(accepted)
         #expect(model.singleTarget == .local)
         #expect(model.singleCommand == local.command)
         #expect(model.singleRun == nil)
@@ -79,7 +77,8 @@ import Testing
         let remote = try request(host: "missing")
         let workspace = Workspace()
         workspace.seedForTest(approvals: [remote])
-        await workspace.openApprovalInExecution(remote)
+        let mapping = await workspace.approvalExecutionPrefill(remote)
+        #expect(mapping == nil)
         #expect(workspace.execution.model == nil)
         #expect(workspace.approvals == [remote])
     }
