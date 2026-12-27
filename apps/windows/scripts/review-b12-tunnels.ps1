@@ -331,6 +331,11 @@ try {
         } 'Locate did not reach the exact, locally configured host.'
         Check (Count-Is 2 3) 'Locate changed the tunnel filter.'
         Menu PageMenu MenuActivity
+        # Wait for WinUI to detach the previous flyout and switch the Pivot before reopening it.
+        Await {
+            $filter = Ui TunnelHostFilter $main
+            $null -eq (Popup MenuActivity) -and (!$filter -or $filter.Current.IsOffscreen)
+        } 'Activity navigation did not leave the tunnel page.'
         Menu PageMenu MenuTunnels
         Await { Count-Is 2 3 } 'Returning to tunnels lost the filter.'
         Click TunnelClearHostFilter $main
