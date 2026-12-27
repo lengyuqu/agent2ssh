@@ -1,0 +1,560 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
+
+namespace Agent2SSHNative;
+
+internal sealed class IndependentFilesPane
+{
+    private sealed record HostChoice(string Label, ManagedFileEndpoint Endpoint, DaemonClient? Client);
+
+    private readonly IndependentFilesWindow window;
+    private readonly string id;
+    private readonly ComboBox endpoint;
+    private readonly TextBox path;
+    private readonly TextBox search;
+    private readonly ComboBox sort;
+    private readonly TextBlock address;
+    private readonly TextBlock status;
+    private readonly ListView rows;
+    private readonly Button go, up, refresh, open, preview, mkdir, rename, delete, lookup;
+    private TerminalFileBrowser browser = new(WindowsTerminalFiles.Home(), false);
+    private HostChoice active = new("本机", ManagedFileEndpoint.Local, null);
+    private DaemonClient? listedClient;
+    private long navigation, draftVersion;
+    private bool painting, activeChange, readingPreview;
+    private (DaemonClient Client, IndependentSftpBatch Batch)? pendingReceipt;
+
+    internal Grid Root { get; }
+    internal bool ActiveChange => activeChange;
+    internal bool HasUnknown => pendingReceipt != null;
+    internal bool HasWork => activeChange || HasUnknown;
+    internal long SelectionVersion { get; private set; }
+    internal TerminalFileEntry[] Selected => rows.SelectedItems.OfType<ListViewItem>()
+        .Select(item => item.Tag).OfType<TerminalFileEntry>().OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
+    internal IndependentFileLocation? CurrentLocation => !window.ClosedWindow && browser.Settled &&
+        ReferenceEquals(listedClient, window.CurrentDaemon) &&
+        (!active.Endpoint.IsRemote || ReferenceEquals(active.Client, listedClient))
+        ? new(listedClient, active.Endpoint, browser.Path, navigation, draftVersion)
+        : null;
+
+    internal IndependentFilesPane(IndependentFilesWindow window, string heading, string id)
+    {
+        this.window = window;
+        this.id = id;
+        Root = Id(new Grid { RowSpacing = 7 }, "");
+        endpoint = Id(new ComboBox
+        {
+            Header = "文件端点", DisplayMemberPath = nameof(HostChoice.Label),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        }, "Endpoint");
+        address = Text("Address");
+        path = Id(new TextBox { Header = "目录路径", Text = browser.Path }, "Path");
+        search = Id(new TextBox { PlaceholderText = "筛选文件名", MinWidth = 148 }, "Search");
+        sort = Id(new ComboBox { ItemsSource = new[] { "名称 ↑", "名称 ↓", "大小 ↑", "大小 ↓", "修改时间 ↑", "修改时间 ↓" },
+            SelectedIndex = 0 }, "Sort");
+        status = Text("Status");
+        rows = Id(new ListView { SelectionMode = ListViewSelectionMode.Extended }, "Entries");
+        AutomationProperties.SetName(rows, heading + "文件列表");
+        go = Button("前往", "Go");
+        up = Button("上级", "Up");
+        refresh = Button("刷新", "Refresh");
+        open = Button("打开", "Open");
+        preview = Button("预览", "Preview");
+        mkdir = Button("新建目录", "Mkdir");
+        rename = Button("重命名", "Rename");
+        delete = Button("删除", "Delete");
+        lookup = Button("查询回执", "Lookup");
+        lookup.Visibility = Visibility.Collapsed;
+
+        Add(new TextBlock { Text = heading, FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        Add(endpoint);
+        Add(address);
+        Add(path);
+        Add(IndependentFilesWindow.Bar(go, up, refresh, search, sort));
+        Add(IndependentFilesWindow.Bar(open, preview, mkdir, rename, delete, lookup));
+        Add(status);
+        Add(rows, fills: true);
+        endpoint.ItemsSource = new[] { active };
+        endpoint.SelectedIndex = 0;
+        address.Text = active.Endpoint.Title;
+
+        endpoint.SelectionChanged += async (_, _) =>
+        {
+            if (painting || endpoint.SelectedItem is not HostChoice choice) return;
+            Switch(choice);
+            await Load(browser.Draft);
+        };
+        path.TextChanged += (_, _) =>
+        {
+            if (painting) return;
+            StopRead();
+            browser.SetDraft(path.Text);
+            status.Text = "按 Enter 或点击「前往」读取目录。";
+            draftVersion++;
+            UpdateButtons();
+        };
+        path.KeyDown += async (_, args) =>
+        {
+            if (args.Key == VirtualKey.Enter && go.IsEnabled)
+            {
+                args.Handled = true;
+                await Navigate(path.Text);
+            }
+        };
+        go.Click += async (_, _) => await Navigate(path.Text);
+        up.Click += async (_, _) => await Load(WindowsTerminalFiles.Parent(active.Endpoint.IsRemote, browser.Path));
+        refresh.Click += async (_, _) => await Refresh();
+        search.TextChanged += (_, _) => ShowEntries();
+        sort.SelectionChanged += (_, _) =>
+        {
+            if (sort.SelectedIndex < 0) return;
+            browser.Sort = new((FileSortKey)(sort.SelectedIndex / 2), sort.SelectedIndex % 2 == 1);
+            ShowEntries();
+        };
+        rows.SelectionChanged += (_, _) =>
+        {
+            if (painting) return;
+            SelectionVersion++;
+            UpdateButtons();
+        };
+        rows.DoubleTapped += async (_, _) =>
+        {
+            if (open.IsEnabled) await OpenDirectory();
+            else if (preview.IsEnabled) await Preview();
+        };
+        open.Click += async (_, _) => await OpenDirectory();
+        preview.Click += async (_, _) => await Preview();
+        mkdir.Click += async (_, _) => await Change(IndependentFileChange.Mkdir);
+        rename.Click += async (_, _) => await Change(IndependentFileChange.Rename);
+        delete.Click += async (_, _) => await Change(IndependentFileChange.Delete);
+        lookup.Click += async (_, _) => await CheckReceipt();
+    }
+
+    internal Task Start()
+    {
+        UpdateButtons();
+        return Load(browser.Draft);
+    }
+
+    internal void SetHosts(SharedHostRoute[] routes, DaemonClient client)
+    {
+        var choices = routes.Select(route => new HostChoice(route.Host.Name, ManagedFileEndpoint.Remote(route), client))
+            .Prepend(new HostChoice("本机", ManagedFileEndpoint.Local, null)).ToList();
+        var forActive = choices.FirstOrDefault(choice => choice.Label == active.Label &&
+            choice.Endpoint.IsRemote == active.Endpoint.IsRemote);
+        bool same = forActive != null && (active.Endpoint.Route == null ||
+            (ReferenceEquals(active.Client, client) &&
+             active.Endpoint.Route.Matches(forActive.Endpoint.Route!.Profiles, forActive.Endpoint.Route.Proxies)));
+        if (same)
+            choices[choices.IndexOf(forActive!)] = active;
+        else
+        {
+            if (forActive == null)
+            {
+                forActive = active with { Client = null };
+                choices.Add(forActive);
+            }
+            Switch(forActive);
+            status.Text = "主机路由已变化。请核对端点后刷新目录。";
+        }
+        painting = true;
+        endpoint.ItemsSource = choices;
+        endpoint.SelectedItem = active;
+        painting = false;
+        UpdateButtons();
+    }
+
+    private void Switch(HostChoice choice)
+    {
+        StopRead();
+        navigation++;
+        active = choice;
+        listedClient = null;
+        browser = new(choice.Endpoint.IsRemote ? "." : WindowsTerminalFiles.Home(), choice.Endpoint.IsRemote)
+        {
+            Sort = browser.Sort
+        };
+        address.Text = choice.Endpoint.Route is { } route
+            ? (choice.Client != null ? $"{route.Address} · {route.ChainSummary()}" : $"{route.Address} · 主机不可用")
+            : "本机 Windows";
+        ShowPath();
+        ShowEntries(preserveSelection: false);
+    }
+
+    private Task Navigate(string requested)
+    {
+        if (activeChange) return Task.CompletedTask;
+        if (active.Endpoint.IsRemote && browser.HasListing && !requested.StartsWith('/') && requested.Length > 0)
+            requested = browser.Path.TrimEnd('/') + "/" + requested;
+        return Load(requested);
+    }
+
+    internal Task Refresh() => activeChange ? Task.CompletedTask :
+        Load(browser.HasListing ? browser.Path : browser.Draft);
+
+    internal void StopRead()
+    {
+        var read = browser.Reading;
+        browser.Reading = null;
+        read?.Cancel();
+    }
+
+    private async Task<TerminalFileListing> Read(HostChoice choice, DaemonClient? client, string directory,
+        CancellationToken ct)
+    {
+        if (choice.Endpoint.Route is not { } route)
+            return await Task.Run(() => WindowsTerminalFiles.List(directory), ct);
+        if (client == null || !ReferenceEquals(choice.Client, client))
+            throw new IOException("已配置的 SSH 路由不可用，请刷新主机。");
+        return await client.ListIndependentSftp(route, directory, ct);
+    }
+
+    private async Task Load(string requested, string? message = null)
+    {
+        if (window.ClosedWindow) return;
+        StopRead();
+        long generation = ++navigation;
+        var client = window.CurrentDaemon;
+        var choice = active;
+        bool preserveSelection = browser.HasListing && requested == browser.Path &&
+            ReferenceEquals(client, listedClient);
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(window.Lifetime);
+        var ct = read.Token;
+        browser.Reading = read;
+        browser.Error = null;
+        browser.SetDraft(requested);
+        ShowPath();
+        if (!preserveSelection) ClearEntries();
+        status.Text = "正在读取目录…";
+        UpdateButtons();
+        bool OwnsRead() => !window.ClosedWindow && generation == navigation && ReferenceEquals(read, browser.Reading);
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(requested) || requested.Any(char.IsControl))
+                throw new IOException("请输入有效的目录路径。");
+            var listing = await Read(choice, client, requested, ct);
+            if (!OwnsRead()) return;
+            if (!ReferenceEquals(client, window.CurrentDaemon))
+                throw new IOException("本机 daemon 实例已变化，请刷新目录。");
+            listedClient = client;
+            browser.SetListing(listing, preserveDraft: false);
+            ShowPath();
+            ShowEntries(preserveSelection);
+            status.Text = message ?? (listing.Entries.Length == 0 ? "目录为空" : $"共 {listing.Entries.Length} 项");
+        }
+        catch (Exception ex)
+        {
+            if (!OwnsRead()) return;
+            browser.Error = SharedCoreModel.ErrorText(ex);
+            status.Text = $"读取目录失败 · {browser.Error} · 可修改路径后重试。";
+        }
+        finally
+        {
+            if (OwnsRead())
+            {
+                browser.Reading = null;
+                UpdateButtons();
+            }
+        }
+    }
+
+    private void ClearEntries()
+    {
+        browser.HasListing = false;
+        browser.Entries = [];
+        ShowEntries(preserveSelection: false);
+    }
+
+    private void ShowEntries(bool preserveSelection = true)
+    {
+        var selected = preserveSelection ? Selected : [];
+        painting = true;
+        rows.Items.Clear();
+        foreach (var entry in browser.Visible(search.Text, showHidden: true))
+        {
+            var cells = IndependentFilesWindow.Bar(new TextBlock
+            {
+                Text = entry.Name, Width = 240, TextTrimming = TextTrimming.CharacterEllipsis
+            }, new TextBlock { Text = entry.Detail, Width = 76 }, new TextBlock { Text = entry.ModifiedDisplay });
+            var item = Id(new ListViewItem { Content = cells, Tag = entry }, "Entry:" + entry.Name);
+            AutomationProperties.SetName(item, entry.Name);
+            rows.Items.Add(item);
+            if (selected.Contains(entry)) rows.SelectedItems.Add(item);
+        }
+        painting = false;
+        if (!selected.SequenceEqual(Selected)) SelectionVersion++;
+        UpdateButtons();
+    }
+
+    private void ShowPath()
+    {
+        painting = true;
+        path.Text = browser.Draft;
+        painting = false;
+    }
+
+    private void UpdateButtons()
+    {
+        if (window.ClosedWindow) return;
+        bool settled = CurrentLocation != null;
+        var client = window.CurrentDaemon;
+        var selected = Selected;
+        bool remote = active.Endpoint.IsRemote;
+        bool writable = settled && !HasWork && client != null && (!remote || client.SupportsIndependentSftpChanges);
+        endpoint.IsEnabled = path.IsEnabled = search.IsEnabled = sort.IsEnabled = !activeChange;
+        rows.IsEnabled = settled && !activeChange;
+        go.IsEnabled = refresh.IsEnabled = !activeChange;
+        up.IsEnabled = settled && !activeChange && WindowsTerminalFiles.Parent(remote, browser.Path) != browser.Path;
+        open.IsEnabled = settled && !activeChange && selected is [{ Directory: true }];
+        preview.IsEnabled = settled && !activeChange && !readingPreview && selected is [{ Regular: true }] &&
+            (!remote || client?.Supports("sftp.content.bound_route") == true);
+        mkdir.IsEnabled = writable && (!remote || client?.Supports("sftp.mkdir_exclusive") == true);
+        rename.IsEnabled = writable && selected is [{ Transferable: true }];
+        delete.IsEnabled = writable && selected.Length is > 0 and <= IndependentSftpBatch.ItemLimit &&
+            selected.All(item => item.Transferable);
+        lookup.Visibility = pendingReceipt == null ? Visibility.Collapsed : Visibility.Visible;
+        lookup.IsEnabled = pendingReceipt != null && !activeChange;
+        window.UpdateCopyButtons();
+    }
+
+    private Task OpenDirectory() => CurrentLocation is { } location && Selected is [{ Directory: true } entry]
+        ? Load(location.Join(entry.Name)) : Task.CompletedTask;
+
+    private async Task Preview()
+    {
+        if (readingPreview || CurrentLocation is not { } location || Selected is not [{ Regular: true } entry]) return;
+        long selected = SelectionVersion;
+        readingPreview = true;
+        UpdateButtons();
+        status.Text = "正在读取文本预览…";
+        try
+        {
+            if (entry.Size > IndependentSftpRead.Limit) throw new IOException("文件超过 1 MiB 预览上限。");
+            string file = location.Join(entry.Name);
+            string text;
+            if (location.Endpoint.Route is { } route && location.Client is { } client)
+            {
+                var reply = await client.ReadIndependentSftp(route, file, window.Lifetime);
+                text = reply.Text(file, entry);
+            }
+            else
+            {
+                var listing = await Read(active, location.Client, location.Directory, window.Lifetime);
+                if (CurrentLocation != location || !location.VerifyListing(listing, [entry]))
+                    throw new IOException("文件已变化，请刷新后重新选择。");
+                var reply = await Task.Run(() => MainWindow.IndependentFilesLocalPreview(file, window.Lifetime),
+                    window.Lifetime);
+                if (!reply.Ok) throw new IOException(reply.Truncated ? "文件超过 1 MiB 预览上限。" : "只能预览普通 UTF-8 文本。");
+                text = reply.Content ?? "";
+            }
+
+            if (!window.ClosedWindow && CurrentLocation == location && selected == SelectionVersion)
+            {
+                status.Text = $"文本预览已读取 · {entry.Name}";
+                var body = Id(new TextBox
+                {
+                    IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+                    Width = 470, MaxHeight = 360, Text = text
+                }, "PreviewText");
+                await window.ShowPrompt(new ContentDialog
+                {
+                    Title = $"文本预览 · {entry.Name}",
+                    Content = new StackPanel
+                    {
+                        Spacing = 7, Children = { new TextBlock
+                        {
+                            Text = $"{location.Endpoint.Title} · {file}", TextWrapping = TextWrapping.Wrap
+                        }, body }
+                    },
+                    CloseButtonText = "关闭", CloseButtonStyle = DialogButtonStyle("ClosePreview")
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!window.ClosedWindow && CurrentLocation == location && selected == SelectionVersion)
+                status.Text = $"无法预览 · {SharedCoreModel.ErrorText(ex)}";
+        }
+        finally
+        {
+            readingPreview = false;
+            UpdateButtons();
+        }
+    }
+
+    private async Task Change(IndependentFileChange action)
+    {
+        if (HasWork || CurrentLocation is not { Client: { } daemon } location) return;
+        var entries = action == IndependentFileChange.Mkdir ? [] : Selected;
+        if (action == IndependentFileChange.Rename && entries is not [{ Transferable: true }] ||
+            action == IndependentFileChange.Delete && (entries.Length is 0 or > IndependentSftpBatch.ItemLimit ||
+                entries.Any(entry => !entry.Transferable))) return;
+        var edit = new IndependentFileEdit(action, location, entries, SelectionVersion);
+        var label = action switch
+        {
+            IndependentFileChange.Mkdir => "新建目录", IndependentFileChange.Rename => "重命名", _ => "删除"
+        };
+        var summary = new StackPanel { Spacing = 8 };
+        summary.Children.Add(new TextBlock
+        {
+            Text = $"{location.Endpoint.Title} · {location.Directory}", TextWrapping = TextWrapping.Wrap
+        });
+        var name = Id(new TextBox { Header = "名称", Text = action == IndependentFileChange.Rename ? entries[0].Name : "" },
+            "MutationName");
+        if (edit.NeedsName) summary.Children.Add(name);
+        else
+        {
+            if (entries.Any(entry => entry.Directory))
+                summary.Children.Add(new TextBlock { Text = "所选目录及其内容将被永久删除。" });
+            summary.Children.Add(new ScrollViewer
+            {
+                MaxHeight = 160, Content = new TextBlock { Text = string.Join("\n", entries.Select(item => item.Name)) }
+            });
+        }
+        var dialog = Id(new ContentDialog
+        {
+            Title = action == IndependentFileChange.Delete ? "确认删除文件" : label,
+            Content = summary, PrimaryButtonText = label, CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close, IsPrimaryButtonEnabled = edit.ValidName(name.Text),
+            PrimaryButtonStyle = DialogButtonStyle("ConfirmMutation"),
+            CloseButtonStyle = DialogButtonStyle("CancelMutation")
+        }, "MutationDialog");
+        name.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = edit.ValidName(name.Text);
+        if (await window.ShowPrompt(dialog) != ContentDialogResult.Primary) return;
+
+        bool Current() => CurrentLocation == location && (action == IndependentFileChange.Mkdir ||
+            SelectionVersion == edit.SelectionVersion && Selected.SequenceEqual(edit.Entries));
+        if (!Current())
+        {
+            if (!window.ClosedWindow) status.Text = "文件端点、目录或选区已变化，操作已取消。";
+            return;
+        }
+
+        activeChange = true;
+        UpdateButtons();
+        string? result = null;
+        IndependentSftpBatch? batch = null;
+        int sent = 0;
+        try
+        {
+            status.Text = $"正在核对{label}目标…";
+            var requests = edit.Requests(name.Text);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(window.Lifetime);
+            deadline.CancelAfter(TimeSpan.FromMinutes(3));
+            var ct = deadline.Token;
+            await daemon.Verify(ct);
+            var latest = await Read(active, daemon, location.Directory, ct);
+            var proposedName = edit.NeedsName ? name.Text : null;
+            if (!Current() || !location.VerifyListing(latest, entries, proposedName))
+                throw new IOException("目录、所选文件或拟用名称已变化，请刷新后重新选择。");
+            ct.ThrowIfCancellationRequested();
+
+            if (location.Endpoint.IsRemote)
+            {
+                batch = edit.RemoteBatch(requests);
+                status.Text = $"正在{label} · 批次 {batch.BatchId:D}；如需审批，请在主窗口处理。";
+                var report = await daemon.ChangeIndependentSftp(batch, () => Interlocked.Exchange(ref sent, 1), ct);
+                result = batch.Outcome(report);
+                if (result == null) pendingReceipt = (daemon, batch);
+            }
+            else
+            {
+                int completed = await Task.Run(() =>
+                {
+                    foreach (var request in requests) WindowsTerminalFiles.Change(request);
+                    return requests.Length;
+                }, ct);
+                result = $"{label}已完成 · {completed} 项";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (batch != null && Volatile.Read(ref sent) != 0 && ex is not HttpRequestException { StatusCode: not null })
+                pendingReceipt = (daemon, batch);
+            else result = $"{label}失败 · {SharedCoreModel.ErrorText(ex)}";
+        }
+        finally
+        {
+            activeChange = false;
+            if (!window.ClosedWindow)
+            {
+                if (pendingReceipt != null)
+                    ShowUnknown(label);
+                else if (Current() && result != null)
+                    await Load(location.Directory, result);
+                else if (result != null)
+                    status.Text = result;
+                UpdateButtons();
+            }
+        }
+    }
+
+    private async Task CheckReceipt()
+    {
+        if (activeChange || pendingReceipt is not { } pending) return;
+        if (window.CurrentDaemon is not { } current || !pending.Client.SameSession(current))
+        {
+            status.Text = $"原 daemon 已变化，无法查询批次 {pending.Batch.BatchId:D}。结果仍待确认。";
+            return;
+        }
+        activeChange = true;
+        UpdateButtons();
+        try
+        {
+            var report = await current.SftpBatchStatus(pending.Batch.BatchId, window.Lifetime);
+            if (window.ClosedWindow) return;
+            if (pending.Batch.Outcome(report) is { } result)
+            {
+                pendingReceipt = null;
+                var location = CurrentLocation;
+                if (location != null) await Load(location.Directory, result);
+                else status.Text = result;
+            }
+            else ShowUnknown("文件操作");
+        }
+        catch (Exception ex)
+        {
+            if (!window.ClosedWindow)
+                status.Text = $"批次 {pending.Batch.BatchId:D} 结果待确认 · {SharedCoreModel.ErrorText(ex)}";
+        }
+        finally
+        {
+            activeChange = false;
+            UpdateButtons();
+        }
+    }
+
+    private void ShowUnknown(string label) =>
+        status.Text = $"{label}结果待确认 · 批次 {pendingReceipt!.Value.Batch.BatchId:D} · 请查询回执。";
+
+    private Style DialogButtonStyle(string suffix)
+    {
+        var style = new Style(typeof(Button));
+        style.Setters.Add(new Setter(AutomationProperties.AutomationIdProperty, id + suffix));
+        return style;
+    }
+
+    private T Id<T>(T element, string suffix) where T : FrameworkElement =>
+        IndependentFilesWindow.Id(element, id + suffix);
+
+    private Button Button(string label, string suffix) => IndependentFilesWindow.Button(label, id + suffix);
+
+    private TextBlock Text(string suffix) => Id(new TextBlock { TextWrapping = TextWrapping.Wrap }, suffix);
+
+    private void Add(FrameworkElement child, bool fills = false)
+    {
+        Grid.SetRow(child, Root.RowDefinitions.Count);
+        Root.RowDefinitions.Add(new RowDefinition { Height = fills ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+        Root.Children.Add(child);
+    }
+}
