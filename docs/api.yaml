@@ -144,6 +144,19 @@ components:
         key_type: { type: string, description: Public key type or unknown. }
         created_at: { type: string, nullable: true, format: date-time }
 
+        host_references:
+          type: array
+          description: |
+            On GET /keys, the service resolves references using its own home
+            and file system. An empty array means no current host references.
+            A missing field means references were not reported.
+          items:
+            type: object
+            required: [alias, key_path]
+            properties:
+              alias: { type: string }
+              key_path: { type: string, description: Original path stored in the host profile. }
+
     CredentialStatus:
       type: object
       required: [initialized, unlocked]
@@ -302,6 +315,16 @@ components:
               host: { type: string }
               port: { type: integer }
               username: { type: string, nullable: true }
+
+    ConnectionControlRequest:
+      type: object
+      description: |
+        Registered-service control requires the public route selected by the user.
+        The first profile must identify the host in the path. Direct clients can
+        still use the original bodyless operation.
+      required: [expected_route]
+      properties:
+        expected_route: { $ref: "#/components/schemas/ExpectedExecRoute" }
 
     ExecRequest:
       type: object
@@ -2805,6 +2828,8 @@ paths:
                       enables explicit host writes and read-only group and proxy choices.
                       `hosts.import_path` advertises the optional import request body.
                       `hosts.fingerprint` enables probing and confirming SSH host keys.
+                      `remote.workflow.connection_control` advertises route-bound
+                      SSH connection control for registered services.
                       `keys.manage` enables the managed-key inventory, algorithm query,
                       generation and import. `passphrase-cache.write` enables daemon-local
                       SSH private-key passphrase operations. `host-groups.write` and `proxies.write`
@@ -3178,6 +3203,8 @@ paths:
       description: >
         Returns metadata in filename order. Private key bytes are never returned.
         A missing or invalid public companion yields an empty public_key.
+        The host_references field reports aliases and their configured paths,
+        including paths that resolve to the managed key through a symbolic link.
       responses:
         "200":
           description: The managed inventory (possibly empty).
@@ -5533,6 +5560,10 @@ paths:
         health-snapshot with explicit hosts, expected_routes and expected_instance.
         remote.workflow.management adds host-removals, hosts/import, trust,
         host groups, proxies, approval previews, gate controls and audit maintenance.
+        With remote.workflow.connection_control on both services, an unrestricted
+        administrator binding may submit connections/{host}/connect, disconnect
+        or reconnect with a ConnectionControlRequest. A changed route or instance
+        returns 409. Read the current status after an uncertain response.
         remote.workflow.advanced adds bound sftp/read, sftp/write, sftp/batch,
         ping and local-exec. A local execution here runs on the selected service.
         remote.workflow.managed_transfers additionally allows transfer creation,
@@ -9220,6 +9251,11 @@ paths:
           in: path
           required: true
           schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectionControlRequest" }
       responses:
         "200":
           content:
@@ -9248,6 +9284,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The expected SSH route no longer matches the host configuration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "423":
           description: Execution gate paused
           content:
@@ -9268,6 +9309,11 @@ paths:
           in: path
           required: true
           schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectionControlRequest" }
       responses:
         "200":
           content:
@@ -9301,6 +9347,11 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "429":
           description: Execution limit exceeded.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The expected SSH route no longer matches the host configuration.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -13123,6 +13174,11 @@ paths:
           in: path
           required: true
           schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConnectionControlRequest" }
       responses:
         "200":
           description: Connected
@@ -13146,6 +13202,11 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "408":
           description: Approval timed out
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The expected SSH route no longer matches the host configuration.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
