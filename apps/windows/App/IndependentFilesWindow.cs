@@ -111,6 +111,16 @@ internal sealed partial class IndependentFilesWindow : Window
                 status.Text = "请先完成或取消当前文件操作。";
                 return;
             }
+            if (editor is { } editing)
+            {
+                args.Cancel = true;
+                if (!await editing.ConfirmClose() || closed || HasWork) return;
+                if (!HasUnknown)
+                {
+                    ForceClose();
+                    return;
+                }
+            }
             if (!HasUnknown) return;
             args.Cancel = true;
             if (await ShowPrompt(new ContentDialog
@@ -137,6 +147,7 @@ internal sealed partial class IndependentFilesWindow : Window
         if (closed) return;
         forceClose = true;
         prompt?.Hide();
+        editor?.ForceClose();
         Close();
     }
 
