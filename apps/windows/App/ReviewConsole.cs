@@ -90,6 +90,7 @@ public sealed partial class MainWindow
     private void StartReview(DaemonClient source)
     {
         var connection = review = new ReviewConnection(source);
+        BindAutoBackupClient(source);
         reviewClock.Start();
         _ = ReadReview(connection);
         _ = WatchEvents(connection);

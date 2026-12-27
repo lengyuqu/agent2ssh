@@ -82,6 +82,10 @@ internal sealed class DaemonApiException(string message, System.Net.HttpStatusCo
 
 internal sealed partial class DaemonClient
 {
+    internal event Action<DaemonClient, string>? BackupConfigurationChanged;
+
+    internal string BackupConfigDirectory => Normalize(config);
+
     internal async Task<Guid?> ManagementReferenceInstance(CancellationToken ct) =>
         ApprovalInstance(await VerifyHealth(ct).ConfigureAwait(false));
 
@@ -225,15 +229,35 @@ internal sealed partial class DaemonClient
                 throw new DaemonApiException(message, response.StatusCode, code, details);
             }
             var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-            if (bytes.Length == 0 && typeof(T) == typeof(JsonElement))
-                return (T)(object)default(JsonElement);
-            return JsonSerializer.Deserialize<T>(bytes, ReviewJson) ??
-                throw new InvalidDataException("daemon 返回空结果");
+            var result = bytes.Length == 0 && typeof(T) == typeof(JsonElement)
+                ? (T)(object)default(JsonElement)
+                : JsonSerializer.Deserialize<T>(bytes, ReviewJson) ?? throw new InvalidDataException("daemon 返回空结果");
+            if (Endpoint.IsLoopback && !readOnly && result is not HostEntry[] { Length: 0 } &&
+                BackupMutationKind(method, path) is { } reason)
+                BackupConfigurationChanged?.Invoke(this, reason);
+            return result;
         }
         catch (Exception ex) when (!readOnly && !ct.IsCancellationRequested &&
             (ex is HttpRequestException { StatusCode: null } or OperationCanceledException or JsonException or InvalidDataException))
         {
             throw new ManagementResultUnknownException(ex);
         }
+    }
+
+    internal static string? BackupMutationKind(HttpMethod method, string path)
+    {
+        // Registered operations use a remote-workflow prefix. Only local, confirmed
+        // configuration writes can queue an upload. Runtime start/stop is excluded.
+        var route = path.Split('?', 2)[0].Split('/');
+        return (method.Method, route) switch
+        {
+            ("PUT", ["hosts"]) or ("DELETE", ["hosts", _]) or
+                ("POST", ["hosts", "import" or "import-netcatty"]) or
+                ("POST", ["host-groups"]) or ("DELETE", ["host-groups", _]) => "主机配置变更",
+            ("POST", ["proxies"]) or ("DELETE", ["proxies", _]) => "代理配置变更",
+            ("POST", ["keys", "generate" or "import"]) or ("DELETE", ["keys", "by-name", _]) => "密钥变更",
+            ("POST", ["forwards"]) or ("DELETE", ["forwards", _]) => "隧道规则变更",
+            _ => null
+        };
     }
 }

@@ -214,8 +214,10 @@ internal sealed partial class DaemonClient
 
     /// <summary>With a download id restores that exact pulled backup; with null re-fetches the
     /// current remote backup. Never fall back to the remote backup when an id was selected.</summary>
-    internal Task<DesktopWebDavRestoreResult> RestoreWebDav(WebDavTarget target, string? downloadId, CancellationToken ct) =>
-        Manage<DesktopWebDavRestoreResult>(HttpMethod.Post, "webdav/restore", target.Request(downloadId), ct);
+    internal Task<DesktopWebDavRestoreResult> RestoreWebDav(WebDavTarget target, string? downloadId, CancellationToken ct,
+        Guid? instance = null, Action? sending = null) =>
+        Manage<DesktopWebDavRestoreResult>(HttpMethod.Post, "webdav/restore", target.Request(downloadId), ct,
+            workflowInstance: instance, sending: sending);
 
     internal Task<ContainerRuntimesResponse> ContainerRuntimes(CancellationToken ct) =>
         ReadReview<ContainerRuntimesResponse>("containers/runtimes", ct);

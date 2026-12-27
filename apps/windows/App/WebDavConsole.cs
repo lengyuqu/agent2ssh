@@ -25,7 +25,7 @@ public sealed partial class MainWindow
     private int webDavRead;
     private string? webDavNotice;
 
-    private bool WebDavOperationBusy => webDavBusy || WebDavQuickSyncBusy;
+    private bool WebDavOperationBusy => webDavBusy || WebDavQuickSyncBusy || AutoBackupBusy;
 
     private bool WebDavFormEdited() => WebDavModel.FormEdited(webDavFormTarget,
         new WebDavTarget(WebDavUrl.Text, WebDavUsername.Text, WebDavRemotePath.Text, WebDavEnabled.IsChecked == true),
@@ -34,6 +34,7 @@ public sealed partial class MainWindow
 
     private void ResetWebDavState()
     {
+        BindAutoBackupClient(null);
         webDavView = null;
         lastWebDavPull = null;
         webDavBusy = false;
@@ -57,6 +58,7 @@ public sealed partial class MainWindow
     private void PaintWebDav()
     {
         if (WebDavStatusText == null) return;
+        PaintAutoBackup();
         bool connected = client != null;
         bool supported = connected && client!.Supports("webdav.sync") && !webDavUnavailable;
         bool canBind = supported && client!.Supports("webdav.expected_target");
@@ -74,7 +76,7 @@ public sealed partial class MainWindow
         }
         var view = webDavView;
         bool ready = !WebDavOperationBusy && !webDavNeedsRefresh;
-        bool canWrite = ready && canBind && view != null;
+        bool canWrite = ready && canBind && view != null && !AutoBackupUnknown;
         bool hasPull = lastWebDavPull is { } pull && !string.IsNullOrWhiteSpace(pull.Id);
         WebDavSave.IsEnabled = ready;
         WebDavRefresh.IsEnabled = !WebDavOperationBusy;
@@ -136,6 +138,7 @@ public sealed partial class MainWindow
             webDavUnavailable = false;
             webDavNeedsRefresh = false;
             webDavView = view;
+            ObserveAutoBackupTarget(source, view);
             if (replaceDraft) webDavNotice = null;
             if (replaceDraft || !WebDavFormEdited()) FillWebDavFields(view);
         }
@@ -193,6 +196,7 @@ public sealed partial class MainWindow
             webDavUnavailable = false;
             webDavView = view;
             FillWebDavFields(view);
+            ObserveAutoBackupTarget(source, view);
             webDavNotice = "已保存 WebDAV 配置（保存成功不代表连接已测试或备份已上传）。" +
                 (view.Enabled ? "" : " 当前未启用，上传/恢复被 daemon 拒绝。") +
                 (view.Enabled && !view.SyncPasswordConfigured ? " 启用需要设置同步加密密码。" : "");
@@ -282,6 +286,12 @@ public sealed partial class MainWindow
     {
         if (client is not { } source || WebDavOperationBusy || webDavNeedsRefresh || webDavView is not { } view ||
             !source.Supports("webdav.sync") || !source.Supports("webdav.expected_target")) return;
+        if (AutoBackupUnknown)
+        {
+            webDavNotice = "上次 WebDAV 写入结果未知，请先只读回查并核对。";
+            PaintWebDav();
+            return;
+        }
 
         // Freeze the exact saved values before opening the dialog. A later read must never
         // substitute another client's settings for the destination the operator saw.
@@ -339,27 +349,55 @@ public sealed partial class MainWindow
         DesktopWebDavStatus? uploaded = null;
         DesktopWebDavRestoreResult? restored = null;
         bool attempted = false, stopped = false, targetChanged = false;
+        int sent = 0;
         CancellationToken lifecycle = review?.Token ?? CancellationToken.None;
         try
         {
             bool accepted = await ConfirmManagement(title, primary, body, async () =>
             {
                 attempted = true;
+                var ct = DaemonClient.DialogCancellation.Value;
+                AutoBackupWrite? write = null;
+                bool definitive = false;
                 try
                 {
-                    if (upload) uploaded = await source.PushWebDav(target, CancellationToken.None);
-                    else restored = await source.RestoreWebDav(target, downloadId, CancellationToken.None);
+                    Guid? instance = null;
+                    if (source.Supports("remote.workflow") && source.Endpoint.IsLoopback)
+                        instance = (await source.ReadLocalMonitorHealth(ct)).InstanceId;
+                    ct.ThrowIfCancellationRequested();
+                    if (client != source) throw new DaemonInstanceChangedException();
+                    write = BeginManualWebDavWrite(source, view);
+                    void Sending()
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        Interlocked.Exchange(ref sent, 1);
+                    }
+                    if (upload) uploaded = await source.PushWebDav(target, ct, instance, Sending);
+                    else restored = await source.RestoreWebDav(target, downloadId, ct, instance, Sending);
+                    definitive = upload ? WebDavModel.UploadConfirmed(target, uploaded!) : restored != null;
+                    if (!definitive) uploaded = null;
                 }
                 catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.PreconditionFailed)
                 {
                     // A definitive refusal. Dismiss this stale confirmation instead of offering
                     // to retry it or reporting the result of the last successful transfer.
                     targetChanged = true;
+                    definitive = true;
+                }
+                catch (HttpRequestException error) when (AutoBackupWrite.Refused(error))
+                {
+                    definitive = true;
+                    throw;
                 }
                 catch (OperationCanceledException)
                 {
                     if (!lifecycle.IsCancellationRequested) stopped = true;
                     throw;
+                }
+                finally
+                {
+                    FinishManualWebDavWrite(source, write, definitive || Volatile.Read(ref sent) == 0, targetChanged);
+                    write?.Dispose();
                 }
             }, lifecycle, target: downloadId == null ? targetText : $"已下载备份 {downloadId}");
 
@@ -385,6 +423,8 @@ public sealed partial class MainWindow
             }
             else if (!attempted)
                 webDavNotice = upload ? "已取消上传，未修改远端备份。" : "已取消恢复，本机配置未改变。";
+            else if (Volatile.Read(ref sent) == 0)
+                webDavNotice = $"未提交 WebDAV {action}。请刷新配置与本机 daemon 状态后再试。";
             else
             {
                 webDavNotice = (stopped ? $"已停止等待{action}" : $"{action}未确认") +
