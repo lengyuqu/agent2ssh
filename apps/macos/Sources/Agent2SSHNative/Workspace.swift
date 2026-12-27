@@ -4275,38 +4275,62 @@ extension Workspace: ConfigSyncService {
         return result.deleted
     }
 
+    var registeredTeamConfigTarget: RemotePaletteScope? {
+        guard supportsExtendedSettings, hostRevision != nil else { return nil }
+        return RemotePaletteScope(self)
+    }
+
     func listTemplates() async throws -> [ConfigTemplateInfo] {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.get([ConfigTemplateInfo].self, "/config/templates", revision: revision)
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        return try await daemon.get([ConfigTemplateInfo].self, "/config/templates", revision: revision,
+                                    timeout: settingsRequestTimeout(8))
     }
 
     func applyTemplate(id: String) async throws -> ConfigTemplateApplyResponse {
-        let (daemon, revision) = try configSyncService()
-        // `templateId` is the primary wire name; `postJSON` keeps the key
-        // exactly as written instead of snake-casing it.
-        return try await daemon.postJSON(
-            ConfigTemplateApplyResponse.self, "/config/templates/apply",
-            body: .object(["templateId": .string(id)]), revision: revision, timeout: 30,
-            preserveHTTPError: true)
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        // Keep the primary wire name as written instead of snake-casing it.
+        let body = JSONValue.object(["templateId": .string(id)])
+        if remoteServiceName == nil {
+            return try await daemon.postJSON(
+                ConfigTemplateApplyResponse.self, "/config/templates/apply",
+                body: body, revision: revision, timeout: 30, preserveHTTPError: true)
+        }
+        return try await registeredConfigWrite {
+            try await daemon.postJSON(
+                ConfigTemplateApplyResponse.self, "/config/templates/apply",
+                body: body, revision: revision, timeout: settingsRequestTimeout(30))
+        }
     }
 
     func exportTeamConfig() async throws -> Data {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.getRaw("/config/export", revision: revision, timeout: 30)
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        return try await daemon.getRaw("/config/export", revision: revision, timeout: settingsRequestTimeout(30))
     }
 
     func previewTeamImport(_ bundle: Data) async throws -> TeamConfigImportPreview {
-        let (daemon, revision) = try configSyncService()
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
         return try await daemon.postRaw(TeamConfigImportPreview.self, "/config/import/preview",
-                                        body: bundle, revision: revision, timeout: 30,
+                                        body: bundle, revision: revision, timeout: settingsRequestTimeout(30),
                                         preserveHTTPError: true)
     }
 
     func importTeamConfig(_ bundle: Data) async throws -> TeamConfigImportResult {
-        let (daemon, revision) = try configSyncService()
-        return try await daemon.postRaw(TeamConfigImportResult.self, "/config/import",
-                                        body: bundle, revision: revision, timeout: 60,
-                                        preserveHTTPError: true)
+        let (daemon, revision) = try configSyncService(allowRemote: supportsExtendedSettings)
+        let local = remoteServiceName == nil
+        return try await registeredConfigWrite {
+            try await daemon.postRaw(TeamConfigImportResult.self, "/config/import",
+                                     body: bundle, revision: revision, timeout: settingsRequestTimeout(60),
+                                     preserveHTTPError: local)
+        }
+    }
+
+    private func registeredConfigWrite<T>(_ operation: () async throws -> T) async throws -> T {
+        do {
+            return try await operation()
+        } catch var error as DaemonError where error.code == "remote_service_receipt_unknown" {
+            error.kind = .resultUnknown
+            throw error
+        }
     }
 
     var registeredSyncToolsTarget: RegisteredSyncToolsTarget? {

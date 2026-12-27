@@ -5243,3 +5243,7 @@
 "当前登记没有运行 Doctor 的权限。" = "This registration does not have permission to run Doctor.";
 "当前登记服务不提供 Doctor。" = "Doctor is unavailable for this registered service.";
 "无法读取登记服务 Doctor 结果。" = "The Registered Service Doctor report could not be read.";
+"导入将写入登记服务「%@」。" = "Import will write to the registered service “%@”.";
+"在此 Mac 选择或保存文件。导入会更新所选登记服务的配置。" = "Choose or save files on this Mac. Import updates the selected registered service.";
+"登记服务仅接受不含凭据的团队配置包。请选择由团队配置导出生成的文件。" = "Registered services accept team config bundles without credentials. Choose a file created by team config export.";
+"登记服务的导入预览已变化。请重新选择文件并核对预览。" = "The import preview for the registered service has changed. Select the file again and review the preview.";
