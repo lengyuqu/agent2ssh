@@ -69,7 +69,8 @@ struct ConnectionSettingsView: View {
                         if isProxy {
                             ForEach(proxies) { proxy in
                                 row(id: proxy.id, name: proxy.name,
-                                    detail: "\(proxy.protocolName.uppercased()) · \(proxy.host):\(proxy.port)") {
+                                    detail: "\(proxy.protocolName.uppercased()) · \(proxy.host):\(proxy.port)",
+                                    proxy: proxy) {
                                     proxyEditor = ProxyDraft(profile: proxy, isNew: false)
                                 }
                                 .id(proxy.id)
@@ -137,8 +138,10 @@ struct ConnectionSettingsView: View {
         }
     }
 
-    private func row(id: String, name: String, detail: String, edit: @escaping () -> Void) -> some View {
-        let count = referencingHosts(id).count
+    private func row(id: String, name: String, detail: String, proxy: HostProxy? = nil,
+                     edit: @escaping () -> Void) -> some View {
+        let hosts = referencingHosts(id)
+        let count = proxy == nil ? hosts.count : Set(hosts).count
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(name).fontWeight(.medium)
@@ -152,6 +155,10 @@ struct ConnectionSettingsView: View {
             }
             Text(L("\(detail) · \(count) 台主机")).font(.caption).foregroundStyle(.secondary)
                 .accessibilityIdentifier("\(identifier)-detail-\(id)")
+            if let proxy {
+                HostReferenceList(workspace: workspace, aliases: hosts, source: .proxy(proxy),
+                                  identifier: "proxy-locate-host-\(id)")
+            }
             Divider()
         }
         .background {
@@ -162,7 +169,12 @@ struct ConnectionSettingsView: View {
     }
 
     private func referencingHosts(_ id: String) -> [String] {
-        workspace.hosts.filter { isProxy ? $0.proxyId == id : ($0.group ?? "default") == id }.map(\.name)
+        if isProxy { return Self.proxyHostAliases(id, in: workspace.hosts) }
+        return workspace.hosts.filter { ($0.group ?? "default") == id }.map(\.name)
+    }
+
+    static func proxyHostAliases(_ id: String, in hosts: [Host]) -> [String] {
+        hosts.compactMap { $0.proxyId == id ? $0.name : nil }
     }
 
     private func prepareDeletion(id: String, name: String) {
@@ -187,6 +199,15 @@ struct ConnectionSettingsView: View {
         } catch {
             if !Task.isCancelled { message = error.localizedDescription }
             loaded = false
+            return
+        }
+        // Registered workspaces refresh their route inventory through the remote workflow.
+        if isProxy && workspace.remoteServiceName == nil {
+            do {
+                try await workspace.managementHosts(revision: revision)
+            } catch {
+                if !Task.isCancelled { message = error.localizedDescription }
+            }
         }
     }
 
