@@ -91,8 +91,8 @@ internal static class RegisteredActivityTests
         events.SetState(RegisteredActivityStreamState.Interrupted, MonitorIssue.Offline);
         var latest = events.Read(first.Revision);
         Check(latest.Events?.Length == RegisteredActivityEvents.Limit &&
-            latest.Events[0].Text == RegisteredActivityEvents.Limit.ToString() &&
-            latest.Events.All(value => value.Type == "fixture") && latest.Issue == MonitorIssue.Offline,
+            latest.Events[0].Type == "stream_interrupted" && latest.Events[1].Text == RegisteredActivityEvents.Limit.ToString() &&
+            latest.Events.Skip(1).All(value => value.Type == "fixture") && latest.Issue == MonitorIssue.Offline,
             "event history stays bounded during disconnection");
         try
         {

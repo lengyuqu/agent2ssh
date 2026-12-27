@@ -359,7 +359,7 @@ internal sealed class RegisteredActivityWindow : Window
         usageList.Visibility = sessions is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
         usageList.ItemsSource = sessions?.Select(session => $"{session.Kind} · {session.Host} · {session.Source} · " +
             $"{(session.Pending ? "待连接" : "已建立")} · {string.Join(", ", session.Tags)} · {session.Id:D}").ToArray();
-        topologyStatus.Text = (rows.Length == 0 ? "暂无可见 SSH 主机。" : "") +
+        topologyStatus.Text = (rows.Length == 0 ? "暂无可见 SSH 主机。\n" : "") +
             string.Join("\n", value.TopologyNotices);
         SetTopologyRows(graph.Nodes, selected);
         PaintTopologySelection();
@@ -368,13 +368,14 @@ internal sealed class RegisteredActivityWindow : Window
     private static TopologyGraph BuildGraph(RegisteredActivitySnapshot value)
     {
         var rows = value.Connections.Rows;
+        var byName = rows.ToDictionary(row => row.Host.Name, StringComparer.Ordinal);
         var current = TopologyModel.Build(value.Binding.Target.Label, rows.Select(row => row.Host).ToArray(),
             value.Proxies, value.Rules, value.Retained, value.Stats);
         return current with
         {
             Nodes = current.Nodes.Select(node => node.Id.Kind == TopologyKind.Daemon
                 ? node with { Label = value.Binding.Target.Alias, Facts = [$"daemon {value.Binding.Target.Peer.Version}"] }
-                : node.Id.Kind == TopologyKind.Host && value.Connections.Find(node.Id.Key)?.State is
+                : node.Id.Kind == TopologyKind.Host && byName[node.Id.Key].State is
                     RegisteredConnectionState.Unknown or RegisteredConnectionState.Unavailable
                     ? node with { State = TopologyState.Unknown, Facts = node.Facts.Take(1).ToArray() }
                     : node).ToArray()
