@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - Command editor
 
@@ -777,6 +778,7 @@ private struct ExecutionSinglePane: View {
     @Bindable var model: ExecutionModel
     let workspace: Workspace
     @State private var backgroundSubmission: TaskSubmission?
+    @State private var choosingStdinFile = false
 
     var body: some View {
         ScrollView {
@@ -808,7 +810,7 @@ private struct ExecutionSinglePane: View {
                     .accessibilityIdentifier("exec-run")
                     if workspace.supportsShared("exec.tasks") {
                         Button(L("后台执行…")) {
-                            if let request = try? model.makeSingleRequest(), let revision = workspace.hostRevision,
+                            if let request = model.prepareSingleRequest(), let revision = workspace.hostRevision,
                                let route = workspace.sharedHostRoute(request.host) {
                                 backgroundSubmission = .single(request, UUID(), revision, route)
                             }
@@ -832,6 +834,12 @@ private struct ExecutionSinglePane: View {
                                  currentCommand: model.singleCommand, remote: model.sshOnly)
             }
             .padding(14)
+        }
+        .fileImporter(isPresented: $choosingStdinFile, allowedContentTypes: [.data]) { result in
+            switch result {
+            case .success(let url): Task { await model.loadStdinFile(url) }
+            case .failure: model.reportStdinPickerError()
+            }
         }
         .sheet(item: $backgroundSubmission) { submission in
             SharedTasksView(workspace: workspace, submission: submission)
@@ -884,11 +892,38 @@ private struct ExecutionSinglePane: View {
                                                         set: { model.setSingleTimeoutText($0) }))
                         .accessibilityIdentifier("exec-timeout")
                 }
-                LabeledField(L("输出上限（MiB）")) {
-                    TextField(L("默认 4"), text: Binding(get: { model.maxOutputMiBText },
-                                                       set: { model.maxOutputMiBText = $0 }))
-                        .accessibilityIdentifier("exec-max-output")
+                LabeledField(L("输出上限")) {
+                    HStack {
+                        if model.outputLimitUnit == .bytes {
+                            TextField("4194304", text: Binding(get: { model.maxOutputBytesText ?? "" },
+                                                               set: { model.maxOutputBytesText = $0 }))
+                                .accessibilityLabel(L("输出上限（字节）"))
+                                .accessibilityIdentifier("exec-max-output-bytes")
+                        } else {
+                            TextField(L("默认 4"), text: $model.maxOutputMiBText)
+                                .accessibilityLabel(L("输出上限（MiB）"))
+                                .accessibilityIdentifier("exec-max-output")
+                        }
+                        Picker(L("输出上限单位"), selection: Binding(
+                            get: { model.outputLimitUnit }, set: { model.setOutputLimitUnit($0) }
+                        )) {
+                            ForEach(ExecutionOutputUnit.allCases, id: \.self) { unit in
+                                Text(unit.label).tag(unit)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("exec-max-output-unit")
+                        .fixedSize()
+                    }
                 }
+            }
+            if let bytes = model.effectiveOutputBytes {
+                Text(L("输出上限：\(bytes) 字节")).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("exec-max-output-effective")
+            } else if let error = model.outputLimitError {
+                Text(error).font(.caption).foregroundStyle(.red)
+                    .accessibilityIdentifier("exec-max-output-error")
             }
             LabeledField(L("原因（reason）")) {
                 TextField(L("可选：记录到审计与审批卡"), text: Binding(get: { model.reasonText },
@@ -907,14 +942,43 @@ private struct ExecutionSinglePane: View {
                         .accessibilityIdentifier("exec-side-effect")
                 }
             }
-            VStack(alignment: .leading, spacing: 3) {
+            stdinFields
+        }
+        .padding(10)
+        .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var stdinFields: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
                 Text(L("标准输入（stdin）")).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer()
+                Button(L("选择 UTF-8 文件…")) { choosingStdinFile = true }
+                    .disabled(model.singleTarget.containerTarget != nil)
+                    .accessibilityIdentifier("exec-stdin-choose")
+                Button(L("清除标准输入")) { model.clearStdin() }
+                    .disabled(model.stdinFileURL == nil && model.stdinFileError == nil && model.stdinText.isEmpty)
+                    .accessibilityIdentifier("exec-stdin-clear")
+            }
+            if let url = model.stdinFileURL {
+                Text(url.lastPathComponent)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("exec-stdin-file")
+                if model.stdinFileLoading {
+                    ProgressView(L("正在读取标准输入文件…")).controlSize(.small)
+                } else if let file = model.stdinFile, model.stdinFileError == nil {
+                    let title = file.byteCount == 0
+                        ? L("空文件 · 发送空 stdin")
+                        : (file.previewIsPartial
+                           ? L("预览前 4096 字节 · 共 \(file.byteCount) 字节")
+                           : L("文件预览 · \(file.byteCount) 字节"))
+                    OutputBlock(title: title, text: file.preview, identifier: "exec-stdin-preview", maxHeight: 100)
+                }
+            } else {
                 ZStack(alignment: .topLeading) {
-                    CommandTextEditor(
-                        text: Binding(get: { model.stdinText }, set: { model.stdinText = $0 }),
-                        identifier: "exec-stdin"
-                    )
-                    .frame(height: 54)
+                    CommandTextEditor(text: $model.stdinText, identifier: "exec-stdin")
+                        .frame(height: 54)
+                        .disabled(model.singleTarget.containerTarget != nil)
                     if model.stdinText.isEmpty {
                         Text(L("可选：写入远端命令的 stdin，发送后关闭管道"))
                             .font(.caption).foregroundStyle(.tertiary)
@@ -923,9 +987,12 @@ private struct ExecutionSinglePane: View {
                     }
                 }
             }
+            if let error = model.stdinFileError {
+                Text(error).font(.caption).foregroundStyle(.red)
+                    .accessibilityIdentifier("exec-stdin-error")
+            }
         }
-        .padding(10)
-        .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
     }
 }
 

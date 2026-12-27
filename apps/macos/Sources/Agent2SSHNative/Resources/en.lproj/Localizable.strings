@@ -4823,3 +4823,23 @@
 "传输检查点已过期。请核对原始位置。" = "The transfer checkpoint expired. Check the original locations.";
 "凭据库仍锁定。请重新检查并填写旧库主密码。" = "The credential store is locked. Review again and enter the legacy store password.";
 "旧库主密码（自动解锁时留空）" = "Legacy store password (leave blank for automatic unlock)";
+
+// M9-05 single execution inputs
+"字节" = "Bytes";
+"输出上限" = "Output limit";
+"输出上限（字节）" = "Output limit (bytes)";
+"输出上限单位" = "Output limit unit";
+"输出上限：%@ 字节" = "Output limit: %@ bytes";
+"输出上限必须是 1–4,294,967,296 之间的整数字节。" = "Enter an output limit from 1 to 4,294,967,296 whole bytes.";
+"正在读取标准输入文件…" = "Reading stdin file…";
+"选择 UTF-8 文件…" = "Choose UTF-8 File…";
+"清除标准输入" = "Clear stdin";
+"空文件 · 发送空 stdin" = "Empty file · Send empty stdin";
+"预览前 4096 字节 · 共 %@ 字节" = "First 4096 bytes · %@ total bytes";
+"文件预览 · %@ 字节" = "File preview · %@ bytes";
+"无法选择标准输入文件。请重新选择。" = "Could not select the stdin file. Choose the file again.";
+"无法读取标准输入文件。请确认文件仍可访问，或选择其他文件。" = "Could not read the stdin file. Check access or choose another file.";
+"标准输入文件必须是 UTF-8 文本。" = "The stdin file must be UTF-8 text.";
+"标准输入文件超过 2 MiB。请选择更小的文件。" = "The stdin file exceeds 2 MiB. Choose a smaller file.";
+"标准输入文件与命令构成的请求超过 2 MiB。请选择更小的文件。" = "The request with this stdin file and command exceeds 2 MiB. Choose a smaller file.";
+"标准输入文件已变化或不可读取。请重新载入文件或清除。" = "The stdin file changed or is unreadable. Reload the file or clear stdin.";
