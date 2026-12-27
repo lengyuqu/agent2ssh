@@ -69,3 +69,17 @@ python3 -B apps/macos/scripts/m8-06-live.py --app "$A2S_TEST_APP" --tool "$A2S_N
 Kubernetes 在「活动 → 容器」选择 Kubernetes，确认显示 context、namespace、Pod 和具体容器。分别打开两个容器，在真实 Terminal.app 中执行 `printf '%s\n' "$A2S_PROBE_MARKER"`，核对命中各自的标记。刷新前将测试 Pod 同名重建，再尝试打开旧结果，应提示目标变化。试验结束由测试人员清理此次自行创建的 namespace 和测试账号中的一次性 kubeconfig。不要依赖现有系统默认 context。
 
 通知测试使用唯一合成命令和输出标记。在系统横幅点击批准或拒绝后，应用的 `approval-notification-review` 必须先显示原始请求，且无论从横幅正文、按钮或通知中心点击，都只在应用内按 `approval-notification-confirm` 后才提交决定。核对回环 SSH 输出和审计条数，避免把应用内模拟入口当作已验证操作系统投递。
+
+## 同一候选包的长稳与系统检查
+
+使用装有 `websocket-client` 和 `paramiko` 的 Python 3.9+，并提供同一源码修订构建的 NativeUpdateFeed。每次复跑指定新的输出目录，留下各阶段日志和 `summary.json`。
+
+```sh
+swift build --package-path apps/macos --jobs 3 --disable-automatic-resolution --product NativeUpdateFeed
+TOOL="$(swift build --package-path apps/macos --show-bin-path)/NativeUpdateFeed"
+python3 -B -u apps/macos/scripts/m9-06-live.py --app "$APP" --tool "$TOOL" --out "$NEW_EVIDENCE_DIR"
+```
+
+默认用候选包内的 daemon 和真实 OpenSSH 复验 120 秒空闲存活、12 轮双终端与文件往返、回环黑洞检测、事件订阅恢复和资源回收。可以通过 `--seconds` 和 `--cycles` 加长验证，或以 `--transport-only` 单跑传输。加入 `--swift-live` 后使用当前源码的 Workspace 连接同一候选包的 daemon，向 AppKit 观察器注入模拟唤醒和路径变化，核对事件、状态和草稿，验证终端断开后由用户操作打开新连接。
+
+安装前提检查覆盖目标系统版本、arm64、包内可执行文件、严格签名及空 profile 的首次服务启动。发行脚本复验签名 ZIP、预检和隔离目录的失败交换及回退。需要核对 AppKit 安装和退出保护时，加入 `--ui --lock-root "$HANDOFF_DIR"`，由现有更新夹具获取共享锁，测试候选副本。物理睡眠唤醒、真实系统网络切换、最低版本 macOS 上的 Finder 安装以及正式签名与公证需要单独验收。
