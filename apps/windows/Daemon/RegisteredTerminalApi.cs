@@ -36,14 +36,21 @@ internal sealed partial class DaemonClient
     internal async Task VerifyRegisteredTerminal(RegisteredTerminalTarget target, CancellationToken ct)
     {
         if (!target.IsBound) throw new InvalidDataException(RegisteredTerminalTarget.Changed);
-        var binding = target.Binding;
-        var snapshot = await ReadRegisteredConnections(binding.Alias, ct, binding.Registry.Revision,
-            binding.Local.InstanceId, binding.Peer.InstanceId, includeStatus: false).ConfigureAwait(false);
-        if (RegisteredTerminalTarget.Refusal(snapshot.Binding) is { } refusal)
-            throw new InvalidDataException(refusal);
+        var snapshot = await ReadRegisteredTerminalWorkspace(target.Binding, ct).ConfigureAwait(false);
         if (snapshot.Find(target.Host.Name) is not { Route: { } route } row ||
             !target.Matches(new(snapshot.Binding, row.Host, route)))
             throw new InvalidDataException(RegisteredTerminalTarget.Changed);
+    }
+
+    internal async Task<RegisteredConnectionSnapshot> ReadRegisteredTerminalWorkspace(RegisteredConnectionBinding binding,
+        CancellationToken ct)
+    {
+        var snapshot = await ReadRegisteredConnections(binding.Alias, ct, binding.Registry.Revision,
+            binding.Local.InstanceId, binding.Peer.InstanceId, includeStatus: false).ConfigureAwait(false);
+        if (!binding.SameTarget(snapshot.Binding)) throw new DaemonInstanceChangedException();
+        if (RegisteredTerminalTarget.Refusal(snapshot.Binding) is { } refusal)
+            throw new InvalidDataException(refusal);
+        return snapshot;
     }
 
     internal async Task ConnectRegisteredTerminal(ClientWebSocket socket, RegisteredTerminalTarget target, CancellationToken ct)

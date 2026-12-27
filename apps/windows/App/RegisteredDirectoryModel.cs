@@ -86,38 +86,52 @@ internal sealed record RegisteredDirectoryView(RegisteredDirectoryGroup[] Groups
 
 internal sealed class RegisteredDirectoryState(RegisteredDirectoryPreferences preferences)
 {
-    private RegisteredConnectionBinding? selectedBinding;
-    private RegisteredConnectionRow? selection;
+    private sealed record Selection(RegisteredConnectionBinding Binding, RegisteredConnectionRow Row)
+    {
+        internal bool Matches(RegisteredConnectionSnapshot snapshot) => Binding.SameTarget(snapshot.Binding) &&
+            snapshot.Find(Row.Host.Name) is { } found && SameHost(Row, found);
+    }
+
+    private Selection? selection;
+    private Selection? reveal;
 
     internal RegisteredDirectoryPreferences Preferences { get; } = preferences;
     internal HostAttributeFilter Filter { get; } = new();
     internal string Query { get; set; } = "";
-    internal string? SelectedHost => selection?.Host.Name;
-    internal string? RevealedHost { get; private set; }
+    internal string? SelectedHost => (reveal ?? selection)?.Row.Host.Name;
+    internal string? RevealedHost => reveal?.Row.Host.Name;
     internal bool IsFiltering => HostDirectoryView.IsFiltering(Query, Filter);
 
     internal void Select(RegisteredConnectionSnapshot snapshot, RegisteredConnectionRow row, bool reveal = false)
     {
-        selectedBinding = snapshot.Binding;
-        selection = row;
-        RevealedHost = reveal ? row.Host.Name : null;
+        var selected = new Selection(snapshot.Binding, row);
+        if (reveal) this.reveal = selected;
+        else
+        {
+            selection = selected;
+            EndReveal();
+        }
     }
 
     internal void ValidateSelection(RegisteredConnectionSnapshot snapshot)
     {
-        if (selection == null) return;
-        var row = snapshot.Find(SelectedHost);
-        if (selectedBinding?.SameTarget(snapshot.Binding) == true && row != null &&
-            !selection.Host.ChangesConnection(row.Host) && SameRoute(selection.Route, row.Route)) return;
-        selectedBinding = null;
-        selection = null;
-        RevealedHost = null;
+        if (selection?.Matches(snapshot) == false) selection = null;
+        if (reveal?.Matches(snapshot) == false) EndReveal();
     }
+
+    internal static bool SameHost(RegisteredConnectionRow left, RegisteredConnectionRow right) =>
+        !left.Host.ChangesConnection(right.Host) && SameRoute(left.Route, right.Route);
 
     private static bool SameRoute(ExpectedExecRoute? left, ExpectedExecRoute? right) =>
         left == null || right == null ? left == right : RegisteredConnectionOperation.SameRoute(left, right);
 
-    internal void EndReveal() => RevealedHost = null;
+    internal void EndReveal() => reveal = null;
+
+    internal void ClearSelection()
+    {
+        selection = null;
+        EndReveal();
+    }
 
     internal void ClearFilters()
     {

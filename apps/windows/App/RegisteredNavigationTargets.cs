@@ -10,13 +10,20 @@ namespace Agent2SSHNative;
 // last check succeeds the destination keeps its previous selection and data.
 internal sealed partial class RegisteredConnectionsWindow
 {
-    internal string? ShowDirectory(DaemonClient source, RegisteredConnectionSnapshot fresh, string tool, string name)
+    internal string? ShowDirectory(DaemonClient source, RegisteredConnectionSnapshot fresh, string tool, string name,
+        Func<bool>? returnToOrigin = null)
     {
         if (closed || loading || Busy || HasUnknown || owner.RegisteredSettingsSource != source)
             return "登记服务连接正在处理其他请求，请稍后重试。";
-        var target = name.Length == 0 ? null : fresh.Find(name);
+        var target = CanLocate(name) ? fresh.Find(name) : null;
         if (target == null && name.Length > 0) return "此服务没有可见的同名主机，请刷新列表。";
-        ApplySnapshot(source, fresh, target);
+        if (target == null)
+        {
+            SetAlias(fresh.Binding.Alias);
+            directory?.ClearSelection();
+            DismissReveal();
+        }
+        ApplySnapshot(source, fresh, target, returnToOrigin);
         Paint();
         Activate();
         if (target != null && hosts.SelectedItem is { } row) hosts.ScrollIntoView(row);

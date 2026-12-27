@@ -14,9 +14,13 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    private sealed class TerminalTabGroup(TabViewItem item)
+    private sealed class TerminalTabGroup(TabViewItem item, DaemonClient source, RegisteredTerminalTarget? target)
     {
         internal TabViewItem Item { get; } = item;
+        internal DaemonClient Source { get; } = source;
+        internal RegisteredTerminalTarget? Target { get; } = target;
+        internal TerminalTabWorkspace Workspace { get; } = target is { } registered
+            ? TerminalTabWorkspace.Registered(registered.Binding) : TerminalTabWorkspace.Local(source.DiscoveryInstanceId);
         internal PaneLayout Layout = null!;
         internal TerminalPane Active = null!;
         internal long LastActive;
@@ -245,7 +249,7 @@ public sealed partial class MainWindow
             var py = Math.Max(1u, cellHeightPx);
             vt.Resize(columns, rows, px, py);
             var session = new PtySession(profile.Name, vt, columns, rows);
-            var group = split?.Group ?? new TerminalTabGroup(CreateTerminalTab());
+            var group = split?.Group ?? new TerminalTabGroup(CreateTerminalTab(), source, registered);
             var sameHost = Panes.Where(tab => tab.Host.Name == profile.Name &&
                 tab.RegisteredTarget?.Binding.Alias == registered?.Binding.Alias);
             int number = sameHost.Select(tab => tab.Number).DefaultIfEmpty().Max() + 1;
@@ -266,12 +270,13 @@ public sealed partial class MainWindow
                 AutomationProperties.SetAutomationId(group.Item, $"TerminalSessionTab{++nextTabId}");
                 group.Item.Tag = group;
                 AddTerminalTabMenu(group);
-                CancelTerminalTabDrag();
+                InvalidateTerminalTabMoves();
                 tabs.Add(group);
                 SshTabs.TabItems.Add(group.Item);
             }
             else
             {
+                InvalidateTerminalTabMoves();
                 group.Layout = group.Layout.Replace(split, new PaneBranch(right, new PaneLeaf(split), leaf));
                 InvalidatePaneLayout(group);
             }
@@ -614,6 +619,7 @@ public sealed partial class MainWindow
 
     private async Task RemovePane(TerminalPane pane)
     {
+        InvalidateTerminalTabMoves();
         var group = pane.Group;
         var remaining = group.Layout.Remove(pane);
         if (remaining == null)
@@ -633,7 +639,7 @@ public sealed partial class MainWindow
     private async Task RemoveTab(TerminalTabGroup group)
     {
         if (!tabs.Remove(group)) return;
-        CancelTerminalTabDrag();
+        InvalidateTerminalTabMoves();
         bool wasCurrent = currentPane?.Group == group;
         var next = wasCurrent ? tabs.MaxBy(item => item.LastActive)?.Active : currentPane;
         if (wasCurrent) SelectTerminalTab(next, show: false);

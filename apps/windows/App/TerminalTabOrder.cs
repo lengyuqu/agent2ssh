@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Agent2SSHNative;
 
@@ -30,4 +31,41 @@ internal static class TerminalTabOrder
     }
 
     internal static bool DragThreshold(double x, double y) => Math.Abs(x) >= 6 || Math.Abs(y) >= 6;
+}
+
+internal readonly record struct TerminalTabWorkspace(string? Alias, string? Revision, Guid? LocalId, Guid? PeerId)
+{
+    internal static TerminalTabWorkspace Local(Guid? instance) => new(null, null, instance, null);
+
+    internal static TerminalTabWorkspace Registered(RegisteredConnectionBinding binding) =>
+        new(binding.Alias, binding.Registry.Revision, binding.Local.InstanceId, binding.Peer.InstanceId);
+}
+
+// The frozen strip belongs to a single window. Every group that would change
+// position must still occupy the same strip and share the source workspace.
+internal sealed class TerminalTabMove<T> where T : class
+{
+    private readonly T[] order;
+    private readonly TerminalTabWorkspace?[] workspaces;
+    private readonly int from;
+
+    internal TerminalTabMove(List<T> tabs, T source, Func<T, TerminalTabWorkspace?> workspace)
+    {
+        order = tabs.ToArray();
+        workspaces = order.Select(workspace).ToArray();
+        from = Array.IndexOf(order, source);
+    }
+
+    internal T? Adjacent(int direction) => from >= 0 && from + direction >= 0 && from + direction < order.Length
+        ? order[from + direction] : null;
+
+    internal bool CanMove(List<T> tabs, T target, Func<T, TerminalTabWorkspace?> workspace)
+    {
+        if (from < 0 || workspaces[from] is not { } expected || !tabs.SequenceEqual(order)) return false;
+        int to = Array.IndexOf(order, target);
+        if (to < 0 || to == from) return false;
+        for (int index = Math.Min(from, to); index <= Math.Max(from, to); index++)
+            if (workspaces[index] != expected || workspace(order[index]) != expected) return false;
+        return true;
+    }
 }

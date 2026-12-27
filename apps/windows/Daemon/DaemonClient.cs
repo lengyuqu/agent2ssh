@@ -88,6 +88,7 @@ internal sealed partial class DaemonClient : IDisposable
     private readonly HttpClient managementHttp;
     private readonly HttpClient filesHttp;
     internal int Pid { get; }
+    internal Guid? DiscoveryInstanceId { get; private set; }
     internal string? DaemonVersion { get; private set; }
     internal Uri Endpoint => http.BaseAddress!;
     private readonly string config;
@@ -201,7 +202,8 @@ internal sealed partial class DaemonClient : IDisposable
                     var client = new DaemonClient(endpoint, status, version);
                     try
                     {
-                        await client.Verify(ct);
+                        var health = await client.VerifyHealth(ct);
+                        client.DiscoveryInstanceId = MonitorInstanceId(health);
                         string token = (await File.ReadAllTextAsync(status.GetProperty("token_path").GetString()!, ct)).Trim();
                         client.http.DefaultRequestHeaders.Authorization =
                             client.managementHttp.DefaultRequestHeaders.Authorization =
@@ -238,6 +240,16 @@ internal sealed partial class DaemonClient : IDisposable
     }
 
     internal async Task Verify(CancellationToken ct) => _ = await VerifyHealth(ct).ConfigureAwait(false);
+
+    internal async Task VerifyTerminalWorkspace(CancellationToken ct)
+    {
+        var health = await VerifyHealth(ct).ConfigureAwait(false);
+        if (DiscoveryInstanceId != MonitorInstanceId(health)) throw new DaemonInstanceChangedException();
+    }
+
+    private static Guid? MonitorInstanceId(JsonElement health) =>
+        health.TryGetProperty("instance_id", out var value) && value.ValueKind == JsonValueKind.String &&
+        value.TryGetGuid(out var instance) && instance != Guid.Empty ? instance : null;
 
     private async Task<JsonElement> VerifyHealth(CancellationToken ct)
     {
