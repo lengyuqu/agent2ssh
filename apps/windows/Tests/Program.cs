@@ -18,6 +18,8 @@ try
     RemoteEnvironmentTests.Verify();
     RemoteContainerTests.Verify();
     ExecutionInputTests.Verify();
+    DirectoryMergeTests.Verify();
+    Console.WriteLine("PASS terminal directory merge plans and wire conditions");
     TerminalTransferTests.Verify();
     FileBrowserTests.Verify();
     AdvancedSftpTests.Verify();
