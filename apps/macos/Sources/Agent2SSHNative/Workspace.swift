@@ -66,6 +66,7 @@ final class Workspace {
         let identity = ContainerCaptureTarget(target)
         let session = TerminalSession(profile: Host(name: identity.host, host: target.containerName), number: 1)
         session.view.copyCenter = clipboard
+        session.allowsClipboardOffers = false
         session.view.setAccessibilityLabel(L("容器终端") + " " + target.containerName)
         session.view.activatePane = { [weak session] in session?.focus() }
         containerTerminal = session

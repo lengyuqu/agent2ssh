@@ -4895,3 +4895,6 @@
 "标准输入文件超过 2 MiB。请选择更小的文件。" = "The stdin file exceeds 2 MiB. Choose a smaller file.";
 "标准输入文件与命令构成的请求超过 2 MiB。请选择更小的文件。" = "The request with this stdin file and command exceeds 2 MiB. Choose a smaller file.";
 "标准输入文件已变化或不可读取。请重新载入文件或清除。" = "The stdin file changed or is unreadable. Reload the file or clear stdin.";
+"终端请求写入剪贴板" = "Terminal requests clipboard access";
+"「%@」请求复制 %@ 字节。确认后将脱敏并替换剪贴板中的内容。" = "%@ requests to copy %@ bytes. Confirm to redact the text and replace the clipboard contents.";
+"脱敏并复制" = "Redact and Copy";
