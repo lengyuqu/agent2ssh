@@ -37,6 +37,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     let workspace = Workspace()
     let preferences = LifecyclePreferences()
     private let exit = ExitProtection()
+    private let systemConnectionMonitor = SystemConnectionMonitor()
     private var instance: ProfileInstance?
     private var statusItem: LifecycleStatusItem?
     private weak var mainWindow: NSWindow?
@@ -69,6 +70,9 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
         workspace.recovery.beginApplicationDiagnostics(directory: workspace.diagnostics.directory,
                                                        bundleID: Bundle.main.bundleIdentifier)
         workspace.start()
+        systemConnectionMonitor.start { [weak self] trigger in
+            self?.workspace.recoverSystemConnection(trigger)
+        }
         NativeUpdater.shared.start { [weak self] completion in
             guard let self else { completion(false); return }
             self.requestUpdateInstallation(completion)
@@ -141,6 +145,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
         exit.finish {
             statusItem?.remove()
             if started {
+                systemConnectionMonitor.stop()
                 workspace.recovery.finish()
                 workspace.remoteWorkflow.stop()
                 workspace.stop()
