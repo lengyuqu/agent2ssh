@@ -2,7 +2,12 @@ import SwiftUI
 
 struct RemoteManagementView: View {
     let workspace: Workspace
+    let location: RemoteManagementLocation?
     let openAudit: () -> Void
+    let openRelatedHost: () -> Void
+    let sourceChanged: (NavigationModule?) -> Void
+    @State private var settingsSection: RemoteServiceSettingsSection = .snapshots
+    @State private var proxyLocation: RemoteManagementLocation?
     @State private var page: Page = .hosts
     @State private var hostAction: HostAction?
     @State private var importKind: ImportKind?
@@ -22,6 +27,17 @@ struct RemoteManagementView: View {
 
     private var shownHosts: [Host] { workspace.hosts.filter { $0.matches(query) } }
 
+    private var source: NavigationModule? {
+        switch page {
+        case .hosts, .groups: return .hosts
+        case .proxies: return .proxies
+        case .settings: return settingsSection.module
+        case .containers: return .containers
+        case .review: return .approvals
+        case .environments: return .residentSessions
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -29,11 +45,11 @@ struct RemoteManagementView: View {
                     Text(L("管理远程服务 · \(service)")).font(.headline)
                 }
                 Spacer()
-                if workspace.canMaintainAudit {
+                if RemoteManagementDestination.audit.isAvailable(in: workspace) {
                     Button(L("审计管理"), systemImage: "archivebox", action: openAudit)
                         .accessibilityIdentifier("remote-management-audit")
                 }
-                if workspace.canManageKeys {
+                if RemoteManagementDestination.keys.isAvailable(in: workspace) {
                     Button(L("受管 SSH 密钥"), systemImage: "key") { showingKeys = true }
                         .accessibilityIdentifier("remote-management-keys")
                 }
@@ -44,8 +60,10 @@ struct RemoteManagementView: View {
                 Text(L("主机")).tag(Page.hosts)
                 if workspace.canWriteGroups { Text(L("分组")).tag(Page.groups) }
                 if workspace.canWriteProxies { Text(L("代理")).tag(Page.proxies) }
-                if workspace.remoteServiceManagementSupported {
+                if RemoteManagementDestination.environments.isAvailable(in: workspace) {
                     Text(L("环境")).tag(Page.environments)
+                }
+                if RemoteManagementDestination.containers.isAvailable(in: workspace) {
                     Text(L("容器")).tag(Page.containers)
                 }
                 Text(L("设置")).tag(Page.settings)
@@ -54,31 +72,29 @@ struct RemoteManagementView: View {
             .pickerStyle(.segmented).labelsHidden().padding(.horizontal, 12)
             .accessibilityIdentifier("remote-management-section")
             Divider().padding(.top, 8)
-            switch page {
-            case .hosts:
-                hostList
-            case .groups:
-                ConnectionSettingsView(workspace: workspace, isProxy: false, revision: workspace.hostRevision)
-            case .proxies:
-                ConnectionSettingsView(workspace: workspace, isProxy: true, revision: workspace.hostRevision)
-            case .environments:
-                RemoteServiceEnvironmentsView(workspace: workspace)
-            case .containers:
-                RemoteServiceContainersView(workspace: workspace)
-            case .settings:
-                RemoteServiceSettingsView(workspace: workspace)
-            case .review:
-                ApprovalReviewSettingsView(workspace: workspace)
+            if page == .hosts || destinationForPage.isAvailable(in: workspace) {
+                selectedPage
+            } else {
+                Text(L("当前服务不提供此模块"))
+                    .foregroundStyle(.secondary).padding()
+                    .accessibilityIdentifier("remote-management-destination-unavailable")
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("remote-management-panel")
         .sheet(isPresented: $showingKeys) {
-            ManagedKeysView(workspace: workspace)
+            ManagedKeysView(workspace: workspace, onLocated: openRelatedHost)
                 .frame(width: 620, height: 490)
         }
+        .onChange(of: location, initial: true) { _, value in
+            if let value { navigate(value) }
+        }
+        .onChange(of: source, initial: true) { _, value in sourceChanged(value) }
+        .onChange(of: page) { _, value in
+            if value != .proxies { proxyLocation = nil }
+        }
         .onChange(of: workspace.remoteApprovalRecoveryRequested, initial: true) { _, requested in
-            if requested {
+            if requested, RemoteManagementDestination.review.isAvailable(in: workspace) {
                 page = .review
                 workspace.remoteApprovalRecoveryRequested = false
             }
@@ -106,6 +122,66 @@ struct RemoteManagementView: View {
         }
         .onChange(of: workspace.hosts.map(\.name)) { _, current in
             selected.formIntersection(Set(current))
+        }
+    }
+
+    private var destinationForPage: RemoteManagementDestination {
+        switch page {
+        case .hosts: return .hosts
+        case .groups: return .groups
+        case .proxies: return .proxies
+        case .environments: return .environments
+        case .containers: return .containers
+        case .settings: return .hosts // Settings displays its own availability and transport messages.
+        case .review: return .review
+        }
+    }
+
+    @ViewBuilder private var selectedPage: some View {
+        switch page {
+        case .hosts:
+            hostList
+        case .groups:
+            ConnectionSettingsView(workspace: workspace, isProxy: false, revision: workspace.hostRevision)
+        case .proxies:
+            ConnectionSettingsView(workspace: workspace, isProxy: true, revision: workspace.hostRevision,
+                                   remoteProxyLocation: proxyLocation, onLocated: openRelatedHost)
+        case .environments:
+            RemoteServiceEnvironmentsView(workspace: workspace)
+        case .containers:
+            RemoteServiceContainersView(workspace: workspace)
+        case .settings:
+            RemoteServiceSettingsView(workspace: workspace, section: $settingsSection)
+        case .review:
+            ApprovalReviewSettingsView(workspace: workspace)
+        }
+    }
+
+    private func navigate(_ location: RemoteManagementLocation) {
+        guard location.matches(workspace) else {
+            workspace.noteAction(L("导航来源已变化，请重新选择。"))
+            return
+        }
+        switch location.destination {
+        case .hosts: page = .hosts
+        case .importSSH:
+            page = .hosts
+            importKind = .config
+        case .groups: page = .groups
+        case .proxies:
+            proxyLocation = nil
+            page = .proxies
+        case .proxy:
+            proxyLocation = location
+            page = .proxies
+        case .keys: showingKeys = true
+        case .environments: page = .environments
+        case .containers: page = .containers
+        case .settings(let section):
+            settingsSection = section
+            page = .settings
+        case .review: page = .review
+        case .audit: openAudit()
         }
     }
 
@@ -170,6 +246,20 @@ struct RemoteManagementView: View {
                         .toggleStyle(.checkbox)
                         .accessibilityIdentifier("remote-management-select-\(host.name)")
                     Text(host.address).font(.caption).foregroundStyle(.secondary)
+                    if workspace.canWriteProxies, let route = workspace.sharedHostRoute(host.name),
+                       let proxy = route.proxies.first(where: { $0.id == host.proxyId }) {
+                        let target = RemotePaletteHost(host.name, workspace: workspace)
+                        let location = RemoteManagementLocation(.proxy(proxy), workspace: workspace)
+                        Button(proxy.name, systemImage: "network") {
+                            guard target.matches(workspace) else {
+                                workspace.noteAction(L("导航来源已变化，请重新选择。"))
+                                return
+                            }
+                            navigate(location)
+                        }
+                        .help(L("定位代理"))
+                        .accessibilityIdentifier("remote-management-locate-proxy-\(host.name)")
+                    }
                     Spacer()
                     Button(L("编辑…")) { hostAction = .edit(host) }
                         .disabled(!workspace.canWriteHosts)

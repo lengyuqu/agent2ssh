@@ -14,6 +14,7 @@ struct AuditView: View {
     /// visibility guard instead would deliver text into a pane nobody is looking
     /// at.
     var goToTerminal: (() -> Void)?
+    var exportOnly = false
     @State private var draft = AuditQuery()
     @State private var localFilters = AuditLocalFilters()
     @State private var display = AuditDisplay()
@@ -108,7 +109,7 @@ struct AuditView: View {
                         .frame(maxWidth: .infinity)
                         .accessibilityIdentifier("audit-load-more")
                 }
-                if let entry = detailEntry(matches) {
+                if !exportOnly, let entry = detailEntry(matches) {
                     Divider()
                     if let plan = pendingQuickTerminal {
                         quickTerminalConfirm(plan)
@@ -275,7 +276,7 @@ struct AuditView: View {
                     .disabled(selected.isEmpty)
                     .accessibilityIdentifier("audit-copy-selected")
                 exportMenu(rows: rows, matches: matches, selected: selected)
-                AuditMaintenanceMenu(workspace: workspace)
+                if !exportOnly { AuditMaintenanceMenu(workspace: workspace) }
                 if exporter.busy {
                     ProgressView().controlSize(.small)
                     Text(L("正在导出…")).font(.caption).foregroundStyle(.secondary)

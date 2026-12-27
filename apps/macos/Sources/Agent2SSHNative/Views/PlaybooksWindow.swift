@@ -116,8 +116,8 @@ final class PlaybooksCoordinator {
             guard let self, let workspace, let store else { return }
             while store.loading, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(30)) }
             guard !Task.isCancelled, scope.matches(workspace) else { return }
-            if name.map({ wanted in !store.documents.contains(where: { $0.name == wanted }) })
-                ?? store.documents.isEmpty {
+            if section == .delete || (name.map({ wanted in !store.documents.contains(where: { $0.name == wanted }) })
+                ?? store.documents.isEmpty) {
                 await store.reload()
             }
             guard !Task.isCancelled, scope.matches(workspace),
@@ -504,7 +504,8 @@ private struct PlaybookDetailPane: View {
                 }
                 .onChange(of: store.paletteFocus, initial: true) { _, focus in
                     guard let focus, focus.section != .list else { return }
-                    reader.scrollTo(focus.section, anchor: .top)
+                    reader.scrollTo(focus.section == .delete ? RemotePaletteRequest.PlaybookSection.edit : focus.section,
+                                    anchor: .top)
                 }
             }
             .accessibilityIdentifier("playbook-detail")

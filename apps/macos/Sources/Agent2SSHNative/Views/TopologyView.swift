@@ -46,6 +46,10 @@ final class TopologyCoordinator {
         }
     }
 
+    func showTunnels(_ target: TopologyTunnelTarget, from scope: TopologyNavigationScope) {
+        reveal = Reveal(scope: scope, destination: .tunnels(target))
+    }
+
     func clearReveal() { reveal = nil }
 
     func launch(selecting nodeID: String? = nil, kind: TopologyNode.Kind? = nil, query: String? = nil) {
@@ -147,12 +151,22 @@ private enum TopologyStateFilter: String, CaseIterable, Identifiable {
 struct TopologyView: View {
     let workspace: Workspace
     var coordinator: TopologyCoordinator?
+    var navigateRemote: ((RemoteTopologyDestination, TopologyNavigationScope) -> TopologyNavigationIssue?)?
     @State private var initialSelection: String?
     @State private var initialKind: TopologyNode.Kind?
     @State private var initialQuery: String
 
     @State private var graph = TopologyGraph(nodes: [], edges: [], issues: [], online: false, statsAvailable: false)
-    @State private var graphScope: TopologyNavigationScope?
+    @State private var graphInputs: TopologyBuildInputs?
+    private var graphScope: TopologyNavigationScope? { graphInputs?.scope }
+
+    private var graphVisible: Bool {
+        guard !graph.nodes.isEmpty else { return false }
+        let current = signature
+        guard let access = current.remoteAccess else { return true }
+        return access == graphInputs?.remoteAccess && graphScope == current.scope
+            && graphInputs?.routes == current.routes
+    }
     @State private var navigationIssue: TopologyNavigationIssue?
     @State private var layout = TopologyLayout(positions: [:], columns: [:], size: (320, 200))
     @State private var loaded = false
@@ -171,9 +185,11 @@ struct TopologyView: View {
     @FocusState private var searchFocused: Bool
 
     init(workspace: Workspace, coordinator: TopologyCoordinator? = nil,
-         initialSelection: String? = nil, initialKind: TopologyNode.Kind? = nil, initialQuery: String = "") {
+         initialSelection: String? = nil, initialKind: TopologyNode.Kind? = nil, initialQuery: String = "",
+         navigateRemote: ((RemoteTopologyDestination, TopologyNavigationScope) -> TopologyNavigationIssue?)? = nil) {
         self.workspace = workspace
         self.coordinator = coordinator
+        self.navigateRemote = navigateRemote
         _initialSelection = State(initialValue: initialSelection)
         _initialKind = State(initialValue: initialKind)
         _initialQuery = State(initialValue: initialQuery)
@@ -194,8 +210,13 @@ struct TopologyView: View {
                     .padding(.horizontal, 12).padding(.vertical, 6)
                     .accessibilityIdentifier("topology-navigation-message")
             }
-            if graph.nodes.isEmpty {
-                emptyState
+            if !graphVisible {
+                if workspace.remoteServiceName != nil && workspace.available {
+                    ProgressView(L("加载中")).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("topology-loading")
+                } else {
+                    emptyState
+                }
             } else {
                 GeometryReader { geometry in
                     let narrow = geometry.size.width < 730
@@ -209,16 +230,31 @@ struct TopologyView: View {
                 }
             }
             Divider()
-            legendAndIssues
+            if graphVisible { legendAndIssues }
         }
-        .relatedNavigation(.topology, workspace: workspace, host: selectedID.flatMap(graph.node)?.alias)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if workspace.remoteServiceName == nil {
+                let scope = ModuleNavigationScope(workspace, host: selectedID.flatMap(graph.node)?.alias)
+                RelatedNavigation(source: .topology, workspace: workspace) { module in
+                    ModuleNavigationRequest(module: module, scope: scope).send()
+                }
+            }
+        }
         .background(NativeAppColors.canvas)
         .task(id: signature) { await recompute() }
         .onAppear {
             refreshWorkspace()
             // Tunnel counters and states are polled through the existing
             // read-only TunnelStore poll while the topology window is visible.
-            workspace.tunnels.startPolling()
+            if workspace.remoteServiceName == nil { workspace.tunnels.startPolling() }
+        }
+        .task(id: workspace.remoteServiceName == nil ? nil : workspace.remoteOverviewAuditAvailable) {
+            guard workspace.remoteServiceName != nil else { return }
+            guard workspace.remoteOverviewAuditAvailable else { return }
+            while !Task.isCancelled {
+                workspace.refreshTopology()
+                do { try await Task.sleep(for: .seconds(6)) } catch { return }
+            }
         }
         .onDisappear { workspace.tunnels.stopPolling() }
         .onReceive(NotificationCenter.default.publisher(for: .topologySelectRequest)) { note in
@@ -237,13 +273,17 @@ struct TopologyView: View {
     /// A graph snapshot excludes tunnel traffic counters, which the detail
     /// pane reads directly while the graph remains in place.
     private var signature: TopologyBuildInputs {
-        TopologyBuildInputs(
-            scope: TopologyNavigationScope(workspace), hosts: workspace.hosts, proxies: workspace.proxies,
-            rules: workspace.tunnels.rules, stats: workspace.tunnels.stats,
-            statsAvailable: workspace.tunnels.capability == .live,
-            connections: workspace.connections, online: workspace.available,
-            connectionsKnown: workspace.connectionsLoaded, terminalCounts: workspace.topologyTerminalCounts,
-            daemon: workspace.topologyDaemonFacts)
+        let remote = workspace.remoteServiceName != nil
+        let access = remote ? TopologyRegisteredAccess(workspace) : nil
+        let tunnels = access?.tunnels ?? true
+        return TopologyBuildInputs(
+            scope: TopologyNavigationScope(workspace), hosts: workspace.hosts, proxies: workspace.topologyProxies,
+            rules: tunnels ? workspace.tunnels.rules : [], stats: tunnels ? workspace.tunnels.stats : [:],
+            statsAvailable: tunnels && workspace.tunnels.capability == .live,
+            connections: !remote || workspace.connectionsLoaded ? workspace.connections : [],
+            online: workspace.available, connectionsKnown: workspace.connectionsLoaded,
+            terminalCounts: workspace.topologyTerminalCounts, daemon: workspace.topologyDaemonFacts,
+            routes: workspace.remoteTopologyRoutes, remoteAccess: access)
     }
 
     private func refreshWorkspace() {
@@ -263,22 +303,27 @@ struct TopologyView: View {
             let result = await Task.detached(priority: .userInitiated) { inputs.build() }.value
             guard generation == token, !Task.isCancelled else { return }
             computing = false
-            apply(result.0, result.1, scope: inputs.scope)
+            guard inputs == signature else { return }
+            apply(result.0, result.1, inputs: inputs)
         } else {
             computing = false
             let result = inputs.build()
-            apply(result.0, result.1, scope: inputs.scope)
+            apply(result.0, result.1, inputs: inputs)
         }
     }
 
     @MainActor
-    private func apply(_ graph: TopologyGraph, _ layout: TopologyLayout, scope: TopologyNavigationScope) {
-        let changedScope = graphScope.map { $0 != scope } ?? false
+    private func apply(_ graph: TopologyGraph, _ layout: TopologyLayout, inputs: TopologyBuildInputs) {
+        let changedScope = graphInputs.map {
+            $0.scope != inputs.scope || $0.remoteAccess != inputs.remoteAccess
+        } ?? false
+        let selectedAlias = selectedID.flatMap(self.graph.node)?.alias
+        let routeChanged = selectedAlias.map { graphInputs?.routes[$0] != inputs.routes[$0] } ?? false
         self.graph = graph
-        graphScope = scope
+        graphInputs = inputs
         self.layout = layout
         loaded = true
-        if changedScope {
+        if changedScope || routeChanged {
             initialSelection = nil
             if selectedID != nil { navigationIssue = .snapshotChanged }
             selectedID = nil
@@ -339,6 +384,11 @@ struct TopologyView: View {
         }
     }
 
+    private func kindTitle(_ kind: TopologyNode.Kind) -> String {
+        if kind == .daemon, workspace.remoteServiceName != nil { return L("登记服务") }
+        return kind.title
+    }
+
     private var searchFilters: some View {
         HStack(spacing: 8) {
             TextField(L("搜索拓扑节点"), text: $query)
@@ -350,7 +400,7 @@ struct TopologyView: View {
             Picker("", selection: $kindFilter) {
                 Text(L("全部类型")).tag(TopologyNode.Kind?.none)
                 ForEach(TopologyNode.Kind.allCases) { kind in
-                    Text(kind.title).tag(Optional(kind))
+                    Text(kindTitle(kind)).tag(Optional(kind))
                 }
             }
             .labelsHidden().frame(width: 104)
@@ -467,7 +517,9 @@ struct TopologyView: View {
                 }
 
                 if graph.nodes.count == 1, graph.online, workspace.hostsLoaded {
-                    Text(L("当前仅有本地 daemon。配置主机、代理或隧道后会显示在拓扑中。"))
+                    Text(workspace.remoteServiceName == nil
+                         ? L("当前仅有本地 daemon。配置主机、代理或隧道后会显示在拓扑中。")
+                         : L("此登记服务暂无可见的主机、代理或隧道。"))
                         .font(.caption).padding(8)
                         .background(NativeAppColors.chrome, in: RoundedRectangle(cornerRadius: 6))
                         .padding(12)
@@ -571,7 +623,7 @@ struct TopologyView: View {
                     .foregroundStyle(runtimeColor(node.runtime))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(node.label).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
-                    Text("\(node.kind.title) · \(node.runtime.title)")
+                    Text("\(kindTitle(node.kind)) · \(node.runtime.title)")
                         .font(.system(size: 9.5)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -595,7 +647,7 @@ struct TopologyView: View {
     }
 
     private func accessibilityLabel(_ node: TopologyNode) -> String {
-        var parts = [L("\(node.kind.title)：\(node.label)"), node.runtime.title]
+        var parts = [L("\(kindTitle(node.kind))：\(node.label)"), node.runtime.title]
         if !node.missingReferences.isEmpty { parts.append(L("有缺失引用")) }
         if node.inCycle { parts.append(L("处于跳板循环")) }
         return parts.joined(separator: L("，"))
@@ -617,7 +669,7 @@ struct TopologyView: View {
                     }
                     HStack(spacing: 6) {
                         Circle().fill(runtimeColor(node.runtime)).frame(width: 8, height: 8)
-                        Text(L("\(node.kind.title) · 实际状态：\(node.runtime.title)"))
+                        Text(L("\(kindTitle(node.kind)) · 实际状态：\(node.runtime.title)"))
                             .font(.caption).foregroundStyle(.secondary)
                             .accessibilityIdentifier("topology-node-runtime")
                     }
@@ -682,7 +734,7 @@ struct TopologyView: View {
                                 Image(systemName: node.kind.systemImage).font(.caption2)
                                 VStack(alignment: .leading, spacing: 0) {
                                     Text(node.label).font(.caption).lineLimit(1)
-                                    Text("\(node.kind.title) · \(node.runtime.title)")
+                                    Text("\(kindTitle(node.kind)) · \(node.runtime.title)")
                                         .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
@@ -729,11 +781,47 @@ struct TopologyView: View {
             navigationIssue = .snapshotChanged
             return
         }
-        guard let coordinator else {
+        if let navigateRemote {
+            guard let inputs = currentRemoteInputs() else { return }
+            switch TopologyModel.navigation(request, in: workspace, from: graphScope) {
+            case .failure(let issue):
+                navigationIssue = issue
+            case .success(let destination):
+                if case .proxy(let proxy) = destination, !inputs.proxies.contains(proxy) {
+                    navigationIssue = .snapshotChanged
+                } else if case .tunnels(let target) = destination,
+                          let frozen = target.frozenRules, !frozen.allSatisfy(inputs.rules.contains) {
+                    navigationIssue = .snapshotChanged
+                } else {
+                    navigationIssue = navigateRemote(.link(destination), graphScope)
+                }
+            }
+        } else if let coordinator {
+            navigationIssue = coordinator.navigate(request, in: workspace, from: graphScope)
+        } else {
             navigationIssue = .destinationUnavailable
+        }
+    }
+
+    private func currentRemoteInputs() -> TopologyBuildInputs? {
+        guard let graphInputs, workspace.available, workspace.isPresentedService,
+              graphInputs.scope == TopologyNavigationScope(workspace),
+              graphInputs.remoteAccess == signature.remoteAccess,
+              graphInputs.routes == workspace.remoteTopologyRoutes
+        else {
+            navigationIssue = .snapshotChanged
+            return nil
+        }
+        return graphInputs
+    }
+
+    private func openRemoteHost(_ action: RemoteTopologyHostAction, alias: String) {
+        guard let inputs = currentRemoteInputs(), let navigateRemote else { return }
+        guard let route = inputs.routes[alias], route == workspace.remoteTopologyRoutes[alias] else {
+            navigationIssue = .snapshotChanged
             return
         }
-        navigationIssue = coordinator.navigate(request, in: workspace, from: graphScope)
+        navigationIssue = navigateRemote(.host(action, alias: alias, route: route), inputs.scope)
     }
 
     private func withCurrentNode(host: String? = nil, tunnel: String? = nil, _ action: () -> Void) {
@@ -749,6 +837,24 @@ struct TopologyView: View {
     }
 
     private func openTunnels(host: String? = nil, tunnel: String? = nil) {
+        if let navigateRemote {
+            guard let inputs = currentRemoteInputs() else { return }
+            let rules = inputs.rules.filter { rule in
+                if let host { return rule.host == host }
+                return tunnel == TopologyModel.tunnelID(rule.id)
+            }
+            let address = host ?? tunnel.flatMap(graph.node)?.label ?? ""
+            let target = TopologyTunnelTarget(nodeID: tunnel ?? TopologyModel.hostID(address), address: address,
+                                              ruleIDs: rules.map(\.id), unavailableCount: 0, frozenRules: rules)
+            guard !rules.isEmpty, target.matches(workspace.tunnels.rules) == Set(target.ruleIDs),
+                  rules.allSatisfy({ inputs.routes[$0.host] != nil &&
+                      inputs.routes[$0.host] == workspace.remoteTopologyRoutes[$0.host] }) else {
+                navigationIssue = .tunnelsUnavailable
+                return
+            }
+            navigationIssue = navigateRemote(.link(.tunnels(target)), inputs.scope)
+            return
+        }
         withCurrentNode(host: host, tunnel: tunnel) {
             coordinator?.clearReveal()
             if let tunnels = coordinator?.onOpenTunnels { tunnels() }
@@ -763,28 +869,43 @@ struct TopologyView: View {
                 if let alias = node.alias {
                     if coordinator?.onOpenTerminal != nil || workspace.available {
                         Button(L("打开终端"), systemImage: "terminal") {
+                            if navigateRemote != nil {
+                                openRemoteHost(.terminal, alias: alias)
+                                return
+                            }
                             withCurrentNode(host: alias) {
                                 if let open = coordinator?.onOpenTerminal { open(alias) }
                                 else { workspace.openTerminal(for: alias) }
                             }
                         }
-                        .disabled(!workspace.available || !workspace.hosts.contains { $0.name == alias })
+                        .disabled(!workspace.available || !workspace.hosts.contains { $0.name == alias }
+                                  || (navigateRemote != nil && !workspace.canOpenRemoteTopologyTerminal(alias)))
                         .accessibilityIdentifier("topology-open-terminal")
                     }
                     Button(L("定位主机"), systemImage: "sidebar.left") {
+                        if navigateRemote != nil {
+                            openRemoteHost(.locate, alias: alias)
+                            return
+                        }
                         withCurrentNode(host: alias) {
                             if let locate = coordinator?.onLocateHost { locate(alias) }
                             else { workspace.selected = alias }
                         }
                     }
+                    .disabled(navigateRemote != nil && graphInputs?.routes[alias] == nil)
                     .accessibilityIdentifier("topology-locate-host")
                     Button(L("打开执行窗口并预填目标"), systemImage: "play.rectangle") {
+                        if navigateRemote != nil {
+                            openRemoteHost(.execute, alias: alias)
+                            return
+                        }
                         withCurrentNode(host: alias) {
                             if let prefill = coordinator?.onOpenExecution { prefill(alias) }
                             else { workspace.execution.launch(host: alias) }
                         }
                     }
-                    .disabled(!workspace.available)
+                    .disabled(!workspace.available || (navigateRemote != nil &&
+                        (!NavigationModule.execute.isAvailable(in: workspace) || graphInputs?.routes[alias] == nil)))
                     .accessibilityIdentifier("topology-prefill-execution")
                     if graph.nodes.contains(where: { $0.kind == .tunnel && $0.alias == alias }) {
                         Button(L("查看相关隧道"), systemImage: "arrow.left.arrow.right") {
@@ -826,6 +947,7 @@ struct TopologyView: View {
                 Button(L("打开代理管理"), systemImage: "network") {
                     navigate(.proxy(nodeID: node.id))
                 }
+                .disabled(navigateRemote != nil && !workspace.remoteManagementSupported)
                 .accessibilityIdentifier("topology-open-proxy-management")
                 let users = graph.edges.filter { $0.kind == .proxy && $0.to == node.id }
                     .compactMap { graph.node($0.from) }
@@ -947,6 +1069,18 @@ struct TopologyView: View {
 }
 
 /// Sendable snapshot for off-main graph/layout computation.
+private struct TopologyRegisteredAccess: Sendable, Equatable {
+    let management: Bool
+    let tunnels: Bool
+    let terminal: Bool
+
+    @MainActor init(_ workspace: Workspace) {
+        management = workspace.remoteManagementSupported
+        tunnels = workspace.remoteOperationsSupported
+        terminal = workspace.remoteAllowsTerminal
+    }
+}
+
 private struct TopologyBuildInputs: Sendable, Equatable {
     let scope: TopologyNavigationScope
     let hosts: [Host]
@@ -959,9 +1093,11 @@ private struct TopologyBuildInputs: Sendable, Equatable {
     let connectionsKnown: Bool
     let terminalCounts: [String: Int]
     let daemon: TopologyDaemonFacts
+    let routes: [String: RemoteEditorRoutePayload]
+    let remoteAccess: TopologyRegisteredAccess?
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.scope == rhs.scope && lhs.hosts == rhs.hosts && lhs.proxies == rhs.proxies && lhs.rules == rhs.rules
+        lhs.scope == rhs.scope && lhs.remoteAccess == rhs.remoteAccess && lhs.routes == rhs.routes && lhs.hosts == rhs.hosts && lhs.proxies == rhs.proxies && lhs.rules == rhs.rules
             && lhs.online == rhs.online && lhs.connectionsKnown == rhs.connectionsKnown
             && lhs.statsAvailable == rhs.statsAvailable && lhs.terminalCounts == rhs.terminalCounts
             && lhs.daemon.address == rhs.daemon.address && lhs.daemon.version == rhs.daemon.version

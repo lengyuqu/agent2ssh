@@ -30,6 +30,7 @@ struct WebDavConfirmation: Identifiable, Equatable, Sendable {
     let kind: Kind
     let epoch: UUID
     let target: DesktopWebDavTarget?
+    var registeredShortcut: WebDavPaletteRequest? = nil
 
     private var destination: String {
         guard let target else { return "" }
@@ -399,7 +400,7 @@ final class WebDavStore {
     }
 
     @discardableResult
-    func beginPush() -> Bool {
+    func beginPush(registeredShortcut: WebDavPaletteRequest? = nil) -> Bool {
         guard supportsWebDAV, busy == nil, pendingConfirmation == nil, let config else { return false }
         if let reason = pushUnavailableReason {
             actionError = reason
@@ -408,7 +409,8 @@ final class WebDavStore {
         actionNotice = nil
         actionError = nil
         pendingConfirmation = WebDavConfirmation(
-            id: UUID(), kind: .push, epoch: epoch, target: DesktopWebDavTarget(config))
+            id: UUID(), kind: .push, epoch: epoch, target: DesktopWebDavTarget(config),
+            registeredShortcut: registeredShortcut)
         return true
     }
 
@@ -483,10 +485,17 @@ final class WebDavStore {
     }
 
     @discardableResult
-    func confirmPending(id: UUID? = nil) async -> Bool {
+    func confirmPending(id: UUID? = nil, presentedWorkspace: Workspace? = nil) async -> Bool {
         guard busy == nil else { return false }
         guard let plan = pendingConfirmation, id == nil || id == plan.id else { return false }
         pendingConfirmation = nil
+        if let request = plan.registeredShortcut {
+            guard let presentedWorkspace, presentedWorkspace.webdav === self,
+                  request.canConfirmRegistered(in: presentedWorkspace) else {
+                actionError = L("导航来源已变化，请重新选择。")
+                return false
+            }
+        }
         guard plan.epoch == epoch else {
             actionError = L("daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
             return false

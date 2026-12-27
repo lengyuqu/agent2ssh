@@ -25,7 +25,7 @@ func until<T>(_ label: String, timeout: Double = 8, _ read: () -> T?) -> T {
         if attribute(node, kAXRoleAttribute) as? String == kAXButtonRole,
            let title = attribute(node, kAXTitleAttribute) as? String, !title.isEmpty { print("Button", title.prefix(40)) }
         if let value = attribute(node, kAXIdentifierAttribute) as? String,
-           ["webdav-", "approval", "host-", "selected-", "independent-", "exec-", "remote-", "playbook", "topology", "related-", "page-", "activity-", "settings-", "proxy-", "key-", "tunnel", "palette-", "snippet-"].contains(where: value.hasPrefix) {
+           ["tab-", "activity-", "file-", "overview-", "m15-", "webdav-", "approval", "host-", "selected-", "independent-", "exec-", "remote-", "playbook", "topology", "related-", "page-", "settings-", "proxy-", "key-", "tunnel", "palette-", "snippet-"].contains(where: value.hasPrefix) {
             print("AX", value, attribute(node, kAXRoleAttribute) as? String ?? "")
         }
         return false
@@ -87,7 +87,7 @@ func ensureAbsent(_ identifier: String) {
     guard byID(identifier) == nil else { fail("Unexpected \(identifier)") }
 }
 
-func click(_ element: AXUIElement) {
+func fixtureCenter(_ element: AXUIElement) -> CGPoint {
     foreground()
     guard let position = attribute(element, kAXPositionAttribute), let size = attribute(element, kAXSizeAttribute),
           CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else {
@@ -106,6 +106,11 @@ func click(_ element: AXUIElement) {
           let hit, AXUIElementGetPid(hit, &hitPID) == .success, hitPID == pid else {
         fail("Click outside the fixture window")
     }
+    return point
+}
+
+func click(_ element: AXUIElement) {
+    let point = fixtureCenter(element)
     for edge in [CGEventType.leftMouseDown, .leftMouseUp] {
         CGEvent(mouseEventSource: nil, mouseType: edge, mouseCursorPosition: point,
                 mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -203,4 +208,28 @@ func bringMainForward() {
     }
     _ = AXUIElementPerformAction(main, kAXRaiseAction as CFString)
     settleUI()
+}
+
+func checkpoint(_ name: String) {
+    let root = bundle.deletingLastPathComponent()
+    let path = root.appending(path: name)
+    guard FileManager.default.createFile(atPath: path.path, contents: nil) else { fail("No fixture signal") }
+    _ = until("verification: " + name, timeout: 16) {
+        FileManager.default.fileExists(atPath: path.path + ".verified") ? true : nil
+    }
+}
+
+func chooseTool(_ query: String, expecting id: String) {
+    key(35, [.maskCommand, .maskShift])
+    setText("palette-search", query)
+    _ = wait("palette-row-" + id)
+    settleUI(0.4)
+    print("Select", id)
+    key(36)
+    gone("palette-search")
+}
+
+func tool(_ query: String) {
+    let name = String(query.prefix { !$0.isWhitespace })
+    chooseTool(">" + query, expecting: "mcp:" + name)
 }

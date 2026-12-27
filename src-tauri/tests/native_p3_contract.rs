@@ -2647,3 +2647,73 @@ fn m14_registered_connection_lifecycle_stays_on_the_selected_service() {
         );
     });
 }
+
+#[test]
+fn m15_live_activity_stays_on_the_bound_peer_and_closes_on_registry_change() {
+    use std::io::{BufRead, BufReader};
+    let broker = IsolatedDaemon::start("m15-events-broker");
+    let peer = IsolatedDaemon::start("m15-events-peer");
+    let scoped = peer.seed_scoped_token();
+    let (broker, peer) = (&broker.daemon, &peer.daemon);
+    let registry = register_connection_peer(broker, "peer", peer, &peer.token);
+    let binding = expect_ok(
+        broker,
+        "POST",
+        "/remote-workflow/bind",
+        Some(json!({"alias":"peer","registry":registry})),
+    );
+    let instance = binding["health"]["instance_id"].as_str().unwrap();
+    let usage = format!("/remote-workflow/peer/{registry}/{instance}/sessions/usage");
+    let occupied = expect_ok(broker, "GET", &usage, None);
+    assert_eq!(occupied["sessions"], json!([]));
+    assert_eq!(
+        admin(broker, "GET", &format!("{usage}?host=a"), None).0,
+        400
+    );
+    let path = format!("/remote-workflow/peer/{registry}/{instance}/events/stream");
+    let bad = path.replace(instance, "00000000-0000-0000-0000-000000000000");
+    let (status, error) = admin(broker, "GET", &bad, None);
+    assert_eq!(
+        (status, error["code"].as_str()),
+        (409, Some("remote_instance_changed"))
+    );
+    assert_eq!(admin(broker, "GET", &format!("{path}?from=1"), None).0, 400);
+    let response = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .unwrap()
+        .get(broker.url(&path))
+        .bearer_auth(&broker.token)
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.headers()["content-type"], "text/event-stream");
+    let mut frames = BufReader::new(response).lines().filter_map(|line| {
+        let line = line.unwrap();
+        line.strip_prefix("data:")
+            .map(|v| serde_json::from_str::<Value>(v).unwrap())
+    });
+    assert_eq!(frames.next().unwrap()["event_type"], "stream_connected");
+    for (service, reason) in [(broker, "local-only"), (peer, "peer-only")] {
+        expect_ok(
+            service,
+            "POST",
+            "/gate/pause",
+            Some(json!({"reason":reason})),
+        );
+    }
+    let change = frames.find(|e| e["event_type"] == "gate_changed").unwrap();
+    assert_eq!(change["data"]["reason"], "peer-only");
+    let next = register_connection_peer(broker, "restricted", peer, &scoped);
+    expect_ok(peer, "POST", "/gate/resume", Some(json!({})));
+    assert!(frames.next().is_none());
+    let usage = format!("/remote-workflow/restricted/{next}/{instance}/sessions/usage");
+    assert_eq!(admin(broker, "GET", &usage, None).0, 403);
+    let restricted = format!("/remote-workflow/restricted/{next}/{instance}/events/stream");
+    let (status, error) = admin(broker, "GET", &restricted, None);
+    assert_eq!(
+        (status, error["code"].as_str()),
+        (403, Some("remote_workflow_scoped"))
+    );
+}

@@ -300,6 +300,7 @@ final class ExecutionModel {
     private let previewDebounce: Duration
 
     private(set) var mode: ExecutionMode = .single
+    var paletteBatchAction: RemotePaletteRequest.BatchAction?
     private(set) var hosts: [Host] = []
     private(set) var groups: [HostGroup] = []
 
@@ -1374,7 +1375,7 @@ final class ExecutionModel {
                            phase: predicted ? .awaitingApproval : .running,
                            predictedApproval: predicted)
         batchRun = run
-        batchResultTab = .all
+        batchResultTab = paletteBatchAction == .compare ? .compare : .all
         batchActiveHost = request.hosts.first
         batchBaselineHost = request.hosts.first
         batchTask?.cancel()
@@ -1837,6 +1838,47 @@ final class ExecutionCoordinator {
         }
         if show { showWindow() }
         return true
+    }
+
+    func canOpenOneShot(on target: SingleTarget) -> Bool {
+        guard let model else { return true }
+        guard model.pendingPrefill == nil else { return false }
+        if model.mode == .single, model.singleTarget == target { return true }
+        return model.singleWorkSnapshot == nil && model.singleCommand.isEmpty
+            && model.stdinText.isEmpty && model.stdinFileURL == nil && !model.stdinFileLoading
+            && model.reasonText.isEmpty && model.changeIdText.isEmpty && model.sideEffectText.isEmpty
+            && !model.force && !model.singleBusy && !model.batchBusy && !model.pingPhase.isActive
+    }
+
+    @discardableResult
+    func openRegisteredOneShot(_ request: RegisteredResidentOneShot) -> Bool {
+        guard let workspace, request.matches(workspace), let target = request.target,
+              canOpenOneShot(on: target) else { return false }
+        if let model, model.mode == .single, model.singleTarget == target {
+            showWindow()
+        } else {
+            launch(target: target)
+            model?.setMode(.single)
+        }
+        return true
+    }
+
+    func openBatchFromPalette(_ action: RemotePaletteRequest.BatchAction, host: String?) {
+        guard let workspace, workspace.isPresentedService,
+              RemotePaletteModel.batchAvailability(model, host: host).isEnabled,
+              !NativeKeyboardInput.hasMarkedText(controller?.window?.firstResponder),
+              controller?.window?.attachedSheet == nil else { return }
+        if model == nil {
+            let created = ExecutionModel(workspace: workspace)
+            created.attachWorkRecovery(workspace.workRecovery)
+            model = created
+        }
+        guard let model else { return }
+        model.setMode(.batch)
+        if let host, model.batchSelection != [host] { model.setBatchSelection([host]) }
+        if action == .compare { model.setBatchResultTab(.compare) }
+        model.paletteBatchAction = action
+        showWindow()
     }
 
     func launchForm(mode: ExecutionMode, host: String?) {

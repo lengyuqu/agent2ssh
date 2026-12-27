@@ -20,6 +20,9 @@ use agent2ssh::remote::{
 
 use super::{err, require_admin, AppState, AuthContext, ErrorBody, APPROVAL_INSTANCE};
 
+#[path = "remote_workflow/activity.rs"]
+pub(super) mod activity;
+
 #[path = "remote_workflow/advanced.rs"]
 mod advanced;
 pub(super) const APPROVAL_REWRITE_CAPABILITY: &str = "remote.workflow.approval_rewrite";

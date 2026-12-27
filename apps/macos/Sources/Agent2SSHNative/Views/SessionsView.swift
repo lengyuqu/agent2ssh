@@ -704,6 +704,15 @@ extension SessionsView {
                         Button(L("一次性运行…")) { openOneShot() }
                             .accessibilityIdentifier("resident-one-shot")
                             .disabled(!workspace.available)
+                    } else {
+                        let request = RegisteredResidentOneShot(workspace)
+                        Button(L("在所选服务一次性运行…")) {
+                            if !workspace.execution.openRegisteredOneShot(request) {
+                                statusMessage = L("执行目标已变化，或执行窗口已有需要处理的内容。")
+                            }
+                        }
+                        .accessibilityIdentifier("remote-resident-one-shot")
+                        .disabled(!request.matches(workspace) || interactionBlocked)
                     }
                 }
                 if workspace.gate?.paused == true {

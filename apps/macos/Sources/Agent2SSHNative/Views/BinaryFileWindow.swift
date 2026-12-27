@@ -7,10 +7,10 @@ final class BinaryFileWindowCoordinator {
     private var model: BinaryFileModel?
     private weak var workspace: Workspace?
 
-    func openFromPalette(host: String, path: String?, workspace: Workspace) {
+    func openFromPalette(_ entry: BinaryFileEntry = .read, host: String, path: String?, workspace: Workspace) {
         if let model, self.workspace === workspace,
-           controller?.window?.isVisible == true || model.busy || model.uncertain != nil {
-            let sameTarget = model.entry == .read && model.host == host
+           controller?.window != nil {
+            let sameTarget = model.entry == entry && model.host == host
                 && (path == nil || model.path.utf8.elementsEqual((path ?? "").utf8))
             let hasDraft = model.busy || model.uncertain != nil || model.preview != nil
                 || !model.input.isEmpty || !model.path.isEmpty
@@ -23,8 +23,9 @@ final class BinaryFileWindowCoordinator {
                 controller?.window?.makeKeyAndOrderFront(nil)
                 return
             }
+            model.path = path ?? ""
         }
-        open(.read, host: host, path: path, workspace: workspace)
+        open(entry, host: host, path: path, workspace: workspace)
     }
 
     func open(_ entry: BinaryFileEntry, host: String?, path: String?, workspace: Workspace) {
