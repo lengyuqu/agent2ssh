@@ -105,8 +105,11 @@ func click(_ element: AXUIElement) {
 }
 
 func button(_ id: String) {
-    let element = awaitValue(id + " enabled") {
-        find(id, role: kAXButtonRole).flatMap { (attribute($0, kAXEnabledAttribute) as? Bool) == true ? $0 : nil }
+    let element: AXUIElement = awaitValue(id + " enabled") {
+        guard let candidate = find(id),
+              [kAXButtonRole, "AXLink"].contains(string(candidate, kAXRoleAttribute)),
+              (attribute(candidate, kAXEnabledAttribute) as? Bool) != false else { return nil }
+        return candidate
     }
     click(element)
 }
