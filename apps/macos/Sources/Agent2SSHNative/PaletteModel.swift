@@ -40,6 +40,7 @@ enum PaletteDestination: Equatable {
     case page(ConsolePage)
     case activity(TunnelSection)
     case settings(SettingsSection)
+    case webDavSync(WebDavPaletteRequest)
     case approvalReview(ApprovalReviewTab)
     case remoteServices
     case remoteVersionCheck(alias: String?)
@@ -85,6 +86,44 @@ enum PaletteAvailability: Equatable {
     var reason: String? {
         if case .disabled(let reason) = self { return reason }
         return nil
+    }
+}
+
+/// A service-level action, independent of the selected SSH host.
+struct WebDavPaletteRequest: Equatable {
+    private let workspaceID: ObjectIdentifier
+    private let instance: UUID
+    private let revision: UUID?
+    private let target: DesktopWebDavTarget?
+
+    @MainActor
+    init(_ workspace: Workspace) {
+        workspaceID = ObjectIdentifier(workspace)
+        instance = workspace.instanceToken
+        revision = workspace.hostRevision
+        target = workspace.webdav.config.map(DesktopWebDavTarget.init)
+    }
+
+    @MainActor
+    func availability(in workspace: Workspace) -> PaletteAvailability {
+        guard workspace.remoteServiceName == nil, workspace.isPresentedService, self == Self(workspace) else {
+            return .disabled(L("导航来源已变化，请重新选择。"))
+        }
+        guard workspace.available, revision != nil else {
+            return .disabled(L("本地 daemon 离线或尚未就绪"))
+        }
+        guard workspace.configSync.pendingConfirmation == nil else {
+            return .disabled(L("请先完成当前配置确认。"))
+        }
+        if let reason = workspace.webdav.pushUnavailableReason { return .disabled(reason) }
+        return .enabled
+    }
+
+    @MainActor
+    func prepare(in workspace: Workspace) -> Bool {
+        guard availability(in: workspace).isEnabled, workspace.webdav.beginPush() else { return false }
+        workspace.settingsSection = .configSync
+        return true
     }
 }
 
@@ -848,6 +887,13 @@ enum PaletteModel {
             keywords: ["broadcast", L("广播")],
             availability: workspace.broadcastCandidates().count >= 2 ? .enabled : .disabled(L("需要至少 2 个已连接的终端窗格")),
             destination: .openBroadcast))
+
+        let webDavSync = WebDavPaletteRequest(workspace)
+        items.append(PaletteCommand(
+            id: "tool:webdav-sync", group: .tools, title: L("WebDAV 立即同步…"),
+            detail: L("在 WebDAV 设置中核对目标并确认上传"), shortcut: nil, systemImage: "arrow.triangle.2.circlepath",
+            keywords: ["WebDAV", "Sync now", "upload", "backup", "立即同步", "上传", "备份"],
+            availability: webDavSync.availability(in: workspace), destination: .webDavSync(webDavSync)))
 
         // Settings pages
         let sections: [(SettingsSection, String, String, [String], Bool)] = [

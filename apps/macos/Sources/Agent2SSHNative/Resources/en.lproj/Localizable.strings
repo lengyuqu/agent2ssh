@@ -5104,3 +5104,11 @@
 "当前远程服务的命令面板没有此 MCP 工具的入口。" = "This MCP tool has no command palette action for the current remote service.";
 
 "该主机已删除或连接配置已变化，请重新选择。" = "The host was deleted or its connection settings changed. Select it again.";
+
+/* M14-04 · WebDAV command palette */
+"WebDAV 立即同步…" = "Sync now with WebDAV…";
+"在 WebDAV 设置中核对目标并确认上传" = "Review the destination and confirm in WebDAV settings";
+"请先完成当前配置确认。" = "Finish the current configuration confirmation first.";
+"请等待当前 WebDAV 操作完成。" = "Wait for the current WebDAV operation to finish.";
+"请先完成当前 WebDAV 确认。" = "Finish the current WebDAV confirmation first.";
+"未能确认 WebDAV 上传结果。" = "The WebDAV upload result could not be confirmed.";

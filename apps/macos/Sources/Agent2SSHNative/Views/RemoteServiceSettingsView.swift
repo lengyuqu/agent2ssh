@@ -67,7 +67,7 @@ struct RemoteServiceSettingsView: View {
     @ViewBuilder private var selectedSection: some View {
         switch section {
         case .snapshots: ConfigSnapshotSettingsView(workspace: workspace)
-        case .webdav: WebDAVSyncView(store: workspace.webdav, confirmationMessage: workspace.settingsConfirmation)
+        case .webdav: WebDAVSyncView(workspace: workspace, confirmationMessage: workspace.settingsConfirmation)
         case .recordings: RecordingSettingsView(workspace: workspace)
         case .webhook: NotificationWebhookSettingsView(workspace: workspace)
         case .redaction: SecuritySettingsView(workspace: workspace)
