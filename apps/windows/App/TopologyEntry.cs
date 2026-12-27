@@ -68,20 +68,32 @@ public sealed partial class MainWindow
         _ = topologyWindow.Refresh(supersedeNavigation: true);
     }
 
+    internal Task<string> ApplyTopologyAction(DaemonClient source, TopologyHostBinding binding,
+        TopologyAction action, Func<bool> selectionCurrent, CancellationToken ct) =>
+        ApplyTopologyAction(source, binding, action, selectionCurrent, ct, null);
+
     internal async Task<string> ApplyTopologyAction(DaemonClient source, TopologyHostBinding binding,
-        TopologyAction action, Func<bool> selectionCurrent, CancellationToken ct)
+        TopologyAction action, Func<bool> selectionCurrent, CancellationToken ct, Guid? expectedInstance)
     {
         var alias = binding.Profiles[0].Name;
         bool Current() => TopologySource == source && !closeDialog && !ct.IsCancellationRequested && selectionCurrent();
         const string changed = "主机或连接配置已变化，请刷新后重新选择。";
         if (!Current()) return "选中的节点或 daemon 实例已变化，请重新选择。";
-        await source.Verify(ct);
+        Guid? terminalInstance = null;
+        if (action == TopologyAction.Terminal)
+            terminalInstance = await source.BoundTerminalInstance(ct, expectedInstance);
+        else if (expectedInstance != null)
+            await source.PingInstance(ct, expectedInstance);
+        else
+            await source.Verify(ct);
         var hostRead = source.Hosts(ct);
         var proxyRead = source.Proxies(ct);
         await Task.WhenAll(hostRead, proxyRead);
         var hosts = await hostRead;
         var proxies = await proxyRead;
-        await source.Verify(ct);
+        if (terminalInstance != null) await source.BoundTerminalInstance(ct, terminalInstance);
+        else if (expectedInstance != null) await source.PingInstance(ct, expectedInstance);
+        else await source.Verify(ct);
         if (!Current()) return "选中的节点或 daemon 实例已变化，请重新选择。";
         if (!binding.Matches(TopologyHostBinding.Capture(alias, hosts, proxies))) return changed;
 
@@ -107,7 +119,7 @@ public sealed partial class MainWindow
             }
             if (!CanOpenNewTerminal()) return "执行已暂停或 daemon 正在刷新，请稍后再试。";
             Activate();
-            CreatePane(host, topologyRoute: binding);
+            CreatePane(host, topologyRoute: binding, topologyInstance: terminalInstance);
             return $"已请求打开 {alias} 的终端，请在主窗口查看连接状态。";
         }
 

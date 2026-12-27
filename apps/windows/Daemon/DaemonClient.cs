@@ -271,9 +271,17 @@ internal sealed partial class DaemonClient : IDisposable
         return new(hosts, gate.GetProperty("mode").GetString() == "paused", connections);
     }
 
-    internal async Task Connect(ClientWebSocket socket, string alias, CancellationToken ct)
+    internal async Task Connect(ClientWebSocket socket, string alias, CancellationToken ct,
+        ExpectedExecRoute? expectedRoute = null, Guid? expectedInstance = null)
     {
-        await Verify(ct);
+        if (expectedRoute == null) await Verify(ct);
+        else
+        {
+            if (expectedInstance == null) throw new InvalidDataException(TerminalBindingUnsupported);
+            await BoundTerminalInstance(ct, expectedInstance);
+            socket.Options.SetRequestHeader("x-agent2ssh-workflow-instance", expectedInstance.Value.ToString("D"));
+            socket.Options.SetRequestHeader("x-agent2ssh-terminal-route", BoundTerminalRouteHeader(expectedRoute));
+        }
         socket.Options.CollectHttpResponseDetails = true;
         socket.Options.Proxy = null;
         socket.Options.SetRequestHeader("Authorization", http.DefaultRequestHeaders.Authorization!.ToString());

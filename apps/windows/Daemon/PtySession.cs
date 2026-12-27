@@ -153,7 +153,8 @@ internal sealed class PtySession : IDisposable
         }
     }
 
-    internal async Task Run(DaemonClient daemon, Func<CancellationToken, Task>? checkRoute = null)
+    internal async Task Run(DaemonClient daemon, Func<CancellationToken, Task>? checkRoute = null,
+        ExpectedExecRoute? expectedRoute = null, Guid? expectedInstance = null)
     {
         try
         {
@@ -161,7 +162,7 @@ internal sealed class PtySession : IDisposable
             {
                 handshake.CancelAfter(TimeSpan.FromSeconds(30));
                 if (checkRoute != null) await checkRoute(handshake.Token);
-                await daemon.Connect(socket, Alias, handshake.Token);
+                await daemon.Connect(socket, Alias, handshake.Token, expectedRoute, expectedInstance);
             }
             var send = SendLoop();
             var receive = ReceiveLoop();
