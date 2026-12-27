@@ -23,6 +23,8 @@ try
     ApprovalInteractionTests.Verify();
     IndependentFilesTests.Verify();
     IndependentDragTests.Verify();
+    IndependentEditorTests.Verify();
+    Console.WriteLine("B11 approval interactions, independent editor and drag models passed.");
     Console.WriteLine("PASS independent file selection, operation binding and preview checks");
     DirectoryMergeTests.Verify();
     Console.WriteLine("PASS terminal directory merge plans and wire conditions");

@@ -102,11 +102,12 @@ public sealed partial class MainWindow
         if (!ApprovalActionsAvailable) return;
         SetWorkspaceSidebar(LayoutRegion.Review, true);
         OpenReview();
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (ApprovalActionsAvailable && ReviewSidebar.Visibility == Visibility.Visible)
-                ApprovalKeyboardList.Focus(FocusState.Programmatic);
-        });
+        // The palette has just collapsed. Materialize the sidebar before transferring
+        // focus, while we still own this key event and before any subsequent user input.
+        ReviewSidebar.UpdateLayout();
+        if (ApprovalActionsAvailable && ReviewSidebar.Visibility == Visibility.Visible &&
+            ApprovalKeyboardList.Focus(FocusState.Keyboard))
+            PaintApprovalKeyboardSelection();
     }
 
     private Approval[] VisibleKeyboardApprovals() => PendingCards.Children.OfType<Border>()

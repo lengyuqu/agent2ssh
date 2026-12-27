@@ -181,12 +181,15 @@ function SelectRows([string]$Pane, [string[]]$Names) {
 }
 
 function PanelHandle {
-    $node = Find IndependentFiles
-    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-    while ($node -and (!$node.Current.NativeWindowHandle -or
-        $node.Current.ControlType -ne [System.Windows.Automation.ControlType]::Window)) { $node = $walker.GetParent($node) }
-    Check ($null -ne $node) 'UI Automation could not find the independent file window.'
-    [IntPtr]::new($node.Current.NativeWindowHandle)
+    $type = [System.Windows.Automation.AutomationElement]
+    $match = [System.Windows.Automation.PropertyCondition]::new($type::ProcessIdProperty, $app.Id)
+    $control = [System.Windows.Automation.PropertyCondition]::new($type::AutomationIdProperty, 'IndependentFilesLeftEntries')
+    foreach ($peer in $type::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $match)) {
+        if ($peer.Current.NativeWindowHandle -and $peer.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $control)) {
+            return [IntPtr]::new($peer.Current.NativeWindowHandle)
+        }
+    }
+    throw 'UI Automation could not find the independent file window.'
 }
 function ResizeCompact {
     $handle = PanelHandle
