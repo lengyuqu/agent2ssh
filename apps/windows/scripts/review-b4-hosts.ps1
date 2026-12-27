@@ -173,10 +173,17 @@ function Get-Value([string]$id) {
 }
 function Foreground {
     $handle = [IntPtr]$window.Current.NativeWindowHandle
-    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+    for ($attempt = 0; $attempt -lt 6; $attempt++) {
         if ([HostReviewWindow]::GetForegroundWindow() -eq $handle) { return }
+        if ($app.HasExited -or $window.Current.ProcessId -ne $app.Id) { throw 'Lost candidate process' }
+        if ($attempt -eq 1) { try { $window.SetFocus() } catch {} }
+        if ($attempt -eq 2) {
+            [void][HostReviewWindow]::ShowWindow($handle, 6)
+            Start-Sleep -Milliseconds 180
+            [void][HostReviewWindow]::ShowWindow($handle, 9)
+        }
         [void][HostReviewWindow]::SetForegroundWindow($handle)
-        Start-Sleep -Milliseconds 120
+        Start-Sleep -Milliseconds 240
     }
     Check ([HostReviewWindow]::GetForegroundWindow() -eq $handle) 'Could not focus the candidate before sending keys'
 }

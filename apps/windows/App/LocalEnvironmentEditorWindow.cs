@@ -81,7 +81,12 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
         add.Click += async (_, _) => { if (await ConfirmDiscard()) StartEditing(null); };
         refresh.Click += async (_, _) => await Read();
         refreshSources.Click += async (_, _) => await ReadSources();
-        sources.SelectionChanged += async (_, _) => await ChangeSource();
+        sources.SelectionChanged += (_, _) =>
+        {
+            // Let ComboBox finish committing the item before resetting selection for
+            // a draft prompt or disabling the control during the new service read.
+            if (!paintingSources) sources.DispatcherQueue.TryEnqueue(async () => await ChangeSource());
+        };
         keepPrelude.Checked += (_, _) => FormChanged();
         keepPrelude.Unchecked += (_, _) => FormChanged();
         reload.Click += async (_, _) =>

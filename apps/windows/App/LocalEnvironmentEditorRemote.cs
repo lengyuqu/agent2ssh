@@ -83,11 +83,14 @@ internal sealed partial class LocalEnvironmentEditorWindow
     {
         if (closed || paintingSources || sources.SelectedItem is not EnvironmentSource next || next.Alias == serviceAlias)
             return;
-        // Keep the committed source visible while the old draft is being discussed.
-        ShowSources();
-        if (busy || prompt != null || loadingSources) return;
-        if ((HasDraft || HasUnconfirmedWrite) && !await Confirm("切换环境来源？",
-            $"将放弃{SourceLabel}的当前草稿或待核对结果。", "放弃并切换", "继续编辑")) return;
+        if (busy || prompt != null || loadingSources) { ShowSources(); return; }
+        if (HasDraft || HasUnconfirmedWrite)
+        {
+            // Keep the committed source visible until the draft is explicitly discarded.
+            ShowSources();
+            if (!await Confirm("切换环境来源？", $"将放弃{SourceLabel}的当前草稿或待核对结果。",
+                    "放弃并切换", "继续编辑")) return;
+        }
         if (closed) return;
 
         serviceAlias = next.Alias;

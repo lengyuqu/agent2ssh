@@ -197,10 +197,16 @@ function Open-Desktop {
     $script:app = Spawn $exe @() $local -relay
     Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start.'
     $script:main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    Click $main ExecuteButton
     $found = @{}
-    Await { $found.execution = Windows | Where-Object { Ui $_ LocalEnvironmentsManage } | Select-Object -First 1
-        $null -ne $found.execution } 'Execution workbench did not open.'
+    # WinUI can render the button before initial daemon discovery supplies an inventory.
+    # Re-open only this navigation entry, never a preview or write.
+    Await {
+        $found.execution = Windows | Where-Object { $_.Current.Name -eq '执行 · Agent2SSH' } | Select-Object -First 1
+        if ($found.execution) { return $true }
+        $button = Ui $main ExecuteButton
+        if ($button -and $button.Current.IsEnabled) { Invoke-Element $button }
+        return $false
+    } 'Execution workbench did not open.'
     Click $found.execution LocalEnvironmentsManage
     Await { $script:editor = Find-Editor; $null -ne $editor } 'Environment editor did not open.'
     Await { (Status) -like '已读取本机环境*' } 'Editor did not default to the local environment.'
