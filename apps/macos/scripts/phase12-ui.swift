@@ -66,7 +66,10 @@ func find(root: AXUIElement = app, _ matching: (AXUIElement) -> Bool) -> AXUIEle
 }
 
 func byID(_ identifier: String, root: AXUIElement = app) -> AXUIElement? {
-    find(root: root) { attribute($0, kAXIdentifierAttribute) as? String == identifier }
+    find(root: root) {
+        attribute($0, kAXIdentifierAttribute) as? String == identifier &&
+            (identifier != "terminal" || attribute($0, kAXRoleAttribute) as? String == kAXTextAreaRole)
+    }
 }
 
 func wait(_ identifier: String) -> AXUIElement {
@@ -219,6 +222,11 @@ func exerciseYAML() {
     _ = wait("playbook-dry-run-step-1")
     tap("playbook-run")
     _ = wait("playbook-run-confirm")
+    let root = bundle.deletingLastPathComponent()
+    for name in ["local", "beta", "peer", "remote-beta"] {
+        guard !FileManager.default.fileExists(atPath: root.appending(path: name + "/files/events").path)
+        else { fail("An unconfirmed playbook already ran") }
+    }
     tap("playbook-run-confirm")
     _ = wait("playbook-run-outcome")
     print("PASS alias expansion, source retention, invalid alias refusal, save and preview")
@@ -265,9 +273,17 @@ case "ping", "peer-ping":
     if phase == "ping" { _ = wait("selected-host-open-files-poc-b") }
     else { _ = wait("remote-workflow-host-poc-b") }
     ensureAbsent("terminal")
+    let fixture = bundle.deletingLastPathComponent()
+    for name in ["local", "beta", "peer", "remote-beta"] {
+        if FileManager.default.fileExists(atPath: fixture.appending(path: name + "/files/shell-opened").path) {
+            fail("Locate unexpectedly started a shell")
+        }
+    }
+    print("PASS locate did not launch any PTY")
     tap("m12-ping-terminal-poc-b")
-    _ = wait("terminal")
-    settleUI(1.4)
+    let terminal = wait("terminal")
+    let expected = phase == "ping" ? "PTY-beta" : "PTY-remote-beta"
+    _ = until("SSH Shell " + expected, timeout: 16) { readText(terminal).contains(expected) ? true : nil }
 case "peer-nav":
     usePeer()
     tap("remote-host-open-files-poc-b")
@@ -322,9 +338,32 @@ case "sort", "peer-sort":
     labeled("别名降序")
     rows(aliases.reversed())
     if !remote { _ = wait("selected-host-open-files-poc-b") }
+    let field = remote ? "remote-workflow-host-search" : "host-search"
+    click(wait(field))
+    settleUI()
+    key(0, .maskCommand)
+    key(0, text: "poc-b")
+    text(field, is: "poc-b")
+    rows(["poc-b"])
+    key(0, .maskCommand)
+    key(51)
+    rows(aliases.reversed())
     tap(menu)
     labeled("默认顺序")
     rows(aliases)
+    if !remote {
+        tap("host-row-poc-b")
+        tap("retain")
+        tap(menu)
+        labeled("连接状态降序")
+        rows(["poc-b", "poc", "poc-manual"])
+        text("selected-host", is: "poc-b")
+        tap("retain")
+        rows(aliases)
+        tap(menu)
+        labeled("默认顺序")
+        print("PASS live connection-status ordering and selected host identity")
+    }
 case "probe", "topology", "topology-proxy", "topology-tunnel":
     key(35, [.maskCommand, .maskShift])
     setText("palette-search", "topology")
