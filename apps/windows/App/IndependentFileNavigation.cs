@@ -57,7 +57,7 @@ public sealed partial class MainWindow
                 return;
             }
 
-            if (opened.RedirectHost(source, route, rightNavigation) is { } issue) Report(issue);
+            if (opened.RedirectHost(source, route, rightNavigation, hosts, proxies) is { } issue) Report(issue);
         }
         catch (Exception error)
         {
