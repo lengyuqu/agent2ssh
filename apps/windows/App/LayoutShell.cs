@@ -484,10 +484,10 @@ public sealed partial class MainWindow
         return false;
     }
 
-    private void SetWorkspaceSidebar(LayoutRegion region, bool open)
+    private void SetWorkspaceSidebar(LayoutRegion region, bool open, bool transient = false)
     {
         bool narrow = region == LayoutRegion.Side ? SidebarOverlays : ReviewOverlays;
-        if (narrow && open)
+        if ((narrow || transient) && open)
         {
             if (overlay.Region == null || overlay.IsPeek)
                 overlayReturnFocus = Root.XamlRoot == null ? null :

@@ -2044,6 +2044,8 @@
                 <Button Grid.Column="4" x:Name="HostActions" Content="···" Padding="6,4" AutomationProperties.Name="主机管理操作">
                     <Button.Flyout>
                         <MenuFlyout Opening="HostActionsOpening">
+                            <MenuFlyoutItem x:Name="HostPingForSelection" Text="检查连通性…" Click="OpenSelectedHostView"
+                                            AutomationProperties.AutomationId="HostPingForSelection"/>
                             <MenuFlyoutItem x:Name="HostFilesForSelection" Text="查看文件" Click="OpenSelectedHostView"
                                             AutomationProperties.AutomationId="HostFilesForSelection"/>
                             <MenuFlyoutItem x:Name="HostTunnelsForSelection" Text="查看隧道" Click="OpenSelectedHostView"

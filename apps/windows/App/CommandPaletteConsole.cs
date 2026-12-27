@@ -360,6 +360,7 @@ public sealed partial class MainWindow
             {
                 case "connect": OpenTerminal(host, alwaysNew: false); break;
                 case "host": LocatePaletteHost(host); break;
+                case "host-ping": ShowHostPing(prior); break;
                 case "host-files": OpenFilesForHost(prior); break;
                 case "host-tunnels": OpenTunnelsForHost(prior); break;
             }
@@ -460,9 +461,11 @@ public sealed partial class MainWindow
         return null;
     }
 
-    private void LocatePaletteHost(HostEntry host)
+    private void LocatePaletteHost(HostEntry host, bool transient = false)
     {
-        SetHostSidebar(true);
+        if (!transient) SetHostSidebar(true);
+        else if (!sidebarOpen || overlay.IsPeek)
+            SetWorkspaceSidebar(LayoutRegion.Side, true, transient: true);
         // Reveal the exact alias alongside the current results without rewriting the
         // search field or the folding preference.
         locatedHost = host.Name;
@@ -498,6 +501,8 @@ public sealed partial class MainWindow
             case "nav-approvals": ShowApprovals(this, new RoutedEventArgs()); break;
             case "nav-approval-review": OpenApprovalKeyboardReview(); break;
             case "nav-management": ShowManagement(this, new RoutedEventArgs()); break;
+            case "nav-key-references": OpenManagementSection(KeyPaneIndex); break;
+            case "nav-proxy-references": OpenManagementSection(ProxyPaneIndex); break;
             case "nav-audit":
                 ShowActivity(this, new RoutedEventArgs());
                 ReviewTabs.SelectedIndex = AuditPaneIndex;
@@ -539,10 +544,11 @@ public sealed partial class MainWindow
                     return editor.OpenInputFromPalette(inputClient);
                 }
                 return OpenPaletteInput(inputClient, inputInventory.Hosts);
+            case "open-execution-ping":
+                return ShowHostPing(null);
             case "open-execution":
             case "open-execution-single":
             case "open-execution-batch":
-            case "open-execution-ping":
             case "open-execution-local":
                 return OpenPaletteExecution(id);
             case "open-playbooks":

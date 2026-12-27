@@ -8,7 +8,8 @@ Starts two loopback-only Docker OpenSSH fixtures and one isolated daemon.
 param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory,
     [switch]$B5Cross, [switch]$B6Cross, [switch]$B7Cross, [switch]$B8Cross,
     [switch]$B9Cross, [switch]$B10Cross, [switch]$B11Cross,
-    [switch]$B12Files, [switch]$B12Sort, [switch]$B12Cross)
+    [switch]$B12Files, [switch]$B12Sort, [switch]$B12Cross,
+    [switch]$B13Ping, [switch]$B13References, [switch]$B13Cross)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
@@ -328,9 +329,18 @@ try {
         @{ id = 'beta';  name = '预发分组'; sort_order = 2 }
         @{ id = 'old';   name = '历史分组'; sort_order = 3 }
     )
-    @{ schema_version = 1; hosts = $fixtureHosts; groups = $groups } | ConvertTo-Json -Depth 9 |
+    $fixtureInventory = @{ schema_version = 1; hosts = $fixtureHosts; groups = $groups }
+    if ($B13Cross) {
+        $fixtureInventory.proxies = @(
+            @{ id = 'b13-other'; name = '联动代理'; protocol = 'http'; host = '127.0.0.1'; port = Get-Port }
+            @{ id = 'b13-shared'; name = '联动代理'; protocol = 'http'; host = '127.0.0.1'; port = Get-Port }
+        )
+        ($fixtureHosts | Where-Object name -CEQ 'legacy-b').proxy_id = 'b13-shared'
+        ($fixtureHosts | Where-Object name -CEQ 'legacy-a').proxy_id = 'b13-other'
+    }
+    $fixtureInventory | ConvertTo-Json -Depth 9 |
         Set-Content -LiteralPath (Join-Path $config 'hosts.json') -Encoding utf8
-    if ($B10Cross -or $B12Files -or $B12Sort -or $B12Cross) {
+    if ($B10Cross -or $B12Files -or $B12Sort -or $B12Cross -or $B13Ping -or $B13References -or $B13Cross) {
         @'
 enabled = true
 window_secs = 60
@@ -357,6 +367,18 @@ ttl_secs = 60
     Start-App
     Ensure-Sidebar
     Wait-Until { (Host-Row 'prod-api') -and (Visible 'HostGroup-alpha') } 'Initial fixture inventory did not render'
+    if ($B13Ping) {
+        & "$PSScriptRoot/review-b13-ping.ps1"
+        return
+    }
+    if ($B13References) {
+        & "$PSScriptRoot/review-b13-references.ps1"
+        return
+    }
+    if ($B13Cross) {
+        & "$PSScriptRoot/review-b13-cross.ps1"
+        return
+    }
     if ($B12Files) {
         & "$PSScriptRoot/review-b12-files.ps1"
         return

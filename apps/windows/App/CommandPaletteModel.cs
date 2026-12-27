@@ -44,6 +44,8 @@ internal static class CommandPaletteModel
             $"在主机侧栏选中 · {host.Address}", "主机", $"{keywords} locate 定位");
         yield return new("connect:" + host.Name, $"打开 SSH 终端：{host.Name}",
             $"打开或切换到该主机的终端 · {host.Address}", "连接", $"{keywords} connect 连接 终端");
+        yield return new("host-ping:" + host.Name, $"检查连通性：{host.Name}",
+            $"在 Ping 页选择该主机，等待手动检测 · {host.Address}", "主机", $"{keywords} ping 连通性检测");
         yield return new("host-files:" + host.Name, $"查看文件：{host.Name}",
             $"在独立文件管理中浏览 · {host.Address}", "文件", $"{keywords} files sftp 双栏");
         yield return new("host-tunnels:" + host.Name, $"查看隧道：{host.Name}",
@@ -55,7 +57,7 @@ internal static class CommandPaletteModel
         int colon = id.IndexOf(':');
         if (colon < 1 || colon == id.Length - 1) return null;
         var action = id[..colon];
-        return action is "host" or "connect" or "host-files" or "host-tunnels"
+        return action is "host" or "connect" or "host-ping" or "host-files" or "host-tunnels"
             ? (action, id[(colon + 1)..]) : null;
     }
 
@@ -107,6 +109,8 @@ internal static class CommandPaletteModel
         new("nav-topology", "连接拓扑", "查看主机、跳板、代理与隧道关系", "页面", "topology graph 连接拓扑 跳板"),
         new("nav-approvals", "审批", "打开审批侧栏，定位待审批请求", "页面", "approval 审批 待审批 侧栏"),
         new("nav-approval-review", "键盘复核审批", "在待审批列表用上下键选择，Enter 查看请求", "工具", "approval keyboard review 审批复核 键盘审批 改写草稿 脱敏复制"),
+        new("nav-key-references", "密钥引用主机", "选择受管 SSH 密钥，查看引用它的主机", "页面", "keys references 密钥管理 定位"),
+        new("nav-proxy-references", "代理引用主机", "选择代理，查看引用它的主机", "页面", "proxy references 代理管理 定位"),
         new("nav-management", "管理", "凭据、密钥、分组、代理、信任、片段、录制、诊断、帮助、Agent 集成", "页面", "management 管理 凭据 密钥 分组 代理"),
         new("nav-audit", "审计", "活动 → 审计记录", "页面", "audit 审计 记录"),
         new("nav-tunnels", "隧道", "活动 → 隧道（端口转发）", "页面", "tunnel forward 隧道 端口转发"),
@@ -133,6 +137,7 @@ internal static class CommandPaletteModel
         new("settings-webhook", "设置：Webhook 通知", "配置 Webhook URL、密钥与事件", "设置", "settings webhook 通知 推送 事件 url"),
         new("settings-highlight", "设置：终端高亮", "管理终端高亮规则（启用、编辑、恢复默认）", "设置", "settings highlight 高亮 终端 规则 颜色"),
         new("settings-webdav", "设置：WebDAV 备份", "配置 WebDAV 加密备份、测试连接、上传、下载校验与恢复", "设置", "settings webdav 备份 云 恢复 同步 上传 下载"),
+        new("open-execution-ping", "连通性检测", "打开 Ping 页，查看结果或手动检测已配置主机", "工具", "ping connectivity 连通性探测"),
         new("open-execution", "打开执行工作台", "单机 / 批量 / 对比 / Ping", "工具", "execution exec 执行 工作台 批量 对比 ping"),
         new("open-execution-input", "文件标准输入", "打开单机执行高级选项，选择 UTF-8 文件并设置输出上限", "工具", "stdin file utf-8 bytes mib 标准输入 文件 输出上限 字节"),
         new("open-execution-batch", "打开批量执行", "执行工作台 → 批量", "工具", "execution exec multi batch 工作台 执行 批量 对比"),
@@ -145,7 +150,8 @@ internal static class CommandPaletteModel
     /// <summary>Command ids that RunPaletteCommand can dispatch directly.</summary>
     internal static readonly string[] NavigableIds =
     [
-        "nav-terminal", "nav-activity", "nav-overview", "nav-topology", "nav-approvals", "nav-management", "nav-audit", "nav-tunnels",
+        "nav-terminal", "nav-activity", "nav-overview", "nav-topology", "nav-approvals", "nav-management",
+        "nav-key-references", "nav-proxy-references", "nav-audit", "nav-tunnels",
         "nav-monitor", "nav-trend", "nav-policies", "nav-policy-preview",
         "nav-health-snapshot", "nav-doctor", "nav-environments", "nav-tunnel-batch",
         "nav-sessions", "nav-containers", "nav-snippets", "nav-recording", "nav-diagnostics", "nav-help",

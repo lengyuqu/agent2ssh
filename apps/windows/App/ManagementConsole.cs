@@ -228,7 +228,8 @@ public sealed partial class MainWindow
     {
         hostMenuTarget = !batchMode && !managementBusy && client is { } source &&
             HostList.SelectedItem is Item item ? (source, item.Host) : null;
-        HostFilesForSelection.IsEnabled = HostTunnelsForSelection.IsEnabled = hostMenuTarget.HasValue;
+        HostPingForSelection.IsEnabled = HostFilesForSelection.IsEnabled =
+            HostTunnelsForSelection.IsEnabled = hostMenuTarget.HasValue;
     }
 
     private void OpenSelectedHostView(object sender, RoutedEventArgs e)
@@ -242,7 +243,8 @@ public sealed partial class MainWindow
             SetStatusMessage("主机、连接配置或服务已变化，请重新选择主机。");
             return;
         }
-        if (ReferenceEquals(sender, HostFilesForSelection)) OpenFilesForHost(target.Host);
+        if (ReferenceEquals(sender, HostPingForSelection)) ShowHostPing(target.Host);
+        else if (ReferenceEquals(sender, HostFilesForSelection)) OpenFilesForHost(target.Host);
         else if (ReferenceEquals(sender, HostTunnelsForSelection)) OpenTunnelsForHost(target.Host);
     }
 
