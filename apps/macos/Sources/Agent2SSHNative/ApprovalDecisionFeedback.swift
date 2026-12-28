@@ -14,20 +14,19 @@ struct ApprovalFeedbackContext: Equatable {
 @MainActor @Observable
 final class ApprovalDecisionFeedback {
     struct Origin: Equatable {
-        let service: String?
         let revision: UUID
-        let requestID: String
-        let host: String
         let requestedAt: String
-        let source: String?
+        let reference: AgentOperationReference
+
+        var service: String? { reference.service }
+        var requestID: String { reference.id }
+        var host: String { reference.host }
+        var source: String? { reference.source }
 
         init(service: String?, revision: UUID, request: Approval) {
-            self.service = service
             self.revision = revision
-            requestID = request.id
-            host = request.host
             requestedAt = request.requestedAt
-            source = request.context?.source
+            reference = .approval(request, service: service)
         }
 
         func matches(_ request: Approval) -> Bool {
@@ -60,12 +59,20 @@ final class ApprovalDecisionFeedback {
 
         var heading: String {
             switch (submission.decision, outcome) {
-            case (.approve, .accepted): L("已提交批准决定，执行结果可在审计中查看。")
-            case (.reject, .accepted): L("已提交拒绝决定。")
+            case (.approve, .accepted): L("已提交批准决定")
+            case (.reject, .accepted): L("已提交拒绝决定")
             case (.approve, .failed): L("批准决定提交失败")
             case (.reject, .failed): L("拒绝决定提交失败")
-            case (.approve, .unknown): L("批准决定结果待核对")
-            case (.reject, .unknown): L("拒绝决定结果待核对")
+            case (.approve, .unknown): L("批准决定提交状态未知")
+            case (.reject, .unknown): L("拒绝决定提交状态未知")
+            }
+        }
+
+        var statusNote: String? {
+            switch (submission.decision, outcome) {
+            case (.approve, .accepted): L("实际执行结果以原操作回执为准。")
+            case (_, .unknown): L("服务是否收到决定尚未确认，请在原服务核对。")
+            default: nil
             }
         }
 
