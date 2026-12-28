@@ -83,3 +83,34 @@ import Testing
     #expect(prefs.mode == .standard)
     #expect(prefs.state == .recovered)
 }
+
+@MainActor @Test func previousLayoutRetainsOpenFilesAndApprovalsAcrossFocusAndRelaunch() {
+    let old = """
+        {"version":0,"mode":"focus","back":"compact","profiles":{
+          "standard":{"shown":{"side":false,"files":true,"review":true,"queue":false},"width":288},
+          "compact":{"shown":{"side":true,"review":true},"width":214},
+          "focus":{"shown":{"files":true}}
+        }}
+        """
+    let bytes = Data(old.utf8)
+    let storage = MemoryLayoutStorage(data: bytes)
+    let first = LayoutPreferences(storage: storage)
+    #expect(first.mode == .focus && first.shown(.files))
+    #expect(storage.data == bytes)
+
+    first.toggleFocus()
+    #expect(first.mode == .compact && first.shown(.side) && first.shown(.review))
+    #expect(!first.shown(.files))
+    #expect(first.profile.width == 214)
+    first.select(.standard)
+    #expect(!first.shown(.side) && first.shown(.files) && first.shown(.review))
+    #expect(!first.shown(.queue) && first.profile.width == 288)
+
+    let relaunched = LayoutPreferences(storage: storage)
+    #expect(relaunched.mode == .standard && relaunched.shown(.files) && relaunched.shown(.review))
+    relaunched.select(.compact)
+    relaunched.toggleFocus()
+    #expect(relaunched.shown(.files))
+    relaunched.toggleFocus()
+    #expect(relaunched.mode == .compact && relaunched.shown(.review))
+}

@@ -128,19 +128,12 @@ struct LayoutProfile: Equatable, Sendable {
     var edgePreview: Bool
 
     static func defaults(for mode: LayoutMode) -> LayoutProfile {
-        var shown = [LayoutRegion: Bool]()
-        for region in LayoutRegion.allCases {
-            if !region.isCollapsible {
-                shown[region] = true
-                continue
-            }
-            switch mode {
-            case .standard, .compact: shown[region] = region != .review
-            case .focus: shown[region] = false
-            }
+        let standardPanels: Set<LayoutRegion> = [.side, .headers, .queue]
+        let shown = LayoutRegion.allCases.map { region in
+            (region, !region.isCollapsible || (mode == .standard && standardPanels.contains(region)))
         }
         return LayoutProfile(
-            shown: shown,
+            shown: Dictionary(uniqueKeysWithValues: shown),
             width: mode == .compact ? 210 : 246,
             height: mode == .compact ? 0.36 : 0.43,
             foldedGroups: [],
@@ -189,15 +182,9 @@ struct FileColumnBudget: Equatable, Sendable {
     var showsSize: Bool { width >= 550 }
 }
 
-/// How the window width changes what is docked, as opposed to what the user
-/// asked for. This is the one place the spec's two width rules live, so a view
-/// never re-derives them: the sidebar folds for display once the main area
-/// would drop below roughly 600 pt, and the approval panel stops docking while
-/// the sidebar is open below 1250 pt (or below 990 pt with the sidebar folded)
-/// and becomes an overlay instead.
-///
-/// A width-driven fold is never written back: `LayoutProfile` keeps the user's
-/// intention, this type only says how it is rendered at the current width.
+/// Docking uses the width available to the workbench after the module rail.
+/// The caller supplies that width once. A fold changes presentation only;
+/// `LayoutProfile` keeps the user's preference across resizes.
 struct LayoutWindowPolicy: Equatable, Sendable {
     /// Below this the sidebar is folded for display.
     static let sidebarFoldWidth: Double = 1_010
@@ -212,10 +199,9 @@ struct LayoutWindowPolicy: Equatable, Sendable {
         preference && !narrow
     }
 
-    /// A module shortcut can temporarily reveal a hidden sidebar without
-    /// changing the user's pinned layout. A wide window uses the dock instead.
-    func sidebarOverlay(preference: Bool, requested: Bool, navigating: Bool) -> Bool {
-        narrow && ((preference && requested) || navigating)
+    /// A temporary reveal works with either saved sidebar preference.
+    func sidebarOverlay(preference _: Bool, requested: Bool, navigating: Bool) -> Bool {
+        narrow && (requested || navigating)
     }
 
     func canDockApproval(sidebarDocked: Bool) -> Bool {
@@ -229,8 +215,8 @@ struct LayoutWindowPolicy: Equatable, Sendable {
         preference && canDockApproval(sidebarDocked: sidebarDocked)
     }
 
-    /// The overlay is only ever opened by the user. A new request updates the
-    /// count and never covers the terminal on its own.
+    /// A saved open panel uses a floating presentation when it cannot dock.
+    /// The window handles temporary reveals and dismissals separately.
     func approvalOverlay(preference: Bool, sidebarDocked: Bool) -> Bool {
         preference && !approvalDocked(preference: preference, sidebarDocked: sidebarDocked)
     }
@@ -239,84 +225,51 @@ struct LayoutWindowPolicy: Equatable, Sendable {
     var narrow: Bool { width < Self.sidebarFoldWidth }
 }
 
-/// Overlay / auto-open state for the sidebar and approval panels, isolated
+/// Temporary presentation state for the sidebar and approval panels, isolated
 /// from the view so every narrow-window transition and mutual-exclusion rule
 /// is directly unit-testable.
 @MainActor
 struct ChromeOverlayState: Equatable, Sendable {
-    var autoOpened = false
     var sidebarOverlayRequested = false
     var overlayDismissed = false
     var approvalOverlayForced = false
 
-    mutating func handleNewApprovals(canDockApproval: Bool, approvalDocked: Bool) {
-        guard canDockApproval, !approvalDocked else { return }
-        autoOpened = true
-    }
-
     mutating func toggleApprovals(layout: LayoutPreferences, canDockApproval: Bool,
-                                  approvalOverlayShown: Bool, approvalDocked: Bool) {
-        let wasAutoOpened = autoOpened
-        autoOpened = false
+                                  approvalOverlayShown: Bool, approvalDocked _: Bool) {
         if canDockApproval {
             overlayDismissed = false
             approvalOverlayForced = false
-            if wasAutoOpened && !layout.shown(.review) {
-                return
-            }
             layout.toggle(.review)
-            return
-        }
-        if approvalOverlayShown {
-            approvalOverlayForced = false
-            overlayDismissed = false
-            layout.set(.review, shown: false)
+        } else if approvalOverlayShown {
+            dismissApprovalOverlay()
         } else {
-            overlayDismissed = false
-            sidebarOverlayRequested = false
-            layout.set(.review, shown: true)
+            revealApprovalsOverlayForNavigation(layout: layout, canDockApproval: false, forceOverlay: true)
         }
     }
 
     mutating func dismissApprovalOverlay() {
-        autoOpened = false
         approvalOverlayForced = false
         overlayDismissed = true
     }
 
     mutating func handleDockThresholdChange(canDockApproval: Bool) {
-        overlayDismissed = false
-        if !canDockApproval {
-            autoOpened = false
-        }
+        overlayDismissed = sidebarOverlayRequested && !canDockApproval
+        approvalOverlayForced = false
     }
 
-    mutating func revealSidebarForNavigation(layout: LayoutPreferences, narrow: Bool) {
-        if !layout.shown(.side) { layout.set(.side, shown: true) }
+    /// The window owns navigation into a docked sidebar.
+    mutating func revealSidebarForNavigation(layout _: LayoutPreferences, narrow: Bool) {
         sidebarOverlayRequested = narrow
-        if narrow {
-            autoOpened = false
-            approvalOverlayForced = false
-            if layout.visible(.review) {
-                overlayDismissed = true
-            }
-        }
+        if narrow { dismissApprovalOverlay() }
     }
 
-    mutating func revealApprovalsOverlayForNavigation(layout: LayoutPreferences,
+    /// When room allows, the window owns navigation into docked approvals.
+    mutating func revealApprovalsOverlayForNavigation(layout _: LayoutPreferences,
                                                       canDockApproval: Bool,
-                                                      forceOverlay: Bool) {
+                                                      forceOverlay _: Bool) {
         sidebarOverlayRequested = false
         overlayDismissed = false
-        if canDockApproval {
-            approvalOverlayForced = false
-            layout.set(.review, shown: true)
-        } else if forceOverlay {
-            approvalOverlayForced = true
-            autoOpened = false
-        } else {
-            layout.set(.review, shown: true)
-        }
+        approvalOverlayForced = !canDockApproval
     }
 }
 
@@ -386,13 +339,19 @@ extension LayoutDocument: Codable {
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         version = try container.decodeIfPresent(Int.self, forKey: .version) ?? 0
-        mode = try container.decodeIfPresent(LayoutMode.self, forKey: .mode) ?? .standard
-        back = try container.decodeIfPresent(LayoutMode.self, forKey: .back) ?? .standard
-        let raw = try container.decodeIfPresent([String: LayoutProfile].self, forKey: .profiles) ?? [:]
+        mode = (try? container.decode(LayoutMode.self, forKey: .mode)) ?? .standard
+        back = (try? container.decode(LayoutMode.self, forKey: .back)) ?? .standard
+        if back == .focus { back = .standard }
+
+        let raw = try? container.nestedContainer(keyedBy: LayoutMode.self, forKey: .profiles)
         profiles = [:]
-        for (key, value) in raw {
-            guard let mode = LayoutMode(rawValue: key) else { continue }
-            profiles[mode] = value
+        for mode in LayoutMode.allCases {
+            let fallback = LayoutProfile.defaults(for: mode)
+            guard let profile = try? raw?.superDecoder(forKey: mode) else {
+                profiles[mode] = fallback
+                continue
+            }
+            profiles[mode] = (try? LayoutProfile(from: profile, defaults: fallback)) ?? fallback
         }
     }
 
@@ -407,29 +366,33 @@ extension LayoutDocument: Codable {
     }
 }
 
-/// Codable conformance kept explicit so an unknown mode or region id in a
-/// newer or corrupted document is dropped instead of failing the whole read.
-extension LayoutMode: Codable {}
-extension LayoutRegion: Codable {}
+extension LayoutMode: Codable, CodingKey {}
+extension LayoutRegion: Codable, CodingKey {}
 
-extension LayoutProfile: Codable {
+extension LayoutProfile: Encodable {
     private enum CodingKeys: String, CodingKey {
         case shown, width, height, foldedGroups, edgePreview
     }
 
-    init(from decoder: any Decoder) throws {
+    fileprivate init(from decoder: any Decoder, defaults: LayoutProfile) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let raw = try container.decodeIfPresent([String: Bool].self, forKey: .shown) ?? [:]
-        var shown = [LayoutRegion: Bool]()
-        for (key, value) in raw {
-            guard let region = LayoutRegion(rawValue: key) else { continue }
-            shown[region] = value
+        let raw = try? container.nestedContainer(keyedBy: LayoutRegion.self, forKey: .shown)
+        self = defaults
+        for region in LayoutRegion.collapsibleCases {
+            if let saved = try? raw?.decode(Bool.self, forKey: region) {
+                shown[region] = saved
+            }
         }
-        self.shown = shown
-        width = try container.decodeIfPresent(Double.self, forKey: .width) ?? 246
-        height = try container.decodeIfPresent(Double.self, forKey: .height) ?? 0.43
-        foldedGroups = Set(try container.decodeIfPresent([String].self, forKey: .foldedGroups) ?? [])
-        edgePreview = try container.decodeIfPresent(Bool.self, forKey: .edgePreview) ?? true
+        if let width = try? container.decode(Double.self, forKey: .width) {
+            self.width = LayoutLimits.clampWidth(width)
+        }
+        if let height = try? container.decode(Double.self, forKey: .height) {
+            self.height = LayoutLimits.clampHeight(height)
+        }
+        if let groups = try? container.decode([String].self, forKey: .foldedGroups) {
+            foldedGroups = Set(groups)
+        }
+        edgePreview = (try? container.decode(Bool.self, forKey: .edgePreview)) ?? defaults.edgePreview
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -459,7 +422,6 @@ final class LayoutPreferences {
     private(set) var paneHeaders: [LayoutMode: [UUID: Bool]] = [:]
 
     @ObservationIgnored private let storage: any LayoutStorage
-    @ObservationIgnored private var loading = false
 
     var profile: LayoutProfile { profiles[mode] ?? .defaults(for: mode) }
 
@@ -640,33 +602,14 @@ final class LayoutPreferences {
         guard var document = try? JSONDecoder().decode(LayoutDocument.self, from: data) else {
             return (.fresh, .recovered)
         }
-        // An older document with the same shape is migrated in place; a newer
-        // one is left alone rather than guessed at.
+        // The decoder fills missing fields. Keep the original bytes until
+        // the user changes the layout so loading alone never writes the store.
         if document.version > LayoutDocument.currentVersion { return (.fresh, .recovered) }
         document.version = LayoutDocument.currentVersion
-        for mode in LayoutMode.allCases {
-            let fallback = LayoutProfile.defaults(for: mode)
-            guard var profile = document.profiles[mode] else {
-                document.profiles[mode] = fallback
-                continue
-            }
-            for region in LayoutRegion.allCases {
-                if !region.isCollapsible {
-                    profile.shown[region] = true
-                } else if profile.shown[region] == nil {
-                    profile.shown[region] = fallback.shown(region)
-                }
-            }
-            profile.width = LayoutLimits.clampWidth(profile.width)
-            profile.height = LayoutLimits.clampHeight(profile.height)
-            document.profiles[mode] = profile
-        }
-        if !LayoutMode.allCases.contains(document.back) { document.back = .standard }
         return (document, .saved)
     }
 
     private func save() {
-        guard !loading else { return }
         let document = LayoutDocument(version: LayoutDocument.currentVersion, mode: mode, back: back, profiles: profiles)
         do {
             let data = try JSONEncoder().encode(document)

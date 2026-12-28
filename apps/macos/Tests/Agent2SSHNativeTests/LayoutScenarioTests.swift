@@ -60,10 +60,10 @@ import Testing
 
 @MainActor @Test func u14EnteringAndLeavingFocusKeepsThreeIndependentCustomisations() {
     let prefs = testLayoutPreferences()
-    // standard hides headers, compact hides queue, focus pins files.
+    // Standard hides headers, compact shows the queue, focus pins files.
     prefs.set(.headers, shown: false)
     prefs.select(.compact)
-    prefs.set(.queue, shown: false)
+    prefs.set(.queue, shown: true)
     prefs.select(.focus)
     prefs.set(.files, shown: true)
     #expect(prefs.shown(.files))
@@ -71,7 +71,7 @@ import Testing
     #expect(prefs.shown(.tabs) && prefs.shown(.tools) && prefs.shown(.nav) && prefs.shown(.foot))
     prefs.leaveFocus()
     #expect(prefs.mode == .compact)
-    #expect(prefs.shown(.queue) == false)
+    #expect(prefs.shown(.queue))
     prefs.select(.standard)
     #expect(prefs.shown(.headers) == false)
     // Focus's own customisation survived the round trip.
@@ -80,15 +80,55 @@ import Testing
 }
 
 @MainActor @Test func u17ANarrowWindowNeverOverwritesThePreference() {
-    let prefs = testLayoutPreferences()
-    prefs.set(.side, shown: true)
-    prefs.setWidth(288)
-    // A narrow window is a rendering decision; nothing here writes.
-    #expect(prefs.shown(.side))
-    #expect(prefs.profile.width == 288)
-    // An explicit toggle is what commits.
+    let store = MemoryLayoutStorage()
+    let prefs = LayoutPreferences(storage: store)
+    prefs.set(.review, shown: true)
+    prefs.setWidth(320)
+    let persisted = store.data
+    let wide = LayoutWindowPolicy(width: 1_440 - 56)
+    let narrow = LayoutWindowPolicy(width: 950 - 56)
+    var overlays = ChromeOverlayState()
+
+    for policy in [wide, narrow, wide] {
+        let sidebar = policy.sidebarVisible(preference: prefs.shown(.side))
+        #expect(sidebar == (policy == wide))
+        #expect(policy.approvalDocked(preference: prefs.shown(.review), sidebarDocked: sidebar)
+            == (policy == wide))
+    }
+
+    overlays.revealSidebarForNavigation(layout: prefs, narrow: narrow.narrow)
+    #expect(overlays.sidebarOverlayRequested && overlays.overlayDismissed)
+    overlays.toggleApprovals(layout: prefs, canDockApproval: false,
+                             approvalOverlayShown: false, approvalDocked: false)
+    #expect(!overlays.sidebarOverlayRequested && overlays.approvalOverlayForced)
+    overlays.toggleApprovals(layout: prefs, canDockApproval: false,
+                             approvalOverlayShown: true, approvalDocked: false)
+    #expect(overlays.overlayDismissed && !overlays.approvalOverlayForced)
+    overlays.handleDockThresholdChange(canDockApproval: true)
+    #expect(!overlays.overlayDismissed && !overlays.approvalOverlayForced)
+    #expect(store.data == persisted)
+    #expect(prefs.shown(.side) && prefs.shown(.review) && prefs.profile.width == 320)
+
     prefs.set(.side, shown: false)
-    #expect(prefs.profile.width == 288, "显式收放不应改动宽度")
+    #expect(prefs.profile.width == 320, "显式收放不应改动宽度")
+}
+
+@MainActor @Test func narrowOverlaysCanRevealPanelsThatTheModeKeepsClosed() {
+    let store = MemoryLayoutStorage()
+    let prefs = LayoutPreferences(storage: store)
+    prefs.select(.compact)
+    let persisted = store.data
+    let policy = LayoutWindowPolicy(width: 950 - 56)
+    var overlays = ChromeOverlayState()
+    overlays.revealSidebarForNavigation(layout: prefs, narrow: policy.narrow)
+    #expect(policy.sidebarOverlay(preference: prefs.shown(.side),
+                                  requested: overlays.sidebarOverlayRequested, navigating: false))
+    overlays.revealApprovalsOverlayForNavigation(layout: prefs, canDockApproval: false, forceOverlay: false)
+    #expect(overlays.approvalOverlayForced && !overlays.sidebarOverlayRequested)
+    overlays.handleDockThresholdChange(canDockApproval: true)
+    #expect(!overlays.approvalOverlayForced)
+    #expect(!prefs.shown(.side) && !prefs.shown(.review))
+    #expect(store.data == persisted)
 }
 
 @MainActor @Test func u18EveryRegionCanBeRestoredAfterAFullFold() {
@@ -104,7 +144,8 @@ import Testing
     #expect(prefs.visible(.queue))
     // And a full restore brings the mode back to its documented default.
     prefs.restoreDefaults()
-    #expect(prefs.shown(.nav) && prefs.shown(.files) && !prefs.shown(.review))
+    #expect(prefs.shown(.nav) && prefs.shown(.side) && prefs.shown(.queue))
+    #expect(!prefs.shown(.files) && !prefs.shown(.review))
 }
 
 @MainActor @Test func theModeShortcutsMatchTheDocumentedKeys() {
@@ -123,24 +164,30 @@ import Testing
     }
 }
 
-/// MF02 at the width ladder the card names: 950 / 1100 / 1240 / 1250 / 1260.
-/// The terminal must keep a readable width at every one of them, and the
-/// approval panel must not sit in the grid beside a docked sidebar below 1250.
+/// The module rail is already outside every width in this ladder. The
+/// thresholds budget the widest permitted host panel plus the docked inspector.
 @MainActor @Test func mf02TheWidthLadderKeepsTheTerminalReadable() {
-    // Widths from the card, plus the app's own 1440 reference.
-    for width in [950.0, 1_100.0, 1_240.0, 1_250.0, 1_260.0, 1_440.0] {
-        let policy = LayoutWindowPolicy(width: width)
-        let sidebar = policy.sidebarVisible(preference: true)
-        let docked = policy.approvalDocked(preference: true, sidebarDocked: sidebar)
-        let overlay = policy.approvalOverlay(preference: true, sidebarDocked: sidebar)
-        // A docked sidebar and a docked approval column are never both present
-        // below the documented threshold.
-        if sidebar && width < LayoutWindowPolicy.approvalDockWithSidebar {
-            #expect(!docked, "宽 \(width) 时侧栏与审批同时停靠")
-            #expect(overlay, "宽 \(width) 时审批应改为覆盖层")
+    let minimum = LayoutWindowPolicy(width: 950 - 56)
+    #expect(minimum.narrow && !minimum.canDockApproval(sidebarDocked: false))
+    let startup = LayoutWindowPolicy(width: 1_190 - 56)
+    #expect(startup.sidebarVisible(preference: true))
+    #expect(!startup.canDockApproval(sidebarDocked: true))
+    #expect(startup.canDockApproval(sidebarDocked: false))
+
+    for width in [894.0, 989, 990, 1_009, 1_010, 1_134, 1_249, 1_250, 1_384] {
+        for wantsSidebar in [false, true] {
+            let policy = LayoutWindowPolicy(width: width)
+            let sidebar = policy.sidebarVisible(preference: wantsSidebar)
+            let docked = policy.approvalDocked(preference: true, sidebarDocked: sidebar)
+            let overlay = policy.approvalOverlay(preference: true, sidebarDocked: sidebar)
+            #expect(sidebar == (wantsSidebar && width >= 1_010))
+            #expect(docked == (width >= (sidebar ? 1_250 : 990)))
+            #expect(docked != overlay)
+
+            let hostAndDivider = sidebar ? LayoutLimits.sidebarWidth.upperBound + 5 : 0
+            let inspector = docked ? (sidebar ? 320.0 : 380.0) : 0
+            #expect(width - hostAndDivider - inspector >= 600)
         }
-        // Only one of the two approval presentations is ever chosen.
-        #expect(!(docked && overlay))
     }
 }
 
