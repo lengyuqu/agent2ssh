@@ -90,6 +90,22 @@ struct Mac071ExecutionTargetTests {
         #expect(service.singleRequests.isEmpty)
     }
 
+    @Test("An SSH alias using a local execution identifier cannot become a local request",
+          arguments: ["local", "local:probe"])
+    func rejectsReservedSSHAlias(_ alias: String) {
+        let service = RecordingExecutionService()
+        let model = ExecutionModel(service: service, hosts: [Self.host(alias)], previewDebounce: .zero)
+        model.prepareConsoleLaunch(activeHost: alias)
+        #expect(model.consoleSSHHost == nil)
+        #expect(model.singleTarget == .unselected)
+
+        model.setSingleTarget(.host(alias))
+        model.setSingleCommand("echo reserved")
+        #expect(!model.runSingle())
+        #expect(model.prepareSingleRequest() == nil)
+        #expect(service.singleRequests.isEmpty)
+    }
+
     @Test("Removing the selected alias never substitutes the remaining host or local")
     func removedHost() {
         let (model, service) = makeModel()

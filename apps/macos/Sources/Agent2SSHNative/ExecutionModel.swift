@@ -61,7 +61,9 @@ enum SingleTarget: Hashable, Sendable {
     /// is a different statement. PM10-R2a was caused by exactly that collapse.
     var hostField: String? {
         switch self {
-        case .host(let name): name
+        case .host(let name):
+            // The daemon dispatches these exact IDs to local execution.
+            name == "local" || name.hasPrefix("local:") ? nil : name
         case .unselected: nil
         case .local: "local"
         case .namedEnvironment(let id): id
@@ -575,6 +577,7 @@ final class ExecutionModel {
         switch singleTarget {
         case .unselected: return L("请重新选择目标")
         case .host(let name):
+            if singleTarget.hostField == nil { return L("请选择远程主机") }
             if !hosts.contains(where: { $0.name == name }) { return L("所选主机已不存在，请重新选择。") }
         case .local:
             if localEnvironments.environment(id: "local")?.available == false {
@@ -695,7 +698,9 @@ final class ExecutionModel {
     /// The console provides only the active SSH context. If the existing draft
     /// was aimed somewhere else, require a target choice without editing the draft.
     func prepareConsoleLaunch(activeHost: String?) {
-        let active = activeHost.flatMap { name in hosts.contains { $0.name == name } ? name : nil }
+        let active = activeHost.flatMap { name in
+            SingleTarget.host(name).hostField != nil && hosts.contains { $0.name == name } ? name : nil
+        }
         if active != consoleSSHHost && !batchSelection.isEmpty { batchSelectionNeedsReview = true }
         consoleSSHHost = active
         if mode != .batch || batchWorkSnapshot == nil { setMode(.single) }
