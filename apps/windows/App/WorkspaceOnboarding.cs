@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 
@@ -63,6 +64,10 @@ public sealed partial class MainWindow
         var state = WorkspaceLayout.HostState(finding != null, inventory?.Hosts.Length, rediscoverFailures > 0);
         bool empty = state == WorkspaceHostState.Empty;
         bool configured = state == WorkspaceHostState.Configured;
+        bool canImportSsh = client?.Supports("hosts.import_path") == true;
+        bool canImportNetcatty = client?.Supports("netcatty.import") == true;
+        bool canImport = canImportSsh || canImportNetcatty;
+        const string importUnavailable = "当前本机服务未提供配置导入。";
         WorkspaceWelcome.Visibility = Visibility.Visible;
         WorkspaceFirstUse.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceConfigured.Visibility = configured ? Visibility.Visible : Visibility.Collapsed;
@@ -75,7 +80,8 @@ public sealed partial class MainWindow
         };
         WorkspaceWelcomeDetail.Text = state switch
         {
-            WorkspaceHostState.Empty => "填写 SSH 连接信息，或导入已有配置。",
+            WorkspaceHostState.Empty => canImport ? "填写 SSH 连接信息，或导入已有配置。" :
+                $"填写 SSH 连接信息。{importUnavailable}",
             WorkspaceHostState.Failed => Service.Text,
             WorkspaceHostState.Configured => "",
             _ => "正在读取本机主机清单。"
@@ -83,12 +89,15 @@ public sealed partial class MainWindow
         WorkspaceWelcomeDetail.Visibility = configured ? Visibility.Collapsed : Visibility.Visible;
         WorkspaceRetry.Visibility = state == WorkspaceHostState.Failed ? Visibility.Visible : Visibility.Collapsed;
 
-        bool canImportSsh = client?.Supports("hosts.import_path") == true;
-        bool canImportNetcatty = client?.Supports("netcatty.import") == true;
         WorkspaceAddHost.IsEnabled = !managementBusy && client?.Supports("hosts.write") == true;
-        WorkspaceImport.IsEnabled = !managementBusy && (canImportSsh || canImportNetcatty);
-        WorkspaceImport.Content = canImportSsh ? "导入 OpenSSH 配置…" :
-            canImportNetcatty ? "导入 Netcatty 备份…" : "导入配置…";
+        WorkspaceImport.IsEnabled = !managementBusy && canImport;
+        WorkspaceImport.Content = (canImportSsh, canImportNetcatty) switch
+        {
+            (true, false) => "导入 OpenSSH 配置…",
+            (false, true) => "导入 Netcatty 备份…",
+            _ => "导入配置…"
+        };
+        AutomationProperties.SetHelpText(WorkspaceImport, canImport ? "" : importUnavailable);
 
         welcomeTarget = null;
         if (configured && client is { } source && inventory is { } snapshot)
@@ -175,8 +184,30 @@ public sealed partial class MainWindow
 
     private void WorkspaceImportClick(object sender, RoutedEventArgs e)
     {
-        if (client?.Supports("hosts.import_path") == true) ImportHosts(sender, e);
-        else if (client?.Supports("netcatty.import") == true) ImportNetcatty(sender, e);
+        if (!ShowingFirstUse || managementBusy || client is not { } source) return;
+        bool canImportSsh = source.Supports("hosts.import_path");
+        bool canImportNetcatty = source.Supports("netcatty.import");
+        if (canImportSsh && canImportNetcatty)
+        {
+            var menu = new MenuFlyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedLeft };
+            var openSsh = new MenuFlyoutItem { Text = "导入 OpenSSH 配置…" };
+            AutomationProperties.SetAutomationId(openSsh, "WorkspaceImportOpenSsh");
+            openSsh.Click += (item, args) =>
+            {
+                if (client == source && ShowingFirstUse && !managementBusy) ImportHosts(item, args);
+            };
+            var netcatty = new MenuFlyoutItem { Text = "导入 Netcatty 备份…" };
+            AutomationProperties.SetAutomationId(netcatty, "WorkspaceImportNetcatty");
+            netcatty.Click += (item, args) =>
+            {
+                if (client == source && ShowingFirstUse && !managementBusy) ImportNetcatty(item, args);
+            };
+            menu.Items.Add(openSsh);
+            menu.Items.Add(netcatty);
+            menu.ShowAt(WorkspaceImport);
+        }
+        else if (canImportSsh) ImportHosts(sender, e);
+        else if (canImportNetcatty) ImportNetcatty(sender, e);
     }
 
     internal void OpenOfflineDemo(object sender, RoutedEventArgs e)

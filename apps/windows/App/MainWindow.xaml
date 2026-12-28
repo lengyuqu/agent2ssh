@@ -645,7 +645,7 @@
                             <Button x:Name="WorkspaceAddHost" Content="新增主机…" Click="CreateHost"
                                     Style="{StaticResource PrimaryButtonStyle}"
                                     AutomationProperties.AutomationId="WorkspaceAddHost"/>
-                            <Button x:Name="WorkspaceImport" Content="导入 OpenSSH 配置…" Click="WorkspaceImportClick"
+                            <Button x:Name="WorkspaceImport" Content="导入配置…" Click="WorkspaceImportClick" IsEnabled="False"
                                     AutomationProperties.AutomationId="WorkspaceImport"/>
                         </StackPanel>
                         <StackPanel x:Name="WorkspaceConfigured" Spacing="8" Visibility="Collapsed">
