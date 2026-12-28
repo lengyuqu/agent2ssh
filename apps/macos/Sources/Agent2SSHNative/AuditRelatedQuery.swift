@@ -76,6 +76,21 @@ struct AuditRelatedQuery {
 
     private(set) var scope: Scope?
 
+    // When the inspector was opened from another module, the Audit view
+    // has already been removed. Keep its local filters in this window only.
+    private var lastView: (ServiceBinding, Snapshot)?
+
+    mutating func remember(_ snapshot: Snapshot, binding: ServiceBinding) {
+        lastView = (binding, snapshot)
+    }
+
+    mutating func takeSavedView(binding: ServiceBinding, applied: AuditQuery) -> Snapshot? {
+        defer { lastView = nil }
+        guard let (savedBinding, snapshot) = lastView,
+              binding == savedBinding, snapshot.applied == applied else { return nil }
+        return snapshot
+    }
+
     mutating func start(_ prefill: AuditPrefill, binding: ServiceBinding, previous: Snapshot) -> AuditQuery {
         let saved = if let scope {
             scope.binding == binding ? scope.previous : Snapshot()

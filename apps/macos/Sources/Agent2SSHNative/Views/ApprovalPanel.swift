@@ -87,7 +87,7 @@ struct ApprovalPanel: View {
     var layout: LayoutPreferences? = nil
     /// Opens the audit page pre-filtered to the request's host and source. The
     /// approval does not claim a result; this is how the user goes to look.
-    var openAudit: ((String, String?) -> Void)? = nil
+    var openAudit: ((AuditPrefill) -> Void)? = nil
     var onFold: (() -> Void)? = nil
     var localNavigation: AnyView? = nil
     var embeddedInInspector = false
@@ -960,6 +960,7 @@ struct ApprovalPanel: View {
     }
 
     private func approvalCard(_ presentation: ApprovalInboxPresentation, status: String, remaining: Int?) -> some View {
+        let routeScope = SharedTaskServiceScope(workspace)
         let request = presentation.request
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
@@ -1064,7 +1065,12 @@ struct ApprovalPanel: View {
                     }
                     if let openAudit {
                         Button(L("在审计中查看来源、目标与时段")) {
-                            openAudit(request.host, request.context?.source)
+                            guard workspace.review.resolved.contains(request) else {
+                                workspace.noteAction(L("无法应用关联筛选。请返回原记录重新打开。"))
+                                return
+                            }
+                            openAudit(AuditPrefill(host: request.host, source: request.context?.source,
+                                                   origin: presentation.reference, originScope: routeScope))
                         }
                         .buttonStyle(.link).font(.caption)
                         .accessibilityIdentifier("approval-open-audit")
@@ -1144,8 +1150,15 @@ struct ApprovalPanel: View {
             Button(L("查看审批记录")) { workspace.locateApprovalFeedback(entry) }
                 .accessibilityIdentifier("approval-decision-issue-locate")
         }
-        if workspace.available, workspace.remoteServiceName == entry.origin.service, let openAudit {
-            Button(L("查看审计")) { openAudit(entry.origin.host, entry.origin.source) }
+        if workspace.available, workspace.remoteServiceName == entry.origin.service,
+           workspace.hostRevision == entry.origin.revision, let openAudit {
+            let scope = SharedTaskServiceScope(workspace)
+            Button(L("查看相关审计")) {
+                let origin = entry.origin
+                let reference = AgentOperationReference(kind: .approval, id: origin.requestID,
+                    service: origin.service, host: origin.host, source: origin.source)
+                openAudit(AuditPrefill(host: origin.host, source: origin.source, origin: reference, originScope: scope))
+            }
                 .accessibilityIdentifier("approval-decision-issue-audit")
         }
         switch entry.outcome {

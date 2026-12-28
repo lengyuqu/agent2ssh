@@ -757,13 +757,17 @@ struct RemoteWorkflowView: View {
 
     private var registeredInspector: some View {
         WorkbenchInspector(workspace: workspace, layout: layout, section: $inspectorSection,
-                           openAudit: { host, source in
+                           openAudit: { request in
+                               guard request.isCurrent(in: workspace) else {
+                                   workspace.noteAction(L("无法应用关联筛选。请返回原记录重新打开。"))
+                                   return
+                               }
                                guard canNavigatePalette, workspace.remoteOperationsSupported else { return }
                                guard !sessionDraftActive else {
                                    workspace.noteAction(L("请先处理当前会话草稿，再切换观测页面。"))
                                    return
                                }
-                               auditPrefill = AuditPrefill(host: host, source: source)
+                               auditPrefill = request
                                showInspector = false
                                page = .audit
                            }, close: {

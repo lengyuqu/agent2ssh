@@ -8,7 +8,7 @@ struct WorkbenchInspector: View {
     let workspace: Workspace
     let layout: LayoutPreferences
     @Binding var section: WorkbenchInspectorSection
-    let openAudit: (String, String?) -> Void
+    let openAudit: (AuditPrefill) -> Void
     let close: () -> Void
     let openJobs: () -> Void
     let localNavigation: AnyView
@@ -207,7 +207,7 @@ struct InspectorTaskSummary {
 private struct InspectorSharedTasks: View {
     let workspace: Workspace
     let scope: SharedTaskServiceScope
-    let openAudit: (String, String?) -> Void
+    let openAudit: (AuditPrefill) -> Void
     let locateJob: ((SharedTask, SharedTaskServiceScope) -> Void)?
     @State private var selection = InspectorTaskSelection()
     @State private var readError: String?
@@ -277,7 +277,11 @@ private struct InspectorSharedTasks: View {
                     .accessibilityIdentifier("workbench-inspector-task-locate")
                 }
                 Button(L("查看相关审计"), systemImage: "list.bullet.rectangle") {
-                    navigate(row) { current, _ in openAudit(current.host, current.source) }
+                    navigate(row) { current, scope in
+                        let origin = AgentOperationReference.task(current, service: workspace.remoteServiceName)
+                        openAudit(AuditPrefill(host: current.host, source: current.source,
+                                               origin: origin, originScope: scope))
+                    }
                 }
                 .accessibilityIdentifier("workbench-inspector-task-audit")
             }

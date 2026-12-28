@@ -43,6 +43,22 @@ struct M076ReferenceTests {
         #expect(!query.isCurrent(in: workspace))
     }
 
+    @Test func leavingTheAuditModuleKeepsOnlyTheCurrentServicesUnsubmittedSearch() {
+        let binding = AuditRelatedQuery.ServiceBinding(service: nil, instance: UUID(), revision: UUID())
+        let other = AuditRelatedQuery.ServiceBinding(service: nil, instance: UUID(), revision: binding.revision)
+        var state = AuditRelatedQuery()
+        var saved = AuditRelatedQuery.Snapshot()
+        saved.draft.host = "unsubmitted"
+        saved.identifier.text = "original-id"
+        state.remember(saved, binding: binding)
+        #expect(state.takeSavedView(binding: binding, applied: .init()) == saved)
+        #expect(state.takeSavedView(binding: binding, applied: .init()) == nil)
+        state.remember(saved, binding: binding)
+        #expect(state.takeSavedView(binding: other, applied: .init()) == nil)
+        state.remember(saved, binding: binding)
+        #expect(state.takeSavedView(binding: binding, applied: saved.draft) == nil)
+    }
+
     @Test func onlyAnExactLiveScopeCanStageNavigation() {
         let first = Workspace()
         let other = Workspace()

@@ -656,7 +656,8 @@ struct MainWindow: View {
                         let route = SystemNotifier.Route(kind: .approval, id: request.id, host: request.host,
                                                          revision: revision, decision: decision)
                         handleApprovalNotificationRoute(route)
-                    }, dismiss: { approvalNotifications.dismiss(request.id) })
+                    }, dismiss: { approvalNotifications.dismiss(request.id) },
+                                               serviceName: workspace.remoteServiceName)
                     .padding(8)
                 }
             }
@@ -1335,16 +1336,19 @@ struct MainWindow: View {
         }
     }
 
-    private func openAudit(_ host: String, _ source: String?) {
-        guard workspace.isPresentedService, workspace.available,
-              !commandPaletteOpen, !workspace.isCommandPaletteOpen else { return }
+    private func openAudit(_ request: AuditPrefill) {
+        guard request.isCurrent(in: workspace) else {
+            workspace.noteAction(L("无法应用关联筛选。请返回原记录重新打开。"))
+            return
+        }
+        guard !commandPaletteOpen, !workspace.isCommandPaletteOpen else { return }
         if let reason = mainNavigationBlocker(window: lifecycle?.mainWindow, source: workspace) {
             workspace.noteNavigationBlock(reason)
             return
         }
         overlays.dismissApprovalOverlay()
         navigationApprovals = false
-        auditPrefill = AuditPrefill(host: host, source: source)
+        auditPrefill = request
         page = .audit
     }
 

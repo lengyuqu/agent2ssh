@@ -134,9 +134,15 @@ struct AuditView: View {
         }
         .background(.background)
         .onAppear {
-            setDraft(review.auditQuery)
+            if let previous = relation.takeSavedView(binding: auditServiceBinding, applied: review.auditQuery) {
+                localFilters = previous.filters
+                identifierFilter = previous.identifier
+                setDraft(previous.draft)
+            } else {
+                setDraft(review.auditQuery)
+            }
             if !applyPrefillIfNeeded(), relation.scope == nil, review.auditTime == nil, !review.auditLoading {
-                workspace.queryAudit(draft)
+                workspace.queryAudit(review.auditQuery)
             }
         }
         .onChange(of: prefill?.id) { _, _ in _ = applyPrefillIfNeeded() }
@@ -171,6 +177,9 @@ struct AuditView: View {
             exporter.cancelPending(reason: .superseded)
         }
         .onDisappear {
+            if relatedQuery != nil, !relatedScopeExpired {
+                relation.remember(querySnapshot, binding: auditServiceBinding)
+            }
             exporter.cancelPending(reason: .cancelled)
             workspace.auditMaintenance.cancel()
         }
@@ -759,6 +768,11 @@ struct AuditView: View {
         end = query.until ?? .now
     }
 
+    private var querySnapshot: AuditRelatedQuery.Snapshot {
+        .init(applied: workspace.review.auditQuery, draft: pendingQuery,
+              filters: localFilters, identifier: identifierFilter)
+    }
+
     @discardableResult
     private func applyPrefillIfNeeded() -> Bool {
         guard let prefill, relation.scope?.prefillID != prefill.id else { return false }
@@ -767,9 +781,7 @@ struct AuditView: View {
             relatedNotice = L("无法应用关联筛选。请返回原记录重新打开。")
             return true
         }
-        let saved = AuditRelatedQuery.Snapshot(applied: workspace.review.auditQuery, draft: pendingQuery,
-                                               filters: localFilters, identifier: identifierFilter)
-        let query = relation.start(prefill, binding: auditServiceBinding, previous: saved)
+        let query = relation.start(prefill, binding: auditServiceBinding, previous: querySnapshot)
         relatedNotice = nil
         localFilters = .init()
         identifierFilter = .init()
