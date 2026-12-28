@@ -5541,3 +5541,15 @@
 "复制目录路径" = "Copy Folder Path";
 "目录层级" = "Parent Folders";
 "返回已加载目录" = "Return to Listed Folder";
+"互换左右栏" = "Swap Panes";
+"交换两栏的端点和目录" = "Exchange the two endpoints and their folders";
+"右栏：%@" = "Right pane: %@";
+"复制 %@ 项" = "Copy %@ items";
+"复制到对栏" = "Copy to Other Pane";
+"左栏：%@" = "Left pane: %@";
+"放置后预览 %@ 项到 %@ · %@" = "Drop to preview %@ items going to %@ · %@";
+"文件端点不可用" = "File endpoint unavailable";
+"来源：%@" = "Source: %@";
+"正在读取目录…" = "Loading folder…";
+"请提交路径或返回已加载目录" = "Submit the path or return to the listed folder";
+"请选择要复制的文件或目录" = "Select files or folders to copy";
