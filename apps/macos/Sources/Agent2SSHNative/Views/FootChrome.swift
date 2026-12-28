@@ -23,13 +23,22 @@ struct FootChrome: View {
 
     private var focused: Bool { layout.mode == .focus }
     private var feedback: ApprovalDecisionFeedback.Entry? {
-        workspace.approvalFeedback.visible(in: approvalContext)
+        workspace.remoteServiceName == nil ? workspace.approvalFeedback.visible(in: approvalContext) : nil
     }
     private var failure: String? { workspace.actionError ?? workspace.refreshError }
     private var notice: String? { workspace.navigationBlock ?? (focused ? nil : workspace.actionNotice) }
     private var showsRecovery: Bool { workspace.recovery.latest != nil || workspace.recovery.runs.pending }
 
     var body: some View {
+        if workspace.remoteServiceName != nil {
+            // The registered approval panel owns its feedback context.
+            footer
+        } else {
+            localFooter
+        }
+    }
+
+    private var localFooter: some View {
         footer
             .onChange(of: approvalContext, initial: true) { _, context in
                 workspace.approvalFeedback.updateContext(context)
@@ -53,9 +62,9 @@ struct FootChrome: View {
                     .lineLimit(2)
                     .help(failure)
                     .textSelection(.enabled)
-                    .accessibilityIdentifier("action-error")
+                    .accessibilityIdentifier(workspace.remoteServiceName == nil ? "action-error" : "remote-workflow-action-notice")
             } else if let notice {
-                Text(notice).lineLimit(1).accessibilityIdentifier("action-notice")
+                Text(notice).lineLimit(1).accessibilityIdentifier(workspace.remoteServiceName == nil ? "action-notice" : "remote-workflow-action-notice")
             }
             ViewThatFits(in: .horizontal) {
                 if !focused { status(compact: false, transfers: transfers, pending: pending) }
@@ -79,11 +88,15 @@ struct FootChrome: View {
             if let primary = transfers.first {
                 transferControl(primary, transfers: transfers, compact: compact)
             }
-            approvalButton(pending: pending)
-            chromeButton(L("任务"), symbol: "list.bullet.rectangle", compact: compact,
-                         id: "foot-tasks", action: showTasks)
+            if workspace.remoteServiceName == nil || workspace.remoteOperationsSupported {
+                approvalButton(pending: pending)
+            }
+            if workspace.remoteServiceName == nil || workspace.hasSharedCapability("exec.tasks") {
+                chromeButton(L("任务"), symbol: "list.bullet.rectangle", compact: compact,
+                             id: "foot-tasks", action: showTasks)
+            }
             service(compact: compact)
-            if showsRecovery {
+            if showsRecovery, workspace.remoteServiceName == nil {
                 chromeButton(L("恢复诊断"), symbol: "exclamationmark.circle", compact: compact,
                              id: "open-recovery-diagnostics") {
                     workspace.settingsSection = .diagnostics
@@ -261,7 +274,9 @@ struct FootChrome: View {
     }
 
     private func service(compact: Bool) -> some View {
-        let title = workspace.available ? L("本地服务已连接") : workspace.status
+        let title = workspace.remoteServiceName.map { alias in
+            workspace.available ? L("登记服务 \(alias) 在线") : L("登记服务 \(alias) 离线")
+        } ?? (workspace.available ? L("本地服务已连接") : workspace.status)
         return HStack(spacing: 5) {
             Label(title, systemImage: workspace.available ? "circle.fill" : "bolt.horizontal.circle")
                 .lineLimit(1)

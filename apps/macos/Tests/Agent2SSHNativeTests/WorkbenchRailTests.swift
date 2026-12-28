@@ -32,6 +32,14 @@ import Testing
         #expect(selected == .activity)
     }
 
+    @Test func credentialsRemainReachableFromOtherServiceSettings() {
+        var writes: [ConsolePage] = []
+        let rail = WorkbenchRail(page: Binding(get: { .credentials }, set: { writes.append($0) }),
+                                 mode: .standard, managementSelected: true)
+        rail.navigate(to: .credentials)
+        #expect(writes == [.credentials])
+    }
+
     @Test func widthsMatchTheWindowBudget() {
         #expect(WorkbenchRail.width(for: .standard) == 56)
         #expect(WorkbenchRail.width(for: .compact) == 44)

@@ -6,6 +6,7 @@ struct RemoteManagementView: View {
     let openAudit: () -> Void
     let openRelatedHost: () -> Void
     let sourceChanged: (NavigationModule?) -> Void
+    var credentialsChanged: (Bool) -> Void = { _ in }
     @State private var settingsSection: RemoteServiceSettingsSection = .snapshots
     @State private var proxyLocation: RemoteManagementLocation?
     @State private var page: Page = .hosts
@@ -88,6 +89,9 @@ struct RemoteManagementView: View {
         }
         .onChange(of: location, initial: true) { _, value in
             if let value { navigate(value) }
+        }
+        .onChange(of: page == .settings && settingsSection == .credentials, initial: true) { _, value in
+            credentialsChanged(value)
         }
         .onChange(of: source, initial: true) { _, value in sourceChanged(value) }
         .onChange(of: page) { _, value in

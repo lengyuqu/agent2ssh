@@ -202,6 +202,11 @@ struct RemoteWorkflowView: View {
     @State private var notificationReview = ApprovalNotificationReview()
     @State private var readingNotification = false
     @State private var page: Page = .terminal
+    @State private var lastActivity: Page = .dashboard
+    @State private var showInspector = false
+    @State private var inspectorSection = WorkbenchInspectorSection.approvals
+    @State private var layoutOpen = false
+    @State private var revealHosts = false
     @State private var operationDetails: OperationDetailsDestination?
     @State private var paletteForm: RemotePaletteForm?
     @State private var paletteTerminalRequest: UUID?
@@ -210,6 +215,7 @@ struct RemoteWorkflowView: View {
     @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
     @State private var navigatingHosts = false
     @State private var managementLocation: RemoteManagementLocation?
+    @State private var viewingCredentials = false
     @State private var managementSource: NavigationModule?
 
     @State private var playbookRunID: UUID?
@@ -219,7 +225,7 @@ struct RemoteWorkflowView: View {
 
     private enum Page {
         case terminal, dashboard, activity, topology
-        case tasks, playbookRuns, sessions, containers, tunnels, audit, approvals, management
+        case tasks, playbookRuns, sessions, containers, tunnels, audit, management
     }
     @FocusState private var searching: Bool
 
@@ -230,9 +236,14 @@ struct RemoteWorkflowView: View {
             BroadcastStatusBanner(workspace: workspace, model: workspace.broadcast)
             FileDraftRecoveryBanner(store: workspace.remoteEditors)
             HStack(spacing: 0) {
-                if let service = workspace.remoteServiceName {
+                if layout.mode != .focus {
+                    WorkbenchRail(page: railPage, mode: layout.mode, registered: workspace,
+                                  managementSelected: page == .management && !viewingCredentials,
+                                  openManagement: { openRemoteManagement(.hosts) })
+                }
+                if let service = workspace.remoteServiceName, layout.visible(.side) || revealHosts || searching || navigatingHosts {
                     RemoteHostSidebar(workspace: workspace, service: service, searching: $searching,
-                                      openTerminalPage: { page = .terminal },
+                                      openTerminalPage: { showTerminal() },
                                       onReveal: { request in
                         if request.openTerminal { page = .terminal }
                         else { navigatingHosts = true }
@@ -247,12 +258,13 @@ struct RemoteWorkflowView: View {
                     selectedPage
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .trailing) {
+                    if showInspector, workspace.remoteOperationsSupported {
+                        registeredInspector
+                    }
+                }
             }
-            if let notice = workspace.actionError ?? workspace.actionNotice {
-                Divider()
-                Text(notice).padding(6)
-                    .accessibilityIdentifier("remote-workflow-action-notice")
-            }
+            registeredFooter
         }
         .background(NativeAppColors.canvas)
         .modifier(FileDraftRecoveryPresentation(store: workspace.remoteEditors))
@@ -304,6 +316,11 @@ struct RemoteWorkflowView: View {
         .onChange(of: page) { _, page in
             paletteTerminalRequest = nil
             navigatingHosts = false
+            showInspector = false
+            switch page {
+            case .terminal, .audit, .management: break
+            default: lastActivity = page
+            }
             workspace.tabs.displayed = page == .terminal
             if page == .terminal { workspace.terminal?.focus() }
         }
@@ -326,6 +343,12 @@ struct RemoteWorkflowView: View {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 await workflow.refreshActive()
             }
+        }
+        .onChange(of: layout.mode) { _, _ in
+            revealHosts = false
+            searching = false
+            navigatingHosts = false
+            showInspector = false
         }
         .onChange(of: navigationBlocked) { _, blocked in
             if blocked { paletteTerminalRequest = nil }
@@ -385,7 +408,8 @@ struct RemoteWorkflowView: View {
                     let request = try await workspace.locateRegisteredNotification(route)
                     try workspace.validateRegisteredNotification(route)
                     guard page == origin, canOpenRegisteredNotification else { throw RegisteredNotificationIssue.busy }
-                    page = route.kind == .approval ? .approvals : .activity
+                    if route.kind == .approval { revealInspector(.approvals) }
+                    else { page = .activity }
                     workspace.locateRequest = request
                 }
             } catch {
@@ -407,7 +431,6 @@ struct RemoteWorkflowView: View {
         case .sessions: return .residentSessions
         case .tunnels: return .tunnels
         case .audit: return .audit
-        case .approvals: return .approvals
         case .management: return managementSource ?? .hosts
         }
     }
@@ -460,7 +483,7 @@ struct RemoteWorkflowView: View {
         navigatingHosts = module == .hosts
         if revealMainWindow { revealWindowForNavigation() }
         switch module {
-        case .approvals: page = .approvals
+        case .approvals: revealInspector(.approvals)
         case .terminal:
             page = .terminal
             workspace.tabs.displayed = true
@@ -606,7 +629,7 @@ struct RemoteWorkflowView: View {
             workspace.selectTerminal(session)
             session.focus()
         case .approval(let approval, _):
-            page = .approvals
+            revealInspector(.approvals)
             workspace.locateRequest = LocateRequest(target: .approval(approval.id), revision: request.scope.revision)
         case .tasks(let id):
             page = .tasks
@@ -688,12 +711,104 @@ struct RemoteWorkflowView: View {
         }
     }
 
+    private var activeModule: ConsolePage {
+        switch page {
+        case .terminal: return .terminal
+        case .audit: return .audit
+        case .management: return .credentials
+        default: return .activity
+        }
+    }
+
+    private var railPage: Binding<ConsolePage> {
+        Binding(get: { activeModule }, set: { destination in
+            guard canOpenRegisteredNotification, workspace.isPresentedService else { return }
+            switch destination {
+            case .terminal: showTerminal()
+            case .audit: navigateModule(ModuleNavigationRequest(module: .audit, scope: navigationScope))
+            case .credentials: openRemoteManagement(.settings(.credentials))
+            case .activity:
+                switch lastActivity {
+                case .sessions where !workspace.remoteOperationsSupported, .tunnels where !workspace.remoteOperationsSupported: page = .dashboard
+                case .tasks where !workspace.hasSharedCapability("exec.tasks"): page = .dashboard
+                case .playbookRuns where !workspace.supportsShared("playbooks.runs"): page = .dashboard
+                case .containers where !workspace.supportsShared("containers.discover"): page = .dashboard
+                default: page = lastActivity
+                }
+            }
+        })
+    }
+
+    private func showTerminal() {
+        page = .terminal
+        showInspector = false
+        navigatingHosts = false
+        revealHosts = false
+        workspace.tabs.displayed = true
+        workspace.terminal?.focus()
+    }
+
+    private func revealInspector(_ section: WorkbenchInspectorSection) {
+        guard workspace.remoteOperationsSupported, workflow.active === workspace else { return }
+        inspectorSection = section
+        showInspector = true
+    }
+
+    private var registeredInspector: some View {
+        WorkbenchInspector(workspace: workspace, layout: layout, section: $inspectorSection,
+                           openAudit: { host, source in
+                               auditPrefill = AuditPrefill(host: host, source: source)
+                               showInspector = false
+                               page = .audit
+                           }, close: {
+                               showInspector = false
+                               if page == .terminal { workspace.terminal?.focus() }
+                           }, openJobs: {
+                               guard !sessionDraftActive else {
+                                   workspace.noteAction(L("请先处理当前会话草稿，再切换观测页面。"))
+                                   return
+                               }
+                               showInspector = false
+                               page = .tasks
+                           }, localNavigation: AnyView(EmptyView()))
+            .frame(width: 320)
+            .background(NativeAppColors.raised)
+            .overlay(alignment: .leading) { Divider() }
+            .shadow(radius: 10, x: -3)
+    }
+
+    private var registeredFooter: some View {
+        FootChrome(workspace: workspace, layout: layout,
+                   retry: { Task { await workflow.refreshActive() } },
+                   openTerminal: showTerminal, locate: { session in
+                       guard workspace.isPresentedService, workspace.tabs.containing(session) != nil else { return }
+                       showTerminal()
+                       workspace.selectTerminal(session)
+                   }, page: activeModule,
+                   revealApprovals: { revealInspector(.approvals) },
+                   showLayout: { layoutOpen.toggle() },
+                   showTasks: {
+                       if workspace.remoteOperationsSupported { revealInspector(.tasks) }
+                       else if workspace.hasSharedCapability("exec.tasks") { page = .tasks }
+                   })
+            .popover(isPresented: $layoutOpen, arrowEdge: .top) { LayoutPalette(layout: layout) }
+    }
+
     private var controls: some View {
         let scope = navigationScope
         return HStack(spacing: 8) {
-            Button(L("终端"), systemImage: "terminal") { page = .terminal }
-                .labelStyle(.iconOnly).help(L("终端"))
-                .accessibilityIdentifier("remote-workflow-terminal")
+            if layout.mode == .focus {
+                Button(L("退出专注"), action: layout.toggleFocus).accessibilityIdentifier("exit-focus")
+            }
+            Button {
+                if layout.visible(.side) { layout.set(.side, shown: false); revealHosts = false }
+                else { revealHosts.toggle() }
+                navigatingHosts = false
+                searching = false
+            } label: { Image(systemName: "sidebar.left") }
+            .help(L("主机侧栏"))
+            .accessibilityLabel(L("主机侧栏"))
+            .accessibilityIdentifier("toggle-hosts")
             Button(L("文件"), systemImage: "folder") {
                 page = .terminal
                 layout.set(.files, shown: !layout.visible(.files))
@@ -705,18 +820,20 @@ struct RemoteWorkflowView: View {
                 workspace.execution.launchFromConsole(terminalPageDisplayed: page == .terminal)
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
-            .disabled(!workspace.available || (workspace.hosts.isEmpty && !workspace.supportsShared("remote.workflow.advanced")))
+            .disabled(!workspace.isPresentedService || !workspace.available || (workspace.hosts.isEmpty && !workspace.supportsShared("remote.workflow.advanced")))
             .accessibilityIdentifier("remote-workflow-execution")
             activityMenu
             if workspace.remoteOperationsSupported {
-                Button(L("审计"), systemImage: "list.bullet.rectangle") { page = .audit }
-                    .disabled(!workspace.available)
-                    .accessibilityIdentifier("remote-workflow-audit")
                 Button(workspace.approvals.isEmpty ? L("审批") : L("待审批 \(workspace.approvals.count)"),
-                       systemImage: "checkmark.shield") { page = .approvals }
+                       systemImage: "checkmark.shield") {
+                    if showInspector && inspectorSection == .approvals {
+                        showInspector = false
+                        if page == .terminal { workspace.terminal?.focus() }
+                    } else { revealInspector(.approvals) }
+                }
                     .disabled(!workspace.available)
                     .accessibilityIdentifier("remote-workflow-approvals")
-                if page == .approvals, RemoteManagementDestination.review.isAvailable(in: workspace) {
+                if showInspector, inspectorSection == .approvals, RemoteManagementDestination.review.isAvailable(in: workspace) {
                     Button(L("审批策略"), systemImage: "list.clipboard") { openRemoteManagement(.review) }
                         .disabled(!workspace.available)
                         .accessibilityIdentifier("remote-approval-open-policy")
@@ -728,20 +845,10 @@ struct RemoteWorkflowView: View {
                     .accessibilityLabel(workspace.remoteOperationsUnavailableMessage)
                     .accessibilityIdentifier("remote-workflow-non-file-unavailable")
             }
-            if workspace.remoteManagementSupported {
-                Button(L("管理"), systemImage: "gearshape") { openRemoteManagement(.hosts) }
-                    .accessibilityIdentifier("remote-workflow-management")
-                    .disabled(!workspace.available || workflow.needsReselection)
-            } else {
-                Image(systemName: "gearshape")
-                    .foregroundStyle(.secondary)
-                    .help(workspace.remoteManagementUnavailableMessage)
-                    .accessibilityLabel(L("远程管理不可用"))
-                    .accessibilityIdentifier("remote-workflow-management-unavailable")
-            }
             operationMenu
             Spacer(minLength: 0)
-            RelatedNavigation(source: navigationSource, workspace: workspace, inline: true) { module in
+            RelatedNavigation(source: navigationSource, workspace: workspace, inline: true,
+                              excluding: [.terminal, .audit, .approvals, .activity]) { module in
                 navigateModule(ModuleNavigationRequest(module: module, scope: scope))
             }
             Button(L("刷新"), systemImage: "arrow.clockwise") {
@@ -984,12 +1091,8 @@ struct RemoteWorkflowView: View {
             RemoteManagementView(workspace: workspace, location: managementLocation,
                                  openAudit: { openRemoteManagement(.audit) },
                                  openRelatedHost: locateRelatedHost,
-                                 sourceChanged: { managementSource = $0 })
-        case .approvals where workspace.remoteOperationsSupported:
-            ApprovalPanel(workspace: workspace, layout: layout, openAudit: { host, source in
-                auditPrefill = AuditPrefill(host: host, source: source)
-                page = .audit
-            }, onFold: { page = .terminal })
+                                 sourceChanged: { managementSource = $0 },
+                                 credentialsChanged: { viewingCredentials = $0 })
         default:
             Text(workspace.remoteOperationsUnavailableMessage)
         }

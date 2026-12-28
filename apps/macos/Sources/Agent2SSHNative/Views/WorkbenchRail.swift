@@ -5,6 +5,11 @@ struct WorkbenchRail: View {
     @Binding var page: ConsolePage
     let mode: LayoutMode
     var credentialsWaiting: Int = 0
+    // A registered service has its own management routes and capability set.
+    // The settings button must never silently fall back to local preferences.
+    var registered: Workspace? = nil
+    var managementSelected = false
+    var openManagement: (() -> Void)? = nil
 
     nonisolated static func width(for mode: LayoutMode) -> CGFloat {
         switch mode {
@@ -19,7 +24,9 @@ struct WorkbenchRail: View {
             ScrollView {
                 VStack(spacing: 4) {
                     ForEach(ConsolePage.allCases) { destination in
-                        pageButton(destination)
+                        if available(destination) {
+                            pageButton(destination)
+                        }
                     }
                 }
                 .padding(.vertical, 6)
@@ -41,12 +48,21 @@ struct WorkbenchRail: View {
     func navigate(to destination: ConsolePage) {
         // The window's terminal route also gives focus back to the active pane.
         // Re-selecting another module must leave its current subpage alone.
-        guard page != destination || destination == .terminal else { return }
+        guard managementSelected || page != destination || destination == .terminal else { return }
         page = destination
     }
 
+    private func available(_ destination: ConsolePage) -> Bool {
+        guard let registered else { return true }
+        switch destination {
+        case .terminal, .activity: return true
+        case .credentials: return RemoteManagementDestination.settings(.credentials).isAvailable(in: registered)
+        case .audit: return NavigationModule.audit.isAvailable(in: registered)
+        }
+    }
+
     private func pageButton(_ destination: ConsolePage) -> some View {
-        let selected = page == destination
+        let selected = !managementSelected && page == destination
         let waiting = destination == .credentials ? credentialsWaiting : 0
         let status = waiting > 0 ? L("\(waiting) 个待应答提示") : ""
 
@@ -65,19 +81,26 @@ struct WorkbenchRail: View {
         .accessibilityLabel(destination.title)
         .accessibilityValue(status)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("page-\(destination.id)")
+        .accessibilityIdentifier(registered == nil ? "page-\(destination.id)" : "remote-workflow-\(destination.id)")
     }
 
-    private var settingsButton: some View {
-        Button {
-            openSettings()
-        } label: {
-            railLabel(L("设置"), icon: "gearshape")
+    @ViewBuilder private var settingsButton: some View {
+        if let registered {
+            let enabled = RemoteManagementDestination.hosts.isAvailable(in: registered)
+            Button { openManagement?() } label: { railLabel(L("管理"), icon: "gearshape", selected: managementSelected) }
+                .buttonStyle(.borderless)
+                .disabled(!enabled)
+                .accessibilityAddTraits(managementSelected ? .isSelected : [])
+                .help(enabled ? L("管理") : registered.remoteManagementUnavailableMessage)
+                .accessibilityLabel(enabled ? L("管理") : L("远程管理不可用"))
+                .accessibilityIdentifier(enabled ? "remote-workflow-management" : "remote-workflow-management-unavailable")
+        } else {
+            Button { openSettings() } label: { railLabel(L("设置"), icon: "gearshape") }
+                .buttonStyle(.borderless)
+                .help(L("打开设置  ⌘,"))
+                .accessibilityLabel(L("设置"))
+                .accessibilityIdentifier("open-settings")
         }
-        .buttonStyle(.borderless)
-        .help(L("打开设置  ⌘,"))
-        .accessibilityLabel(L("设置"))
-        .accessibilityIdentifier("open-settings")
     }
 
     private func railLabel(_ title: String, icon: String, selected: Bool = false) -> some View {
@@ -93,7 +116,7 @@ struct WorkbenchRail: View {
         }
         .padding(.horizontal, 2)
         .foregroundStyle(selected ? .primary : .secondary)
-        .frame(width: Self.width(for: mode) - 8, height: mode == .standard ? 42 : 36)
+        .frame(width: max(0, Self.width(for: mode) - 8), height: mode == .standard ? 42 : 36)
         .background {
             if selected {
                 RoundedRectangle(cornerRadius: 7)
