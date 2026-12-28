@@ -117,8 +117,19 @@ function Open-TestOfflineDemo {
 
 function Show-FixtureHosts {
     Activate-TestWindow
-    if ((Get-Control HostsTab).Current.HelpText -ne '主机侧栏已展开') { Invoke-Button HostsTab }
-    Wait-Review { (Get-Control HostsTab).Current.HelpText -eq '主机侧栏已展开' -and (Get-Control Search) } 'Host sidebar did not open'
+    # During tab changes and pointer capture the automation tree can temporarily
+    # omit the title button. Only toggle a confirmed closed sidebar.
+    Wait-Review {
+        (Get-Control HostList) -or (Get-Control HostsTab).Current.HelpText -eq '主机侧栏已收起'
+    } 'No host list or collapsed host button'
+    if (!(Get-Control HostList) -and (Get-Control HostsTab).Current.HelpText -eq '主机侧栏已收起') {
+        Invoke-Button HostsTab
+    }
+    Wait-Review {
+        $list = Get-Control HostList
+        $list -and !$list.Current.IsOffscreen -and (Get-Control Search) -and
+            (Get-Control HostsTab).Current.HelpText -eq '主机侧栏已展开'
+    } 'Host sidebar did not open'
 }
 
 function Select-FixtureHost([int]$Index) {
