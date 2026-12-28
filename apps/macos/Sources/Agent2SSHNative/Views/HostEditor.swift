@@ -25,9 +25,9 @@ struct HostEditor: View {
     @State private var draft: HostDraft
     @State private var groups: [HostGroup] = []
     @State private var proxies: [HostProxy] = []
-    @State private var busy = false
+    @State private var writeState = HostEditorWriteState.editable
     @State private var notice: String?
-    @State private var noticeUnknown = false
+    @State private var confirmingDiscard = false
     @State private var current: Host?
     @State private var showConflict = false
     @State private var advanced = false
@@ -73,6 +73,17 @@ struct HostEditor: View {
 
     private var namingBlocked: Bool {
         draft.original.map { $0.name != draft.profile.name } == true && !references.isEmpty
+    }
+
+    private var closeAction: HostEditorWriteState.CloseAction {
+        writeState.closeAction(for: draft)
+    }
+
+    private var canSave: Bool {
+        draft.valid && writeState.allowsSave && !confirmingDiscard
+            && workspace.canWriteHosts && workspace.hostRevision == revision
+            && !showConflict && !namingBlocked && !(retained && (switchingTarget || draft.credentialsChanged))
+            && (!switchingTarget || confirmed)
     }
 
     var body: some View {
@@ -148,17 +159,18 @@ struct HostEditor: View {
                             Text("\(proxy.name) · \(proxy.protocolName) · \(proxy.host):\(proxy.port)").tag(Optional(proxy.id))
                         }
                     }.accessibilityIdentifier("editor-proxy")
-                    TextField(L("环境"), text: optional(\.env))
-                    TextField(L("角色"), text: optional(\.role))
-                    TextField(L("负责人"), text: optional(\.owner))
-                    TextField(L("标签（每行一个）"), text: tags, axis: .vertical)
+                    TextField(L("环境"), text: optional(\.env)).accessibilityIdentifier("editor-env")
+                    TextField(L("角色"), text: optional(\.role)).accessibilityIdentifier("editor-role")
+                    TextField(L("负责人"), text: optional(\.owner)).accessibilityIdentifier("editor-owner")
+                    TextField(L("标签（每行一个）"), text: tags, axis: .vertical).accessibilityIdentifier("editor-tags")
                     TextField(L("初始化命令"), text: optional(\.initCommand), axis: .vertical)
+                        .accessibilityIdentifier("editor-init-command")
                     Picker(L("风险覆盖"), selection: $draft.profile.riskOverride) {
                         Text(L("按规则评估")).tag(String?.none)
                         ForEach(["low", "medium", "high", "blocked"], id: \.self) { risk in
                             Text(risk).tag(Optional(risk))
                         }
-                    }
+                    }.accessibilityIdentifier("editor-risk")
                     Toggle(L("允许自动化访问"), isOn: Binding(
                         get: { draft.profile.aiAllowed != false },
                         set: { draft.profile.aiAllowed = $0 }
@@ -193,21 +205,30 @@ struct HostEditor: View {
                         }
                     }.accessibilityIdentifier("editor-conflict")
                 }
-            }.formStyle(.grouped)
+            }.formStyle(.grouped).disabled(!writeState.allowsSave)
             if let notice { HostOperationMessage(text: notice).padding(.horizontal, 18) }
             HStack {
-                if busy { ProgressView().controlSize(.small) }
+                if writeState == .saving { ProgressView().controlSize(.small) }
                 Spacer()
-                Button(noticeUnknown ? L("完成") : L("取消"), role: .cancel) { dismiss() }.accessibilityIdentifier("editor-cancel")
+                Button(writeState == .resultUnknown ? L("完成") : L("取消"), role: .cancel) { requestClose() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(writeState == .saving)
+                    .accessibilityIdentifier("editor-cancel")
                 Button(L("保存")) { save() }.keyboardShortcut(.defaultAction)
-                    .disabled(!draft.valid || busy || !workspace.canWriteHosts || workspace.hostRevision != revision
-                        || showConflict || noticeUnknown || namingBlocked || (retained && (switchingTarget || draft.credentialsChanged))
-                        || (switchingTarget && !confirmed))
+                    .disabled(!canSave)
                     .accessibilityIdentifier("editor-save")
             }.padding(18)
         }
         .frame(width: 615, height: 660)
-        .interactiveDismissDisabled(busy)
+        .interactiveDismissDisabled(confirmingDiscard || closeAction != .close)
+        .background(HostEditorCloseHook(onClose: requestClose))
+        .alert(L("放弃主机草稿？"), isPresented: $confirmingDiscard) {
+            Button(L("继续编辑"), role: .cancel) {}
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("host-editor-continue")
+            Button(L("放弃"), role: .destructive) { dismiss() }
+                .accessibilityIdentifier("host-editor-discard")
+        }
         .task {
             do { (groups, proxies) = try await workspace.hostChoices(revision: revision) }
             catch { notice = error.localizedDescription }
@@ -288,19 +309,31 @@ struct HostEditor: View {
         }
     }
 
+    private func requestClose() {
+        guard !confirmingDiscard else { return }
+        switch closeAction {
+        case .close: dismiss()
+        case .confirmDiscard: confirmingDiscard = true
+        case .waitForWrite: break
+        }
+    }
+
     private func save() {
-        busy = true
+        guard canSave else { return }
+        writeState = .saving
         notice = nil
         let write = draft.write
         Task {
-            defer { busy = false }
+            defer {
+                if writeState == .saving { writeState = .editable }
+            }
             do {
                 try await workspace.writeHost(write, revision: revision)
                 dismiss()
             } catch {
                 notice = error.localizedDescription
-                noticeUnknown = (error as? DaemonError)?.kind == .resultUnknown
-                if noticeUnknown {
+                if (error as? DaemonError)?.kind == .resultUnknown {
+                    writeState = .resultUnknown
                     draft.password = ""
                     draft.passphrase = ""
                 }
@@ -314,6 +347,97 @@ struct HostEditor: View {
                     }
                 }
             }
+        }
+    }
+}
+
+// SwiftUI's dismissal policy cannot report a window close attempt on macOS.
+// Register only the presented editor window and keep its existing delegate.
+@MainActor
+struct HostEditorCloseHook: NSViewRepresentable {
+    let onClose: () -> Void
+
+    private static let editors = NSMapTable<NSWindow, CloseView>.weakToWeakObjects()
+
+    static func requestClose(in window: NSWindow) -> Bool {
+        var current: NSWindow? = window
+        while let candidate = current {
+            if let editor = editors.object(forKey: candidate) {
+                if candidate.attachedSheet == nil, NSApp.modalWindow == nil || NSApp.modalWindow === candidate {
+                    editor.onClose?()
+                }
+                return true
+            }
+            current = candidate.attachedSheet
+        }
+        return false
+    }
+
+    func makeNSView(context: Context) -> CloseView {
+        let view = CloseView()
+        view.onClose = onClose
+        return view
+    }
+
+    func updateNSView(_ view: CloseView, context: Context) {
+        view.onClose = onClose
+    }
+
+    static func dismantleNSView(_ view: CloseView, coordinator: ()) {
+        view.detach()
+        view.onClose = nil
+    }
+
+    final class CloseView: NSView, NSWindowDelegate {
+        var onClose: (() -> Void)?
+        private weak var installedWindow: NSWindow?
+        private var keyMonitor: Any?
+        // AppKit forwards the optional delegate methods on the main thread.
+        nonisolated(unsafe) private weak var previousDelegate: (any NSWindowDelegate)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window !== installedWindow else { return }
+            detach()
+            guard let window else { return }
+
+            installedWindow = window
+            previousDelegate = window.delegate
+            window.delegate = self
+            editors.setObject(self, forKey: window)
+            // A titled sheet may not expose the native Close menu item.
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let window = self?.installedWindow, event.window === window,
+                      event.modifierFlags.intersection(NativeKeyboardInput.editingModifiers) == .command,
+                      event.charactersIgnoringModifiers == "w" else { return event }
+                if !event.isARepeat { _ = HostEditorCloseHook.requestClose(in: window) }
+                return nil
+            }
+        }
+
+        func detach() {
+            if let window = installedWindow {
+                editors.removeObject(forKey: window)
+                if window.delegate === self { window.delegate = previousDelegate }
+            }
+            installedWindow = nil
+            previousDelegate = nil
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            keyMonitor = nil
+        }
+
+        func windowShouldClose(_ window: NSWindow) -> Bool {
+            if HostEditorCloseHook.requestClose(in: window) { return false }
+            return previousDelegate?.windowShouldClose?(window) ?? true
+        }
+
+        override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || previousDelegate?.responds(to: selector) == true
+        }
+
+        override func forwardingTarget(for selector: Selector!) -> Any? {
+            if previousDelegate?.responds(to: selector) == true { return previousDelegate }
+            return super.forwardingTarget(for: selector)
         }
     }
 }

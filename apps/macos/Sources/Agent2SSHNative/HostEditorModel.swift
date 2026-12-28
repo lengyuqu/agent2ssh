@@ -38,6 +38,33 @@ struct HostDraft {
 
     var credentialsChanged: Bool { passwordChange != .keep || passphraseChange != .keep }
 
+    var hasUnsavedChanges: Bool {
+        let baseline = HostDraft(original)
+        return credentialsChanged || comparableProfile != baseline.comparableProfile
+            || comparablePort != baseline.comparablePort
+    }
+
+    // A number entered differently can encode the same port. Keep invalid text
+    // in the comparison so an unfinished port never disappears without warning.
+    private var comparablePort: String {
+        guard let value = UInt16(port), value > 0 else { return port }
+        return String(value)
+    }
+
+    private var comparableProfile: Host {
+        var value = profile
+        if value.tags?.isEmpty == true { value.tags = nil }
+        if value.group == "default" { value.group = nil }
+        if value.aiAllowed == true { value.aiAllowed = nil }
+        let optionalText: [WritableKeyPath<Host, String?>] = [
+            \.user, \.keyPath, \.env, \.role, \.owner, \.initCommand
+        ]
+        for field in optionalText where value[keyPath: field]?.isEmpty == true {
+            value[keyPath: field] = nil
+        }
+        return value
+    }
+
     var valid: Bool {
         !profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !profile.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -51,5 +78,23 @@ struct HostDraft {
         target.port = Int(port)
         return HostWrite(original: original, profile: target,
                          password: passwordChange.value(password), passphrase: passphraseChange.value(passphrase))
+    }
+}
+
+enum HostEditorWriteState {
+    case editable, saving, resultUnknown
+
+    enum CloseAction {
+        case close, confirmDiscard, waitForWrite
+    }
+
+    var allowsSave: Bool { self == .editable }
+
+    func closeAction(for draft: HostDraft) -> CloseAction {
+        switch self {
+        case .editable: draft.hasUnsavedChanges ? .confirmDiscard : .close
+        case .saving: .waitForWrite
+        case .resultUnknown: .close
+        }
     }
 }
