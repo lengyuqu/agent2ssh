@@ -123,7 +123,9 @@ function Test-SftpView {
     Invoke-Button TerminalTab
     Invoke-Button FilesToggle
     Wait-FilePane 'w3-one' 'w8-server-a.txt'
-    if ($null -eq (Find-FileEntry FileRemoteList 'w8 literal\name.txt')) { throw 'A POSIX filename was normalized as a Windows path' }
+    # Each lookup can scroll the virtualized list. Wait for the literal row
+    # to be realized after the preceding search, just like the seed row.
+    Wait-Review { $null -ne (Find-FileEntry FileRemoteList 'w8 literal\name.txt') } 'Missing POSIX filename with a literal backslash'
     $homeA = FilePathValue FileRemotePath
     Set-WuxFileReviewEntries $source
     Set-LocalDirectory $source
