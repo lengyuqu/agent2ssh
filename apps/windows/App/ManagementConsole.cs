@@ -16,15 +16,8 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    // Named pivot indices keep call sites from drifting when a page is inserted.
-    private const int CredentialPaneIndex = 0;
-    private const int KeyPaneIndex = 1;
-    private const int ProxyPaneIndex = 3;
-    private const int SnippetPaneIndex = 5;
-    private const int RecordingPaneIndex = 6;
-    private const int DiagnosticsPaneIndex = 7;
-    private const int HelpPaneIndex = 8;
-    private const int AgentPaneIndex = 9;
+    private FrameworkElement? ActiveManagementPane => settingsOpen ? settingsTool :
+        ManagementPage.Visibility == Visibility.Visible ? CredentialsPane : null;
 
     private HostGroup[] hostGroups = [];
     private AuthPrompt[] authPrompts = [];
@@ -40,10 +33,9 @@ public sealed partial class MainWindow
     private int GroupOrder(string id) => hostGroups.FirstOrDefault(item => item.Id == id)?.SortOrder ?? 0;
     private bool Supports(string feature) => client?.Supports(feature) == true;
 
-    private void ShowManagement(object sender, RoutedEventArgs e)
+    private void OpenCredentials()
     {
         Page(ManagementPage);
-        SyncManagementSectionPicker();
         if (client is { } source) _ = LoadManagement(source);
         else if (finding == null) _ = DiscoverHosts();
     }
@@ -54,51 +46,10 @@ public sealed partial class MainWindow
         else if (finding == null) _ = DiscoverHosts();
     }
 
-    internal void ManagementTabChanged(object sender, SelectionChangedEventArgs e)
-    {
-        // The Pivot reports the changed item as the source, not the Pivot itself, so comparing
-        // against ManagementTabs would drop every selection change and no page would load.
-        if (sender is not Pivot) return;
-        SyncManagementSectionPicker();
-        if (ManagementPage.Visibility == Visibility.Visible) UpdateNavHighlight();
-        // Paint the newly selected page before the read returns, so its empty state and its
-        // controls are readable immediately instead of after a round trip.
-        if (ManagementTabs.SelectedIndex == SnippetPaneIndex) PaintSnippets();
-        // The newly selected page is painted from its own Loaded handler too, so a Pivot that
-        // creates its content lazily still shows state before the read returns.
-        if (ManagementTabs.SelectedIndex == RecordingPaneIndex) PaintRecordings();
-        if (ManagementTabs.SelectedIndex == DiagnosticsPaneIndex) PaintDiagnostics();
-        if (ManagementTabs.SelectedIndex == HelpPaneIndex) PaintHelp();
-        if (ManagementPage.Visibility == Visibility.Visible && client is { } source) _ = LoadManagement(source);
-    }
-
     internal void ManagementSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         UpdateManagementActions();
         ReferenceSelectionChanged(sender);
-    }
-
-    private bool syncingManagementPicker;
-
-    /// <summary>Visible overflow/jump menu for the management sections: at narrow width or high
-    /// DPI the Pivot header scrolls and can hide the first/last tabs. Selecting here changes the
-    /// same Pivot selection, so page state, focus and every PivotItem AutomationId stay intact.</summary>
-    internal void ManagementSectionPickerChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (syncingManagementPicker || ManagementTabs == null) return;
-        int index = ManagementSectionPicker.SelectedIndex;
-        if (index >= 0 && index < ManagementTabs.Items.Count && ManagementTabs.SelectedIndex != index)
-            ManagementTabs.SelectedIndex = index;
-    }
-
-    private void SyncManagementSectionPicker()
-    {
-        if (ManagementSectionPicker == null || ManagementTabs == null) return;
-        int index = ManagementTabs.SelectedIndex;
-        if (index < 0 || ManagementSectionPicker.SelectedIndex == index) return;
-        syncingManagementPicker = true;
-        try { ManagementSectionPicker.SelectedIndex = index; }
-        finally { syncingManagementPicker = false; }
     }
 
     private void ResetManagement()
@@ -110,7 +61,7 @@ public sealed partial class MainWindow
         promptNotice = null;
         managementRead++;
         if (closed) return;
-        BeginManagementReferences(ManagementTabs.SelectedItem as PivotItem);
+        BeginManagementReferences(ActiveManagementPane);
         InvalidateManagementReferences("本地 daemon 已断开，请重新连接。");
         KeyList.ItemsSource = null;
         GroupList.ItemsSource = null;
@@ -128,10 +79,11 @@ public sealed partial class MainWindow
     {
         if (review is not { } connection || connection.Client != source || closed) return;
         int request = ++managementRead;
-        var page = ManagementTabs.SelectedItem as PivotItem;
+        var page = ActiveManagementPane;
         var ct = connection.Token;
         BeginManagementReferences(directoryOnly ? null : page);
-        if (!directoryOnly) ManagementStatus.Text = "正在读取…";
+        var status = ManagementStatus;
+        if (!directoryOnly) status.Text = "正在读取…";
         try
         {
             await source.Verify(ct);
@@ -147,7 +99,7 @@ public sealed partial class MainWindow
             if (directoryOnly) return;
             await LoadManagementTab(connection, request, page, ct);
             if (IsCurrentReview(connection) && request == managementRead)
-                ManagementStatus.Text = $"daemon {source.Pid}";
+                status.Text = $"daemon {source.Pid}";
         }
         catch (Exception) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (IdentityFailure(ex)) { RediscoverReview(connection); }
@@ -155,7 +107,7 @@ public sealed partial class MainWindow
         {
             if (IsCurrentReview(connection) && request == managementRead)
             {
-                ManagementStatus.Text = $"读取失败 · {ex.Message}";
+                status.Text = $"读取失败 · {ex.Message}";
                 InvalidateManagementReferences(ReferencesReadFailed);
             }
         }
@@ -165,7 +117,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task LoadManagementTab(ReviewConnection connection, int request, PivotItem? page, CancellationToken ct)
+    private async Task LoadManagementTab(ReviewConnection connection, int request, FrameworkElement? page, CancellationToken ct)
     {
         var source = connection.Client;
         if (ReferenceEquals(page, CredentialsPane) && source.Supports("secrets.unlock"))
@@ -258,7 +210,7 @@ public sealed partial class MainWindow
 
     private void UpdateManagementActions()
     {
-        if (ManagementTab == null || TrustForget == null) return;
+        if (CredentialsTab == null || TrustForget == null) return;
         var item = HostList.SelectedItem as Item;
         var selected = item?.Host;
         bool ready = !managementBusy && client != null;
@@ -289,10 +241,12 @@ public sealed partial class MainWindow
         VaultRotate.IsEnabled = ready && Supports("secrets.change-password") && credentials is { Automatic: false, Unlocked: true };
         PromptAnswer.IsEnabled = ready && PromptList.SelectedItem is AuthPrompt;
         PromptStatus.Text = promptNotice ?? (authPrompts.Length == 0 ? "暂无认证提示" : "请确认所选提示属于自己发起的认证");
-        string managementLabel = authPrompts.Length == 0 ? "管理" : $"管理 ({authPrompts.Length})";
-        ManagementNavLabel.Text = authPrompts.Length == 0 ? "管理" : $"管理 {authPrompts.Length}";
-        AutomationProperties.SetName(ManagementTab, managementLabel);
-        ToolTipService.SetToolTip(ManagementTab, authPrompts.Length == 0 ? "管理" : $"管理 · {authPrompts.Length} 项待认证提示");
+        string label = authPrompts.Length == 0 ? "凭据管理" : $"凭据 · {authPrompts.Length} 项待认证提示";
+        CredentialsNavLabel.Text = authPrompts.Length == 0 ? "凭据" : $"凭据 {authPrompts.Length}";
+        AutomationProperties.SetName(CredentialsTab, label);
+        ToolTipService.SetToolTip(CredentialsTab, label);
+        SettingsOverlayViewHost.ImportBackup.IsEnabled = HostImportNetcatty.IsEnabled;
+        SettingsOverlayViewHost.ImportSsh.IsEnabled = HostImport.IsEnabled;
         PassphraseRemember.IsEnabled = PassphraseForget.IsEnabled =
             ready && Supports("passphrase-cache.write") && PassphraseHost.SelectedItem is string and not ("." or "..");
         PassphraseClear.IsEnabled = ready && Supports("passphrase-cache.write");
@@ -374,7 +328,7 @@ public sealed partial class MainWindow
         CancelManagementReferenceLocation();
         var source = connection.Client;
         var ct = connection.Token;
-        var notice = ManagementPage.Visibility == Visibility.Visible ? ManagementStatus :
+        var notice = settingsOpen || ManagementPage.Visibility == Visibility.Visible ? ManagementStatus :
             !remotePage && !TerminalContentVisible ? WorkspaceHostNotice : HostManagementNotice;
         notice.Text = "";
         UpdateManagementActions();
@@ -389,7 +343,7 @@ public sealed partial class MainWindow
                 inventory = snapshot;
                 UpdateService();
                 RebuildList();
-                await LoadManagement(source, ManagementPage.Visibility != Visibility.Visible);
+                await LoadManagement(source, ActiveManagementPane == null);
                 if (feedback.Length > 0 && IsCurrentReview(connection)) notice.Text = feedback;
             }
         }

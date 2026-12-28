@@ -324,12 +324,12 @@ internal static class NetcattyModel
         {
             "credential_automatic_disabled" => "当前服务已关闭凭据自动存储。请检查 AGENT2SSH_AUTO_UNLOCK 设置，恢复自动模式后重新预览。",
             "credential_key_unavailable" => "无法读取原凭据库的系统密钥或本机密钥文件。请恢复原密钥后重新预览，不要新建或覆盖凭据库。",
-            "credential_legacy_locked" => "旧凭据库需要原主密码。请在「管理 → 凭据」恢复一次，再重新预览。",
+            "credential_legacy_locked" => "旧凭据库需要原主密码。请在「凭据」恢复一次，再重新预览。",
             "credential_pair_mismatch" => "主机配置与凭据库版本不一致。请恢复同一份快照中的主机配置和凭据库后重新预览。",
             "credential_store_changed" => "导入期间凭据库发生变化。请先核对现有主机及密钥，再重新预览。",
             // Older daemons do not distinguish a stale cache from a locked legacy store.
             null or "" when api.Message.Contains("credential store", StringComparison.OrdinalIgnoreCase)
-                => "当前服务无法保存凭据。请核对「管理 → 凭据」的状态及服务版本，确认导入结果后重新预览。",
+                => "当前服务无法保存凭据。请核对「凭据」的状态及服务版本，确认导入结果后重新预览。",
             _ => null
         };
     }

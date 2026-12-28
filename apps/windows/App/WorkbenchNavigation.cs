@@ -13,8 +13,8 @@ public sealed partial class MainWindow
 
     private void ShowWorkbenchAudit(object sender, RoutedEventArgs e) => OpenActivityPage(AuditPaneIndex);
 
-    private void ShowWorkbenchCredentials(object sender, RoutedEventArgs e) =>
-        OpenManagementSection(CredentialPaneIndex);
+    internal void ShowWorkbenchCredentials(object sender, RoutedEventArgs e) =>
+        OpenCredentials();
 
     private void PageMenuOpening(object sender, object e)
     {

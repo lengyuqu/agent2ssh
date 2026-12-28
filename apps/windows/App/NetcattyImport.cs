@@ -21,6 +21,7 @@ namespace Agent2SSHNative;
 /// </summary>
 public sealed partial class MainWindow
 {
+    private TextBlock ImportNotice => settingsOpen ? SettingsStatus : HostManagementNotice;
     private bool netcattyBusy;
 
     internal void ImportNetcatty(object sender, RoutedEventArgs e) => _ = NetcattyDialog();
@@ -30,7 +31,7 @@ public sealed partial class MainWindow
         if (client is not { } source || netcattyBusy || closeDialog) return;
         if (!source.Supports("netcatty.import"))
         {
-            HostManagementNotice.Text = "当前 daemon 未声明 Netcatty 导入能力";
+            ImportNotice.Text = "当前 daemon 未声明 Netcatty 导入能力";
             return;
         }
         bool incrementalSupported = source.Supports("netcatty.incremental");
@@ -70,7 +71,7 @@ public sealed partial class MainWindow
         {
             { Ready: true, Automatic: true } => "确认导入时自动加密保存密码，无需设置主密码。",
             { Ready: true } => "导入的密码会在本机加密保存。",
-            { Automatic: false } => "当前服务未启用自动存储。请在「管理 → 凭据」核对状态。",
+            { Automatic: false } => "当前服务未启用自动存储。请在「凭据」核对状态。",
             { KeyMissing: true } => "暂时无法读取原凭据库的密钥。导入时将重新检查，原库会保留。",
             { Initialized: true } => "已有凭据库暂不可用，导入时将重新检查。",
             _ => ""
@@ -239,7 +240,7 @@ public sealed partial class MainWindow
                             SelectedIndices: selectedIndices, OverwriteConflicts: overwrite, CopyConflicts: copy),
                             CancellationToken.None);
                         finalReport = result;
-                        HostManagementNotice.Text = result.Headline;
+                        ImportNotice.Text = result.Headline;
                     }
                     catch (Exception error) when (NetcattyModel.CredentialProblem(error) is { } problem)
                     {
@@ -258,7 +259,7 @@ public sealed partial class MainWindow
             if (finalReport is { } report && !closed)
                 await ConfirmManagement("Netcatty 导入结果", "完成", Describe(report), () => Task.CompletedTask, CancellationToken.None);
         }
-        catch (Exception error) { HostManagementNotice.Text = error.Message; }
+        catch (Exception error) { ImportNotice.Text = error.Message; }
         finally
         {
             netcattyBusy = false;
@@ -276,7 +277,7 @@ public sealed partial class MainWindow
             inventory = snapshot;
             UpdateService();
             RebuildList();
-            await LoadManagement(source, directoryOnly: ManagementPage.Visibility != Visibility.Visible);
+            await LoadManagement(source, directoryOnly: ActiveManagementPane == null);
         }
         catch (Exception) { }
     }

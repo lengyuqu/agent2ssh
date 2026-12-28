@@ -213,6 +213,7 @@ public sealed partial class MainWindow
     internal void OpenOfflineDemo(object sender, RoutedEventArgs e)
     {
         if (closed || exiting || closeDialog || editDialogOpen) return;
+        if (settingsOpen) CloseSettings();
         offlineDemoOpen = true;
         DemoTab.Header = "离线终端演示";
         SelectTerminalTab(null);

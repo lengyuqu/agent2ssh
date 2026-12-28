@@ -407,7 +407,7 @@ public sealed partial class MainWindow
     private static async Task RequireUnlocked(DaemonClient source, CancellationToken ct)
     {
         if (!source.Supports("secrets.unlock") || !(await source.Credentials(ct)).Ready)
-            throw new InvalidOperationException("请在「管理 → 凭据」检查凭据库状态");
+            throw new InvalidOperationException("请在「凭据」检查凭据库状态");
     }
 
     private static async Task<CredentialStatus?> OpenVaultStatus(DaemonClient source, CancellationToken ct)

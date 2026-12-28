@@ -45,16 +45,11 @@ public sealed partial class MainWindow
                 if (!Current()) return superseded;
                 if (!target.MatchesProxy(proxies)) return "代理定义或 ID 已变化，请刷新拓扑后重新选择。";
                 ++managementRead;
-                Page(ManagementPage);
-                ManagementTabs.SelectedIndex = ProxyPaneIndex;
-                SyncManagementSectionPicker();
+                OpenSettings("proxies");
                 SetItems(ProxyList, proxies, (ProxyList.SelectedItem as HostProxy)?.Id, item => item.Id);
                 var proxy = ProxyList.Items.OfType<HostProxy>().Single(item => item.Id == target.Node.Key);
                 ProxyList.SelectedItem = proxy;
                 ProxyList.ScrollIntoView(proxy);
-                // The proxy page can already be selected. In that case no Pivot
-                // change fires to load references for the freshly verified proxy.
-                _ = LoadManagement(source);
                 UpdateManagementActions();
                 Activate();
                 return $"已定位代理「{proxy.Name}」 · ID {proxy.Id}";

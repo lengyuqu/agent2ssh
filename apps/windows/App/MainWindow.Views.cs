@@ -15,7 +15,7 @@ public sealed partial class MainWindow
     private Grid SettingsOverlay => SettingsOverlayViewHost.SettingsOverlay;
     private TextBlock SettingsStatus => SettingsOverlayViewHost.SettingsStatus;
     private Button SettingsClose => SettingsOverlayViewHost.SettingsClose;
-    private ListView SettingsCategories => SettingsOverlayViewHost.SettingsCategories;
+    private Views.SettingsSidebarView SettingsSidebar => SettingsOverlayViewHost.Sidebar;
     private StackPanel SettingsConfigPane => SettingsOverlayViewHost.SettingsConfigPane;
     private TextBox ConfigImportPath => SettingsOverlayViewHost.ConfigImportPath;
     private Button ConfigImportBrowse => SettingsOverlayViewHost.ConfigImportBrowse;
@@ -348,24 +348,9 @@ public sealed partial class MainWindow
     private TextBox PlaybookRunOutput => ActivityPageViewHost.PlaybookRunOutput;
 
     // ManagementPageViewHost forwarders
-    private TextBlock ManagementStatus => ManagementPageViewHost.ManagementStatus;
-    private ComboBox ManagementSectionPicker => ManagementPageViewHost.ManagementSectionPicker;
-    private Button OpenSettingsButton => ManagementPageViewHost.OpenSettingsButton;
-    private Button ManagementRefresh => ManagementPageViewHost.ManagementRefresh;
-    private Pivot ManagementTabs => ManagementPageViewHost.ManagementTabs;
-    private PivotItem CredentialsPane => ManagementPageViewHost.CredentialsPane;
-    private TextBlock VaultStatus => ManagementPageViewHost.VaultStatus;
-    private StackPanel CredentialTools => ManagementPageViewHost.CredentialTools;
-    private Button VaultUnlock => ManagementPageViewHost.VaultUnlock;
-    private Button VaultRotate => ManagementPageViewHost.VaultRotate;
-    private TextBlock PromptStatus => ManagementPageViewHost.PromptStatus;
-    private ListView PromptList => ManagementPageViewHost.PromptList;
-    private Button PromptAnswer => ManagementPageViewHost.PromptAnswer;
-    private ComboBox PassphraseHost => ManagementPageViewHost.PassphraseHost;
-    private Button PassphraseRemember => ManagementPageViewHost.PassphraseRemember;
-    private Button PassphraseForget => ManagementPageViewHost.PassphraseForget;
-    private Button PassphraseClear => ManagementPageViewHost.PassphraseClear;
-    private PivotItem KeysPane => ManagementPageViewHost.KeysPane;
+    private Views.ManagementPageView ManagementPageViewHost => SettingsOverlayViewHost.Tools;
+    private TextBlock ManagementStatus => settingsOpen ? SettingsStatus : CredentialStatusText;
+    private Grid KeysPane => ManagementPageViewHost.KeysPane;
     private Button KeyGenerate => ManagementPageViewHost.KeyGenerate;
     private Button KeyImport => ManagementPageViewHost.KeyImport;
     private Button KeyDelete => ManagementPageViewHost.KeyDelete;
@@ -380,7 +365,7 @@ public sealed partial class MainWindow
     private Button GroupEdit => ManagementPageViewHost.GroupEdit;
     private Button GroupDelete => ManagementPageViewHost.GroupDelete;
     private ListView GroupList => ManagementPageViewHost.GroupList;
-    private PivotItem ProxyPane => ManagementPageViewHost.ProxyPane;
+    private Grid ProxyPane => ManagementPageViewHost.ProxyPane;
     private Button ProxyCreate => ManagementPageViewHost.ProxyCreate;
     private Button ProxyEdit => ManagementPageViewHost.ProxyEdit;
     private Button ProxyDelete => ManagementPageViewHost.ProxyDelete;
@@ -392,7 +377,7 @@ public sealed partial class MainWindow
     private TextBlock ProxyReferenceNotice => ManagementPageViewHost.ProxyReferenceNotice;
     private Button TrustImport => ManagementPageViewHost.TrustImport;
     private Button TrustForget => ManagementPageViewHost.TrustForget;
-    private PivotItem SnippetPane => ManagementPageViewHost.SnippetPane;
+    private Grid SnippetPane => ManagementPageViewHost.SnippetPane;
     private TextBox SnippetSearch => ManagementPageViewHost.SnippetSearch;
     private Button SnippetCreate => ManagementPageViewHost.SnippetCreate;
     private Button SnippetEdit => ManagementPageViewHost.SnippetEdit;
@@ -404,7 +389,7 @@ public sealed partial class MainWindow
     private Button SnippetRunRegistered => ManagementPageViewHost.SnippetRunRegistered;
     private Button SnippetInsertSelected => ManagementPageViewHost.SnippetInsertSelected;
     private TextBox SnippetDetails => ManagementPageViewHost.SnippetDetails;
-    private PivotItem RecordingPane => ManagementPageViewHost.RecordingPane;
+    private Grid RecordingPane => ManagementPageViewHost.RecordingPane;
     private ToggleSwitch RecordingToggle => ManagementPageViewHost.RecordingToggle;
     private TextBlock RecordingStatus => ManagementPageViewHost.RecordingStatus;
     private Button RecordingRefresh => ManagementPageViewHost.RecordingRefresh;
@@ -413,7 +398,7 @@ public sealed partial class MainWindow
     private TextBlock RecordingHint => ManagementPageViewHost.RecordingHint;
     private ListView RecordingList => ManagementPageViewHost.RecordingList;
     private TextBlock RecordingDetail => ManagementPageViewHost.RecordingDetail;
-    private PivotItem DiagnosticsPane => ManagementPageViewHost.DiagnosticsPane;
+    private Grid DiagnosticsPane => ManagementPageViewHost.DiagnosticsPane;
     private TextBlock DiagnosticsVersion => ManagementPageViewHost.DiagnosticsVersion;
     private Button DiagnosticsRefresh => ManagementPageViewHost.DiagnosticsRefresh;
     private Button DiagnosticsExport => ManagementPageViewHost.DiagnosticsExport;
@@ -428,11 +413,11 @@ public sealed partial class MainWindow
     private Button StartDaemonButton => ManagementPageViewHost.StartDaemonButton;
     private TextBox DiagnosticsLog => ManagementPageViewHost.DiagnosticsLog;
     private TextBlock DiagnosticsLogPath => ManagementPageViewHost.DiagnosticsLogPath;
-    private PivotItem HelpPane => ManagementPageViewHost.HelpPane;
+    private Grid HelpPane => ManagementPageViewHost.HelpPane;
     private TextBlock HelpVersion => ManagementPageViewHost.HelpVersion;
     private TextBlock HelpChecklist => ManagementPageViewHost.HelpChecklist;
     private TextBlock HelpDaemon => ManagementPageViewHost.HelpDaemon;
-    private PivotItem AgentPane => ManagementPageViewHost.AgentPane;
+    private Grid AgentPane => ManagementPageViewHost.AgentPane;
     private TextBlock AgentStatus => ManagementPageViewHost.AgentStatus;
     private StackPanel AgentMcpBlock => ManagementPageViewHost.AgentMcpBlock;
     private ListView AgentMcpList => ManagementPageViewHost.AgentMcpList;

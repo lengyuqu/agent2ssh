@@ -84,10 +84,10 @@ public sealed partial class MainWindow
         // 3. Recording settings, algorithm/redaction/highlight/webhook rules, approval posture and Gate.
         await LoadRecordings(source);
         if (!closed && client == source) PaintRecordings();
-        await LoadAlgo(source);
+        if (algoState == null || AlgoFromFields() == algoState.Prefs) await LoadAlgo(source);
         await LoadRedact(source);
         await LoadHighlight(source);
-        await LoadWebhook(source);
+        if (!IsWebhookDraftDirty()) await LoadWebhook(source);
         if (closed || client != source || client.Pid != clientPid) return;
         PaintRules();
         PaintConfig();

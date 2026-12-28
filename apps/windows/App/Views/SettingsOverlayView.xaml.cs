@@ -12,8 +12,12 @@ public sealed partial class SettingsOverlayView : UserControl
     internal void Bind(MainWindow main) => owner = main;
 
     private void CloseSettingsClick(object sender, RoutedEventArgs e) => owner?.CloseSettingsClick(sender, e);
-    private void OpenRegisteredSettingsClick(object sender, RoutedEventArgs e) => owner?.OpenRegisteredSettingsClick(sender, e);
-    private void SettingsCategoryChanged(object sender, SelectionChangedEventArgs e) => owner?.SettingsCategoryChanged(sender, e);
+    private void RefreshManagement(object sender, RoutedEventArgs e) => owner?.RefreshManagement(sender, e);
+    private void ImportNetcatty(object sender, RoutedEventArgs e) => owner?.ImportNetcatty(sender, e);
+    private void ImportHosts(object sender, RoutedEventArgs e) => owner?.ImportHosts(sender, e);
+    private void ShowCredentials(object sender, RoutedEventArgs e) => owner?.ShowWorkbenchCredentials(sender, e);
+    private void ShowConfig(object sender, RoutedEventArgs e) => owner?.OpenSettings("config");
+    private void ShowWebDav(object sender, RoutedEventArgs e) => owner?.OpenSettings("webdav");
 
     private void ConfigImportPathChanged(object sender, TextChangedEventArgs e) => owner?.ConfigImportPathChanged(sender, e);
     private void BrowseConfigImport(object sender, RoutedEventArgs e) => owner?.BrowseConfigImport(sender, e);

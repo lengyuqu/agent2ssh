@@ -15,7 +15,7 @@ public sealed partial class MainWindow
     private const string ReferencesStale = "引用、资源或主机定义已变化，请刷新后重新选择。";
     private const string ReferencesBatch = "请先退出主机多选，再定位主机。";
 
-    private PivotItem? referencePane;
+    private FrameworkElement? referencePane;
     private object? referenceResource;
     private HostReferenceSnapshot? referenceSnapshot;
     private string? referenceUnavailable;
@@ -27,7 +27,7 @@ public sealed partial class MainWindow
         StackPanel Rows, TextBlock Notice, string Prefix);
     private sealed record ReferenceRow(HostReferenceSnapshot Snapshot, HostReferenceTarget Target);
 
-    private bool IsReferencePane(PivotItem? pane) => pane != null && (pane == KeysPane || pane == ProxyPane);
+    private bool IsReferencePane(FrameworkElement? pane) => pane != null && (pane == KeysPane || pane == ProxyPane);
 
     private ReferenceControls? CurrentReferenceControls() => referencePane switch
     {
@@ -40,7 +40,7 @@ public sealed partial class MainWindow
 
     private object? SelectedReferenceResource() => referencePane == KeysPane ? KeyList?.SelectedItem : ProxyList?.SelectedItem;
 
-    private void BeginManagementReferences(PivotItem? pane)
+    private void BeginManagementReferences(FrameworkElement? pane)
     {
         if (referencePane != pane)
         {
@@ -87,7 +87,7 @@ public sealed partial class MainWindow
     }
 
     private async Task LoadManagementReferences(ReviewConnection connection, int request,
-        PivotItem pane, CancellationToken ct)
+        FrameworkElement pane, CancellationToken ct)
     {
         var source = connection.Client;
         int generation = referenceGeneration;
@@ -219,8 +219,7 @@ public sealed partial class MainWindow
         var source = connection.Client;
         bool Current() => !ct.IsCancellationRequested && referenceLocate == request &&
             IsCurrentReview(connection) && client == source && !exiting && !closeDialog &&
-            !managementBusy && referenceExpanded && ReferenceEquals(referencePane, ManagementTabs.SelectedItem) &&
-            ManagementPage.Visibility == Visibility.Visible &&
+            !managementBusy && referenceExpanded && ReferenceEquals(referencePane, ActiveManagementPane) && settingsOpen &&
             ReferenceEquals(referenceSnapshot, row.Snapshot) && Equals(SelectedReferenceResource(), row.Target.Resource);
 
         ShowReferenceNotice(controls, "正在核对引用…");
@@ -251,6 +250,7 @@ public sealed partial class MainWindow
             }
 
             inventory = current with { Hosts = hosts };
+            CloseSettings();
             LocatePaletteHost(host, transient: true);
             ShowReferenceNotice(controls, $"已在侧栏定位 {host.Name}");
         }

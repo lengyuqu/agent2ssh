@@ -1,12 +1,13 @@
 <UserControl x:Class="Agent2SSHNative.Views.SettingsOverlayView"
+    xmlns:views="using:Agent2SSHNative.Views"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
         <Grid x:Name="SettingsOverlay" x:FieldModifier="internal"
               Background="{StaticResource OverlayScrimBrush}" Visibility="Collapsed" TabFocusNavigation="Cycle"
-              AutomationProperties.AutomationId="SettingsOverlay" AutomationProperties.Name="设置与规则">
+              AutomationProperties.AutomationId="SettingsOverlay" AutomationProperties.Name="设置">
             <Border Background="{StaticResource Canvas1Brush}" BorderBrush="{StaticResource EdgeStrongBrush}"
                     BorderThickness="1" CornerRadius="10"
-                    MaxWidth="980" Margin="26" VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+                    MaxWidth="1060" MaxHeight="830" Margin="10" VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -20,38 +21,53 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Spacing="2">
-                            <TextBlock Text="设置与规则" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                            <TextBlock x:Name="SettingsStatus" x:FieldModifier="internal" Text="选择左侧分类" FontSize="12" Foreground="{StaticResource Text2Brush}"
+                            <TextBlock x:Name="Heading" x:FieldModifier="internal" AutomationProperties.AutomationId="SettingsTitle" Text="设置" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                            <TextBlock x:Name="SettingsStatus" x:FieldModifier="internal" Text="" MaxLines="2" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Text2Brush}"
                                        TextWrapping="Wrap" AutomationProperties.AutomationId="SettingsStatus"
                                        AutomationProperties.LiveSetting="Polite"/>
                         </StackPanel>
-                        <Button Grid.Column="1" Content="登记服务设置…" Click="OpenRegisteredSettingsClick"
-                                VerticalAlignment="Center" AutomationProperties.AutomationId="OpenRegisteredSettingsButton"/>
+                        <Button Grid.Column="1" x:Name="ToolsRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshManagement"
+                                Visibility="Collapsed" AutomationProperties.AutomationId="SettingsRefresh"/>
                         <Button Grid.Column="2" x:Name="SettingsClose" x:FieldModifier="internal" Content="关闭" Click="CloseSettingsClick"
                                 Style="{StaticResource PrimaryButtonStyle}"
                                 VerticalAlignment="Center" AutomationProperties.AutomationId="SettingsClose"/>
                     </Grid>
                     <Grid Grid.Row="1">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="184"/>
+                            <ColumnDefinition Width="210"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <Border Background="{StaticResource Canvas0Brush}" BorderBrush="{StaticResource LineBrush}"
                                 BorderThickness="0,0,1,0" CornerRadius="0,0,0,10">
-                            <ListView x:Name="SettingsCategories" x:FieldModifier="internal" SelectionMode="Single" Margin="8,10,8,10"
-                                      SelectionChanged="SettingsCategoryChanged"
-                                      AutomationProperties.AutomationId="SettingsCategories"
-                                      AutomationProperties.Name="设置分类">
-                                <ListViewItem Content="配置与同步" Tag="config"/>
-                                <ListViewItem Content="SSH 算法" Tag="algo"/>
-                                <ListViewItem Content="脱敏规则" Tag="redact"/>
-                                <ListViewItem Content="Webhook 通知" Tag="webhook"/>
-                                <ListViewItem Content="终端高亮" Tag="highlight"/>
-                                <ListViewItem Content="WebDAV 备份" Tag="webdav"/>
-                            </ListView>
+                            <views:SettingsSidebarView x:Name="Sidebar" x:FieldModifier="internal"/>
                         </Border>
-                        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                        <views:ManagementPageView Grid.Column="1" x:Name="Tools" x:FieldModifier="internal" Visibility="Collapsed"/>
+                        <ScrollViewer Grid.Column="1" x:Name="Detail" x:FieldModifier="internal" VerticalScrollBarVisibility="Auto">
                             <StackPanel Margin="16,12,16,22" Spacing="12">
+                                <ContentControl x:Name="Preferences" x:FieldModifier="internal" HorizontalContentAlignment="Stretch" Visibility="Collapsed"/>
+                                <StackPanel x:Name="ImportTools" x:FieldModifier="internal" Spacing="12" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SectionCardStyle}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="Netcatty" FontSize="15" FontWeight="SemiBold"/>
+                                            <TextBlock Text="选择备份，预览主机、分组、密钥和命令片段，再确认导入范围。" TextWrapping="Wrap"/>
+                                            <Button IsEnabled="False" x:Name="ImportBackup" x:FieldModifier="internal" Content="导入 Netcatty 备份…" Click="ImportNetcatty"
+                                                    AutomationProperties.AutomationId="SettingsImportNetcatty" Style="{StaticResource PrimaryButtonStyle}"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource SectionCardStyle}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="OpenSSH" FontSize="15" FontWeight="SemiBold"/>
+                                            <TextBlock Text="从 SSH 配置文件添加主机，保留已有主机。" TextWrapping="Wrap"/>
+                                            <Button IsEnabled="False" x:Name="ImportSsh" x:FieldModifier="internal" Content="导入 OpenSSH 配置…" Click="ImportHosts"
+                                                    AutomationProperties.AutomationId="SettingsImportOpenSSH"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Button Content="查看团队配置导入与同步" Click="ShowConfig" AutomationProperties.AutomationId="SettingsImportTeam"/>
+                                </StackPanel>
+                                <StackPanel x:Name="SyncSections" x:FieldModifier="internal" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
+                                    <Button x:Name="Config" x:FieldModifier="internal" Content="配置与快照" Click="ShowConfig" AutomationProperties.AutomationId="SettingsConfigTab"/>
+                                    <Button x:Name="WebDav" x:FieldModifier="internal" Content="WebDAV 备份" Click="ShowWebDav" AutomationProperties.AutomationId="SettingsWebDavTab"/>
+                                </StackPanel>
                                 <!-- PW18 / F70 -->
                                 <StackPanel x:Name="SettingsConfigPane" x:FieldModifier="internal" Spacing="12">
                                     <Border Style="{StaticResource SectionCardStyle}">
@@ -244,6 +260,7 @@
 
                                 <!-- PW22 / F56 -->
                                 <StackPanel x:Name="SettingsRedactPane" x:FieldModifier="internal" Spacing="8" Visibility="Collapsed">
+                                    <Button Content="管理凭据与主密码" Click="ShowCredentials" AutomationProperties.AutomationId="SettingsOpenCredentials"/>
                                     <Border Style="{StaticResource SectionCardStyle}">
                                         <StackPanel Spacing="8">
                                             <TextBlock Text="脱敏规则" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>

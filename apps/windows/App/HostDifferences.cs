@@ -100,7 +100,7 @@ public sealed partial class MainWindow
                     // The daemon answers with the hosts it created; an empty list means the file
                     // held nothing new, which is a result rather than a failure.
                     var names = added.Select(host => host.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
-                    HostManagementNotice.Text = names.Length == 0
+                    ImportNotice.Text = names.Length == 0
                         ? $"{(chosen ?? "默认配置")}：没有新增主机"
                         : $"已从 {(chosen ?? "默认配置")} 新增 {names.Length} 台 · {string.Join("、", names)}";
                     result.Text = names.Length == 0

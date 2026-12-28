@@ -1,6 +1,4 @@
 using System;
-using System.Linq;
-using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -10,62 +8,59 @@ using Windows.System;
 
 namespace Agent2SSHNative;
 
-/// <summary>
-/// PW18 / PW19 / PW22 settings surface. One overlay with a category list — the management page's
-/// horizontal pivot stays at its existing sections instead of growing another tab per feature.
-/// The overlay owns no data: every category reads from and writes to the shared daemon.
-/// </summary>
+/// <summary>One settings sidebar. Page ids describe user tasks, targets identify a control
+/// inside the page. Keep editors mounted while switching, including the two sync tabs.</summary>
 public sealed partial class MainWindow
 {
     private bool settingsOpen;
-    private bool settingsFocusPending;
     private bool settingsComposing;
-    private string settingsCategory = "config";
+    private string settingsCategory = "lifecycle";
     private object? settingsReturnFocus;
+    private Grid? settingsTool;
+    private readonly System.Collections.Generic.Dictionary<string, FrameworkElement> preferencePanes = new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextBox, object> hookedInputs = new();
 
-    internal void OpenSettingsClick(object sender, RoutedEventArgs e) => OpenSettings("config");
+    internal void OpenSettingsClick(object sender, RoutedEventArgs e) => OpenSettings(settingsCategory);
 
     internal void OpenSettings(string category)
     {
         if (closed || closeDialog) return;
-        if (!settingsOpen)
+        bool opening = !settingsOpen;
+        if (opening)
         {
             settingsReturnFocus = FocusManager.GetFocusedElement(Root.XamlRoot);
             settingsOpen = true;
             SettingsOverlay.Visibility = Visibility.Visible;
             settingsComposing = false;
-            Root.DispatcherQueue.TryEnqueue(HookSettingsComposition);
+        }
+        var page = category switch
+        {
+            "config" or "webdav" => "configSync",
+            "algo" => "connection",
+            "redact" => "security",
+            "webhook" => "notifications",
+            "highlight" => "terminal",
+            "mcp" or "cli" or "skills" => "integrations",
+            "services" => "diagnostics",
+            _ => category
+        };
+        NavigateSettings(page, category);
+        if (opening)
+        {
+            SettingsSidebar.ClearSearch();
+            Root.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (settingsOpen && !closed) SettingsSidebar.FocusSearch();
+            });
         }
         if (client == null && finding == null) _ = DiscoverHosts();
-        SelectSettingsCategory(category);
-        // Focus the selected category item (the ListView itself rejects programmatic focus) and
-        // retry once after the overlay has actually been laid out, so keyboard focus lands inside
-        // the overlay instead of the button or terminal behind it.
-        FocusSettingsCategoryItem();
-        if (SettingsOverlay.Visibility == Visibility.Visible && !settingsFocusPending)
-        {
-            settingsFocusPending = true;
-            void FocusAfterLayout(object? sender, object e)
-            {
-                SettingsOverlay.LayoutUpdated -= FocusAfterLayout;
-                settingsFocusPending = false;
-                if (!closed && settingsOpen) FocusSettingsCategoryItem();
-            }
-            SettingsOverlay.LayoutUpdated += FocusAfterLayout;
-        }
     }
 
-    internal void FocusSettingsCategoryItem()
-    {
-        if (SettingsCategories?.SelectedItem is ListViewItem selected)
-            selected.Focus(FocusState.Programmatic);
-    }
+    internal void FocusSettingsCategoryItem() => SettingsSidebar.FocusSearch();
 
-    /// <summary>Subscribes to the IME composition events of every settings input so Esc while
-    /// composing cancels the composition instead of closing the whole overlay.</summary>
     private void HookSettingsComposition()
     {
-        if (SettingsOverlay == null || SettingsOverlay.Visibility != Visibility.Visible) return;
+        if (!settingsOpen || closed) return;
         Hook(SettingsOverlay);
 
         void Hook(DependencyObject node)
@@ -74,7 +69,7 @@ public sealed partial class MainWindow
             for (int i = 0; i < count; i++)
             {
                 var child = VisualTreeHelper.GetChild(node, i);
-                if (child is TextBox box)
+                if (child is TextBox box && hookedInputs.TryAdd(box, new object()))
                 {
                     box.TextCompositionStarted += (_, _) => settingsComposing = settingsOpen;
                     box.TextCompositionEnded += (_, _) => settingsComposing = false;
@@ -85,69 +80,118 @@ public sealed partial class MainWindow
         }
     }
 
-    private void SelectSettingsCategory(string category)
+    private void NavigateSettings(string page, string? target)
     {
-        var item = SettingsCategories.Items.OfType<ListViewItem>()
-            .FirstOrDefault(entry => (entry.Tag as string) == category)
-            ?? SettingsCategories.Items.OfType<ListViewItem>().First();
-        category = item.Tag as string ?? "config";
-        if (!ReferenceEquals(SettingsCategories.SelectedItem, item))
-            SettingsCategories.SelectedItem = item;
-        else
-            ShowSettingsCategory(category);
-    }
-
-    internal void SettingsCategoryChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (SettingsCategories.SelectedItem is ListViewItem { Tag: string category })
-            ShowSettingsCategory(category);
-    }
-
-    private void ShowSettingsCategory(string category)
-    {
-        settingsCategory = category;
-        SettingsConfigPane.Visibility = category == "config" ? Visibility.Visible : Visibility.Collapsed;
-        SettingsAlgoPane.Visibility = category == "algo" ? Visibility.Visible : Visibility.Collapsed;
-        SettingsRedactPane.Visibility = category == "redact" ? Visibility.Visible : Visibility.Collapsed;
-        SettingsWebhookPane.Visibility = category == "webhook" ? Visibility.Visible : Visibility.Collapsed;
-        SettingsHighlightPane.Visibility = category == "highlight" ? Visibility.Visible : Visibility.Collapsed;
-        SettingsWebDavPane.Visibility = category == "webdav" ? Visibility.Visible : Visibility.Collapsed;
-        string title = category switch
+        if (!settingsOpen || closed) return;
+        var view = SettingsOverlayViewHost;
+        var tools = ManagementPageViewHost;
+        SettingsSidebar.SelectPage(page);
+        string title = SettingsNavigation.Title(page);
+        view.Heading.Text = $"设置  /  {title}";
+        AutomationProperties.SetName(SettingsOverlay, $"设置 · {title}");
+        settingsCategory = page switch
         {
-            "algo" => "SSH 算法偏好",
-            "redact" => "脱敏规则",
-            "webhook" => "Webhook 通知",
-            "highlight" => "终端高亮规则",
-            "webdav" => "WebDAV 备份",
-            _ => "配置与同步"
+            "configSync" => target == "webdav" ? "webdav" : "config",
+            "integrations" => target is "cli" or "skills" ? target : "mcp",
+            _ => page
         };
-        AutomationProperties.SetName(SettingsOverlay, $"设置与规则 · {title}");
+
+        // A reference lookup must never outlive its visible resource or select a host after leaving.
+        if (settingsTool != null)
+        {
+            managementRead++;
+            BeginManagementReferences(null);
+            settingsTool.Visibility = Visibility.Collapsed;
+        }
+        settingsTool = page switch
+        {
+            "keys" => KeysPane,
+            "groups" => tools.GroupsPane,
+            "proxies" => ProxyPane,
+            "trust" => tools.TrustPane,
+            "snippets" => SnippetPane,
+            "integrations" => AgentPane,
+            "recordings" => RecordingPane,
+            "diagnostics" => DiagnosticsPane,
+            "about" => HelpPane,
+            _ => null
+        };
+        static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
+        tools.Visibility = Visible(settingsTool != null);
+        view.ToolsRefresh.Visibility = Visible(settingsTool != null && page is not ("about" or "recordings" or "diagnostics" or "integrations"));
+        view.Detail.Visibility = Visible(settingsTool == null);
+        view.Detail.ChangeView(null, 0, null, true);
+        view.SyncSections.Visibility = Visible(page == "configSync");
+        if (page == "configSync")
+        {
+            view.Config.IsEnabled = settingsCategory != "config";
+            view.WebDav.IsEnabled = settingsCategory != "webdav";
+        }
+        view.ImportTools.Visibility = Visible(page == "netcatty");
+        SettingsConfigPane.Visibility = Visible(settingsCategory == "config");
+        SettingsWebDavPane.Visibility = Visible(settingsCategory == "webdav");
+        SettingsAlgoPane.Visibility = Visible(page == "connection");
+        SettingsRedactPane.Visibility = Visible(page == "security");
+        SettingsWebhookPane.Visibility = Visible(page == "notifications");
+        SettingsHighlightPane.Visibility = Visible(page == "terminal");
+        bool preferences = page is "lifecycle" or "appearance" or "maintenance" or "review";
+        view.Preferences.Visibility = Visible(preferences);
+        if (preferences)
+        {
+            if (!preferencePanes.TryGetValue(page, out var content))
+                preferencePanes[page] = content = CreatePreferencesPane(page);
+            view.Preferences.Content = content;
+            RefreshSettingsPreferences(page);
+        }
+        SettingsStatus.Text = page switch
+        {
+            "connection" => "SSH 算法偏好只影响新连接",
+            "security" => "管理审计、通知和导出中的脱敏规则",
+            "notifications" => "配置 Webhook 通知和推送事件",
+            "terminal" => "高亮规则供支持的客户端使用，Windows 终端保留原始 ANSI 显示",
+            "netcatty" => "从其他工具迁移主机和配置",
+            "configSync" => settingsCategory == "webdav" ? "加密备份、下载校验与恢复" : "团队配置、快照与 SSH 配置同步",
+            _ => ""
+        };
+        Root.DispatcherQueue.TryEnqueue(HookSettingsComposition);
+        if (settingsTool != null)
+        {
+            settingsTool.Visibility = Visibility.Visible;
+            if (page == "integrations") SelectAgentSection(settingsCategory);
+            if (page == "snippets") PaintSnippets();
+            if (page == "recordings") PaintRecordings();
+            if (page == "diagnostics") PaintDiagnostics();
+            if (page == "about") PaintHelp();
+            if (target == "services")
+                Root.DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (settingsOpen && settingsTool == DiagnosticsPane)
+                        tools.RegisteredSettings.Focus(FocusState.Programmatic);
+                });
+        }
+        if (preferences) return;
         if (client is not { } source)
         {
-            SettingsStatus.Text = "尚未连接本地 daemon：正在发现服务…";
+            SettingsStatus.Text = "本地服务尚未连接";
             PaintConfig();
             PaintRules();
             PaintWebDav();
             return;
         }
-        SettingsStatus.Text = category switch
+        if (settingsTool != null)
         {
-            "config" => "团队配置导出与导入、配置快照与策略模板、SSH 配置差异（只读）",
-            "algo" => "算法偏好保存在 daemon，保存后仅影响新连接",
-            "redact" => "规则写入 daemon 的脱敏存储，作用于审计、通知与导出；复制脱敏规则由 /redact/clipboard 单独管理",
-            "webhook" => "通知配置保存在 daemon；密钥不回显",
-            "highlight" => "规则保存在 daemon 供支持的客户端使用；Windows 原生终端保持原始字节与 ANSI 语义，不应用高亮渲染",
-            "webdav" => "桌面加密备份配置、连接测试、上传、下载校验与恢复；口令不回显",
-            _ => ""
-        };
-        switch (category)
+            _ = LoadManagement(source);
+            return;
+        }
+        switch (settingsCategory)
         {
-            case "algo": _ = LoadAlgo(source); break;
-            case "redact": _ = LoadRedact(source); break;
-            case "webhook": _ = LoadWebhook(source); break;
-            case "highlight": _ = LoadHighlight(source); break;
+            // Explicit Refresh replaces draft fields. Navigation must not.
+            case "connection" when algoState == null: _ = LoadAlgo(source); break;
+            case "security": _ = LoadRedact(source); break;
+            case "notifications" when webhookConfig == null: _ = LoadWebhook(source); break;
+            case "terminal": _ = LoadHighlight(source); break;
             case "webdav": _ = LoadWebDav(source); break;
-            default: PaintConfig(); _ = LoadSnapshots(source); break;
+            case "config": PaintConfig(); _ = LoadSnapshots(source); break;
         }
     }
 
@@ -156,6 +200,13 @@ public sealed partial class MainWindow
     internal void CloseSettings()
     {
         if (!settingsOpen) return;
+        if (settingsTool != null)
+        {
+            managementRead++;
+            BeginManagementReferences(null);
+            settingsTool.Visibility = Visibility.Collapsed;
+            settingsTool = null;
+        }
         settingsOpen = false;
         settingsComposing = false;
         SettingsOverlay.Visibility = Visibility.Collapsed;
@@ -171,7 +222,8 @@ public sealed partial class MainWindow
     private bool SettingsKey(VirtualKey key, bool ctrl, bool shift, bool alt)
     {
         if (!settingsOpen || closeDialog || composing || ctrl || shift || alt || key != VirtualKey.Escape) return false;
-        if (settingsComposing) return false;
+        if (settingsComposing || SettingsSidebar.IsSearchComposing) return false;
+        if (SettingsSidebar.ClearSearch()) return true;
         CloseSettings();
         return true;
     }
@@ -186,9 +238,7 @@ public sealed partial class MainWindow
         ResetSnapshotState();
         ResetWebDavState();
         settingsComposing = false;
-        if (settingsOpen) CloseSettings();
-        if (SettingsCategories != null)
-            SettingsCategories.SelectedItem = SettingsCategories.Items.OfType<ListViewItem>().FirstOrDefault();
+        if (settingsOpen && client != null) CloseSettings();
         PaintConfig();
         PaintRules();
         PaintWebDav();

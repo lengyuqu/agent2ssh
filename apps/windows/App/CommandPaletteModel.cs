@@ -111,7 +111,7 @@ internal static class CommandPaletteModel
         new("nav-approval-review", "键盘复核审批", "在待审批列表用上下键选择，Enter 查看请求", "工具", "approval keyboard review 审批复核 键盘审批 改写草稿 脱敏复制"),
         new("nav-key-references", "密钥引用主机", "选择受管 SSH 密钥，查看引用它的主机", "页面", "keys references 密钥管理 定位"),
         new("nav-proxy-references", "代理引用主机", "选择代理，查看引用它的主机", "页面", "proxy references 代理管理 定位"),
-        new("nav-management", "管理", "凭据、密钥、分组、代理、信任、片段、录制、诊断、帮助、Agent 集成", "页面", "management 管理 凭据 密钥 分组 代理"),
+        new("nav-management", "设置", "窗口与外观、连接与安全、自动化与同步、诊断与关于", "页面", "settings management 管理 偏好"),
         new("nav-audit", "审计", "活动 → 审计记录", "页面", "audit 审计 记录"),
         new("nav-tunnels", "隧道", "活动 → 隧道（端口转发）", "页面", "tunnel forward 隧道 端口转发"),
         new("nav-tunnel-batch", "批量新建隧道", "为同一台主机添加多条转发规则，预览后确认", "工具", "batch create tunnels forwards 批量创建 隧道 端口转发"),
@@ -126,7 +126,7 @@ internal static class CommandPaletteModel
         new("nav-independent-files", "独立文件管理", "双栏浏览与编辑本机或 SSH 文件，拖放后先预览", "工具", "sftp files two panes edit drag drop 双栏文件管理 编辑文件 文本编辑 分类筛选 拖放 同机复制 跨主机 免终端"),
         new("nav-containers", "容器", "查看本机或已登记服务的运行时和容器", "页面", "container containers remote 容器 远程容器 docker wslc k8s 运行时"),
         new("nav-snippets", "命令片段", "管理命令片段，选择单机或多主机预览", "页面", "snippet 片段 命令 多主机"),
-        new("nav-recording", "终端录制", "管理 → 终端录制与回放", "页面", "recording 录制 回放"),
+        new("nav-recording", "终端录制", "设置 → 终端录制与回放", "页面", "recording 录制 回放"),
         new("nav-registered-palette", "登记服务命令面板", "MCP 工具、操作表单与所选服务", "工具", "registered palette remote mcp tools 登记服务命令面板"),
         new("nav-registered-files", "登记服务文件", "所选服务的 SSH 文件、批处理与后台队列", "工具", "registered files remote sftp files 登记服务文件"),
         new("nav-registered-management", "登记服务管理", "选择服务，管理代理、策略、常驻会话和 WebDAV", "工具", "registered management remote management webdav 登记服务管理"),
@@ -138,9 +138,9 @@ internal static class CommandPaletteModel
         new("nav-registered-connections", "登记服务连接", "选择已登记服务，查看 SSH 保持状态或管理连接", "工具", "registered connections remote ssh 远程连接 保持 断开 重连"),
         new("nav-registered-keys", "登记服务密钥", "查看对端受管密钥和引用主机", "工具", "registered keys remote key references 远程密钥 受管密钥引用"),
         new("nav-registered-settings", "登记服务设置", "选择服务后管理配置快照和终端录制", "设置", "remote registered service settings snapshots recordings 远程快照 远端录制"),
-        new("nav-diagnostics", "诊断", "管理 → 诊断日志与 daemon 信息", "页面", "diagnostics 诊断 日志 控制台 健康"),
-        new("nav-help", "帮助", "管理 → 帮助与快捷键", "页面", "help 帮助 快捷 关于"),
-        new("nav-agent", "Agent 集成", "管理 → Agent 集成（MCP、Skill、CLI 路径）", "页面", "agent mcp skill cli 集成 注册 recommended_command"),
+        new("nav-diagnostics", "诊断", "设置 → 诊断日志与 daemon 信息", "页面", "diagnostics 诊断 日志 控制台 健康"),
+        new("nav-help", "帮助", "设置 → 帮助与快捷键", "页面", "help 帮助 快捷 关于"),
+        new("nav-agent", "Agent 集成", "设置 → Agent 集成（MCP、Skill、CLI 路径）", "页面", "agent mcp skill cli 集成 注册 recommended_command"),
         new("settings-config", "设置：配置与同步", "导出与导入团队配置、导入预览、配置快照与策略模板、SSH 配置差异与导出", "设置", "settings config sync 配置 导入 导出 同步 快照 模板 ssh"),
         new("settings-algo", "设置：SSH 算法", "查看、编辑与恢复 SSH 算法偏好", "设置", "settings algo 算法 ssh 密钥交换 加密 mac 压缩"),
         new("settings-redact", "设置：脱敏规则", "管理敏感数据脱敏规则与终端复制脱敏状态", "设置", "settings redact 脱敏 规则 敏感 替换 复制 剪贴板"),
@@ -319,7 +319,7 @@ internal static class CommandPaletteModel
             return new("nav-diagnostics", "诊断");
         if (name is "ssh_exec" or "ssh_preview_exec") return new("open-execution-single", "执行工作台");
         if (name.Contains("session", StringComparison.Ordinal)) return new("nav-sessions", "会话");
-        return new("nav-management", "主机管理");
+        return new("nav-management", "设置");
     }
 
     /// <summary>

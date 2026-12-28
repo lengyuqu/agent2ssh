@@ -172,14 +172,14 @@ public sealed partial class MainWindow
         if (PaletteKey(e.Key, ctrl, shift, alt, e.KeyStatus.WasKeyDown)) { e.Handled = true; return; }
         // Global settings shortcut: reachable from terminal/activity/management and every layout
         // mode, including when the rail and toolbars are collapsed. It only opens/focuses the
-        // existing settings overlay; the management page keeps its button too.
+        // existing settings overlay.
         // 0xBC is VK_OEM_COMMA on a US layout (Windows.System.VirtualKey does not expose it by name).
         if (ctrl && !shift && !alt && (int)e.Key == 0xBC)
         {
             e.Handled = true;
             if (paletteOpen) ClosePalette();
             if (settingsOpen) FocusSettingsCategoryItem();
-            else OpenSettings("config");
+            else OpenSettings(settingsCategory);
             return;
         }
         if (settingsOpen)
@@ -188,6 +188,14 @@ public sealed partial class MainWindow
             // layout/terminal chords must not change the page underneath, and while an input is
             // composing Esc belongs to the IME, not to the overlay.
             if (SettingsKey(e.Key, ctrl, shift, alt)) { e.Handled = true; return; }
+            if (ctrl && !shift && !alt && e.Key == VirtualKey.F)
+            {
+                SettingsSidebar.FocusSearch();
+                e.Handled = true;
+                return;
+            }
+            // Preserve editing shortcuts in settings forms and in the search box.
+            if (ctrl && !alt && e.Key is VirtualKey.A or VirtualKey.C or VirtualKey.X or VirtualKey.V or VirtualKey.Z or VirtualKey.Y) return;
             if (ctrl || alt || e.Key is VirtualKey.F6 or VirtualKey.F11) { e.Handled = true; return; }
             return;
         }

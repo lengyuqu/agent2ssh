@@ -195,11 +195,10 @@ public sealed partial class MainWindow
                 AuditSearch.Focus(FocusState.Programmatic);
                 break;
             case OverviewKind.Credentials:
+                OpenCredentials();
+                break;
             case OverviewKind.Daemon:
-                ManagementTabs.SelectedItem = kind == OverviewKind.Credentials ? CredentialsPane : DiagnosticsPane;
-                Page(ManagementPage);
-                SyncManagementSectionPicker();
-                if (client is { } source) _ = LoadManagement(source);
+                OpenSettings("diagnostics");
                 break;
         }
     }

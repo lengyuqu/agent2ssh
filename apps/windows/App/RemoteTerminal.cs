@@ -25,6 +25,7 @@ public sealed partial class MainWindow
 
     private void Page(FrameworkElement page)
     {
+        if (settingsOpen) CloseSettings();
         if (ActivityPage.Visibility == Visibility.Visible && page != ActivityPage)
             RememberActivityScroll();
         if (page != ActivityPage) activityNavigation++;
@@ -41,7 +42,7 @@ public sealed partial class MainWindow
         if (remotePage)
         {
             CancelComposition();
-            var tab = page == ManagementPage ? (ManagementTabs.SelectedIndex == CredentialPaneIndex ? CredentialsTab : ManagementTab)
+            var tab = page == ManagementPage ? CredentialsTab
                 : page == RegisteredHubPage ? ServicesTab
                 : ReviewTabs.SelectedIndex == AuditPaneIndex ? AuditTab : ActivityTab;
             if (!tab.Focus(FocusState.Programmatic)) LayoutButton.Focus(FocusState.Programmatic);
@@ -63,7 +64,7 @@ public sealed partial class MainWindow
 
     private void UpdateNavHighlight()
     {
-        if (TerminalTab == null || ActivityTab == null || ApprovalsTab == null || ManagementTab == null) return;
+        if (TerminalTab == null || ActivityTab == null || ApprovalsTab == null || CredentialsTab == null) return;
         bool onTerminal = TerminalPage.Visibility == Visibility.Visible;
         bool onActivity = ActivityPage.Visibility == Visibility.Visible;
         bool onManagement = ManagementPage.Visibility == Visibility.Visible;
@@ -79,12 +80,10 @@ public sealed partial class MainWindow
 
         Paint(TerminalTab, TerminalActiveBar, onTerminal && !onApprovals);
         bool audit = onActivity && ReviewTabs.SelectedIndex == AuditPaneIndex;
-        bool credentials = onManagement && ManagementTabs.SelectedIndex == CredentialPaneIndex;
         Paint(ActivityTab, ActivityActiveBar, onActivity && !audit);
         Paint(AuditTab, null, audit);
-        Paint(CredentialsTab, null, credentials);
+        Paint(CredentialsTab, null, onManagement);
         Paint(ApprovalsTab, ApprovalsActiveBar, onApprovals);
-        Paint(ManagementTab, ManagementActiveBar, onManagement && !credentials);
         if (ServicesTab != null) Paint(ServicesTab, ServicesActiveBar, onServices);
     }
 
@@ -191,7 +190,8 @@ public sealed partial class MainWindow
                     UpdateService();
                     RebuildList();
                     if (paletteOpen) RefreshPaletteEntries();
-                    if (client != null) _ = LoadManagement(client, directoryOnly: ManagementPage.Visibility != Visibility.Visible);
+                    if (settingsOpen && settingsTool == null) OpenSettings(settingsCategory);
+                    if (client != null) _ = LoadManagement(client, directoryOnly: ActiveManagementPane == null);
                     break;
                 }
                 catch (HttpRequestException ex) when (attempt == 0 && ex.StatusCode == HttpStatusCode.Unauthorized)

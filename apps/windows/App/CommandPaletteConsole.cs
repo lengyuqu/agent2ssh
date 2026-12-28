@@ -500,9 +500,9 @@ public sealed partial class MainWindow
             case "nav-topology": OpenTopology(); break;
             case "nav-approvals": ShowApprovals(this, new RoutedEventArgs()); break;
             case "nav-approval-review": OpenApprovalKeyboardReview(); break;
-            case "nav-management": ShowManagement(this, new RoutedEventArgs()); break;
-            case "nav-key-references": OpenManagementSection(KeyPaneIndex); break;
-            case "nav-proxy-references": OpenManagementSection(ProxyPaneIndex); break;
+            case "nav-management": OpenSettings("lifecycle"); break;
+            case "nav-key-references": OpenSettings("keys"); break;
+            case "nav-proxy-references": OpenSettings("proxies"); break;
             case "nav-audit": OpenActivityPage(AuditPaneIndex); break;
             case "nav-tunnels": ShowTunnels(this, new RoutedEventArgs()); break;
             case "nav-tunnel-batch": OpenTunnelBatchEditor(); break;
@@ -526,7 +526,7 @@ public sealed partial class MainWindow
                 break;
             case "nav-containers": ShowContainers(); break;
             case "nav-snippets": ShowSnippets(); break;
-            case "nav-recording": OpenManagementSection(RecordingPaneIndex); break;
+            case "nav-recording": OpenSettings("recordings"); break;
             case "nav-registered-palette": OpenRegisteredPalette(); break;
             case "nav-registered-files": OpenRegisteredFiles(); break;
             case "open-registered-webdav":
@@ -547,9 +547,9 @@ public sealed partial class MainWindow
             case "nav-registered-keys": OpenRegisteredKeys(); break;
             case "open-webdav-sync": OpenWebDavQuickSync(); break;
             case "nav-registered-settings": OpenRegisteredSettings(); break;
-            case "nav-diagnostics": OpenManagementSection(DiagnosticsPaneIndex); break;
-            case "nav-help": OpenManagementSection(HelpPaneIndex); break;
-            case "nav-agent": OpenManagementSection(AgentPaneIndex); break;
+            case "nav-diagnostics": OpenSettings("diagnostics"); break;
+            case "nav-help": OpenSettings("about"); break;
+            case "nav-agent": OpenSettings("integrations"); break;
             case "open-execution-input":
                 if (client is not { } inputClient || inventory is not { } inputInventory)
                     return "请等待本机服务与主机目录就绪。";
@@ -600,14 +600,6 @@ public sealed partial class MainWindow
         if (window.ApprovalPrefillRefusal(source, allowPreview: true) is { } refusal) return refusal;
         _ = window.NavigateFromPalette(id);
         return null;
-    }
-
-    private void OpenManagementSection(int index)
-    {
-        Page(ManagementPage);
-        ManagementTabs.SelectedIndex = index;
-        if (client is { } source) _ = LoadManagement(source);
-        else if (finding == null) _ = DiscoverHosts();
     }
 
     private void ShowSessions(RadioButton section)

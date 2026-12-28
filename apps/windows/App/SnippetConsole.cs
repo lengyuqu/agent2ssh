@@ -134,7 +134,7 @@ public sealed partial class MainWindow
     private void ReportSnippet(string message)
     {
         snippetNotice = message;
-        if (ManagementPage.Visibility == Visibility.Visible) PaintSnippets();
+        if (ActiveManagementPane == SnippetPane) PaintSnippets();
         else if (!remotePage)
         {
             // The queue strip shows connection state while a PTY is live, so the snippet
@@ -145,19 +145,10 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>Moves to the snippet page of the management surface, from the rail or the title menu.</summary>
-    private void ShowSnippets()
-    {
-        Page(ManagementPage);
-        ManagementTabs.SelectedIndex = SnippetPaneIndex;
-        if (client is { } source) _ = LoadManagement(source);
-        else if (finding == null) _ = DiscoverHosts();
-    }
+    private void ShowSnippets() => OpenSettings("snippets");
 
     private void ShowSnippets(object sender, RoutedEventArgs e) => ShowSnippets();
 
-    // A Pivot creates its content lazily, so the first paint has to wait for the page itself;
-    // SelectionChanged can run before the controls exist.
     internal void SnippetPaneLoaded(object sender, RoutedEventArgs e) => PaintSnippets();
 
     internal void SnippetFilterChanged(object sender, TextChangedEventArgs e) => PaintSnippets();
