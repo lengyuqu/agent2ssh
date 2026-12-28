@@ -22,7 +22,8 @@ struct M1503ObservationTests {
 
         let restricted = OverviewModel.build(inputs)
         #expect(restricted.card(.hosts)?.state == .ready)
-        #expect(restricted.card(.hosts)?.detail.contains(L("连接状态未知 · 终端会话 \(1) 个")) == true)
+        #expect(restricted.card(.hosts)?.detail.contains(L("保持连接状态未知")) == true)
+        #expect(restricted.card(.hosts)?.detail.contains(L("交互终端 \(1) 个")) == true)
         #expect(restricted.card(.approvals)?.state == .unknown(L("不可用")))
         #expect(restricted.card(.executions)?.state == .unknown(L("不可用")))
         #expect(restricted.card(.credentials)?.actionTitle.isEmpty == true)
@@ -36,7 +37,9 @@ struct M1503ObservationTests {
         inputs.eventStreamOnline = true
         inputs.audit = .init(rows: [], window: .init(endingAt: .now))
         let confirmed = OverviewModel.build(inputs)
-        #expect(confirmed.card(.hosts)?.detail.contains(L("保持连接 \(1) 台 · 重连中 \(0) 台 · 终端会话 \(1) 个")) == true)
+        #expect(confirmed.card(.hosts)?.detail.contains(L("保持连接 \(1) 台")) == true)
+        #expect(confirmed.card(.hosts)?.detail.contains(L("重连中 \(0) 台")) == true)
+        #expect(confirmed.card(.hosts)?.detail.contains(L("交互终端 \(1) 个")) == true)
         #expect(confirmed.card(.approvals)?.value == L("\(3) 条待审批"))
         #expect(confirmed.card(.executions)?.state == .empty)
         #expect(confirmed.card(.daemon)?.detail.contains(L("事件流在线")) == true)

@@ -213,6 +213,7 @@ struct SessionOccupancy: Decodable, Sendable {
 
     struct Count: Identifiable, Sendable {
         let id: String
+        let title: String
         let count: Int
         let limit: Int
     }
@@ -221,14 +222,16 @@ struct SessionOccupancy: Decodable, Sendable {
         // The daemon counts each session once for every matching configured
         // scope, even if its profile repeats a tag with different casing.
         func counts(_ values: [String], rules: [String: Limits.Rule], fallback: Int,
-                    prefix: String) -> [Count] {
+                    prefix: String, title: (String) -> String = { $0 }) -> [Count] {
             let groups = Dictionary(grouping: values, by: { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
             return groups.keys.filter { !$0.isEmpty }.sorted().map { key in
                 let exact = rules[key]?.maxSessions
-                return Count(id: "\(prefix): \(key)", count: groups[key]?.count ?? 0, limit: exact ?? fallback)
+                return Count(id: "\(prefix): \(key)", title: "\(prefix): \(title(key))",
+                             count: groups[key]?.count ?? 0, limit: exact ?? fallback)
             }
         }
-        return counts(sessions.map(\.source), rules: limits.source, fallback: limits.defaultSourceMaxSessions, prefix: L("来源"))
+        return counts(sessions.map(\.source), rules: limits.source, fallback: limits.defaultSourceMaxSessions,
+                      prefix: L("来源"), title: SessionOccupancyLabels.source)
             + counts(sessions.map(\.host), rules: limits.host, fallback: limits.defaultHostMaxSessions, prefix: L("主机"))
             + counts(sessions.flatMap { row in
                 Set(row.tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })

@@ -184,6 +184,7 @@ struct OverviewInputs {
     var hostsReadError: String?
     var hosts: [Host] = []
     var connections: [Connection] = []
+    var localConnectionsKnown = false
     var openTerminalCount = 0
     var eventStreamOnline = false
     var pendingApprovals = 0
@@ -222,12 +223,13 @@ enum OverviewModel {
                 && workspace.credentials.canRead
         } else {
             inputs.available = workspace.available
+            inputs.localConnectionsKnown = workspace.connectionsLoaded
         }
         inputs.hostsLoaded = workspace.hostsLoaded
         inputs.hostsReadError = workspace.hostsReadError
         inputs.hosts = workspace.hosts
         inputs.connections = workspace.connections
-        inputs.openTerminalCount = workspace.topologyTerminalCounts.values.reduce(0, +)
+        inputs.openTerminalCount = SessionCounts.interactiveTerminalCount(workspace)
         inputs.eventStreamOnline = workspace.eventStreamOnline
         inputs.pendingApprovals = workspace.approvals.count
         inputs.resolvedApprovals = workspace.review.resolved.count
@@ -269,16 +271,21 @@ enum OverviewModel {
 
     private static func hostsCard(_ inputs: OverviewInputs) -> OverviewCard {
         let remote = inputs.remoteService != nil
-        let connected = inputs.connections.filter { $0.connected && $0.healthy }
-        let reconnecting = inputs.connections.filter { $0.reconnecting }
-        let withError = inputs.connections.filter { $0.lastError != nil }
+        let connectionsKnown = remote ? inputs.remoteConnectionsKnown : inputs.localConnectionsKnown
         let terminals = inputs.openTerminalCount
-        var detail = L("保持连接 \(connected.count) 台 · 重连中 \(reconnecting.count) 台 · 终端会话 \(terminals) 个")
-        if remote, !inputs.remoteConnectionsKnown {
-            detail = L("连接状态未知 · 终端会话 \(terminals) 个")
-        } else if !withError.isEmpty {
-            detail += L(" · 最近出错 \(withError.count) 台")
+        var parts: [String] = []
+        if connectionsKnown {
+            let connected = SessionCounts.retainedHostCount(inputs.connections)
+            let reconnecting = inputs.connections.count { $0.reconnecting }
+            let withError = inputs.connections.count { $0.lastError != nil }
+            parts.append(L("保持连接 \(connected) 台"))
+            parts.append(L("重连中 \(reconnecting) 台"))
+            if withError > 0 { parts.append(L("最近出错 \(withError) 台")) }
+        } else {
+            parts.append(L("保持连接状态未知"))
         }
+        parts.append(L("交互终端 \(terminals) 个"))
+        var detail = parts.joined(separator: " · ")
         // A host with no active connection is simply not connected; it is never
         // reported as offline. "离线" belongs to the daemon, not to a host.
         detail += L("。未连接的主机不计为异常。")
