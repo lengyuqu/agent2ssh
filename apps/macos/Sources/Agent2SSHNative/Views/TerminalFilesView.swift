@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct TerminalFilesView: View {
     let session: TerminalSession
@@ -19,7 +18,7 @@ struct TerminalFilesView: View {
     /// input method's composition all keep their own space bar.
     @FocusState private var focusedSide: FileSide?
     @State private var restarting: TransferFile?
-    @State private var dropTargetSide: FileSide?
+    @State private var fileDrop = FilePaneDrop()
     @State private var advanced = AdvancedSftpController()
 
     private struct NameAction: Identifiable {
@@ -225,7 +224,11 @@ struct TerminalFilesView: View {
         .onChange(of: advancedScope) { _, current in
             if let frozen = advanced.scope, frozen != current { advanced.close() }
         }
+        .onChange(of: fileDropScope) { _, current in
+            if fileDrop.invalidate(unless: current) { files.note(dropChangedMessage) }
+        }
         .onDisappear {
+            fileDrop.cancel()
             advanced.close()
             files.cancelFileConflict()
         }
@@ -345,9 +348,11 @@ struct TerminalFilesView: View {
             (entries.count <= 32 && entries.allSatisfy { $0.kind == .regular })
     }
 
-    private var hasPrompt: Bool {
+    private var hasOtherFilePrompt: Bool {
         naming != nil || deleting != nil || replacing != nil || restarting != nil || files.fileConflict != nil
     }
+
+    private var hasPrompt: Bool { hasOtherFilePrompt || fileDrop.confirmation != nil }
 
     private func scopeNavigation(inline: Bool) -> some View {
         let scope = ModuleNavigationScope(workspace, pane: session)
@@ -525,6 +530,8 @@ struct TerminalFilesView: View {
                 restarting = nil
                 files.restartFile(file.id)
             }
+        } else if let gesture = fileDrop.confirmation {
+            dropConfirmation(gesture)
         }
     }
 
@@ -627,6 +634,7 @@ struct TerminalFilesView: View {
     private func paneBody(_ side: FileSide, browser: FileBrowser, sideEnabled: Bool,
                           columns: FileColumnBudget) -> some View {
         @Bindable var browser = browser
+        let dropType = FileDragPayload.typeIdentifier(for: files.paneID)
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(side.title).font(.subheadline.weight(.semibold))
@@ -732,24 +740,30 @@ struct TerminalFilesView: View {
                 }
             }
         }
+        .contentShape(Rectangle())
         .overlay {
-            if dropTargetSide == side {
-                RoundedRectangle(cornerRadius: 4)
-                    .strokeBorder(Color.accentColor, lineWidth: 2)
+            if fileDrop.hoveredSide == side, let gesture = fileDrop.candidate(for: side, current: fileDropScope) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                    dropDetails(gesture, destinationID: "file-\(side.rawValue)-drop-destination")
+                        .padding(10)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(8)
+                }
                     .padding(2)
                     .allowsHitTesting(false)
+                    .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("file-\(side.rawValue)-drop-target")
             }
         }
-        .onDrop(of: [.data], delegate: FilePaneDropDelegate(
-            side: side,
-            isTargeted: Binding(
-                get: { dropTargetSide == side },
-                set: { targeted in
-                    if targeted { dropTargetSide = side }
-                    else if dropTargetSide == side { dropTargetSide = nil }
-                }),
-            onDrop: { data in handleDrop(data, targetSide: side) }))
+        .onDrop(of: [dropType], delegate: FilePaneDropDelegate(
+            typeIdentifier: dropType,
+            canDrop: { fileDrop.candidate(for: side, current: fileDropScope) != nil },
+            hover: { fileDrop.hover(side, current: fileDropScope) },
+            leave: { fileDrop.leave(side) },
+            beginDelivery: { fileDrop.beginDelivery(to: side, current: fileDropScope) },
+            onDrop: { data, id in handleDrop(data, id: id) }))
     }
 
     private func unavailableState(_ side: FileSide, error: String, browser: FileBrowser) -> some View {
@@ -873,15 +887,7 @@ struct TerminalFilesView: View {
         // inside the current selection carries the whole selection.
         .onDrag {
             let dragged = browser.selection.contains(entry.id) ? browser.selected : [entry]
-            guard let payload = files.dragPayload(side, entries: dragged, host: session.host),
-                  let data = payload.encode() else { return NSItemProvider() }
-            let provider = NSItemProvider()
-            provider.registerDataRepresentation(forTypeIdentifier: UTType.data.identifier,
-                                                 visibility: .all) { completion in
-                completion(data, nil)
-                return nil
-            }
-            return provider
+            return startFileDrag(side, entries: dragged)
         }
         .onTapGesture(count: 2) {
             guard enabled else { return }
@@ -1401,20 +1407,111 @@ struct TerminalFilesView: View {
         }
     }
 
-    /// A drop goes through the same plan, overwrite confirmation and cancel
-    /// semantics as the transfer buttons. A stale or ineligible drag only
-    /// produces a status note — never a request.
-    private func handleDrop(_ data: Data, targetSide: FileSide) {
-        guard let payload = FileDragPayload.decode(data) else {
-            files.note(L("拖放已失效：无法识别的拖放内容，未发送传输。"))
-            return
+    private var fileDropScope: FilePaneDrop.Scope? {
+        guard remoteEnabled, workspace.supportsTerminalFiles, workspace.isPresentedService,
+              workspace.terminal?.id == session.id, layout.visible(.files),
+              let terminal = files.sessionID, let revision = files.revision, revision == workspace.hostRevision,
+              files.local.settled, files.local.error == nil, files.remote.settled, files.remote.error == nil,
+              !files.running, !hasOtherFilePrompt, !preparingManagedBatch,
+              files.directoryPreview == nil, !files.preview.isPresented, !files.recoveryPresented,
+              workspace.remoteEditors.activeDraft == nil else { return nil }
+        let managed = useParallelTransfers
+        if managed {
+            guard workspace.hosts.contains(where: { $0.name == session.host && session.matches($0) }),
+                  workspace.remoteServiceName == nil || workspace.backgroundFileTransfers.canPrepare else { return nil }
+        } else if (files.directoryRun?.remaining ?? 0) > 0 {
+            return nil
         }
+        return FilePaneDrop.Scope(paneID: files.paneID, sessionID: terminal, revision: revision,
+            workspaceInstance: workspace.instanceToken, daemonInstance: workspace.daemonHealth?.instanceId,
+            service: workspace.remoteServiceName, localDirectory: Data(files.local.path.utf8),
+            remoteDirectory: Data(files.remote.path.utf8), managed: managed)
+    }
+
+    private var dropChangedMessage: String {
+        L("拖放已失效：文件或落点已变化，未发送传输。")
+    }
+
+    private func startFileDrag(_ side: FileSide, entries: [FileEntry]) -> NSItemProvider {
+        let provider = NSItemProvider()
+        guard fileDrop.confirmation == nil else { return provider }
+        fileDrop.cancel()
+        guard let scope = fileDropScope,
+              let payload = files.dragPayload(side, entries: entries, host: session.host) else { return provider }
         do {
-            let plan = try files.planDrop(payload, targetSide: targetSide, managedPreview: useParallelTransfers)
-            dispatchTransfer(plan, managed: useParallelTransfers)
+            let plan = try files.planDrop(payload, targetSide: side.other, managedPreview: scope.managed)
+            guard let gesture = fileDrop.begin(payload, plan: plan, scope: scope) else { return provider }
+            let token = gesture.token
+            provider.registerDataRepresentation(forTypeIdentifier: FileDragPayload.typeIdentifier(for: scope.paneID),
+                                                 visibility: .ownProcess) { completion in
+                completion(token, nil)
+                return nil
+            }
         } catch {
             files.note(error.localizedDescription)
         }
+        return provider
+    }
+
+    private func handleDrop(_ data: Data?, id: UUID) {
+        // An old callback cannot clear or change the currently active drag.
+        guard fileDrop.isDelivering(id) else { return }
+        if fileDrop.receive(data, id: id, current: fileDropScope) == nil {
+            files.note(data == nil ? L("拖放已失效：无法识别的拖放内容，未发送传输。") : dropChangedMessage)
+        }
+    }
+
+    private func confirmDrop(_ id: UUID) {
+        guard fileDrop.confirmation?.id == id else { return }
+        guard let gesture = fileDrop.consumeConfirmation(id, current: fileDropScope) else {
+            files.note(dropChangedMessage)
+            return
+        }
+        do {
+            let plan = try files.planDrop(gesture.payload, targetSide: gesture.target,
+                                          managedPreview: gesture.scope.managed)
+            guard gesture.matches(plan) else { files.note(dropChangedMessage); return }
+            dispatchTransfer(plan, managed: gesture.scope.managed)
+        } catch {
+            files.note(error.localizedDescription)
+        }
+    }
+
+    private func dropDetails(_ gesture: FilePaneDrop.Gesture, destinationID: String) -> some View {
+        let source = gesture.payload.side.title
+        let target = gesture.target.title
+        let count = gesture.entries.count
+        let service = gesture.scope.service ?? L("本地 daemon")
+        let host = gesture.payload.host
+        let destination = gesture.payload.destination
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(L("\(source) → \(target) · 复制 \(count) 项")).fontWeight(.semibold)
+            Text(L("服务：\(service) · 主机：\(host)"))
+            Text(L("目标目录：\(destination)"))
+                .font(.system(.caption, design: .monospaced))
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .help(destination)
+                .accessibilityIdentifier(destinationID)
+        }
+        .font(.caption)
+    }
+
+    private func dropConfirmation(_ gesture: FilePaneDrop.Gesture) -> some View {
+        HStack(spacing: 8) {
+            dropDetails(gesture, destinationID: "file-drop-destination")
+            Spacer(minLength: 4)
+            Button(L("取消"), action: fileDrop.cancel)
+                .accessibilityIdentifier("file-drop-cancel")
+            Button(L("复制")) { confirmDrop(gesture.id) }
+                .buttonStyle(.borderedProminent)
+                .disabled(gesture.scope != fileDropScope)
+                .accessibilityIdentifier("file-drop-confirm")
+        }
+        .padding(8)
+        .onExitCommand(perform: fileDrop.cancel)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("file-drop-confirmation")
     }
 
     private func chooseLocalFolder() {
@@ -1475,32 +1572,44 @@ struct TerminalTransferDetailsButton: View {
     }
 }
 
-/// Receives the in-app drag payload on a pane. The actual gate runs on the
-/// main actor after decoding, so directory or connection changes between the
-/// drag and the callback are always detected against live state.
 private struct FilePaneDropDelegate: DropDelegate {
-    let side: FileSide
-    @Binding var isTargeted: Bool
-    let onDrop: (Data) -> Void
+    let typeIdentifier: String
+    let canDrop: () -> Bool
+    let hover: () -> Void
+    let leave: () -> Void
+    let beginDelivery: () -> UUID?
+    let onDrop: @MainActor @Sendable (Data?, UUID) -> Void
 
     func validateDrop(info: DropInfo) -> Bool {
-        info.hasItemsConforming(to: [.data])
+        info.hasItemsConforming(to: [typeIdentifier]) && canDrop()
     }
 
     func dropEntered(info: DropInfo) {
-        isTargeted = true
+        if validateDrop(info: info) { hover() }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard validateDrop(info: info) else {
+            leave()
+            return DropProposal(operation: .forbidden)
+        }
+        hover()
+        return DropProposal(operation: .copy)
     }
 
     func dropExited(info: DropInfo) {
-        isTargeted = false
+        leave()
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        isTargeted = false
-        guard let provider = info.itemProviders(for: [.data]).first else { return false }
-        provider.loadDataRepresentation(forTypeIdentifier: UTType.data.identifier) { data, _ in
-            guard let data else { return }
-            Task { @MainActor in onDrop(data) }
+        leave()
+        let providers = info.itemProviders(for: [typeIdentifier])
+        guard providers.count == 1, let provider = providers.first,
+              provider.registeredTypeIdentifiers.contains(typeIdentifier),
+              let id = beginDelivery() else { return false }
+        let deliver = onDrop
+        provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
+            Task { @MainActor in deliver(data, id) }
         }
         return true
     }
