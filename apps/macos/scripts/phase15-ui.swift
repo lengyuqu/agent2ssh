@@ -74,7 +74,7 @@ func typeInto(_ id: String, _ value: String) {
 func files() {
     let base = bundle.deletingLastPathComponent()
     let upload = phase == "peer-upload"
-    tap("remote-workflow-host-poc-b")
+    tap("remote-workflow-host-terminal-poc-b")
     shell("remote-beta")
     if byID("file-local-path") == nil { tap("toggle-terminal-files") }
     guard let physical = realpath(base.path, nil) else { fail("Fixture root") }
@@ -217,7 +217,7 @@ case "peer-oneshot":
     text("remote-workflow-execution-source", is: "远程服务 · qa-peer")
     text("exec-single-target", is: "登记服务（local）")
 case "peer-topology", "peer-topology-tunnel", "peer-topology-proxy":
-    tap("remote-workflow-topology")
+    tap("remote-workflow-activity-menu"); tap("remote-workflow-topology")
     _ = wait("topology-list-daemon")
     if phase == "peer-topology" {
         tap("topology-list-host:poc-b")

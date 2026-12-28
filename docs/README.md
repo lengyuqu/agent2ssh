@@ -15,6 +15,8 @@ This tree keeps documents that describe the current product. Completed plans, de
 
 ## Reference
 
+- [Native workbench interaction contract (中文)](../apps/WORKBENCH.md)
+
 - [Configuration guide](guides/configuration-guide.md) — `~/.agent2ssh/` layout and fields
 - [Daemon identity and safe stop](guides/daemon-identity.md) — instance records, the stop path each platform actually takes, refusal and recovery rules
 - [MCP client templates](guides/mcp-client-templates.md)

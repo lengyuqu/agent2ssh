@@ -109,9 +109,11 @@ case "navigation":
     }
     tap("page-audit")
     _ = wait("audit-columns-menu")
+    tap("related-navigation")
     tap("related-navigation-hosts")
     _ = wait("host-search")
     tap("host-row-poc-b")
+    tap("related-navigation")
     tap("related-navigation-files-sessions")
     fileTarget("poc-b", "beta")
 case "sort", "peer-sort":

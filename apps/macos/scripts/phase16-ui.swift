@@ -85,7 +85,7 @@ func answerPrompts() {
 }
 
 func credentials() {
-    tap("remote-workflow-dashboard")
+    tap("remote-workflow-activity-menu"); tap("remote-workflow-dashboard")
     tap("overview-action-credentials")
     _ = wait("remote-credentials-target")
     _ = wait("credential-status")

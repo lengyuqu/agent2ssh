@@ -178,6 +178,8 @@ struct MainWindow: View {
     @State private var navigationHosts = false
     @State private var hostSearchFocused = false
     @State private var navigationApprovals = false
+    @State private var inspectorSection = WorkbenchInspectorSection.approvals
+    @Environment(\.scenePhase) private var scenePhase
     @State private var servicePickerOpen = false
     @State private var binaryFileWindow = BinaryFileWindowCoordinator()
     @State private var orderedSFTPBatch = OrderedSFTPBatchWindowCoordinator()
@@ -199,7 +201,26 @@ struct MainWindow: View {
 
     private var density: LayoutDensity { layout.mode.density }
 
-    private var windowPolicy: LayoutWindowPolicy { LayoutWindowPolicy(width: windowWidth) }
+    private var railPage: Binding<ConsolePage> {
+        Binding(get: { page }, set: { destination in
+            guard workspace.isPresentedService, !commandPaletteOpen,
+                  mainNavigationBlocker(window: lifecycle?.mainWindow, source: workspace) == nil else { return }
+            page = destination
+            if destination == .terminal { workspace.terminal?.focus() }
+        })
+    }
+
+    private var credentialsWaiting: Int {
+        workspace.credentials.pending.filter { workspace.credentials.answerStates[$0.nonce] == nil }.count
+    }
+
+    private var showsRail: Bool { layout.mode != .focus || focusToolsOpen }
+
+    private var railWidth: CGFloat { showsRail ? WorkbenchRail.width(for: layout.mode) : 0 }
+
+    private var windowPolicy: LayoutWindowPolicy {
+        LayoutWindowPolicy(width: max(0, windowWidth - railWidth))
+    }
 
     /// Every pane id that currently exists. Used to prune per-pane header
     /// exceptions when a pane is destroyed.
@@ -246,9 +267,7 @@ struct MainWindow: View {
                 if let injectedLayout { layout = injectedLayout }
                 bindTopologyCallbacks()
                 lifecycle?.showApprovals = {
-                    overlays.revealApprovalsOverlayForNavigation(layout: layout,
-                                                                 canDockApproval: canDockApproval,
-                                                                 forceOverlay: !canDockApproval)
+                    revealInspector(.approvals)
                 }
             }
             .onChange(of: workspace.mainPageRequest) { _, request in
@@ -332,24 +351,18 @@ struct MainWindow: View {
             .onChange(of: paneIdentities, initial: true) { _, ids in
                 layout.prunePaneHeaders(keeping: Set(ids))
             }
-            .onChange(of: workspace.approvals.map(\.id), initial: true) { previous, pending in
-                // A new request only updates the count. It never takes the first
-                // responder, and it never writes the user's review preference.
-                guard layout.mode != .focus, !pending.isEmpty,
-                      !Set(pending).isSubset(of: previous) else { return }
-                // Auto-expand only when the approval panel can dock without
-                // covering the terminal. In narrow or 1190 pt sidebar-open windows
-                // it only updates the badge count.
-                overlays.handleNewApprovals(canDockApproval: canDockApproval,
-                                            approvalDocked: approvalDocked)
-            }
-            .onChange(of: workspace.approvals.isEmpty) { _, empty in
-                if empty { overlays.autoOpened = false }
+            // A new approval updates badges and the notification banner. An
+            // existing task selection or terminal responder belongs to the user.
+            .onChange(of: layout.shown(.review)) { _, shown in
+                if shown { overlays.overlayDismissed = false }
             }
             .onChange(of: canDockApproval) { _, allowed in
                 overlays.handleDockThresholdChange(canDockApproval: allowed)
             }
-            .onChange(of: workspace.instanceToken) { _, _ in approvalNotifications.cancel() }
+            .onChange(of: workspace.instanceToken) { _, _ in
+                approvalNotifications.cancel()
+                inspectorSection = .approvals
+            }
             .sheet(item: Binding(get: { approvalNotifications.plan },
                                  set: { if $0 == nil { approvalNotifications.cancel() } })) { plan in
                 ApprovalNotificationConfirmation(plan: plan, confirm: {
@@ -378,6 +391,9 @@ struct MainWindow: View {
             } else {
                 localBody
             }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await workspace.remoteWorkflow.refreshServiceAvailability() }
         }
         .onChange(of: workspace.notifier.pendingRoute, initial: true) { _, route in
             guard route != nil, let route = workspace.notifier.takeRoute() else { return }
@@ -464,37 +480,37 @@ struct MainWindow: View {
             }
             .onChange(of: layout.mode) { _, mode in
                 focusToolsOpen = false
+                overlays = ChromeOverlayState()
                 if mode == .focus {
                     navigationHosts = false
                     navigationApprovals = false
-                    overlays.autoOpened = false
                 }
             }
     }
 
+    private var headerTabs: AnyView? {
+        guard page == .terminal, workspace.tabs.currentTab != nil else { return nil }
+        return AnyView(TerminalTabBar(workspace: workspace, layout: layout, action: $hostAction,
+                                      open: open, search: searchHosts, newTab: newTab))
+    }
+
     private var windowTopBar: some View {
         let remote = workspace.remoteWorkflow.active != nil
-        let hideServiceControls = !remote && layout.mode == .focus && !focusToolsOpen && !servicePickerOpen
         return HStack(spacing: 0) {
             if !remote {
                 TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
                           toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
                           leaveFocus: layout.toggleFocus,
                           openMcpOperations: { openCommandPalette(mcpDirectory: true) },
-                          relatedNavigation: relatedNavigation,
-                          focusToolsOpen: focusToolsOpen,
-                          toggleFocusTools: { focusToolsOpen.toggle() })
+                          relatedNavigation: relatedNavigation, focusToolsOpen: focusToolsOpen,
+                          toggleFocusTools: { focusToolsOpen.toggle() },
+                          terminalTabs: headerTabs, openTasks: showTasks)
             }
-
-            // Keep the picker mounted across layout changes so its scene-phase
-            // task can discover newly registered services while tools are hidden.
-            RemoteWorkflowPicker(local: workspace, showFileButton: remote,
-                                 onPresentationChange: { servicePickerOpen = $0 })
-                .fixedSize(horizontal: !remote, vertical: false)
-                .frame(width: hideServiceControls ? 0 : nil)
-                .clipped()
-                .disabled(hideServiceControls)
-                .accessibilityHidden(hideServiceControls)
+            if remote || (!sidebarVisible && !sidebarOverlayShown && showsRail) {
+                RemoteWorkflowPicker(local: workspace, showFileButton: remote,
+                                     onPresentationChange: { servicePickerOpen = $0 })
+                    .fixedSize(horizontal: !remote, vertical: false)
+            }
         }
         .background(NativeAppColors.chrome)
     }
@@ -506,10 +522,8 @@ struct MainWindow: View {
                 .overlay(alignment: .topTrailing) { approvalNotificationBanner }
             FootChrome(workspace: workspace, layout: layout, retry: retry,
                        openTerminal: returnToTerminal, locate: locate, page: page,
-                       revealApprovals: {
-                           overlays.revealApprovalsOverlayForNavigation(layout: layout,
-                               canDockApproval: canDockApproval, forceOverlay: false)
-                       })
+                       revealApprovals: { revealInspector(.approvals) },
+                       showLayout: { paletteOpen.toggle() }, showTasks: showTasks)
         }
         .overlay(alignment: .topLeading) { peeks }
     }
@@ -577,6 +591,7 @@ struct MainWindow: View {
         if revealMainWindow { lifecycle?.showMainWindow() }
         switch module {
         case .approvals:
+            inspectorSection = .approvals
             overlays.sidebarOverlayRequested = false
             overlays.overlayDismissed = false
         case .dashboard: showActivity(.overview)
@@ -707,9 +722,7 @@ struct MainWindow: View {
         layout.set(region, shown: true)
         peek.hide()
         if region == .review {
-            overlays.revealApprovalsOverlayForNavigation(layout: layout,
-                                                         canDockApproval: canDockApproval,
-                                                         forceOverlay: false)
+            revealInspector(.approvals)
         }
     }
 
@@ -753,7 +766,7 @@ struct MainWindow: View {
             count: workspace.tabs.tabs.count,
             setMode: { layout.select($0) }, toggleFocus: layout.toggleFocus,
             togglePalette: { paletteOpen.toggle() }, mode: layout.mode
-            , showTunnels: { page = .activity },
+            , showTunnels: { showActivity(.tunnels) },
             newTunnel: {
                 workspace.openTunnelEditor = TunnelEditorDraft(
                     host: workspace.selected ?? workspace.hosts.first?.name ?? "")
@@ -957,14 +970,10 @@ struct MainWindow: View {
                 workspace.noteAction(L("该待审批事项已不在当前待办中，未定位。"))
                 return
             }
-            overlays.revealApprovalsOverlayForNavigation(layout: layout,
-                                                         canDockApproval: canDockApproval,
-                                                         forceOverlay: false)
+            revealInspector(.approvals)
             workspace.locateRequest = LocateRequest(target: .approval(id), revision: workspace.hostRevision)
         case .approvalQueue:
-            overlays.revealApprovalsOverlayForNavigation(layout: layout,
-                                                         canDockApproval: canDockApproval,
-                                                         forceOverlay: false)
+            revealInspector(.approvals)
         case .riskCheck(let command, let host):
             operationDetails = .risk(command: command, host: host)
         case .fileProperties(let host, let path):
@@ -1053,9 +1062,7 @@ struct MainWindow: View {
             page = .terminal
             searchHosts()
         case .approvals:
-            overlays.revealApprovalsOverlayForNavigation(layout: layout,
-                                                         canDockApproval: canDockApproval,
-                                                         forceOverlay: false)
+            revealInspector(.approvals)
         case .anomalies, .audit:
             page = .audit
             if workspace.review.auditTime == nil { workspace.queryAudit(workspace.review.auditQuery) }
@@ -1124,9 +1131,15 @@ struct MainWindow: View {
 
     @ViewBuilder private var content: some View {
         HStack(spacing: 0) {
+            if showsRail {
+                WorkbenchRail(page: railPage, mode: layout.mode, credentialsWaiting: credentialsWaiting)
+                    .frame(width: railWidth)
+                    .overlay(alignment: .trailing) { Divider() }
+            }
             if sidebarVisible {
                 HostSidebar(workspace: workspace, action: $hostAction, open: open, layout: layout,
-                            compact: density == .compact, onSearchFocusChange: { hostSearchFocused = $0 })
+                            compact: density == .compact, onSearchFocusChange: { hostSearchFocused = $0 },
+                            onServicePresentationChange: { servicePickerOpen = $0 })
                     // A fixed width, not `idealWidth`: the drag writes this
                     // value on drop, so the layout must not also be trying to
                     // pull it back to a stored ideal on every frame.
@@ -1136,18 +1149,14 @@ struct MainWindow: View {
                 sidebarDivider
             }
             main
-            if approvalDocked {
-                ApprovalPanel(workspace: workspace, layout: layout, openAudit: openAudit,
-                              onFold: {
-                                  overlays.autoOpened = false
-                                  navigationApprovals = false
-                              }, localNavigation: AnyView(relatedApprovalNavigation))
-                    .frame(minWidth: 260, idealWidth: 320, maxWidth: 380)
-            }
+                .padding(.trailing, approvalDocked ? inspectorWidth : 0)
+                .overlay(alignment: .trailing) {
+                    if approvalDocked || approvalOverlayShown { inspector }
+                }
         }
         .overlay(alignment: .leading) {
             if sidebarOverlayShown {
-                sidebarOverlay
+                sidebarOverlay.padding(.leading, railWidth)
             }
         }
     }
@@ -1157,7 +1166,8 @@ struct MainWindow: View {
     /// `side` preference keeps whatever the user last chose.
     private var sidebarOverlay: some View {
         HostSidebar(workspace: workspace, action: $hostAction, open: open, layout: layout,
-                    compact: density == .compact, onSearchFocusChange: { hostSearchFocused = $0 })
+                    compact: density == .compact, onSearchFocusChange: { hostSearchFocused = $0 },
+                    onServicePresentationChange: { servicePickerOpen = $0 })
             .frame(width: max(240, min(320, layout.profile.width)))
             .frame(maxHeight: .infinity)
             .background(NativeAppColors.chrome)
@@ -1209,13 +1219,12 @@ struct MainWindow: View {
             }
     }
 
-    /// The main area plus, when the window is too narrow to dock them, the
-    /// approval overlay on top of it.
+    /// Switching primary pages keeps the same mounted terminal and split tree.
     private var main: some View {
         ZStack(alignment: .topTrailing) {
             ZStack {
                 TerminalPage(workspace: workspace, layout: layout, action: $hostAction, open: open,
-                             search: searchHosts, newTab: newTab)
+                             search: searchHosts, newTab: newTab, tabsInToolbar: true)
                     .opacity(page == .terminal ? 1 : 0)
                     .allowsHitTesting(page == .terminal)
                     .accessibilityHidden(page != .terminal)
@@ -1234,43 +1243,62 @@ struct MainWindow: View {
             }
             .frame(minWidth: 400, maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
-            if approvalOverlayShown {
-                approvalOverlay
-            }
         }
     }
 
-    /// The narrow-window approval surface. It floats over the main area instead
-    /// of taking a column, so the terminal keeps its readable width; closing it
-    /// is an overlay decision and does not rewrite the `review` preference.
-    private var approvalOverlay: some View {
-        ApprovalPanel(workspace: workspace, layout: layout, openAudit: openAudit,
-                      localNavigation: AnyView(relatedApprovalNavigation))
-            .frame(width: min(340, max(260, windowWidth * 0.42)))
+    private var inspectorWidth: CGFloat {
+        min(340, max(280, (windowWidth - railWidth) * 0.28))
+    }
+
+    // One subtree on either side of the docking threshold. Resizing should
+    // never recreate a pending decision, discard a filter or change task IDs.
+    private var inspector: some View {
+        WorkbenchInspector(workspace: workspace, layout: layout, section: $inspectorSection,
+                           openAudit: openAudit, close: closeInspector, openJobs: openJobs,
+                           localNavigation: AnyView(relatedApprovalNavigation))
+            .frame(width: inspectorWidth)
             .frame(maxHeight: .infinity)
             .background(NativeAppColors.raised)
             .overlay(alignment: .leading) { Divider() }
-            .shadow(radius: 12, x: -4)
-            // A container, so the panel's own id does not replace the ids of
-            // the approval cards and controls inside it.
+            .shadow(radius: approvalDocked ? 0 : 12, x: -4)
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("approval-overlay")
-            .overlay(alignment: .topLeading) {
-                Button {
-                    // Overlay only: the preference stays as the user left it.
-                    overlays.dismissApprovalOverlay()
-                    navigationApprovals = false
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .padding(6)
-                .help(L("收起审批浮层（不改变审批栏设置）"))
-                .accessibilityLabel(L("收起审批浮层"))
-                .accessibilityIdentifier("close-approval-overlay")
-            }
+            .accessibilityIdentifier(approvalDocked ? "approval-dock" : "approval-overlay")
+    }
+
+    private func revealInspector(_ section: WorkbenchInspectorSection) {
+        guard workspace.isPresentedService else { return }
+        inspectorSection = section
+        navigationHosts = false
+        navigationApprovals = true
+        overlays.sidebarOverlayRequested = false
+        overlays.overlayDismissed = false
+    }
+
+    private func showTasks() {
+        revealInspector(.tasks)
+    }
+
+    private func openJobs() {
+        guard workspace.isPresentedService else { return }
+        workspace.sharedJobsSection = .exec
+        showActivity(.jobs)
+        closeInspector(restoreFocus: false)
+    }
+
+    private func closeInspector() { closeInspector(restoreFocus: true) }
+
+    private func closeInspector(restoreFocus: Bool) {
+        navigationApprovals = false
+        overlays.dismissApprovalOverlay()
+        if layout.shown(.review) { layout.set(.review, shown: false) }
+        guard restoreFocus, page == .terminal, let pane = workspace.terminal else { return }
+        DispatchQueue.main.async {
+            guard workspace.isPresentedService, workspace.tabs.displayed, workspace.terminal === pane,
+                  !commandPaletteOpen, !approvalDocked, !approvalOverlayShown,
+                  let window = pane.view.window, window.attachedSheet == nil,
+                  ModuleNavigationInput.blocker(destination: window) == nil else { return }
+            pane.focus()
+        }
     }
 
     private var relatedApprovalNavigation: some View {
@@ -1341,9 +1369,7 @@ struct MainWindow: View {
             // The approval sidebar is the only place a request can be shown, so
             // opening it is the whole navigation. It is a display decision for
             // this width, never a preference write.
-            overlays.revealApprovalsOverlayForNavigation(layout: layout,
-                                                         canDockApproval: canDockApproval,
-                                                         forceOverlay: !canDockApproval)
+            revealInspector(.approvals)
             // Opening the panel is not locating. The request id goes with it, so
             // the panel can lift a filter, open the history disclosure and scroll
             // to the card — without this the tap only ever showed the top of the
@@ -1383,6 +1409,7 @@ struct MainWindow: View {
     }
 
     private func revealSidebarForNavigation() {
+        if windowPolicy.narrow { navigationApprovals = false }
         overlays.revealSidebarForNavigation(layout: layout, narrow: windowPolicy.narrow)
     }
 
@@ -1405,10 +1432,12 @@ struct MainWindow: View {
     }
 
     private func toggleApprovals() {
-        if navigationApprovals {
-            navigationApprovals = false
+        if approvalDocked || approvalOverlayShown {
+            if inspectorSection == .tasks { inspectorSection = .approvals }
+            else { closeInspector() }
             return
         }
+        inspectorSection = .approvals
         overlays.toggleApprovals(layout: layout,
                                  canDockApproval: canDockApproval,
                                  approvalOverlayShown: approvalOverlayShown,

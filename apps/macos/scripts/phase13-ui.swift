@@ -55,7 +55,7 @@ func stateOrder(_ expected: String) {
 
 func tunnelCases(_ remote: Bool, locate: Bool) {
     func open() {
-        if remote { tap("remote-workflow-tunnels") } else { key(26, [.maskCommand, .maskControl]) }
+        if remote { tap("remote-workflow-activity-menu"); tap("remote-workflow-tunnels") } else { key(26, [.maskCommand, .maskControl]) }
         _ = wait("tunnel-list")
     }
     open()
@@ -169,9 +169,9 @@ case "tabs":
             byID("terminal").map(readText)?.contains(label) == true ? true : nil
         }
     }
-    tap("remote-workflow-host-poc-b")
+    tap("remote-workflow-host-terminal-poc-b")
     shell("PTY-remote-beta")
-    tap("remote-workflow-host-poc")
+    tap("remote-workflow-host-terminal-poc")
     shell("PTY-peer")
     key(35, [.maskCommand, .maskShift])
     setText("palette-search", "terminal poc-b")

@@ -168,7 +168,7 @@ func seen(_ marker: String, in element: AXUIElement) {
 }
 
 func selectAudit() {
-    if find("close-approval-overlay") != nil { button("close-approval-overlay") }
+    if find("approval-overlay") != nil { button("workbench-inspector-close") }
     if find("audit-list") == nil { button("page-audit") }
     let table = known("audit-list")
     let row = awaitValue("audit record " + recordID) {

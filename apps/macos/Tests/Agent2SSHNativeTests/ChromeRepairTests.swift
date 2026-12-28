@@ -35,8 +35,14 @@ import Testing
     let source = try repairSource("Views/TopChrome.swift")
     #expect(!source.contains("RegionFoldButton(region: .nav"),
             "TopChrome 顶部导航改为常驻后不应挂载折叠按钮")
-    #expect(source.contains("settingsButton"))
-    #expect(source.contains("pages"))
+    let main = try repairSource("Agent2SSHNative.swift")
+    let rail = try repairSource("Views/WorkbenchRail.swift")
+    #expect(main.contains("WorkbenchRail(page:"))
+    #expect(main.contains("TopChrome(workspace: workspace"))
+    #expect(rail.contains("open-settings"))
+    #expect(rail.contains("page-"))
+    #expect(!source.contains("open-settings"))
+    #expect(!source.contains("accessibilityIdentifier(\"page-"))
 }
 
 // MARK: - MF02 窄窗双面板挤压终端
@@ -349,7 +355,8 @@ import Testing
 /// The width policy has to be the one the window actually uses.
 @MainActor @Test func mf02TheWindowUsesThePolicyInsteadOfAnAdHocThreshold() throws {
     let source = try repairSource("Agent2SSHNative.swift")
-    #expect(source.contains("LayoutWindowPolicy(width: windowWidth)"))
+    #expect(source.contains("LayoutWindowPolicy(width: max(0, windowWidth - railWidth))"))
+    #expect(source.contains("WorkbenchRail.width(for: layout.mode)"))
     #expect(source.contains("approvalDocked"), "缺少停靠判定")
     #expect(source.contains("approvalOverlay"), "缺少覆盖层判定")
     #expect(source.contains("approval-overlay"), "覆盖层没有可识别标识")
