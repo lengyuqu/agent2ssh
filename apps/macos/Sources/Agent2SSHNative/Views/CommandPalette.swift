@@ -82,6 +82,11 @@ struct CommandPalette: View {
                 if ModuleNavigationInput.blocker(destination: paletteWindow) == nil { searchFocused = true }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { event in
+            guard let window = event.object as? NSWindow, window === paletteWindow,
+                  !searchFocused, ModuleNavigationInput.blocker(destination: window) == nil else { return }
+            searchFocused = true
+        }
         .onDisappear { removeKeyMonitor() }
         .onChange(of: workspace.hostRevision) { _, revision in
             state.syncRevision(revision)

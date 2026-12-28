@@ -765,24 +765,11 @@ struct MainWindow: View {
             scope.workspace.noteNavigationBlock(ModuleNavigationBlocker.windowUnavailable.message)
             return
         }
-        if !window.isKeyWindow {
-            // Activation is asynchronous on the first click after launch. Recheck
-            // sheets, composition and the service before taking focus.
-            lifecycle?.showMainWindow()
-            Task { @MainActor [weak window] in
-                guard let window else { return }
-                for _ in 0..<15 {
-                    if window.isKeyWindow { break }
-                    try? await Task.sleep(for: .milliseconds(20))
-                }
-                guard !commandPaletteOpen, scope.workspace === (workspace.remoteWorkflow.active ?? workspace),
-                      scope.workspace.isPresentedService else { return }
-                guard window.isVisible, window.isKeyWindow else {
-                    scope.workspace.noteNavigationBlock(ModuleNavigationBlocker.windowUnavailable.message)
-                    return
-                }
-                openCommandPalette(mcpDirectory: mcpDirectory, in: window)
-            }
+        // AX presses and first clicks can precede key-window delivery. The
+        // visible main window can present now and focus when activation finishes.
+        if !window.isKeyWindow { lifecycle?.showMainWindow() }
+        guard window.isVisible, !window.isMiniaturized else {
+            scope.workspace.noteNavigationBlock(ModuleNavigationBlocker.windowUnavailable.message)
             return
         }
         scope.workspace.clearNavigationBlock()
