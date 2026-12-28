@@ -5652,3 +5652,17 @@
 "已定位请求 %@" = "Located request %@";
 "搜索请求 ID 或关键词" = "Search by request ID or keyword";
 "来源服务 %@" = "Service: %@";
+"原始命令" = "Original command";
+"实际执行结果以原操作回执为准。" = "Check the original operation for its execution result.";
+"已提交批准决定" = "Approval submitted";
+"已提交拒绝决定" = "Denial submitted";
+"批准决定提交状态未知" = "Approval submission unconfirmed";
+"批准后，原请求可按现有执行规则继续处理。" = "Approval lets the original request proceed under the current execution rules.";
+"拒绝决定提交状态未知" = "Denial submission unconfirmed";
+"拒绝后，原请求将因未获批准而被拦截。" = "Denying this request blocks the operation that asked for approval.";
+"服务是否收到决定尚未确认，请在原服务核对。" = "Receipt is unconfirmed. Check the request on the original service.";
+"未记录" = "Not recorded";
+"本地倒计时已结束" = "Local countdown ended";
+"来源工具" = "Source tool";
+"来源工具：%@" = "Source tool: %@";
+"来源服务：%@ · 来源工具：%@" = "Service: %@ · Source tool: %@";
