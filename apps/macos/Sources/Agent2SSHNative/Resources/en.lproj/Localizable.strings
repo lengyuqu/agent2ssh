@@ -5335,3 +5335,7 @@
 "选择已配置的主机" = "Choose an Existing Host";
 "选择要连接的主机" = "Choose a Host to Connect To";
 "配置一台主机后即可打开终端。" = "Add a host to open a terminal.";
+"定位目标" = "Show Destination";
+"无法核验文件内容，覆盖不可用。" = "Overwrite requires verifiable file contents.";
+"正在核对文件内容…" = "Checking file contents…";
+"源文件或目标已变化，请重新核对。" = "The source or destination changed. Review the files again.";
