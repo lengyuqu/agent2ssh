@@ -120,7 +120,17 @@ public sealed partial class SettingsSidebarView : UserControl
         });
     }
 
-    private void SearchChanged(object sender, TextChangedEventArgs e) => UpdateSearch();
+    private void SearchChanged(object sender, TextChangedEventArgs e)
+    {
+        SearchClearButton.Visibility = SearchBox.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSearch();
+    }
+
+    private void ClearSearchClick(object sender, RoutedEventArgs e)
+    {
+        ClearSearch();
+        FocusSearch();
+    }
 
     private void UpdateSearch()
     {
@@ -132,7 +142,7 @@ public sealed partial class SettingsSidebarView : UserControl
         bool searching = query.Length != 0;
         PageList.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
         ResultList.Visibility = searching && results.Count != 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptySearch.Visibility = searching && results.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptySearchPanel.Visibility = searching && results.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ResultList.ItemsSource = results;
         if (results.Count != 0)
         {

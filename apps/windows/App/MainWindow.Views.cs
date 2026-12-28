@@ -11,10 +11,10 @@ public sealed partial class MainWindow
     private ListView PaletteResults => CommandPaletteViewHost.PaletteResults;
     private TextBlock PaletteStatus => CommandPaletteViewHost.PaletteStatus;
 
-    // SettingsOverlayViewHost forwarders
+    // SettingsOverlayViewHost forwarders (hosted inside the standalone SettingsWindow)
+    private Views.SettingsOverlayView SettingsOverlayViewHost => settingsWindow.View;
     private Grid SettingsOverlay => SettingsOverlayViewHost.SettingsOverlay;
     private TextBlock SettingsStatus => SettingsOverlayViewHost.SettingsStatus;
-    private Button SettingsClose => SettingsOverlayViewHost.SettingsClose;
     private Views.SettingsSidebarView SettingsSidebar => SettingsOverlayViewHost.Sidebar;
     private StackPanel SettingsConfigPane => SettingsOverlayViewHost.SettingsConfigPane;
     private TextBox ConfigImportPath => SettingsOverlayViewHost.ConfigImportPath;
@@ -78,11 +78,11 @@ public sealed partial class MainWindow
     private TextBox WebhookUrl => SettingsOverlayViewHost.WebhookUrl;
     private PasswordBox WebhookSecret => SettingsOverlayViewHost.WebhookSecret;
     private TextBlock WebhookSecretState => SettingsOverlayViewHost.WebhookSecretState;
-    private CheckBox WebhookEventApproval => SettingsOverlayViewHost.WebhookEventApproval;
-    private CheckBox WebhookEventCompleted => SettingsOverlayViewHost.WebhookEventCompleted;
-    private CheckBox WebhookEventBlocked => SettingsOverlayViewHost.WebhookEventBlocked;
-    private CheckBox WebhookEventAnomaly => SettingsOverlayViewHost.WebhookEventAnomaly;
-    private CheckBox WebhookEventDiagnostic => SettingsOverlayViewHost.WebhookEventDiagnostic;
+    private ToggleSwitch WebhookEventApproval => SettingsOverlayViewHost.WebhookEventApproval;
+    private ToggleSwitch WebhookEventCompleted => SettingsOverlayViewHost.WebhookEventCompleted;
+    private ToggleSwitch WebhookEventBlocked => SettingsOverlayViewHost.WebhookEventBlocked;
+    private ToggleSwitch WebhookEventAnomaly => SettingsOverlayViewHost.WebhookEventAnomaly;
+    private ToggleSwitch WebhookEventDiagnostic => SettingsOverlayViewHost.WebhookEventDiagnostic;
     private TextBlock WebhookUnknownEvents => SettingsOverlayViewHost.WebhookUnknownEvents;
     private TextBlock WebhookDraftHint => SettingsOverlayViewHost.WebhookDraftHint;
     private Button WebhookSave => SettingsOverlayViewHost.WebhookSave;
@@ -106,7 +106,7 @@ public sealed partial class MainWindow
     private TextBlock WebDavMissingNote => SettingsOverlayViewHost.WebDavMissingNote;
     private TextBlock WebDavNotice => SettingsOverlayViewHost.WebDavNotice;
     private StackPanel WebDavControls => SettingsOverlayViewHost.WebDavControls;
-    private CheckBox WebDavEnabled => SettingsOverlayViewHost.WebDavEnabled;
+    private ToggleSwitch WebDavEnabled => SettingsOverlayViewHost.WebDavEnabled;
     private TextBox WebDavUrl => SettingsOverlayViewHost.WebDavUrl;
     private TextBox WebDavUsername => SettingsOverlayViewHost.WebDavUsername;
     private TextBox WebDavRemotePath => SettingsOverlayViewHost.WebDavRemotePath;
@@ -349,7 +349,7 @@ public sealed partial class MainWindow
 
     // ManagementPageViewHost forwarders
     private Views.ManagementPageView ManagementPageViewHost => SettingsOverlayViewHost.Tools;
-    private TextBlock ManagementStatus => settingsOpen ? SettingsStatus : CredentialStatusText;
+    private TextBlock ManagementStatus => settingsOpen && (settingsWindow.IsActive || ManagementPage.Visibility != Microsoft.UI.Xaml.Visibility.Visible) ? SettingsStatus : CredentialStatusText;
     private Grid KeysPane => ManagementPageViewHost.KeysPane;
     private Button KeyGenerate => ManagementPageViewHost.KeyGenerate;
     private Button KeyImport => ManagementPageViewHost.KeyImport;

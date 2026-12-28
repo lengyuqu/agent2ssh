@@ -5,7 +5,7 @@ using System.Linq;
 
 namespace Agent2SSHNative;
 
-internal sealed record SettingsPage(string Id, string Title, string EnglishTitle, string Icon, params string[] Keywords);
+internal sealed record SettingsPage(string Id, string Title, string EnglishTitle, string Icon, string IconTint, params string[] Keywords);
 
 internal sealed record SettingsGroup(string Id, string Title, SettingsPage[] Pages);
 
@@ -13,6 +13,7 @@ internal sealed record SettingsSearchResult(SettingsPage Page, string? Target, s
 {
     public string Id => Target ?? "Page_" + Page.Id;
     public string Icon => Page.Icon;
+    public string IconTint => Page.IconTint;
     public string AccessibleName => Target == null ? Title : $"{Title} · {Page.Title}";
 }
 
@@ -23,34 +24,34 @@ public static class SettingsNavigation
     [
         new("generalAppearance", "常规与外观",
         [
-            new("lifecycle", "窗口与后台", "Windows & Background", "\uE737", "窗口", "后台", "关闭", "最小化", "任务栏", "退出", "window", "minimize", "taskbar", "close", "exit"),
-            new("appearance", "外观", "Appearance", "\uE790", "布局", "工作区", "layout", "workspace", "终端字体", "终端字号", "字号", "字体", "字体大小", "终端配色", "配色", "theme", "terminal font", "font size", "typeface", "terminal palette", "terminal colors", "colours"),
-            new("terminal", "终端", "Terminal", "\uE756", "shell", "terminal rules"),
-            new("notifications", "通知", "Notifications", "\uEA8F", "系统通知", "桌面通知", "Windows 通知", "system notifications", "desktop notifications", "alerts")
+            new("lifecycle", "窗口与后台", "Windows & Background", "\uE737", "#3B82F6", "窗口", "后台", "关闭", "最小化", "任务栏", "退出", "window", "minimize", "taskbar", "close", "exit"),
+            new("appearance", "外观", "Appearance", "\uE790", "#8B5CF6", "布局", "工作区", "layout", "workspace", "终端字体", "终端字号", "字号", "字体", "字体大小", "终端配色", "配色", "theme", "terminal font", "font size", "typeface", "terminal palette", "terminal colors", "colours"),
+            new("terminal", "终端", "Terminal", "\uE756", "#475569", "shell", "terminal rules"),
+            new("notifications", "通知", "Notifications", "\uEA8F", "#EF4444", "系统通知", "桌面通知", "Windows 通知", "system notifications", "desktop notifications", "alerts")
         ]),
         new("connectionSecurity", "连接与安全",
         [
-            new("connection", "连接", "Connect", "\uE8A7", "SSH 连接", "connection"),
-            new("security", "安全", "Security", "\uEA18", "凭据", "主密码", "密码", "credentials", "master password"),
-            new("review", "审阅", "Review", "\uE9D5", "复核", "审计", "audit"),
-            new("keys", "SSH 密钥", "SSH Keys", "\uE8D7", "密钥", "私钥", "公钥", "private key", "public key"),
-            new("groups", "主机分组", "Host Groups", "\uE8B7", "分组", "服务器分组", "host group"),
-            new("proxies", "代理", "Proxy", "\uE968", "SSH 代理", "代理配置", "跳板", "代理服务器", "SOCKS", "HTTP proxy", "SSH proxy", "jump host"),
-            new("trust", "SSH 信任", "SSH Trust", "\uE73E", "信任", "主机密钥", "主机指纹", "known_hosts", "known hosts", "host key", "fingerprint")
+            new("connection", "连接", "Connect", "\uE8A7", "#0EA5E9", "SSH 连接", "connection"),
+            new("security", "安全", "Security", "\uEA18", "#10B981", "凭据", "主密码", "密码", "credentials", "master password"),
+            new("review", "审阅", "Review", "\uE9D5", "#F59E0B", "复核", "审计", "audit"),
+            new("keys", "SSH 密钥", "SSH Keys", "\uE8D7", "#D97706", "密钥", "私钥", "公钥", "private key", "public key"),
+            new("groups", "主机分组", "Host Groups", "\uE8B7", "#2563EB", "分组", "服务器分组", "host group"),
+            new("proxies", "代理", "Proxy", "\uE968", "#06B6D4", "SSH 代理", "代理配置", "跳板", "代理服务器", "SOCKS", "HTTP proxy", "SSH proxy", "jump host"),
+            new("trust", "SSH 信任", "SSH Trust", "\uE73E", "#22C55E", "信任", "主机密钥", "主机指纹", "known_hosts", "known hosts", "host key", "fingerprint")
         ]),
         new("automationSync", "自动化与同步",
         [
-            new("snippets", "命令片段", "Command Snippets", "\uE8A5", "片段", "snippet"),
-            new("integrations", "Agent 集成", "Agent Integration", "\uEA86", "代理集成", "集成", "自动化", "agent integrations"),
-            new("configSync", "同步与配置", "Sync and Configuration", "\uE895", "配置与同步", "同步", "sync", "config sync"),
-            new("recordings", "录制", "Recording", "\uE7C8", "录屏", "会话回放", "recordings", "replay", "asciicast"),
-            new("netcatty", "导入", "Import", "\uE896", "迁移", "migration")
+            new("snippets", "命令片段", "Command Snippets", "\uE8A5", "#6366F1", "片段", "snippet"),
+            new("integrations", "Agent 集成", "Agent Integration", "\uEA86", "#14B8A6", "代理集成", "集成", "自动化", "agent integrations"),
+            new("configSync", "同步与配置", "Sync and Configuration", "\uE895", "#0284C7", "配置与同步", "同步", "sync", "config sync"),
+            new("recordings", "录制", "Recording", "\uE7C8", "#E11D48", "录屏", "会话回放", "recordings", "replay", "asciicast"),
+            new("netcatty", "导入", "Import", "\uE896", "#7C3AED", "迁移", "migration")
         ]),
         new("diagnosticsAbout", "诊断与关于",
         [
-            new("diagnostics", "诊断", "Diagnostics", "\uE946", "日志", "排障", "故障", "logs", "troubleshoot"),
-            new("maintenance", "维护", "Maintenance", "\uE90F", "清理", "校验", "配对快照", "配置修复", "配置目录", "cleanup", "repair"),
-            new("about", "关于与帮助", "About & Help", "\uE897", "关于", "帮助", "版本", "about", "help", "version")
+            new("diagnostics", "诊断", "Diagnostics", "\uE946", "#64748B", "日志", "排障", "故障", "logs", "troubleshoot"),
+            new("maintenance", "维护", "Maintenance", "\uE90F", "#52525B", "清理", "校验", "配对快照", "配置修复", "配置目录", "cleanup", "repair"),
+            new("about", "关于与帮助", "About & Help", "\uE897", "#38BDF8", "关于", "帮助", "版本", "about", "help", "version")
         ])
     ];
 
@@ -79,6 +80,10 @@ public static class SettingsNavigation
     private const CompareOptions SearchOptions = CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace | CompareOptions.IgnoreWidth;
 
     public static string Title(string page) => Pages.TryGetValue(page, out var definition) ? definition.Title : page;
+
+    public static string Icon(string page) => Pages.TryGetValue(page, out var definition) ? definition.Icon : "\uE713";
+
+    public static string IconTint(string page) => Pages.TryGetValue(page, out var definition) ? definition.IconTint : "#14B8A6";
 
     internal static IReadOnlyList<SettingsSearchResult> Search(string query)
     {

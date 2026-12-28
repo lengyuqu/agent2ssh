@@ -31,8 +31,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
-                            <Border Background="{StaticResource Canvas0Brush}" BorderBrush="{StaticResource LineBrush}"
-                                    BorderThickness="1" CornerRadius="7" Padding="3" HorizontalAlignment="Left">
+                            <Border Style="{StaticResource SettingsSegmentContainerStyle}" HorizontalAlignment="Left">
                                 <StackPanel Orientation="Horizontal" Spacing="2">
                                     <RadioButton x:Name="OverviewEvents" x:FieldModifier="internal" GroupName="ActivitySection" Content="事件" IsChecked="True"
                                                  Style="{StaticResource SegmentedRadioStyle}"
@@ -52,10 +51,17 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="ActivityFilter" x:FieldModifier="internal" PlaceholderText="筛选事件：主机、来源、类型"
-                                         TextChanged="ActivityFilterChanged"
-                                         AutomationProperties.AutomationId="ActivityFilter"
-                                         AutomationProperties.Name="筛选活动事件"/>
+                                <Grid>
+                                    <TextBox x:Name="ActivityFilter" x:FieldModifier="internal" PlaceholderText="筛选事件：主机、来源、类型…"
+                                             Style="{StaticResource SettingsSearchBoxStyle}" Padding="28,6,10,6"
+                                             TextChanged="ActivityFilterChanged"
+                                             AutomationProperties.AutomationId="ActivityFilter"
+                                             AutomationProperties.Name="筛选活动事件"/>
+                                    <FontIcon Glyph="&#xE721;" FontSize="11.5" Margin="10,0,0,0"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
+                                              Foreground="{StaticResource Text3Brush}"
+                                              AutomationProperties.AccessibilityView="Raw"/>
+                                </Grid>
                                 <ComboBox Grid.Column="1" x:Name="ActivitySourceFilter" x:FieldModifier="internal" MinWidth="130"
                                           PlaceholderText="全部来源" SelectionChanged="ActivityFilterChanged"
                                           AutomationProperties.AutomationId="ActivitySourceFilter"
@@ -343,8 +349,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <Border Background="{StaticResource Canvas0Brush}" BorderBrush="{StaticResource LineBrush}"
-                                        BorderThickness="1" CornerRadius="7" Padding="3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                <Border Style="{StaticResource SettingsSegmentContainerStyle}" HorizontalAlignment="Left" VerticalAlignment="Center">
                                     <StackPanel Orientation="Horizontal" Spacing="2" AutomationProperties.Name="会话类别">
                                         <RadioButton x:Name="SessionModeMain" x:FieldModifier="internal" Content="持久 / 常驻" GroupName="SessionMode"
                                                      Style="{StaticResource SegmentedRadioStyle}"

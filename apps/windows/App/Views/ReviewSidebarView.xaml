@@ -62,10 +62,17 @@
                 <StackPanel Grid.Row="3" Margin="14,0,14,8" Spacing="6" x:Name="ApprovalFilterRow" x:FieldModifier="internal">
                     <Button x:Name="ApprovalPoliciesButton" x:FieldModifier="internal" Content="审批策略与匹配预览" Click="ShowApprovalPolicies"
                             HorizontalAlignment="Stretch" AutomationProperties.AutomationId="ApprovalPoliciesButton"/>
-                    <TextBox x:Name="ApprovalFilter" x:FieldModifier="internal" PlaceholderText="筛选主机或命令"
-                             TextChanged="ApprovalFilterChanged"
-                             AutomationProperties.AutomationId="ApprovalFilter"
-                             AutomationProperties.Name="筛选待审批"/>
+                    <Grid>
+                        <TextBox x:Name="ApprovalFilter" x:FieldModifier="internal" PlaceholderText="筛选主机或命令…"
+                                 Style="{StaticResource SettingsSearchBoxStyle}" Padding="28,6,10,6"
+                                 TextChanged="ApprovalFilterChanged"
+                                 AutomationProperties.AutomationId="ApprovalFilter"
+                                 AutomationProperties.Name="筛选待审批"/>
+                        <FontIcon Glyph="&#xE721;" FontSize="11.5" Margin="10,0,0,0"
+                                  HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
+                                  Foreground="{StaticResource Text3Brush}"
+                                  AutomationProperties.AccessibilityView="Raw"/>
+                    </Grid>
                     <Grid ColumnSpacing="6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -84,9 +91,9 @@
                               VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
                               HorizontalScrollBarVisibility="Disabled">
                     <StackPanel x:Name="ReviewCardsBody" x:FieldModifier="internal" Margin="14,0,14,20" Spacing="12">
-                        <Grid x:Name="GateBar" x:FieldModifier="internal" Background="{StaticResource Canvas2Brush}"
-                              BorderBrush="{StaticResource EdgeBrush}" BorderThickness="1"
-                              CornerRadius="8" Padding="12" ColumnSpacing="10" RowSpacing="8">
+                        <Grid x:Name="GateBar" x:FieldModifier="internal" Background="{StaticResource SettingsCardBrush}"
+                              BorderBrush="{StaticResource SettingsCardBorderBrush}" BorderThickness="1"
+                              CornerRadius="10" Padding="12" ColumnSpacing="10" RowSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
@@ -100,6 +107,7 @@
                                        TextWrapping="Wrap" VerticalAlignment="Center"/>
                             <Button Grid.Column="1" x:Name="GateAction" x:FieldModifier="internal" Content="暂停执行" Click="ChangeGate" IsEnabled="False"/>
                             <TextBox Grid.Row="1" Grid.ColumnSpan="2" x:Name="GateReason" x:FieldModifier="internal" PlaceholderText="暂停或恢复的原因（可选）"
+                                     Style="{StaticResource SettingsTextInputStyle}"
                                      AutomationProperties.Name="暂停或恢复的原因"/>
                             <TextBlock Grid.Row="2" Grid.ColumnSpan="2" x:Name="GateNotice" x:FieldModifier="internal" TextWrapping="Wrap" FontSize="12"
                                        Foreground="{StaticResource Text2Brush}" AutomationProperties.LiveSetting="Polite"/>
@@ -119,6 +127,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBox x:Name="ApprovalLocateId" x:FieldModifier="internal" PlaceholderText="审批请求 ID"
+                                     Style="{StaticResource SettingsTextInputStyle}"
                                      AutomationProperties.AutomationId="ApprovalLocateId"/>
                             <Button Grid.Column="1" Content="定位" Click="LocateTypedApproval" AutomationProperties.AutomationId="ApprovalLocate"/>
                         </Grid>
@@ -144,8 +153,7 @@
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
-                            <Border Background="{StaticResource Canvas0Brush}" BorderBrush="{StaticResource LineBrush}"
-                                    BorderThickness="1" CornerRadius="7" Padding="3" HorizontalAlignment="Left">
+                            <Border Style="{StaticResource SettingsSegmentContainerStyle}" HorizontalAlignment="Left">
                                 <StackPanel Orientation="Horizontal" Spacing="2">
                                     <RadioButton GroupName="ApprovalHistory" Content="最近" IsChecked="True"
                                                  Style="{StaticResource SegmentedRadioStyle}" Padding="9,3" FontSize="12"

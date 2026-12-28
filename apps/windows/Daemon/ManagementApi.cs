@@ -14,11 +14,28 @@ namespace Agent2SSHNative;
 
 internal sealed record HostGroup(string Id, string Name, string Color, int SortOrder)
 {
+    public string SafeColorHex => IsValidHex(Color) ? Color.Trim() : "#3B82F6";
     public override string ToString() => Name;
+
+    private static bool IsValidHex(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        string trimmed = value.Trim();
+        string hex = trimmed.StartsWith('#') ? trimmed[1..] : trimmed;
+        if (hex.Length is not (3 or 6 or 8)) return false;
+        foreach (char c in hex)
+        {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                return false;
+        }
+        return true;
+    }
 }
 
 internal sealed record HostProxy(string Id, string Name, string Protocol, string Host, int Port, string? Username)
 {
+    public string DisplayEndpoint => $"{Host}:{Port}";
+    public string DisplayProtocol => Protocol.ToUpperInvariant();
     public override string ToString() => $"{Name} · {Protocol} · {Host}:{Port}";
 }
 
@@ -27,6 +44,7 @@ internal sealed record ManagedKeyHostReference(string Alias, string KeyPath);
 internal sealed record ManagedKey(string Name, string PrivatePath, string PublicPath, string? PublicKey,
     string KeyType, DateTimeOffset? CreatedAt, ManagedKeyHostReference[]? HostReferences = null)
 {
+    public string DisplayKeyType => string.IsNullOrWhiteSpace(KeyType) ? "KEY" : KeyType.ToUpperInvariant();
     internal bool SameInventoryEntry(ManagedKey current) =>
         Name == current.Name && PrivatePath == current.PrivatePath && PublicPath == current.PublicPath &&
         PublicKey == current.PublicKey && KeyType == current.KeyType && CreatedAt == current.CreatedAt;

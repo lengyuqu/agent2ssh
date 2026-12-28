@@ -1,109 +1,286 @@
 <UserControl x:Class="Agent2SSHNative.Views.ManagementPageView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <UserControl.Resources>
-        <Style x:Key="IntegrationRow" TargetType="ListViewItem">
-            <Setter Property="MinHeight" Value="34"/>
-            <Setter Property="Padding" Value="10,4"/>
-            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-        </Style>
-    </UserControl.Resources>
     <Grid>
-                    <Grid x:Name="KeysPane" x:FieldModifier="internal" Visibility="Collapsed">
-                        <Grid Margin="12,4,12,12" RowSpacing="8">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="KeyGenerate" x:FieldModifier="internal" Content="生成密钥" Click="GenerateKey" IsEnabled="False"/>
-                                <Button x:Name="KeyImport" x:FieldModifier="internal" Content="导入副本" Click="ImportKey" IsEnabled="False"/>
-                                <Button x:Name="KeyDelete" x:FieldModifier="internal" Content="删除受管密钥" Click="DeleteKey" IsEnabled="False"/>
-                            </StackPanel>
-                            <ListView Grid.Row="1" x:Name="KeyList" x:FieldModifier="internal" SelectionMode="Single"
-                                      SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="受管 SSH 密钥"/>
-                            <TextBox Grid.Row="2" x:Name="KeyDetails" x:FieldModifier="internal" Header="路径与公钥" IsReadOnly="True"
-                                     AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="96"/>
-                            <StackPanel Grid.Row="3" Spacing="4">
-                                <TextBlock x:Name="KeyReferenceStatus" x:FieldModifier="internal" TextWrapping="Wrap"
-                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="KeyReferenceStatus"/>
-                                <Button x:Name="KeyReferenceToggle" x:FieldModifier="internal" Content="展开引用主机" Visibility="Collapsed"
-                                        AutomationProperties.AutomationId="KeyReferenceToggle" Click="ToggleManagementReferences"/>
-                                <ScrollViewer x:Name="KeyReferenceScroll" x:FieldModifier="internal" MaxHeight="112" Visibility="Collapsed">
-                                    <StackPanel x:Name="KeyReferenceRows" x:FieldModifier="internal" Spacing="4"/>
-                                </ScrollViewer>
-                                <TextBlock x:Name="KeyReferenceNotice" x:FieldModifier="internal" TextWrapping="Wrap" Visibility="Collapsed"
-                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="KeyReferenceNotice"/>
-                            </StackPanel>
-                        </Grid>
+        <!-- SSH Keys (single cohesive card, no box-in-box) -->
+        <Grid x:Name="KeysPane" x:FieldModifier="internal" Visibility="Collapsed">
+            <Grid Margin="32,18,32,24" MaxWidth="780" HorizontalAlignment="Stretch" RowSpacing="14">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Border Style="{StaticResource SettingsGroupCardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Border Style="{StaticResource SettingsCardHeaderStyle}">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="KeyGenerate" x:FieldModifier="internal" Content="生成密钥"
+                                        Style="{StaticResource SettingsPrimaryButtonStyle}" Click="GenerateKey" IsEnabled="False"/>
+                                <Button Grid.Column="1" x:Name="KeyImport" x:FieldModifier="internal" Content="导入副本"
+                                        Style="{StaticResource SettingsSecondaryButtonStyle}" Click="ImportKey" IsEnabled="False"/>
+                                <Button Grid.Column="3" x:Name="KeyDelete" x:FieldModifier="internal" Content="删除受管密钥"
+                                        Style="{StaticResource SettingsDangerButtonStyle}" Click="DeleteKey" IsEnabled="False"/>
+                            </Grid>
+                        </Border>
+                        <ListView Grid.Row="1" x:Name="KeyList" x:FieldModifier="internal" SelectionMode="Single"
+                                  ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                  Padding="6,4"
+                                  SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="受管 SSH 密钥">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="26"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="24" Height="24" CornerRadius="6" Background="#D97706" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE8D7;" FontSize="11.5" Foreground="White"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      AutomationProperties.AccessibilityView="Raw"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Spacing="1">
+                                            <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Medium"
+                                                       Foreground="{StaticResource Text1Brush}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding PrivatePath}" FontSize="11" FontFamily="Cascadia Mono"
+                                                       Foreground="{StaticResource Text3Brush}" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                        <Border Grid.Column="2" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding DisplayKeyType}" FontSize="10.5" FontFamily="Cascadia Mono"
+                                                       Foreground="{StaticResource Text2Brush}"/>
+                                        </Border>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <Border Grid.Row="2" Style="{StaticResource SettingsCardFooterStyle}">
+                            <TextBox x:Name="KeyDetails" x:FieldModifier="internal" Header="路径与公钥"
+                                     IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="104"
+                                     Style="{StaticResource SettingsMonoReadOnlyBoxStyle}"/>
+                        </Border>
                     </Grid>
-                    <Grid x:Name="GroupsPane" x:FieldModifier="internal" Visibility="Collapsed">
-                        <Grid Margin="12,4,12,12" RowSpacing="8">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="GroupCreate" x:FieldModifier="internal" Content="新增分组" Click="CreateGroup" IsEnabled="False"/>
-                                <Button x:Name="GroupEdit" x:FieldModifier="internal" Content="编辑分组" Click="EditGroup" IsEnabled="False"/>
-                                <Button x:Name="GroupDelete" x:FieldModifier="internal" Content="删除分组" Click="DeleteGroup" IsEnabled="False"/>
-                            </StackPanel>
-                            <ListView Grid.Row="1" x:Name="GroupList" x:FieldModifier="internal" SelectionMode="Single"
-                                      SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="主机分组"/>
-                        </Grid>
+                </Border>
+                <Border Grid.Row="1" Style="{StaticResource SettingsCardStyle}" Padding="16,12">
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="KeyReferenceStatus" x:FieldModifier="internal" FontSize="12"
+                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="KeyReferenceStatus"/>
+                        <Button x:Name="KeyReferenceToggle" x:FieldModifier="internal" Content="展开引用主机" Visibility="Collapsed"
+                                Style="{StaticResource SettingsGhostButtonStyle}" HorizontalAlignment="Left"
+                                AutomationProperties.AutomationId="KeyReferenceToggle" Click="ToggleManagementReferences"/>
+                        <ScrollViewer x:Name="KeyReferenceScroll" x:FieldModifier="internal" MaxHeight="112" Visibility="Collapsed">
+                            <StackPanel x:Name="KeyReferenceRows" x:FieldModifier="internal" Spacing="4"/>
+                        </ScrollViewer>
+                        <TextBlock x:Name="KeyReferenceNotice" x:FieldModifier="internal" FontSize="12"
+                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" Visibility="Collapsed"
+                                   AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="KeyReferenceNotice"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- Host Groups -->
+        <Grid x:Name="GroupsPane" x:FieldModifier="internal" Visibility="Collapsed">
+            <Grid Margin="32,18,32,24" MaxWidth="780" HorizontalAlignment="Stretch">
+                <Border Style="{StaticResource SettingsGroupCardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Border Style="{StaticResource SettingsCardHeaderStyle}">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="GroupCreate" x:FieldModifier="internal" Content="新增分组"
+                                        Style="{StaticResource SettingsPrimaryButtonStyle}" Click="CreateGroup" IsEnabled="False"/>
+                                <Button Grid.Column="1" x:Name="GroupEdit" x:FieldModifier="internal" Content="编辑分组"
+                                        Style="{StaticResource SettingsSecondaryButtonStyle}" Click="EditGroup" IsEnabled="False"/>
+                                <Button Grid.Column="3" x:Name="GroupDelete" x:FieldModifier="internal" Content="删除分组"
+                                        Style="{StaticResource SettingsDangerButtonStyle}" Click="DeleteGroup" IsEnabled="False"/>
+                            </Grid>
+                        </Border>
+                        <ListView Grid.Row="1" x:Name="GroupList" x:FieldModifier="internal" SelectionMode="Single"
+                                  ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                  Padding="6,4"
+                                  SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="主机分组">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="12"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="10" Height="10" CornerRadius="5"
+                                                Background="{Binding SafeColorHex, Converter={StaticResource HexToBrushConverter}}"
+                                                BorderBrush="#33FFFFFF" BorderThickness="1" VerticalAlignment="Center"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" FontSize="13" FontWeight="Medium"
+                                                   Foreground="{StaticResource Text1Brush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        <Border Grid.Column="2" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Id}" FontSize="11" FontFamily="Cascadia Mono"
+                                                       Foreground="{StaticResource Text2Brush}"/>
+                                        </Border>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
                     </Grid>
-                    <Grid x:Name="ProxyPane" x:FieldModifier="internal" Visibility="Collapsed">
-                        <Grid Margin="12,4,12,12" RowSpacing="8">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="ProxyCreate" x:FieldModifier="internal" Content="新增代理" Click="CreateProxy" IsEnabled="False"/>
-                                <Button x:Name="ProxyEdit" x:FieldModifier="internal" Content="编辑代理" Click="EditProxy" IsEnabled="False"/>
-                                <Button x:Name="ProxyDelete" x:FieldModifier="internal" Content="删除代理" Click="DeleteProxy" IsEnabled="False"/>
-                            </StackPanel>
-                            <ListView Grid.Row="1" x:Name="ProxyList" x:FieldModifier="internal" SelectionMode="Single"
-                                      SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="SSH 代理"/>
-                            <StackPanel Grid.Row="2" Spacing="4">
-                                <TextBlock x:Name="ProxyReferenceStatus" x:FieldModifier="internal" TextWrapping="Wrap"
-                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ProxyReferenceStatus"/>
-                                <Button x:Name="ProxyReferenceToggle" x:FieldModifier="internal" Content="展开引用主机" Visibility="Collapsed"
-                                        AutomationProperties.AutomationId="ProxyReferenceToggle" Click="ToggleManagementReferences"/>
-                                <ScrollViewer x:Name="ProxyReferenceScroll" x:FieldModifier="internal" MaxHeight="112" Visibility="Collapsed">
-                                    <StackPanel x:Name="ProxyReferenceRows" x:FieldModifier="internal" Spacing="4"/>
-                                </ScrollViewer>
-                                <TextBlock x:Name="ProxyReferenceNotice" x:FieldModifier="internal" TextWrapping="Wrap" Visibility="Collapsed"
-                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ProxyReferenceNotice"/>
-                            </StackPanel>
-                        </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- Proxies -->
+        <Grid x:Name="ProxyPane" x:FieldModifier="internal" Visibility="Collapsed">
+            <Grid Margin="32,18,32,24" MaxWidth="780" HorizontalAlignment="Stretch" RowSpacing="14">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Border Style="{StaticResource SettingsGroupCardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Border Style="{StaticResource SettingsCardHeaderStyle}">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="ProxyCreate" x:FieldModifier="internal" Content="新增代理"
+                                        Style="{StaticResource SettingsPrimaryButtonStyle}" Click="CreateProxy" IsEnabled="False"/>
+                                <Button Grid.Column="1" x:Name="ProxyEdit" x:FieldModifier="internal" Content="编辑代理"
+                                        Style="{StaticResource SettingsSecondaryButtonStyle}" Click="EditProxy" IsEnabled="False"/>
+                                <Button Grid.Column="3" x:Name="ProxyDelete" x:FieldModifier="internal" Content="删除代理"
+                                        Style="{StaticResource SettingsDangerButtonStyle}" Click="DeleteProxy" IsEnabled="False"/>
+                            </Grid>
+                        </Border>
+                        <ListView Grid.Row="1" x:Name="ProxyList" x:FieldModifier="internal" SelectionMode="Single"
+                                  ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                  Padding="6,4"
+                                  SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="SSH 代理">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="26"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="24" Height="24" CornerRadius="6" Background="#06B6D4" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE968;" FontSize="11.5" Foreground="White"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      AutomationProperties.AccessibilityView="Raw"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Spacing="1">
+                                            <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Medium"
+                                                       Foreground="{StaticResource Text1Brush}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding DisplayEndpoint}" FontSize="11.5" FontFamily="Cascadia Mono"
+                                                       Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                        <Border Grid.Column="2" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding DisplayProtocol}" FontSize="10.5" FontFamily="Cascadia Mono"
+                                                       Foreground="{StaticResource Text2Brush}"/>
+                                        </Border>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
                     </Grid>
-                    <Grid x:Name="TrustPane" x:FieldModifier="internal" Visibility="Collapsed">
-                        <StackPanel Margin="12,8,16,12" Spacing="12" MaxWidth="860" HorizontalAlignment="Stretch">
-                            <Border Style="{StaticResource SectionCardStyle}">
-                                <StackPanel Spacing="10">
-                                    <TextBlock Text="OpenSSH known_hosts" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                                    <TextBlock Text="导入本机 OpenSSH 信任记录，或在核对备份路径后移除系统记录。"
-                                               FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
-                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                        <Button x:Name="TrustImport" x:FieldModifier="internal" Content="导入 OpenSSH 信任记录" Style="{StaticResource PrimaryButtonStyle}" Click="ImportOpenSshTrust" IsEnabled="False"/>
-                                        <Button x:Name="TrustForget" x:FieldModifier="internal" Content="预览并移除系统记录" Style="{StaticResource DangerButtonStyle}" Click="ForgetOpenSshTrust" IsEnabled="False"/>
+                </Border>
+                <Border Grid.Row="1" Style="{StaticResource SettingsCardStyle}" Padding="16,12">
+                    <StackPanel Spacing="6">
+                        <TextBlock x:Name="ProxyReferenceStatus" x:FieldModifier="internal" FontSize="12"
+                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ProxyReferenceStatus"/>
+                        <Button x:Name="ProxyReferenceToggle" x:FieldModifier="internal" Content="展开引用主机" Visibility="Collapsed"
+                                Style="{StaticResource SettingsGhostButtonStyle}" HorizontalAlignment="Left"
+                                AutomationProperties.AutomationId="ProxyReferenceToggle" Click="ToggleManagementReferences"/>
+                        <ScrollViewer x:Name="ProxyReferenceScroll" x:FieldModifier="internal" MaxHeight="112" Visibility="Collapsed">
+                            <StackPanel x:Name="ProxyReferenceRows" x:FieldModifier="internal" Spacing="4"/>
+                        </ScrollViewer>
+                        <TextBlock x:Name="ProxyReferenceNotice" x:FieldModifier="internal" FontSize="12"
+                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" Visibility="Collapsed"
+                                   AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ProxyReferenceNotice"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- SSH Trust (680px aligned column) -->
+        <Grid x:Name="TrustPane" x:FieldModifier="internal" Visibility="Collapsed">
+            <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="32,18,32,32" Spacing="20" MaxWidth="680" HorizontalAlignment="Stretch">
+                    <StackPanel>
+                        <TextBlock Text="主机信任记录" Style="{StaticResource SettingsSectionTitleStyle}"/>
+                        <Border Style="{StaticResource SettingsGroupCardStyle}">
+                            <StackPanel>
+                                <Grid Padding="16,15" ColumnSpacing="14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="34" Height="34" CornerRadius="8" Background="#22C55E" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE73E;" FontSize="15" Foreground="White"
+                                                  HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                  AutomationProperties.AccessibilityView="Raw"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="OpenSSH known_hosts" FontSize="14" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource Text1Brush}"/>
+                                        <TextBlock Text="导入本机 OpenSSH 信任记录，或在核对备份路径后移除系统记录。"
+                                                   FontSize="12" LineHeight="18" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
                                     </StackPanel>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </Grid>
-                    <Grid x:Name="SnippetPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="SnippetPaneLoaded">
-                        <Grid Margin="12,4,12,12" RowSpacing="8">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
+                                </Grid>
+                                <Border Style="{StaticResource SettingsCardFooterStyle}">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name="TrustImport" x:FieldModifier="internal" Content="导入 OpenSSH 信任记录"
+                                                Style="{StaticResource SettingsPrimaryButtonStyle}" Click="ImportOpenSshTrust" IsEnabled="False"/>
+                                        <Button Grid.Column="2" x:Name="TrustForget" x:FieldModifier="internal" Content="预览并移除系统记录"
+                                                Style="{StaticResource SettingsDangerButtonStyle}" Click="ForgetOpenSshTrust" IsEnabled="False"/>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- Snippets -->
+        <Grid x:Name="SnippetPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="SnippetPaneLoaded">
+            <Grid Margin="32,18,32,24" MaxWidth="780" HorizontalAlignment="Stretch">
+                <Border Style="{StaticResource SettingsGroupCardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Border Style="{StaticResource SettingsCardHeaderStyle}">
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -111,393 +288,726 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBox x:Name="SnippetSearch" x:FieldModifier="internal" PlaceholderText="搜索片段名称、说明或命令"
+                                <TextBox x:Name="SnippetSearch" x:FieldModifier="internal" PlaceholderText="搜索片段名称、说明或命令…"
+                                         Style="{StaticResource SettingsSearchBoxStyle}" Padding="12,6,12,6"
                                          TextChanged="SnippetFilterChanged" AutomationProperties.Name="搜索命令片段"
                                          AutomationProperties.AutomationId="SnippetSearch"/>
-                                <Button Grid.Column="1" x:Name="SnippetCreate" x:FieldModifier="internal" Content="新建" Click="CreateSnippet"
+                                <Button Grid.Column="1" x:Name="SnippetCreate" x:FieldModifier="internal" Content="新建"
+                                        Style="{StaticResource SettingsPrimaryButtonStyle}" Click="CreateSnippet"
                                         IsEnabled="False" AutomationProperties.AutomationId="SnippetCreate"/>
-                                <Button Grid.Column="2" x:Name="SnippetEdit" x:FieldModifier="internal" Content="编辑" Click="EditSnippet"
+                                <Button Grid.Column="2" x:Name="SnippetEdit" x:FieldModifier="internal" Content="编辑"
+                                        Style="{StaticResource SettingsSecondaryButtonStyle}" Click="EditSnippet"
                                         IsEnabled="False" AutomationProperties.AutomationId="SnippetEdit"/>
-                                <Button Grid.Column="3" x:Name="SnippetDelete" x:FieldModifier="internal" Content="删除" Click="DeleteSnippet"
+                                <Button Grid.Column="3" x:Name="SnippetDelete" x:FieldModifier="internal" Content="删除"
+                                        Style="{StaticResource SettingsDangerButtonStyle}" Click="DeleteSnippet"
                                         IsEnabled="False" AutomationProperties.AutomationId="SnippetDelete"/>
                             </Grid>
-                            <ListView Grid.Row="1" x:Name="SnippetList" x:FieldModifier="internal" SelectionMode="Single"
-                                      SelectionChanged="SnippetSelectionChanged"
-                                      AutomationProperties.AutomationId="SnippetList"
-                                      AutomationProperties.Name="命令片段列表">
-                                <ListView.ItemTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Spacing="2" Margin="0,2">
-                                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="{StaticResource Text2Brush}"
-                                                       TextTrimming="CharacterEllipsis"/>
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
-                            <TextBlock Grid.Row="2" x:Name="SnippetInsertHint" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text3Brush}"
-                                       AutomationProperties.AutomationId="SnippetInsertHint"/>
-                            <Grid Grid.Row="3" RowSpacing="6">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="Auto"/>
-                                </Grid.RowDefinitions>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="SnippetStatus" x:FieldModifier="internal" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                           VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
-                                           AutomationProperties.AutomationId="SnippetStatus"/>
-                                <Button Grid.Column="1" x:Name="SnippetRunSelected" x:FieldModifier="internal" Content="参数执行…"
-                                        Click="RunSelectedSnippet" IsEnabled="False" Visibility="Collapsed"
-                                        AutomationProperties.AutomationId="SnippetRunSelected"
-                                        ToolTipService.ToolTip="填写参数、预览绑定后执行；可处理审批"/>
-                                <Button Grid.Column="2" x:Name="SnippetRunRegistered" x:FieldModifier="internal" Content="登记服务片段…"
-                                        Click="RunRegisteredSnippet" IsEnabled="False" Visibility="Collapsed"
-                                        AutomationProperties.AutomationId="SnippetRunRegistered"/>
-                                <Button Grid.Column="3" x:Name="SnippetInsertSelected" x:FieldModifier="internal" Content="插入当前窗格"
-                                        Click="InsertSelectedSnippet" IsEnabled="False"
-                                        AutomationProperties.AutomationId="SnippetInsertSelected"/>
-                                <TextBox Grid.Row="1" Grid.ColumnSpan="4" x:Name="SnippetDetails" x:FieldModifier="internal" Header="命令"
-                                         IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
-                                         MaxHeight="120" FontFamily="Cascadia Mono"/>
-                            </Grid>
-                        </Grid>
-                    </Grid>
-                    <!-- PW20: recording is opt-in, and the page says why. -->
-                    <Grid x:Name="RecordingPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="RecordingPaneLoaded">
-                        <Grid Margin="12,4,12,12" RowSpacing="8">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-                            <Grid ColumnSpacing="10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <ToggleSwitch x:Name="RecordingToggle" x:FieldModifier="internal" OnContent="录制开启" OffContent="录制关闭"
-                                              Toggled="ToggleRecording" AutomationProperties.AutomationId="RecordingToggle"
-                                              AutomationProperties.Name="终端录制开关"/>
-                                <TextBlock Grid.Column="1" x:Name="RecordingStatus" x:FieldModifier="internal" VerticalAlignment="Center"
-                                           Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                           AutomationProperties.AutomationId="RecordingStatus"
-                                           AutomationProperties.LiveSetting="Polite"/>
-                                <Button Grid.Column="2" x:Name="RecordingRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshRecordings"
-                                        AutomationProperties.AutomationId="RecordingRefresh"/>
-                                <Button Grid.Column="3" x:Name="RecordingReplay" x:FieldModifier="internal" Content="回放…" Click="ReplayRecording"
-                                        IsEnabled="False" AutomationProperties.AutomationId="RecordingReplay"/>
-                                <Button Grid.Column="4" x:Name="RecordingDelete" x:FieldModifier="internal" Content="删除…" Click="DeleteRecording"
-                                        IsEnabled="False" AutomationProperties.AutomationId="RecordingDelete"/>
-                            </Grid>
-                            <TextBlock Grid.Row="1" x:Name="RecordingHint" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text3Brush}"
-                                       TextWrapping="Wrap" AutomationProperties.AutomationId="RecordingHint"/>
-                            <ListView Grid.Row="2" x:Name="RecordingList" x:FieldModifier="internal" SelectionMode="Single"
-                                      SelectionChanged="RecordingSelectionChanged"
-                                      AutomationProperties.Name="终端录制列表"/>
-                            <TextBlock Grid.Row="3" x:Name="RecordingDetail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="12"
-                                       Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                       AutomationProperties.AutomationId="RecordingDetail"/>
-                        </Grid>
-                    </Grid>
-                    <Grid x:Name="DiagnosticsPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="DiagnosticsPaneLoaded">
-                        <Grid Margin="12,4,12,12" RowSpacing="8">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-                            <StackPanel Spacing="6">
-                                <TextBlock TextWrapping="Wrap" x:Name="DiagnosticsVersion" x:FieldModifier="internal" Text="诊断信息读取中" FontWeight="SemiBold" VerticalAlignment="Center"
-                                           AutomationProperties.AutomationId="DiagnosticsVersion"/>
-                                <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="100" ItemHeight="36">
-                                <Button x:Name="DiagnosticsRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshDiagnostics"
-                                        AutomationProperties.AutomationId="DiagnosticsRefresh"/>
-                                <Button x:Name="DiagnosticsExport" x:FieldModifier="internal" Content="导出日志…" Click="ExportDiagnostics"
-                                        AutomationProperties.AutomationId="DiagnosticsExport"/>
-                                <Button x:Name="DiagnosticsClear" x:FieldModifier="internal" Content="清空日志…" Click="ClearDiagnostics"
-                                        AutomationProperties.AutomationId="DiagnosticsClear"/>
-                                <Button x:Name="DiagnosticsConsole" x:FieldModifier="internal" Content="Web 控制台" Click="OpenConsole"
-                                        AutomationProperties.AutomationId="DiagnosticsConsole"/>
-                                <Button x:Name="DiagnosticsRediscover" x:FieldModifier="internal" Content="重新发现"
-                                        Click="RediscoverDiagnostics" AutomationProperties.AutomationId="DiagnosticsRediscover"/>
-                                </VariableSizedWrapGrid>
-                            </StackPanel>
-                            <StackPanel Grid.Row="1" Spacing="2">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button x:Name="RegisteredSettings" x:FieldModifier="internal" Content="登记服务设置…" Click="OpenRegisteredSettingsClick"
-                                            AutomationProperties.AutomationId="OpenRegisteredSettingsButton"/>
-                                    <Button Content="服务监控…" Click="ShowServiceMonitor" Margin="0,0,0,4"
-                                        AutomationProperties.AutomationId="DiagnosticsServiceMonitor"/>
-                                </StackPanel>
-                                <TextBlock x:Name="DiagnosticsEndpoint" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}"
-                                           TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsEndpoint"/>
-                                <TextBlock x:Name="DiagnosticsConfig" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}"
-                                           TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsConfig"/>
-                                <TextBlock x:Name="DiagnosticsState" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}"
-                                           TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsState"/>
-                                <TextBlock x:Name="DiagnosticsCapabilities" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}"
-                                           TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsCapabilities"/>
-                            </StackPanel>
-                            <TextBlock Grid.Row="2" x:Name="DiagnosticsNotice" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource RiskMediumBrush}"
-                                       TextWrapping="Wrap" Visibility="Collapsed"
-                                       AutomationProperties.AutomationId="DiagnosticsNotice"
-                                       AutomationProperties.LiveSetting="Polite"/>
-                            <Grid Grid.Row="3" RowSpacing="4">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="*"/>
-                                </Grid.RowDefinitions>
+                        </Border>
+                        <ListView Grid.Row="1" x:Name="SnippetList" x:FieldModifier="internal" SelectionMode="Single"
+                                  ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                  Padding="6,4"
+                                  SelectionChanged="SnippetSelectionChanged"
+                                  AutomationProperties.AutomationId="SnippetList"
+                                  AutomationProperties.Name="命令片段列表">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Spacing="2" Margin="0,2">
+                                        <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Medium"
+                                                   Foreground="{StaticResource Text1Brush}" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding Detail}" FontSize="11.5" FontFamily="Cascadia Mono"
+                                                   Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <Border Grid.Row="2" Style="{StaticResource SettingsCardFooterStyle}">
+                            <StackPanel Spacing="8">
+                                <TextBlock x:Name="SnippetInsertHint" x:FieldModifier="internal" FontSize="11.5"
+                                           Foreground="{StaticResource Text3Brush}" AutomationProperties.AutomationId="SnippetInsertHint"/>
                                 <Grid ColumnSpacing="8">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="本地诊断日志（尾部）" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
-                                    <Button Grid.Column="1" x:Name="StartDaemonButton" x:FieldModifier="internal" Content="启动本地服务"
-                                            Click="StartDaemon" AutomationProperties.AutomationId="StartDaemon"
-                                            ToolTipService.ToolTip="只启动，不提供停止或重启：daemon 可能服务其他客户端"/>
+                                    <TextBlock x:Name="SnippetStatus" x:FieldModifier="internal" FontSize="12"
+                                               Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
+                                               AutomationProperties.AutomationId="SnippetStatus"/>
+                                    <Button Grid.Column="1" x:Name="SnippetRunSelected" x:FieldModifier="internal" Content="参数执行…"
+                                            Style="{StaticResource SettingsSecondaryButtonStyle}"
+                                            Click="RunSelectedSnippet" IsEnabled="False" Visibility="Collapsed"
+                                            AutomationProperties.AutomationId="SnippetRunSelected"
+                                            ToolTipService.ToolTip="填写参数、预览绑定后执行；可处理审批"/>
+                                    <Button Grid.Column="2" x:Name="SnippetRunRegistered" x:FieldModifier="internal" Content="登记服务片段…"
+                                            Style="{StaticResource SettingsSecondaryButtonStyle}"
+                                            Click="RunRegisteredSnippet" IsEnabled="False" Visibility="Collapsed"
+                                            AutomationProperties.AutomationId="SnippetRunRegistered"/>
+                                    <Button Grid.Column="3" x:Name="SnippetInsertSelected" x:FieldModifier="internal" Content="插入当前窗格"
+                                            Style="{StaticResource SettingsSecondaryButtonStyle}"
+                                            Click="InsertSelectedSnippet" IsEnabled="False"
+                                            AutomationProperties.AutomationId="SnippetInsertSelected"/>
                                 </Grid>
-                                <TextBox Grid.Row="1" x:Name="DiagnosticsLog" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
-                                         TextWrapping="NoWrap" FontFamily="Cascadia Mono" FontSize="11"
-                                         AutomationProperties.AutomationId="DiagnosticsLog"
-                                         AutomationProperties.Name="诊断日志"/>
-                            </Grid>
-                            <TextBlock Grid.Row="4" x:Name="DiagnosticsLogPath" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}"
-                                       TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="DiagnosticsLogPath"/>
-                        </Grid>
-                    </Grid>
-                    <Grid x:Name="HelpPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="HelpPaneLoaded">
-                        <ScrollViewer>
-                            <StackPanel Margin="12,8,16,20" Spacing="12" MaxWidth="860" HorizontalAlignment="Stretch">
-                                <Border Style="{StaticResource SectionCardStyle}">
-                                    <StackPanel Spacing="8">
-                                        <TextBlock x:Name="HelpVersion" x:FieldModifier="internal" FontSize="16" FontWeight="SemiBold"
-                                                   Foreground="{StaticResource Text1Brush}"
-                                                   AutomationProperties.AutomationId="HelpVersion"/>
-                                        <Button Content="离线终端演示…" Click="OpenOfflineDemo" AutomationProperties.AutomationId="HelpOfflineDemo"/>
-                                        <TextBlock Text="开始使用" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                                        <TextBlock x:Name="HelpChecklist" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="12"
-                                                   Foreground="{StaticResource Text2Brush}"
-                                                   TextWrapping="Wrap" AutomationProperties.AutomationId="HelpChecklist"/>
-                                    </StackPanel>
-                                </Border>
-                                <Border Style="{StaticResource SectionCardStyle}">
-                                    <StackPanel Spacing="8">
-                                        <TextBlock Text="常用操作" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                                        <TextBlock FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                                   Text="Ctrl+Shift+H 主机侧栏　Ctrl+Shift+T 新标签　Ctrl+Shift+D/E 分屏　Ctrl+Shift+F 文件　Ctrl+Shift+L 布局　Ctrl+Shift+1/2/3 标准/紧凑/专注　F11 全屏　F6 切换焦点"/>
-                                    </StackPanel>
-                                </Border>
-                                <Border Style="{StaticResource SectionCardStyle}">
-                                    <StackPanel Spacing="8">
-                                        <TextBlock Text="安全说明" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                                        <TextBlock FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                                   Text="所有执行、文件与隧道操作都经过本地 daemon 的授权：风险分类、执行开关、限流与审批。审批必须在审批侧栏里明确决定，提醒条不会替你决定。终端录制默认关闭，因为输出可能包含敏感内容。"/>
-                                        <TextBlock Text="本地服务" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" Margin="0,4,0,0"/>
-                                        <TextBlock x:Name="HelpDaemon" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                                   AutomationProperties.AutomationId="HelpDaemon"/>
-                                    </StackPanel>
-                                </Border>
+                                <TextBox x:Name="SnippetDetails" x:FieldModifier="internal" Header="命令"
+                                         IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                                         MaxHeight="112" Style="{StaticResource SettingsMonoReadOnlyBoxStyle}"/>
                             </StackPanel>
-                        </ScrollViewer>
+                        </Border>
                     </Grid>
-                    <Grid x:Name="AgentPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="AgentPaneLoaded">
-                        <Grid>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
-                            <Grid Margin="12,8,16,8" ColumnSpacing="8" MaxWidth="860">
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- PW20: Recordings -->
+        <Grid x:Name="RecordingPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="RecordingPaneLoaded">
+            <Grid Margin="32,18,32,24" MaxWidth="780" HorizontalAlignment="Stretch">
+                <Border Style="{StaticResource SettingsGroupCardStyle}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Border Style="{StaticResource SettingsCardHeaderStyle}">
+                            <StackPanel Spacing="6">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ToggleSwitch x:Name="RecordingToggle" x:FieldModifier="internal"
+                                                  OnContent="录制开启" OffContent="录制关闭" MinWidth="0"
+                                                  Toggled="ToggleRecording"
+                                                  AutomationProperties.AutomationId="RecordingToggle"
+                                                  AutomationProperties.Name="终端录制开关"/>
+                                    <TextBlock Grid.Column="1" x:Name="RecordingStatus" x:FieldModifier="internal"
+                                               VerticalAlignment="Center" FontSize="12"
+                                               Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="RecordingStatus"
+                                               AutomationProperties.LiveSetting="Polite"/>
+                                    <Button Grid.Column="2" x:Name="RecordingRefresh" x:FieldModifier="internal" Content="刷新"
+                                            Style="{StaticResource SettingsGhostButtonStyle}" Click="RefreshRecordings"
+                                            AutomationProperties.AutomationId="RecordingRefresh"/>
+                                    <Button Grid.Column="3" x:Name="RecordingReplay" x:FieldModifier="internal" Content="回放…"
+                                            Style="{StaticResource SettingsSecondaryButtonStyle}"
+                                            Click="ReplayRecording" IsEnabled="False"
+                                            AutomationProperties.AutomationId="RecordingReplay"/>
+                                    <Button Grid.Column="4" x:Name="RecordingDelete" x:FieldModifier="internal" Content="删除…"
+                                            Style="{StaticResource SettingsDangerButtonStyle}" Click="DeleteRecording"
+                                            IsEnabled="False" AutomationProperties.AutomationId="RecordingDelete"/>
+                                </Grid>
+                                <TextBlock x:Name="RecordingHint" x:FieldModifier="internal" FontSize="11.5" LineHeight="17"
+                                           Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="RecordingHint"/>
+                            </StackPanel>
+                        </Border>
+                        <ListView Grid.Row="1" x:Name="RecordingList" x:FieldModifier="internal" SelectionMode="Single"
+                                  ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                  Padding="6,4"
+                                  SelectionChanged="RecordingSelectionChanged"
+                                  AutomationProperties.Name="终端录制列表">
+                            <ListView.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="26"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="24" Height="24" CornerRadius="6" Background="#E11D48" VerticalAlignment="Center">
+                                            <FontIcon Glyph="&#xE7C8;" FontSize="11.5" Foreground="White"
+                                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      AutomationProperties.AccessibilityView="Raw"/>
+                                        </Border>
+                                        <TextBlock Grid.Column="1" Text="{Binding Host}" FontSize="13" FontWeight="Medium"
+                                                   Foreground="{StaticResource Text1Brush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                        <Border Grid.Column="2" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding DisplayMeta}" FontSize="11" FontFamily="Cascadia Mono"
+                                                       Foreground="{StaticResource Text2Brush}"/>
+                                        </Border>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <Border Grid.Row="2" Style="{StaticResource SettingsCardFooterStyle}">
+                            <TextBlock x:Name="RecordingDetail" x:FieldModifier="internal"
+                                       FontFamily="Cascadia Mono" FontSize="11.5"
+                                       Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="RecordingDetail"/>
+                        </Border>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- Diagnostics -->
+        <Grid x:Name="DiagnosticsPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="DiagnosticsPaneLoaded">
+            <Grid Margin="32,18,32,24" MaxWidth="780" HorizontalAlignment="Stretch" RowSpacing="14">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Border Style="{StaticResource SettingsGroupCardStyle}">
+                    <StackPanel>
+                        <Border Style="{StaticResource SettingsCardHeaderStyle}">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="DiagnosticsVersion" x:FieldModifier="internal"
+                                           Text="诊断信息读取中" FontSize="14" FontWeight="SemiBold"
+                                           Foreground="{StaticResource Text1Brush}" TextWrapping="Wrap"
+                                           VerticalAlignment="Center"
+                                           AutomationProperties.AutomationId="DiagnosticsVersion"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="DiagnosticsRefresh" x:FieldModifier="internal" Content="刷新"
+                                            Style="{StaticResource SettingsGhostButtonStyle}" Click="RefreshDiagnostics"
+                                            AutomationProperties.AutomationId="DiagnosticsRefresh"/>
+                                    <Button x:Name="DiagnosticsRediscover" x:FieldModifier="internal" Content="重新发现"
+                                            Style="{StaticResource SettingsSecondaryButtonStyle}"
+                                            Click="RediscoverDiagnostics" AutomationProperties.AutomationId="DiagnosticsRediscover"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                        <StackPanel Padding="16,12" Spacing="4">
+                            <TextBlock x:Name="DiagnosticsEndpoint" x:FieldModifier="internal" FontSize="12"
+                                       FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"
+                                       TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsEndpoint"/>
+                            <TextBlock x:Name="DiagnosticsConfig" x:FieldModifier="internal" FontSize="12"
+                                       FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"
+                                       TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsConfig"/>
+                            <TextBlock x:Name="DiagnosticsState" x:FieldModifier="internal" FontSize="12"
+                                       Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="DiagnosticsState"/>
+                            <TextBlock x:Name="DiagnosticsCapabilities" x:FieldModifier="internal" FontSize="11.5"
+                                       Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="DiagnosticsCapabilities"/>
+                        </StackPanel>
+                        <Border Style="{StaticResource SettingsCardFooterStyle}">
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="RegisteredSettings" x:FieldModifier="internal" Content="登记服务设置…"
+                                        Style="{StaticResource SettingsGhostButtonStyle}" Click="OpenRegisteredSettingsClick"
+                                        AutomationProperties.AutomationId="OpenRegisteredSettingsButton"/>
+                                <Button Grid.Column="1" Content="服务监控…"
+                                        Style="{StaticResource SettingsGhostButtonStyle}" Click="ShowServiceMonitor"
+                                        AutomationProperties.AutomationId="DiagnosticsServiceMonitor"/>
+                                <Button Grid.Column="2" x:Name="DiagnosticsConsole" x:FieldModifier="internal" Content="Web 控制台"
+                                        Style="{StaticResource SettingsGhostButtonStyle}" Click="OpenConsole"
+                                        AutomationProperties.AutomationId="DiagnosticsConsole"/>
+                                <Button Grid.Column="3" x:Name="DiagnosticsExport" x:FieldModifier="internal" Content="导出日志…"
+                                        Style="{StaticResource SettingsGhostButtonStyle}" Click="ExportDiagnostics"
+                                        AutomationProperties.AutomationId="DiagnosticsExport"/>
+                                <Button Grid.Column="5" x:Name="DiagnosticsClear" x:FieldModifier="internal" Content="清空日志…"
+                                        Style="{StaticResource SettingsDangerButtonStyle}" Click="ClearDiagnostics"
+                                        AutomationProperties.AutomationId="DiagnosticsClear"/>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+                </Border>
+                <TextBlock Grid.Row="1" x:Name="DiagnosticsNotice" x:FieldModifier="internal" FontSize="12"
+                           Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap" Visibility="Collapsed"
+                           AutomationProperties.AutomationId="DiagnosticsNotice"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <Grid Grid.Row="2" RowSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="本地诊断日志（尾部）" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" x:Name="StartDaemonButton" x:FieldModifier="internal" Content="启动本地服务"
+                                Style="{StaticResource SettingsPrimaryButtonStyle}" Click="StartDaemon"
+                                AutomationProperties.AutomationId="StartDaemon"
+                                ToolTipService.ToolTip="只启动，不提供停止或重启：daemon 可能服务其他客户端"/>
+                    </Grid>
+                    <TextBox Grid.Row="1" x:Name="DiagnosticsLog" x:FieldModifier="internal" IsReadOnly="True"
+                             AcceptsReturn="True" TextWrapping="NoWrap" FontSize="11.5"
+                             Style="{StaticResource SettingsMonoReadOnlyBoxStyle}"
+                             AutomationProperties.AutomationId="DiagnosticsLog"
+                             AutomationProperties.Name="诊断日志"/>
+                </Grid>
+                <TextBlock Grid.Row="3" x:Name="DiagnosticsLogPath" x:FieldModifier="internal" FontSize="11.5"
+                           FontFamily="Cascadia Mono" Foreground="{StaticResource Text3Brush}"
+                           TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="DiagnosticsLogPath"/>
+            </Grid>
+        </Grid>
+
+        <!-- About & Help (680px aligned column) -->
+        <Grid x:Name="HelpPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="HelpPaneLoaded">
+            <ScrollViewer HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="32,18,32,32" Spacing="20" MaxWidth="680" HorizontalAlignment="Stretch">
+                    <!-- Hero Version Card -->
+                    <Border Style="{StaticResource SettingsGroupCardStyle}">
+                        <StackPanel>
+                            <Grid Padding="18,16" ColumnSpacing="14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="42" Height="42" CornerRadius="10"
+                                        Background="#0EA5E9" VerticalAlignment="Center">
+                                    <TextBlock Text="&gt;_" FontFamily="Cascadia Mono" FontSize="15"
+                                               FontWeight="Bold" Foreground="White"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock x:Name="HelpVersion" x:FieldModifier="internal"
+                                               FontSize="16" FontWeight="SemiBold"
+                                               Foreground="{StaticResource Text1Brush}"
+                                               AutomationProperties.AutomationId="HelpVersion"/>
+                                    <TextBlock Text="Windows 原生工作台"
+                                               FontSize="12" Foreground="{StaticResource Text2Brush}"/>
+                                </StackPanel>
+                                <Button Grid.Column="2" Content="离线终端演示…" Click="OpenOfflineDemo"
+                                        Style="{StaticResource SettingsSecondaryButtonStyle}"
+                                        VerticalAlignment="Center"
+                                        AutomationProperties.AutomationId="HelpOfflineDemo"/>
+                            </Grid>
+                            <Border Style="{StaticResource SettingsCardFooterStyle}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="开始使用" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
+                                    <TextBlock x:Name="HelpChecklist" x:FieldModifier="internal"
+                                               FontFamily="Cascadia Mono" FontSize="12" LineHeight="18"
+                                               Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="HelpChecklist"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Keyboard Shortcuts -->
+                    <StackPanel>
+                        <TextBlock Text="常用快捷键" Style="{StaticResource SettingsSectionTitleStyle}"/>
+                        <Border Style="{StaticResource SettingsCardStyle}">
+                            <Grid ColumnSpacing="24" RowSpacing="11">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
-                                <ToggleButton x:Name="AgentMcpTab" x:FieldModifier="internal" Tag="mcp" Click="AgentSectionClick"
-                                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,8" IsChecked="True"
-                                              AutomationProperties.AutomationId="AgentMcpTab" AutomationProperties.Name="MCP 客户端">
-                                    <TextBlock Text="MCP 客户端" TextWrapping="Wrap" TextAlignment="Center"/>
-                                </ToggleButton>
-                                <ToggleButton Grid.Column="1" x:Name="AgentCliTab" x:FieldModifier="internal" Tag="cli" Click="AgentSectionClick"
-                                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,8"
-                                              AutomationProperties.AutomationId="AgentCliTab" AutomationProperties.Name="命令行工具">
-                                    <TextBlock Text="命令行工具" TextWrapping="Wrap" TextAlignment="Center"/>
-                                </ToggleButton>
-                                <ToggleButton Grid.Column="2" x:Name="AgentSkillTab" x:FieldModifier="internal" Tag="skills" Click="AgentSectionClick"
-                                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,8"
-                                              AutomationProperties.AutomationId="AgentSkillTab" AutomationProperties.Name="Skills">
-                                    <TextBlock Text="Skills" TextWrapping="Wrap" TextAlignment="Center"/>
-                                </ToggleButton>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Grid>
+                                    <TextBlock Text="主机侧栏" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                        <TextBlock Text="Ctrl+Shift+H" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
+                                    </Border>
+                                </Grid>
+                                <Grid Grid.Column="1">
+                                    <TextBlock Text="新建标签" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                        <TextBlock Text="Ctrl+Shift+T" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
+                                    </Border>
+                                </Grid>
+                                <Grid Grid.Row="1">
+                                    <TextBlock Text="终端分屏" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                        <TextBlock Text="Ctrl+Shift+D / E" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
+                                    </Border>
+                                </Grid>
+                                <Grid Grid.Row="1" Grid.Column="1">
+                                    <TextBlock Text="文件面板" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                        <TextBlock Text="Ctrl+Shift+F" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
+                                    </Border>
+                                </Grid>
+                                <Grid Grid.Row="2">
+                                    <TextBlock Text="切换布局" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                        <TextBlock Text="Ctrl+Shift+L" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
+                                    </Border>
+                                </Grid>
+                                <Grid Grid.Row="2" Grid.Column="1">
+                                    <TextBlock Text="标准 / 紧凑 / 专注" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                        <TextBlock Text="Ctrl+Shift+1/2/3" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
+                                    </Border>
+                                </Grid>
+                                <Grid Grid.Row="3">
+                                    <TextBlock Text="打开设置" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                        <TextBlock Text="Ctrl+," FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
+                                    </Border>
+                                </Grid>
+                                <Grid Grid.Row="3" Grid.Column="1">
+                                    <TextBlock Text="全屏 / 切换焦点" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                        <TextBlock Text="F11 / F6" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
+                                    </Border>
+                                </Grid>
+                                <Grid Grid.Row="4">
+                                    <TextBlock Text="搜索设置" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                        <TextBlock Text="Ctrl+F" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
+                                    </Border>
+                                </Grid>
+                                <Grid Grid.Row="4" Grid.Column="1">
+                                    <TextBlock Text="关闭设置窗口" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                        <TextBlock Text="Ctrl+W / Esc" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
+                                    </Border>
+                                </Grid>
                             </Grid>
-                            <ScrollViewer Grid.Row="1" x:Name="AgentSectionScroll" x:FieldModifier="internal"
-                                          HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
-                              <StackPanel Margin="12,4,16,20" Spacing="12" MaxWidth="860" HorizontalAlignment="Stretch">
-                                <TextBlock x:Name="AgentStatus" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                           AutomationProperties.AutomationId="AgentStatus"
-                                           AutomationProperties.LiveSetting="Polite"/>
-                                <Border x:Name="AgentMcpCard" x:FieldModifier="internal" Style="{StaticResource SectionCardStyle}">
-                                    <StackPanel x:Name="AgentMcpBlock" x:FieldModifier="internal" Spacing="8">
-                                        <Grid ColumnSpacing="8">
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Security & Daemon -->
+                    <StackPanel>
+                        <TextBlock Text="安全与服务" Style="{StaticResource SettingsSectionTitleStyle}"/>
+                        <Border Style="{StaticResource SettingsCardStyle}">
+                            <StackPanel Spacing="10">
+                                <TextBlock FontSize="12" LineHeight="18" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                           Text="所有执行、文件与隧道操作都经过本地 daemon 的授权：风险分类、执行开关、限流与审批。审批必须在审批侧栏里明确决定，提醒条不会替你决定。终端录制默认关闭，因为输出可能包含敏感内容。"/>
+                                <Border Height="1" Background="{StaticResource SettingsDividerBrush}"/>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="本地服务" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock x:Name="HelpDaemon" x:FieldModifier="internal" FontSize="12" LineHeight="18"
+                                               Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="HelpDaemon"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- Agent Integrations (segmented switcher aligned flush with 680px cards!) -->
+        <Grid x:Name="AgentPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="AgentPaneLoaded">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid Margin="32,16,32,4" MaxWidth="680" HorizontalAlignment="Stretch">
+                    <Border Style="{StaticResource SettingsSegmentContainerStyle}" HorizontalAlignment="Left">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <ToggleButton x:Name="AgentMcpTab" x:FieldModifier="internal" Tag="mcp" Click="AgentSectionClick"
+                                          Style="{StaticResource SettingsSegmentToggleStyle}" IsChecked="True"
+                                          AutomationProperties.AutomationId="AgentMcpTab" AutomationProperties.Name="MCP 客户端">
+                                <TextBlock Text="MCP 客户端"/>
+                            </ToggleButton>
+                            <ToggleButton x:Name="AgentCliTab" x:FieldModifier="internal" Tag="cli" Click="AgentSectionClick"
+                                          Style="{StaticResource SettingsSegmentToggleStyle}"
+                                          AutomationProperties.AutomationId="AgentCliTab" AutomationProperties.Name="命令行工具">
+                                <TextBlock Text="命令行工具"/>
+                            </ToggleButton>
+                            <ToggleButton x:Name="AgentSkillTab" x:FieldModifier="internal" Tag="skills" Click="AgentSectionClick"
+                                          Style="{StaticResource SettingsSegmentToggleStyle}"
+                                          AutomationProperties.AutomationId="AgentSkillTab" AutomationProperties.Name="Skills">
+                                <TextBlock Text="Skills"/>
+                            </ToggleButton>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <ScrollViewer Grid.Row="1" x:Name="AgentSectionScroll" x:FieldModifier="internal"
+                              HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="32,12,32,32" Spacing="18" MaxWidth="680" HorizontalAlignment="Stretch">
+                        <TextBlock x:Name="AgentStatus" x:FieldModifier="internal" FontSize="12"
+                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="AgentStatus"
+                                   AutomationProperties.LiveSetting="Polite"/>
+
+                        <!-- MCP Clients (flattened card) -->
+                        <Border x:Name="AgentMcpCard" x:FieldModifier="internal" Style="{StaticResource SettingsGroupCardStyle}">
+                            <StackPanel x:Name="AgentMcpBlock" x:FieldModifier="internal">
+                                <Border Style="{StaticResource SettingsCardHeaderStyle}">
+                                    <StackPanel Spacing="10">
+                                        <Grid ColumnSpacing="10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="MCP 客户端" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"
-                                                       VerticalAlignment="Center" TextWrapping="Wrap"/>
-                                            <Button Grid.Column="1" x:Name="AgentMcpRefresh" x:FieldModifier="internal" Content="刷新" Tag="mcp" Click="AgentRefreshClick"
-                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentMcpRefresh" AutomationProperties.Name="刷新 MCP 客户端"/>
+                                            <StackPanel Spacing="2">
+                                                <TextBlock Text="MCP 客户端" FontSize="14" FontWeight="SemiBold"
+                                                           Foreground="{StaticResource Text1Brush}"/>
+                                                <TextBlock Text="选择客户端，查看配置状态或将 Agent2SSH 添加为 MCP 服务。"
+                                                           FontSize="12" LineHeight="18" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <Button Grid.Column="1" x:Name="AgentMcpRefresh" x:FieldModifier="internal"
+                                                    Content="刷新" Tag="mcp" Click="AgentRefreshClick"
+                                                    Style="{StaticResource SettingsGhostButtonStyle}" IsEnabled="False"
+                                                    VerticalAlignment="Top"
+                                                    AutomationProperties.AutomationId="AgentMcpRefresh"
+                                                    AutomationProperties.Name="刷新 MCP 客户端"/>
                                         </Grid>
-                                        <TextBlock Text="选择客户端，查看配置状态或将 Agent2SSH 添加为 MCP 服务。"
-                                                   FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
-                                        <TextBox x:Name="AgentMcpSearch" x:FieldModifier="internal" PlaceholderText="搜索客户端名称或 ID"
-                                                 TextChanged="AgentMcpSearchChanged" AutomationProperties.AutomationId="AgentMcpSearch"
+                                        <TextBox x:Name="AgentMcpSearch" x:FieldModifier="internal"
+                                                 PlaceholderText="搜索客户端名称或 ID…"
+                                                 Style="{StaticResource SettingsSearchBoxStyle}" Padding="12,6,12,6"
+                                                 TextChanged="AgentMcpSearchChanged"
+                                                 AutomationProperties.AutomationId="AgentMcpSearch"
                                                  AutomationProperties.Name="搜索 MCP 客户端"/>
-                                        <ToggleButton x:Name="AgentMcpUndetected" x:FieldModifier="internal" Click="AgentMcpUndetectedClick"
-                                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Visibility="Collapsed"
+                                        <ToggleButton x:Name="AgentMcpUndetected" x:FieldModifier="internal"
+                                                      Click="AgentMcpUndetectedClick"
+                                                      Style="{StaticResource ToolbarToggleStyle}"
+                                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                                      Visibility="Collapsed"
                                                       AutomationProperties.AutomationId="AgentMcpUndetected">
                                             <TextBlock x:Name="AgentMcpUndetectedLabel" x:FieldModifier="internal" TextWrapping="Wrap"/>
                                         </ToggleButton>
-                                        <TextBlock x:Name="AgentMcpEmpty" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}"
-                                                   TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="AgentMcpEmpty"/>
-                                        <ListView x:Name="AgentMcpList" x:FieldModifier="internal" SelectionMode="Single" ItemContainerStyle="{StaticResource IntegrationRow}" MinHeight="36" MaxHeight="204"
-                                                  ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                                  SelectionChanged="AgentMcpSelectionChanged"
-                                                  AutomationProperties.AutomationId="AgentMcpList"
-                                                  AutomationProperties.Name="MCP 客户端列表">
-                                            <ListView.ItemTemplate>
-                                                <DataTemplate>
-                                                    <Grid ColumnSpacing="10" AutomationProperties.Name="{Binding}">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*"/>
-                                                            <ColumnDefinition Width="Auto"/>
-                                                        </Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                                        <TextBlock Grid.Column="1" Text="{Binding StateLabel}" FontSize="12" VerticalAlignment="Center"
-                                                                   Foreground="{StaticResource Text2Brush}"/>
-                                                    </Grid>
-                                                </DataTemplate>
-                                            </ListView.ItemTemplate>
-                                        </ListView>
-                                        <TextBlock x:Name="AgentMcpTarget" x:FieldModifier="internal" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                        <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="112" ItemHeight="38">
-                                            <Button x:Name="AgentMcpInstall" x:FieldModifier="internal" Content="配置 MCP…" Style="{StaticResource PrimaryButtonStyle}" Click="InstallMcp"
-                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpInstall"/>
-                                            <Button x:Name="AgentMcpRemove" x:FieldModifier="internal" Content="移除…" Style="{StaticResource DangerButtonStyle}" Click="RemoveMcp"
-                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpRemove"/>
-                                            <Button x:Name="AgentMcpCopyCommand" x:FieldModifier="internal" Content="复制注册命令" Click="CopyMcpCommandClick"
-                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpCopyCommand"
+                                        <TextBlock x:Name="AgentMcpEmpty" x:FieldModifier="internal" FontSize="12"
+                                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                   Visibility="Collapsed" AutomationProperties.AutomationId="AgentMcpEmpty"/>
+                                    </StackPanel>
+                                </Border>
+                                <ListView x:Name="AgentMcpList" x:FieldModifier="internal" SelectionMode="Single"
+                                          ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                          Padding="6,4" MinHeight="44" MaxHeight="232"
+                                          ScrollViewer.HorizontalScrollMode="Disabled"
+                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                          SelectionChanged="AgentMcpSelectionChanged"
+                                          AutomationProperties.AutomationId="AgentMcpList"
+                                          AutomationProperties.Name="MCP 客户端列表">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid ColumnSpacing="10" AutomationProperties.Name="{Binding}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="Medium"
+                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                <Border Grid.Column="1" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding StateLabel}" FontSize="11"
+                                                               Foreground="{StaticResource Text2Brush}"/>
+                                                </Border>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <Border Style="{StaticResource SettingsCardFooterStyle}">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock x:Name="AgentMcpTarget" x:FieldModifier="internal" FontSize="13"
+                                                   FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" TextWrapping="Wrap"/>
+                                        <Grid ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Button x:Name="AgentMcpInstall" x:FieldModifier="internal" Content="配置 MCP…"
+                                                    Style="{StaticResource SettingsPrimaryButtonStyle}" Click="InstallMcp"
+                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentMcpInstall"/>
+                                            <Button Grid.Column="1" x:Name="AgentMcpRebind" x:FieldModifier="internal" Content="重新绑定…"
+                                                    Style="{StaticResource SettingsSecondaryButtonStyle}"
+                                                    Click="RebindMcp" IsEnabled="False" Visibility="Collapsed"
+                                                    AutomationProperties.AutomationId="AgentMcpRebind"/>
+                                            <Button Grid.Column="2" x:Name="AgentMcpCopyCommand" x:FieldModifier="internal" Content="复制命令"
+                                                    Style="{StaticResource SettingsGhostButtonStyle}"
+                                                    Click="CopyMcpCommandClick" IsEnabled="False"
+                                                    AutomationProperties.AutomationId="AgentMcpCopyCommand"
                                                     ToolTipService.ToolTip="复制随包 CLI 的 MCP 注册命令"/>
-                                            <Button x:Name="AgentMcpRebind" x:FieldModifier="internal" Content="重新绑定…" Click="RebindMcp"
-                                                    IsEnabled="False" Visibility="Collapsed" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpRebind"/>
-                                        </VariableSizedWrapGrid>
-                                        <TextBlock x:Name="AgentMcpDetail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text2Brush}"
-                                                   TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="AgentMcpDetail"/>
-                                        <TextBlock x:Name="AgentMcpRecommended" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text3Brush}"
-                                                   TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="AgentMcpRecommended"/>
+                                            <Button Grid.Column="4" x:Name="AgentMcpRemove" x:FieldModifier="internal" Content="移除…"
+                                                    Style="{StaticResource SettingsDangerButtonStyle}" Click="RemoveMcp"
+                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentMcpRemove"/>
+                                        </Grid>
+                                        <TextBlock x:Name="AgentMcpDetail" x:FieldModifier="internal"
+                                                   FontFamily="Cascadia Mono" FontSize="11.5"
+                                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                   IsTextSelectionEnabled="True" AutomationProperties.AutomationId="AgentMcpDetail"/>
+                                        <TextBlock x:Name="AgentMcpRecommended" x:FieldModifier="internal"
+                                                   FontFamily="Cascadia Mono" FontSize="11.5"
+                                                   Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                                   IsTextSelectionEnabled="True" AutomationProperties.AutomationId="AgentMcpRecommended"/>
                                     </StackPanel>
                                 </Border>
-                                <Border x:Name="AgentMcpTools" x:FieldModifier="internal" Style="{StaticResource SectionCardStyle}"
-                                        AutomationProperties.AutomationId="AgentMcpToolGroups">
-                                    <StackPanel Spacing="8">
-                                        <TextBlock Text="MCP 工具组" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                                        <TextBlock FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True">
-                                            <Run Text="客户端的 tools/list 默认列出 core 组的 35 项工具。"/><LineBreak/>
-                                            <Run Text="core · 执行、文件、会话和连接"/><LineBreak/>
-                                            <Run Text="ops · 转发、剧本、片段和高级文件操作"/><LineBreak/>
-                                            <Run Text="admin · 主机、服务、审批、Webhook 和团队配置"/><LineBreak/>
-                                            <Run Text="rules · 脱敏、高亮和 SSH 算法偏好"/><LineBreak/>
-                                            <Run Text="diagnostics · 诊断、指标、健康状态和审计导出"/>
-                                        </TextBlock>
-                                        <TextBlock FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                                   Text="调用 ssh_load_tools 可在当前 MCP 会话中列出或加载可选组。用 AGENT2SSH_MCP_TOOLS=all 启动 MCP 服务可列出全部工具。每次调用仍受当前服务的授权策略约束。"/>
-                                    </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- MCP Tool Groups -->
+                        <Border x:Name="AgentMcpTools" x:FieldModifier="internal" Style="{StaticResource SettingsCardStyle}"
+                                AutomationProperties.AutomationId="AgentMcpToolGroups">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="MCP 工具组" FontSize="14" FontWeight="SemiBold"
+                                           Foreground="{StaticResource Text1Brush}"/>
+                                <TextBlock FontSize="12" LineHeight="18" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                           Text="客户端的 tools/list 默认列出 core 组的 35 项工具："/>
+                                <Grid ColumnSpacing="14" RowSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="core" FontFamily="Cascadia Mono" FontSize="12" Foreground="{StaticResource ActionBrush}"/>
+                                    <TextBlock Grid.Column="1" Text="执行、文件、会话和连接" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
+                                    <TextBlock Grid.Row="1" Text="ops" FontFamily="Cascadia Mono" FontSize="12" Foreground="{StaticResource ActionBrush}"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="转发、剧本、片段和高级文件操作" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
+                                    <TextBlock Grid.Row="2" Text="admin" FontFamily="Cascadia Mono" FontSize="12" Foreground="{StaticResource ActionBrush}"/>
+                                    <TextBlock Grid.Row="2" Grid.Column="1" Text="主机、服务、审批、Webhook 和团队配置" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
+                                    <TextBlock Grid.Row="3" Text="rules" FontFamily="Cascadia Mono" FontSize="12" Foreground="{StaticResource ActionBrush}"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="1" Text="脱敏、高亮和 SSH 算法偏好" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
+                                    <TextBlock Grid.Row="4" Text="diagnostics" FontFamily="Cascadia Mono" FontSize="12" Foreground="{StaticResource ActionBrush}"/>
+                                    <TextBlock Grid.Row="4" Grid.Column="1" Text="诊断、指标、健康状态和审计导出" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
+                                </Grid>
+                                <Border Height="1" Background="{StaticResource SettingsDividerBrush}"/>
+                                <TextBlock FontSize="11.5" LineHeight="17" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                           IsTextSelectionEnabled="True"
+                                           Text="调用 ssh_load_tools 可在当前 MCP 会话中列出或加载可选组。用 AGENT2SSH_MCP_TOOLS=all 启动 MCP 服务可列出全部工具。每次调用仍受当前服务的授权策略约束。"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Skills (flattened card) -->
+                        <Border x:Name="AgentSkillCard" x:FieldModifier="internal" Style="{StaticResource SettingsGroupCardStyle}" Visibility="Collapsed">
+                            <StackPanel x:Name="AgentSkillBlock" x:FieldModifier="internal">
+                                <Border Style="{StaticResource SettingsCardHeaderStyle}">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="Skills" FontSize="14" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource Text1Brush}"/>
+                                            <TextBlock Text="选择已安装的 Agent，为它安装或更新 Agent2SSH 的内置 Skill。"
+                                                       FontSize="12" LineHeight="18" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" x:Name="AgentSkillRefresh" x:FieldModifier="internal"
+                                                Content="刷新" Tag="skills" Click="AgentRefreshClick"
+                                                Style="{StaticResource SettingsGhostButtonStyle}" IsEnabled="False"
+                                                VerticalAlignment="Top"
+                                                AutomationProperties.AutomationId="AgentSkillRefresh"
+                                                AutomationProperties.Name="刷新 Skills"/>
+                                    </Grid>
                                 </Border>
-                                <Border x:Name="AgentSkillCard" x:FieldModifier="internal" Style="{StaticResource SectionCardStyle}" Visibility="Collapsed">
-                                    <StackPanel x:Name="AgentSkillBlock" x:FieldModifier="internal" Spacing="8">
+                                <ListView x:Name="AgentSkillList" x:FieldModifier="internal" SelectionMode="Single"
+                                          ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                          Padding="6,4" MinHeight="44" MaxHeight="240"
+                                          ScrollViewer.HorizontalScrollMode="Disabled"
+                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                          SelectionChanged="AgentSkillSelectionChanged"
+                                          AutomationProperties.AutomationId="AgentSkillList"
+                                          AutomationProperties.Name="支持 Skills 的 Agent">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid ColumnSpacing="10" AutomationProperties.Name="{Binding}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Medium"
+                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                <Border Grid.Column="1" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding StateLabel}" FontSize="11"
+                                                               Foreground="{StaticResource Text2Brush}"/>
+                                                </Border>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <Border Style="{StaticResource SettingsCardFooterStyle}">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock x:Name="AgentSkillTarget" x:FieldModifier="internal" FontSize="13"
+                                                   FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" TextWrapping="Wrap"/>
                                         <Grid ColumnSpacing="8">
                                             <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="Skills" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
-                                            <Button Grid.Column="1" x:Name="AgentSkillRefresh" x:FieldModifier="internal" Content="刷新" Tag="skills" Click="AgentRefreshClick"
-                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentSkillRefresh" AutomationProperties.Name="刷新 Skills"/>
+                                            <Button x:Name="AgentSkillInstall" x:FieldModifier="internal" Content="安装 / 更新"
+                                                    Style="{StaticResource SettingsPrimaryButtonStyle}" Click="InstallSkill"
+                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentSkillInstall"/>
+                                            <Button Grid.Column="2" x:Name="AgentSkillRemove" x:FieldModifier="internal" Content="卸载…"
+                                                    Style="{StaticResource SettingsDangerButtonStyle}" Click="RemoveSkill"
+                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentSkillRemove"/>
                                         </Grid>
-                                        <TextBlock Text="选择已安装的 Agent，为它安装或更新 Agent2SSH 的内置 Skill。"
-                                                   FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
-                                        <ListView x:Name="AgentSkillList" x:FieldModifier="internal" SelectionMode="Single" ItemContainerStyle="{StaticResource IntegrationRow}" MinHeight="36" MaxHeight="240"
-                                                  ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                                  SelectionChanged="AgentSkillSelectionChanged"
-                                                  AutomationProperties.AutomationId="AgentSkillList"
-                                                  AutomationProperties.Name="支持 Skills 的 Agent">
-                                            <ListView.ItemTemplate>
-                                                <DataTemplate>
-                                                    <Grid ColumnSpacing="10" AutomationProperties.Name="{Binding}">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*"/>
-                                                            <ColumnDefinition Width="Auto"/>
-                                                        </Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                                        <TextBlock Grid.Column="1" Text="{Binding StateLabel}" FontSize="12" VerticalAlignment="Center"
-                                                                   Foreground="{StaticResource Text2Brush}"/>
-                                                    </Grid>
-                                                </DataTemplate>
-                                            </ListView.ItemTemplate>
-                                        </ListView>
-                                        <TextBlock x:Name="AgentSkillTarget" x:FieldModifier="internal" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                        <VariableSizedWrapGrid Orientation="Horizontal">
-                                            <Button x:Name="AgentSkillInstall" x:FieldModifier="internal" Content="安装 / 更新" Style="{StaticResource PrimaryButtonStyle}" Click="InstallSkill"
-                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentSkillInstall"/>
-                                            <Button x:Name="AgentSkillRemove" x:FieldModifier="internal" Content="卸载…" Style="{StaticResource DangerButtonStyle}" Click="RemoveSkill"
-                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentSkillRemove"/>
-                                        </VariableSizedWrapGrid>
-                                        <TextBlock x:Name="AgentSkillDetail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11"
-                                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                                   AutomationProperties.AutomationId="AgentSkillDetail"/>
+                                        <TextBlock x:Name="AgentSkillDetail" x:FieldModifier="internal"
+                                                   FontFamily="Cascadia Mono" FontSize="11.5"
+                                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                   IsTextSelectionEnabled="True" AutomationProperties.AutomationId="AgentSkillDetail"/>
                                     </StackPanel>
                                 </Border>
-                                <Border x:Name="AgentCliCard" x:FieldModifier="internal" Style="{StaticResource SectionCardStyle}" Visibility="Collapsed">
-                                    <StackPanel x:Name="AgentCliBlock" x:FieldModifier="internal" Spacing="8">
-                                        <Grid ColumnSpacing="8">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Text="命令行工具" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"
-                                                       TextWrapping="Wrap" VerticalAlignment="Center"/>
-                                            <Button Grid.Column="1" x:Name="AgentCliRefresh" x:FieldModifier="internal" Content="刷新" Tag="cli" Click="AgentRefreshClick"
-                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentCliRefresh" AutomationProperties.Name="刷新命令行工具状态"/>
-                                        </Grid>
-                                        <TextBlock Text="把随包的 agent2ssh 加入当前用户的 PATH，即可在新打开的终端中直接运行。"
-                                                   FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
-                                        <TextBlock x:Name="AgentCliState" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                                   AutomationProperties.AutomationId="AgentCliState"/>
-                                        <TextBlock x:Name="AgentCliPath" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11"
-                                                   Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                                   AutomationProperties.AutomationId="AgentCliPath"/>
-                                        <VariableSizedWrapGrid Orientation="Horizontal">
-                                            <Button x:Name="AgentCliInstall" x:FieldModifier="internal" Content="加入 PATH…" Style="{StaticResource PrimaryButtonStyle}" Click="InstallCli"
-                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentCliInstall"/>
-                                            <Button x:Name="AgentCliRemove" x:FieldModifier="internal" Content="从 PATH 移除…" Style="{StaticResource DangerButtonStyle}" Click="RemoveCli"
-                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentCliRemove"/>
-                                        </VariableSizedWrapGrid>
-                                    </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- CLI -->
+                        <Border x:Name="AgentCliCard" x:FieldModifier="internal" Style="{StaticResource SettingsGroupCardStyle}" Visibility="Collapsed">
+                            <StackPanel x:Name="AgentCliBlock" x:FieldModifier="internal">
+                                <Border Style="{StaticResource SettingsCardHeaderStyle}">
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="2">
+                                            <TextBlock Text="命令行工具" FontSize="14" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource Text1Brush}"/>
+                                            <TextBlock Text="把随包的 agent2ssh 加入当前用户的 PATH，即可在新打开的终端中直接运行。"
+                                                       FontSize="12" LineHeight="18" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" x:Name="AgentCliRefresh" x:FieldModifier="internal"
+                                                Content="刷新" Tag="cli" Click="AgentRefreshClick"
+                                                Style="{StaticResource SettingsGhostButtonStyle}" IsEnabled="False"
+                                                VerticalAlignment="Top"
+                                                AutomationProperties.AutomationId="AgentCliRefresh"
+                                                AutomationProperties.Name="刷新命令行工具状态"/>
+                                    </Grid>
                                 </Border>
-                              </StackPanel>
-                            </ScrollViewer>
-                        </Grid>
-                    </Grid>
+                                <StackPanel Padding="16,14" Spacing="10">
+                                    <TextBlock x:Name="AgentCliState" x:FieldModifier="internal" FontSize="12.5"
+                                               Foreground="{StaticResource Text1Brush}" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="AgentCliState"/>
+                                    <Border Style="{StaticResource SettingsMonoContainerStyle}">
+                                        <TextBlock x:Name="AgentCliPath" x:FieldModifier="internal"
+                                                   FontFamily="Cascadia Mono" FontSize="11.5"
+                                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                   IsTextSelectionEnabled="True" AutomationProperties.AutomationId="AgentCliPath"/>
+                                    </Border>
+                                </StackPanel>
+                                <Border Style="{StaticResource SettingsCardFooterStyle}">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Button x:Name="AgentCliInstall" x:FieldModifier="internal" Content="加入 PATH…"
+                                                Style="{StaticResource SettingsPrimaryButtonStyle}" Click="InstallCli"
+                                                IsEnabled="False" AutomationProperties.AutomationId="AgentCliInstall"/>
+                                        <Button Grid.Column="2" x:Name="AgentCliRemove" x:FieldModifier="internal" Content="从 PATH 移除…"
+                                                Style="{StaticResource SettingsDangerButtonStyle}" Click="RemoveCli"
+                                                IsEnabled="False" AutomationProperties.AutomationId="AgentCliRemove"/>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
     </Grid>
 </UserControl>

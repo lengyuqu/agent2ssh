@@ -432,7 +432,7 @@ public sealed partial class MainWindow
     /// <summary>Temporary edge preview: shows a region over the grid and never writes a preference.</summary>
     private void StartPeek(LayoutRegion region)
     {
-        if (!ModePreferences.EdgePeek || LayoutInputBlocked || settingsOpen || paletteOpen ||
+        if (!ModePreferences.EdgePeek || LayoutInputBlocked || paletteOpen ||
             overlay.Region != null || !CanPeekRegion(region)) return;
         overlay = WorkspaceOverlay.Peek(region);
         ApplyLayout();

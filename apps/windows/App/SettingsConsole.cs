@@ -20,6 +20,35 @@ public sealed partial class MainWindow
     private readonly System.Collections.Generic.Dictionary<string, FrameworkElement> preferencePanes = new();
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<TextBox, object> hookedInputs = new();
 
+    internal bool IsSettingsCloseBlocked() => editDialogOpen || managementDialogSubmitting;
+
+    internal double RasterizationScale => Root.XamlRoot?.RasterizationScale ?? 1.0;
+
+    internal XamlRoot DialogXamlRoot(bool preferSettings = false) =>
+        (preferSettings || (settingsOpen && settingsWindow.IsActive)) && SettingsOverlayViewHost.XamlRoot != null
+            ? SettingsOverlayViewHost.XamlRoot
+            : Root.XamlRoot;
+
+    internal Microsoft.UI.WindowId PickerWindowId(bool preferSettings = false) =>
+        preferSettings || (settingsOpen && settingsWindow.IsActive)
+            ? settingsWindow.AppWindow.Id
+            : AppWindow.Id;
+
+    internal void OpenCredentialsFromSettings(object sender, RoutedEventArgs e)
+    {
+        ShowWorkbenchCredentials(sender, e);
+        ActivateMainWindow();
+    }
+
+    internal void ActivateMainWindow()
+    {
+        if (closed || exiting) return;
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter &&
+            presenter.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
+            presenter.Restore();
+        Activate();
+    }
+
     internal void OpenSettingsClick(object sender, RoutedEventArgs e) => OpenSettings(settingsCategory);
 
     internal void OpenSettings(string category)
@@ -30,7 +59,6 @@ public sealed partial class MainWindow
         {
             settingsReturnFocus = FocusManager.GetFocusedElement(Root.XamlRoot);
             settingsOpen = true;
-            SettingsOverlay.Visibility = Visibility.Visible;
             settingsComposing = false;
         }
         var page = category switch
@@ -45,10 +73,11 @@ public sealed partial class MainWindow
             _ => category
         };
         NavigateSettings(page, category);
+        settingsWindow.ShowAndActivate();
         if (opening)
         {
             SettingsSidebar.ClearSearch();
-            Root.DispatcherQueue.TryEnqueue(() =>
+            SettingsOverlayViewHost.DispatcherQueue.TryEnqueue(() =>
             {
                 if (settingsOpen && !closed) SettingsSidebar.FocusSearch();
             });
@@ -87,7 +116,10 @@ public sealed partial class MainWindow
         var tools = ManagementPageViewHost;
         SettingsSidebar.SelectPage(page);
         string title = SettingsNavigation.Title(page);
-        view.Heading.Text = $"设置  /  {title}";
+        view.Heading.Text = title;
+        view.HeadingIcon.Glyph = SettingsNavigation.Icon(page);
+        view.HeadingIconBadge.Background = Views.HexToBrushConverter.Parse(SettingsNavigation.IconTint(page));
+        settingsWindow.UpdateTitle(title);
         AutomationProperties.SetName(SettingsOverlay, $"设置 · {title}");
         settingsCategory = page switch
         {
@@ -119,6 +151,7 @@ public sealed partial class MainWindow
         static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
         tools.Visibility = Visible(settingsTool != null);
         view.ToolsRefresh.Visibility = Visible(settingsTool != null && page is not ("about" or "recordings" or "diagnostics" or "integrations"));
+        settingsWindow.UpdateTitleDragReserve();
         view.Detail.Visibility = Visible(settingsTool == null);
         view.Detail.ChangeView(null, 0, null, true);
         view.SyncSections.Visibility = Visible(page == "configSync");
@@ -131,6 +164,8 @@ public sealed partial class MainWindow
         SettingsConfigPane.Visibility = Visible(settingsCategory == "config");
         SettingsWebDavPane.Visibility = Visible(settingsCategory == "webdav");
         SettingsAlgoPane.Visibility = Visible(page == "connection");
+        if (page == "connection" && target == "algo")
+            view.AlgoExpander.IsExpanded = true;
         SettingsRedactPane.Visibility = Visible(page == "security");
         SettingsWebhookPane.Visibility = Visible(page == "notifications");
         SettingsHighlightPane.Visibility = Visible(page == "terminal");
@@ -143,7 +178,7 @@ public sealed partial class MainWindow
             view.Preferences.Content = content;
             RefreshSettingsPreferences(page);
         }
-        SettingsStatus.Text = page switch
+        SetSettingsStatus(page switch
         {
             "connection" => "SSH 算法偏好只影响新连接",
             "security" => "管理审计、通知和导出中的脱敏规则",
@@ -152,8 +187,8 @@ public sealed partial class MainWindow
             "netcatty" => "从其他工具迁移主机和配置",
             "configSync" => settingsCategory == "webdav" ? "加密备份、下载校验与恢复" : "团队配置、快照与 SSH 配置同步",
             _ => ""
-        };
-        Root.DispatcherQueue.TryEnqueue(HookSettingsComposition);
+        });
+        view.DispatcherQueue.TryEnqueue(HookSettingsComposition);
         if (settingsTool != null)
         {
             settingsTool.Visibility = Visibility.Visible;
@@ -163,7 +198,7 @@ public sealed partial class MainWindow
             if (page == "diagnostics") PaintDiagnostics();
             if (page == "about") PaintHelp();
             if (target == "services")
-                Root.DispatcherQueue.TryEnqueue(() =>
+                view.DispatcherQueue.TryEnqueue(() =>
                 {
                     if (settingsOpen && settingsTool == DiagnosticsPane)
                         tools.RegisteredSettings.Focus(FocusState.Programmatic);
@@ -172,7 +207,7 @@ public sealed partial class MainWindow
         if (preferences) return;
         if (client is not { } source)
         {
-            SettingsStatus.Text = "本地服务尚未连接";
+            SetSettingsStatus("本地服务尚未连接");
             PaintConfig();
             PaintRules();
             PaintWebDav();
@@ -195,6 +230,13 @@ public sealed partial class MainWindow
         }
     }
 
+    private void SetSettingsStatus(string text)
+    {
+        SettingsStatus.Text = text;
+        SettingsOverlayViewHost.SettingsStatusBar.Visibility =
+            string.IsNullOrWhiteSpace(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     internal void CloseSettingsClick(object sender, RoutedEventArgs e) => CloseSettings();
 
     internal void CloseSettings()
@@ -209,21 +251,29 @@ public sealed partial class MainWindow
         }
         settingsOpen = false;
         settingsComposing = false;
-        SettingsOverlay.Visibility = Visibility.Collapsed;
+        settingsWindow.HideWindow();
         var previous = settingsReturnFocus as FrameworkElement;
         settingsReturnFocus = null;
+        if (closed || exiting) return;
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter &&
+            presenter.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
+            return;
         if (previous != null && !ReferenceEquals(previous, Input) && previous.IsLoaded &&
-            previous.Visibility == Visibility.Visible && previous.Focus(FocusState.Programmatic)) return;
+            previous.Visibility == Visibility.Visible && previous.XamlRoot == Root.XamlRoot &&
+            previous.Focus(FocusState.Programmatic)) return;
         FocusTerminal();
     }
 
-    /// <summary>Esc closes the settings surface before the terminal sees the key; while an input
-    /// is composing, Esc belongs to the IME and must not close the overlay.</summary>
-    private bool SettingsKey(VirtualKey key, bool ctrl, bool shift, bool alt)
+    /// <summary>Esc closes the settings window; while an input is composing, Esc belongs to the IME.</summary>
+    internal bool HandleSettingsEscape()
     {
-        if (!settingsOpen || closeDialog || composing || ctrl || shift || alt || key != VirtualKey.Escape) return false;
-        if (settingsComposing || SettingsSidebar.IsSearchComposing) return false;
-        if (SettingsSidebar.ClearSearch()) return true;
+        if (!settingsOpen || closeDialog || composing || settingsComposing || SettingsSidebar.IsSearchComposing)
+            return false;
+        if (SettingsSidebar.ClearSearch())
+        {
+            SettingsSidebar.FocusSearch();
+            return true;
+        }
         CloseSettings();
         return true;
     }

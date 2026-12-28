@@ -29,9 +29,12 @@ internal sealed record RecordingInfo(
     int Height,
     [property: JsonPropertyName("sizeBytes")] long SizeBytes)
 {
-    internal string Detail =>
-        $"{Host} · {CreatedAt.ToLocalTime():MM-dd HH:mm} · {FormatDuration(DurationSeconds)} · " +
+    public string DisplayMeta =>
+        $"{CreatedAt.ToLocalTime():MM-dd HH:mm} · {FormatDuration(DurationSeconds)} · " +
         $"{Width}×{Height} · {ForwardStatus.Bytes(SizeBytes)}";
+
+    internal string Detail =>
+        $"{Host} · {DisplayMeta}";
 
     internal static string FormatDuration(double seconds) => seconds < 60
         ? $"{seconds:N1}s"

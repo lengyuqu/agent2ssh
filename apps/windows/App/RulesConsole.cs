@@ -521,9 +521,9 @@ public sealed partial class MainWindow
     // ── Webhook configuration (F57) + U5 test delivery / latest results ──────
 
     private bool IsWebhookDraftDirty() => webhookConfig != null && WebhookModel.IsDraftDirty(webhookConfig,
-        WebhookUrl.Text, WebhookEventApproval.IsChecked == true, WebhookEventCompleted.IsChecked == true,
-        WebhookEventBlocked.IsChecked == true, WebhookEventAnomaly.IsChecked == true,
-        WebhookEventDiagnostic.IsChecked == true, WebhookSecret.Password);
+        WebhookUrl.Text, WebhookEventApproval.IsOn, WebhookEventCompleted.IsOn,
+        WebhookEventBlocked.IsOn, WebhookEventAnomaly.IsOn,
+        WebhookEventDiagnostic.IsOn, WebhookSecret.Password);
 
     internal void WebhookDraftChanged(object sender, RoutedEventArgs e)
     {
@@ -564,11 +564,11 @@ public sealed partial class MainWindow
             {
                 WebhookUrl.Text = config.Url ?? "";
                 WebhookSecret.Password = "";
-                WebhookEventApproval.IsChecked = config.Events.Contains("approval_required");
-                WebhookEventCompleted.IsChecked = config.Events.Contains("exec_completed");
-                WebhookEventBlocked.IsChecked = config.Events.Contains("exec_blocked");
-                WebhookEventAnomaly.IsChecked = config.Events.Contains("anomaly_detected");
-                WebhookEventDiagnostic.IsChecked = config.Events.Contains("diagnostic_error");
+                WebhookEventApproval.IsOn = config.Events.Contains("approval_required");
+                WebhookEventCompleted.IsOn = config.Events.Contains("exec_completed");
+                WebhookEventBlocked.IsOn = config.Events.Contains("exec_blocked");
+                WebhookEventAnomaly.IsOn = config.Events.Contains("anomaly_detected");
+                WebhookEventDiagnostic.IsOn = config.Events.Contains("diagnostic_error");
             }
             finally { webhookApplying = false; }
             var unknown = config.Events.Where(evt => !WebhookModel.KnownEvents.Contains(evt)).ToArray();
@@ -646,9 +646,9 @@ public sealed partial class MainWindow
             return;
         }
         var events = WebhookModel.BuildEvents(
-            WebhookEventApproval.IsChecked == true, WebhookEventCompleted.IsChecked == true,
-            WebhookEventBlocked.IsChecked == true, WebhookEventAnomaly.IsChecked == true,
-            WebhookEventDiagnostic.IsChecked == true, webhookConfig?.Events);
+            WebhookEventApproval.IsOn, WebhookEventCompleted.IsOn,
+            WebhookEventBlocked.IsOn, WebhookEventAnomaly.IsOn,
+            WebhookEventDiagnostic.IsOn, webhookConfig?.Events);
         string typedSecret = WebhookSecret.Password;
         string? secret = typedSecret.Length > 0 ? typedSecret : webhookSecretKept;
         webhookBusy = true;

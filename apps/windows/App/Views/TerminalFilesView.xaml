@@ -39,15 +39,19 @@
             <TextBlock x:Name="FileTarget" x:FieldModifier="internal" Text="终端文件" VerticalAlignment="Center"
                 FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
             <Button x:Name="FileBrowserSwitch" Grid.Column="1" Content="查看本机" Visibility="Collapsed"
+                Style="{StaticResource GhostButtonStyle}"
                 AutomationProperties.AutomationId="FileBrowserSwitch" Click="SwitchBrowser"
-                Padding="6,3" FontSize="12"/>
+                Padding="7,3" MinHeight="26" FontSize="12"/>
             <Button x:Name="FileExpand" Grid.Column="2" Content="放大" Click="ExpandFilesPanel"
+                Style="{StaticResource GhostButtonStyle}"
                 AutomationProperties.AutomationId="FileExpand" AutomationProperties.Name="放大文件区"
-                Padding="6,3" FontSize="12"/>
+                Padding="7,3" MinHeight="26" FontSize="12"/>
             <Button x:Name="SharedFilesButton" x:FieldModifier="internal" Grid.Column="3" Content="共享…" Click="OpenSharedFileMenu"
+                Style="{StaticResource GhostButtonStyle}"
                 AutomationProperties.AutomationId="SharedFilesButton" AutomationProperties.Name="共享文件操作"
-                ToolTipService.ToolTip="共享批处理与后台托管传输" Padding="6,3" FontSize="12"/>
-            <Button x:Name="FileMore" Grid.Column="4" Content="更多…" Padding="6,3" FontSize="12"
+                ToolTipService.ToolTip="共享批处理与后台托管传输" Padding="7,3" MinHeight="26" FontSize="12"/>
+            <Button x:Name="FileMore" Grid.Column="4" Content="更多…" Padding="7,3" MinHeight="26" FontSize="12"
+                Style="{StaticResource GhostButtonStyle}"
                 AutomationProperties.AutomationId="FileMore" AutomationProperties.Name="更多文件操作">
                 <Button.Flyout>
                     <Flyout x:Name="FileMoreFlyout">
@@ -126,6 +130,7 @@
                 </Grid.ColumnDefinitions>
                 <Button x:Name="FileLocalUp" x:FieldModifier="internal" Padding="6,3" FontSize="12" Content="↑" Tag="local" Click="FileUp" AutomationProperties.Name="本机上一级"/>
                 <TextBox x:Name="FileLocalPath" x:FieldModifier="internal" Grid.Column="1" Tag="local" KeyDown="FilePathKey"
+                    Style="{StaticResource SettingsTextInputStyle}" MinHeight="28" Padding="8,4" FontSize="12"
                     MinWidth="0" TextChanging="FilePathChanging" AutomationProperties.Name="本机目录"/>
                 <Button x:Name="FileLocalGo" x:FieldModifier="internal" Grid.Column="2" Padding="6,3" FontSize="12" Content="前往" Tag="local" Click="FileGo"/>
             </Grid>
@@ -146,7 +151,7 @@
                 <Button x:Name="FileLocalSortModified" x:FieldModifier="internal" Grid.Column="2" Tag="local-modified" Click="FileSortClick" Style="{StaticResource GhostButtonStyle}"
                     MinHeight="24" Padding="4,1" FontSize="11.5" HorizontalAlignment="Right" AutomationProperties.AutomationId="FileLocalSortModified"/>
             </Grid>
-            <Border Grid.Row="2" Background="#0F1623" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="6">
+            <Border Grid.Row="2" Background="{StaticResource SettingsInsetSurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="8">
                 <ListView x:Name="FileLocalList" x:FieldModifier="internal" Tag="local" SelectionMode="Extended"
                     ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
                     KeyDown="PreviewKey"
@@ -173,6 +178,7 @@
                 </Grid.ColumnDefinitions>
                 <Button x:Name="FileRemoteUp" x:FieldModifier="internal" Padding="6,3" FontSize="12" Content="↑" Tag="remote" Click="FileUp" AutomationProperties.Name="远端上一级"/>
                 <TextBox x:Name="FileRemotePath" x:FieldModifier="internal" Grid.Column="1" Tag="remote" KeyDown="FilePathKey"
+                    Style="{StaticResource SettingsTextInputStyle}" MinHeight="28" Padding="8,4" FontSize="12"
                     MinWidth="0" TextChanging="FilePathChanging" AutomationProperties.Name="远端目录"/>
                 <Button x:Name="FileRemoteGo" x:FieldModifier="internal" Grid.Column="2" Padding="6,3" FontSize="12" Content="前往" Tag="remote" Click="FileGo"/>
                 <Button x:Name="FileTerminalDirectory" x:FieldModifier="internal" Grid.Column="3" Content="⌂" Padding="6,3" FontSize="13"
@@ -210,7 +216,7 @@
                 <Button x:Name="FileRemoteSortModified" x:FieldModifier="internal" Grid.Column="2" Tag="remote-modified" Click="FileSortClick" Style="{StaticResource GhostButtonStyle}"
                     MinHeight="24" Padding="4,1" FontSize="11.5" HorizontalAlignment="Right" AutomationProperties.AutomationId="FileRemoteSortModified"/>
             </Grid>
-            <Border Grid.Row="2" Background="#0F1623" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="6">
+            <Border Grid.Row="2" Background="{StaticResource SettingsInsetSurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="8">
                 <ListView x:Name="FileRemoteList" x:FieldModifier="internal" Tag="remote" SelectionMode="Extended"
                     ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
                     KeyDown="PreviewKey"

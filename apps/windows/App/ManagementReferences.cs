@@ -251,6 +251,7 @@ public sealed partial class MainWindow
 
             inventory = current with { Hosts = hosts };
             CloseSettings();
+            ActivateMainWindow();
             LocatePaletteHost(host, transient: true);
             ShowReferenceNotice(controls, $"已在侧栏定位 {host.Name}");
         }

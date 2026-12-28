@@ -28,7 +28,7 @@ public sealed partial class MainWindow
     private bool WebDavOperationBusy => webDavBusy || WebDavQuickSyncBusy || AutoBackupBusy;
 
     private bool WebDavFormEdited() => WebDavModel.FormEdited(webDavFormTarget,
-        new WebDavTarget(WebDavUrl.Text, WebDavUsername.Text, WebDavRemotePath.Text, WebDavEnabled.IsChecked == true),
+        new WebDavTarget(WebDavUrl.Text, WebDavUsername.Text, WebDavRemotePath.Text, WebDavEnabled.IsOn),
         WebDavPassword.Password.Length > 0 || WebDavSyncPassword.Password.Length > 0,
         WebDavClearPassword.IsChecked == true || WebDavClearSyncPassword.IsChecked == true);
 
@@ -44,7 +44,7 @@ public sealed partial class MainWindow
         webDavNotice = null;
         if (closed || WebDavStatusText == null) return;
         webDavFormTarget = EmptyWebDavForm;
-        WebDavEnabled.IsChecked = false;
+        WebDavEnabled.IsOn = false;
         WebDavUrl.Text = "";
         WebDavUsername.Text = "";
         WebDavRemotePath.Text = "";
@@ -108,7 +108,7 @@ public sealed partial class MainWindow
     private void FillWebDavFields(DesktopWebDavConfigView view)
     {
         webDavFormTarget = view.Target;
-        WebDavEnabled.IsChecked = view.Enabled;
+        WebDavEnabled.IsOn = view.Enabled;
         WebDavUrl.Text = view.Url;
         WebDavUsername.Text = view.Username ?? "";
         WebDavRemotePath.Text = view.RemotePath;
@@ -177,7 +177,7 @@ public sealed partial class MainWindow
         JsonObject body;
         try
         {
-            body = WebDavModel.BuildUpdate(WebDavEnabled.IsChecked == true, WebDavUrl.Text, WebDavUsername.Text,
+            body = WebDavModel.BuildUpdate(WebDavEnabled.IsOn, WebDavUrl.Text, WebDavUsername.Text,
                 WebDavRemotePath.Text, WebDavPassword.Password, WebDavClearPassword.IsChecked == true,
                 WebDavSyncPassword.Password, WebDavClearSyncPassword.IsChecked == true);
         }

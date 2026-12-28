@@ -1,6 +1,27 @@
+﻿function Get-ReviewSettingsWindow($main) {
+    $root = [Windows.Automation.AutomationElement]::RootElement
+    $pidCondition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty,
+        $main.Current.ProcessId
+    )
+    $windows = $root.FindAll([Windows.Automation.TreeScope]::Children, $pidCondition)
+    foreach ($window in $windows) {
+        $name = $window.Current.Name
+        if ($name -like '设置*' -and !$window.Current.IsOffscreen) {
+            return $window
+        }
+    }
+    return $null
+}
+
 function Get-ReviewSettingsControl($main, [string]$id) {
     $property = [Windows.Automation.AutomationElement]::AutomationIdProperty
     $condition = [Windows.Automation.PropertyCondition]::new($property, $id)
+    $searchRoot = Get-ReviewSettingsWindow $main
+    if ($searchRoot) {
+        $control = $searchRoot.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+        if ($control -and !$control.Current.IsOffscreen) { return $control }
+    }
     $control = $main.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
     if ($control -and !$control.Current.IsOffscreen) { $control }
 }
@@ -37,8 +58,22 @@ function Open-ReviewSettingsPage($main, [string]$query, [string]$resultId) {
 }
 
 function Close-ReviewSettings($main) {
-    if (!(Get-ReviewSettingsControl $main SettingsSearch)) { return }
-    (Wait-ReviewSettingsControl $main SettingsClose).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $win = Get-ReviewSettingsWindow $main
+    if ($win) {
+        $windowPattern = $null
+        if ($win.TryGetCurrentPattern([Windows.Automation.WindowPattern]::Pattern, [ref]$windowPattern)) {
+            $windowPattern.Close()
+        } else {
+            $close = Get-ReviewSettingsControl $main SettingsClose
+            if ($close) {
+                $close.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            }
+        }
+    } elseif (Get-ReviewSettingsControl $main SettingsClose) {
+        (Wait-ReviewSettingsControl $main SettingsClose).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    } else {
+        return
+    }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ((Get-ReviewSettingsControl $main SettingsSearch) -and $timer.Elapsed.TotalSeconds -lt 12) {
         Start-Sleep -Milliseconds 100

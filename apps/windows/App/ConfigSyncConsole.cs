@@ -113,7 +113,7 @@ public sealed partial class MainWindow
             string? path = string.IsNullOrWhiteSpace(ConfigExportPath.Text) ? null : ConfigExportPath.Text.Trim();
             if (path == null)
             {
-                var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id);
+                var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(PickerWindowId(preferSettings: true));
                 picker.SuggestedFileName = $"agent2ssh-team-{DateTime.Now:yyyyMMdd-HHmmss}.json";
                 picker.FileTypeChoices.Add("团队配置 JSON", new[] { ".json" });
                 var file = await picker.PickSaveFileAsync();
@@ -152,7 +152,7 @@ public sealed partial class MainWindow
         if (client is not { } source || configBusy) return;
         try
         {
-            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
+            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(PickerWindowId(preferSettings: true));
             picker.FileTypeFilter.Add(".json");
             var file = await picker.PickSingleFileAsync();
             if (file == null) return;

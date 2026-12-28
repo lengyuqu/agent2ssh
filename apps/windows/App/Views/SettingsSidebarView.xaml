@@ -6,56 +6,150 @@
     AutomationProperties.Name="设置导航">
     <UserControl.Resources>
         <Style x:Key="SettingsSidebarRowStyle" TargetType="ListViewItem">
-            <Setter Property="MinHeight" Value="31"/>
-            <Setter Property="Padding" Value="10,4,8,4"/>
+            <Setter Property="MinHeight" Value="34"/>
+            <Setter Property="Padding" Value="8,5,10,5"/>
+            <Setter Property="Margin" Value="2,1"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="Foreground" Value="#C8D3E3"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="UseSystemFocusVisuals" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListViewItem">
+                        <Grid x:Name="RootGrid" Background="Transparent" Margin="{TemplateBinding Margin}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal"/>
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="ItemSurface.Background" Value="#10FFFFFF"/>
+                                            <Setter Target="ContentPresenter.Foreground" Value="#F1F5F9"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="ItemSurface.Background" Value="#18FFFFFF"/>
+                                            <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Selected">
+                                        <VisualState.Setters>
+                                            <Setter Target="ItemSurface.Background" Value="{StaticResource SettingsRowSelectedBrush}"/>
+                                            <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="SelectedPointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="ItemSurface.Background" Value="#26FFFFFF"/>
+                                            <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="SelectedPressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="ItemSurface.Background" Value="#22FFFFFF"/>
+                                            <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootGrid.Opacity" Value="0.45"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <Border x:Name="ItemSurface"
+                                    Background="Transparent"
+                                    CornerRadius="{TemplateBinding CornerRadius}"/>
+                            <ContentPresenter x:Name="ContentPresenter"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              ContentTransitions="{TemplateBinding ContentTransitions}"
+                                              Foreground="{TemplateBinding Foreground}"
+                                              Padding="{TemplateBinding Padding}"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
+
         <DataTemplate x:Key="SettingsPageRowTemplate">
-            <Grid ColumnSpacing="9">
+            <Grid ColumnSpacing="10">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="19"/>
+                    <ColumnDefinition Width="22"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
-                <FontIcon Glyph="{Binding Icon}" FontSize="14"/>
-                <TextBlock Grid.Column="1" Text="{Binding Title}" VerticalAlignment="Center"
+                <Border Width="22" Height="22" CornerRadius="6"
+                        Background="{Binding IconTint, Converter={StaticResource HexToBrushConverter}}"
+                        VerticalAlignment="Center">
+                    <FontIcon Glyph="{Binding Icon}" FontSize="11.5" Foreground="White"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              AutomationProperties.AccessibilityView="Raw"/>
+                </Border>
+                <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="13"
+                           FontWeight="Normal" VerticalAlignment="Center"
                            TextTrimming="CharacterEllipsis"/>
             </Grid>
         </DataTemplate>
+
         <DataTemplate x:Key="SettingsTargetRowTemplate">
-            <Grid ColumnSpacing="9">
+            <Grid ColumnSpacing="10">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="19"/>
+                    <ColumnDefinition Width="22"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
-                <FontIcon Glyph="{Binding Icon}" FontSize="14" VerticalAlignment="Center"/>
-                <StackPanel Grid.Column="1" Spacing="2" Margin="0,2">
-                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap"/>
+                <Border Width="22" Height="22" CornerRadius="6"
+                        Background="{Binding IconTint, Converter={StaticResource HexToBrushConverter}}"
+                        VerticalAlignment="Center">
+                    <FontIcon Glyph="{Binding Icon}" FontSize="11.5" Foreground="White"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                              AutomationProperties.AccessibilityView="Raw"/>
+                </Border>
+                <StackPanel Grid.Column="1" Spacing="1" Margin="0,1">
+                    <TextBlock Text="{Binding Title}" FontSize="12.5" FontWeight="Medium" TextWrapping="Wrap"/>
                     <TextBlock Text="{Binding Page.Title}" FontSize="11" TextWrapping="Wrap"
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                               Foreground="{StaticResource Text3Brush}"/>
                 </StackPanel>
             </Grid>
         </DataTemplate>
     </UserControl.Resources>
-    <Grid Padding="8,10,8,8" RowSpacing="5">
+
+    <Grid Padding="10,4,10,12" RowSpacing="8">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-        <Grid Margin="2,0">
-            <TextBox x:Name="SearchBox" PlaceholderText="搜索设置，如 MCP" MinWidth="0" Padding="29,5,5,5"
+
+        <Grid>
+            <TextBox x:Name="SearchBox" PlaceholderText="搜索设置…" MinWidth="0"
+                     Style="{StaticResource SettingsSearchBoxStyle}"
                      TextChanged="SearchChanged" PreviewKeyDown="SearchPreviewKeyDown"
                      AutomationProperties.AutomationId="SettingsSearch"
                      AutomationProperties.Name="搜索设置"/>
-            <FontIcon Glyph="&#xE721;" FontSize="13" Margin="9,0,0,0"
+            <FontIcon Glyph="&#xE721;" FontSize="12" Margin="10,0,0,0"
                       HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
-                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                      Foreground="{StaticResource Text3Brush}"
                       AutomationProperties.AccessibilityView="Raw"/>
+            <Button x:Name="SearchClearButton" Click="ClearSearchClick"
+                    Visibility="Collapsed" Width="22" Height="22" MinHeight="22"
+                    Margin="0,0,5,0" Padding="0" CornerRadius="5"
+                    HorizontalAlignment="Right" VerticalAlignment="Center"
+                    Style="{StaticResource GhostButtonStyle}"
+                    AutomationProperties.AutomationId="SettingsSearchClear"
+                    AutomationProperties.Name="清除搜索"
+                    ToolTipService.ToolTip="清除搜索 (Esc)">
+                <FontIcon Glyph="&#xE711;" FontSize="9.5" Foreground="{StaticResource Text2Brush}"/>
+            </Button>
         </Grid>
+
         <ListView Grid.Row="1" x:Name="PageList" SelectionMode="Single" IsItemClickEnabled="True"
                   SelectionChanged="PageSelectionChanged" ItemClick="PageClicked"
                   ContainerContentChanging="PageContainerChanging"
                   ItemContainerStyle="{StaticResource SettingsSidebarRowStyle}"
                   ItemTemplate="{StaticResource SettingsPageRowTemplate}"
+                  Padding="0,2,0,8"
                   ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                   AutomationProperties.AutomationId="SettingsCategories"
                   AutomationProperties.Name="设置分类">
@@ -68,32 +162,49 @@
                 <GroupStyle>
                     <GroupStyle.HeaderContainerStyle>
                         <Style TargetType="ListViewHeaderItem">
-                            <Setter Property="MinHeight" Value="27"/>
+                            <Setter Property="MinHeight" Value="24"/>
                             <Setter Property="Padding" Value="0"/>
-                            <Setter Property="Margin" Value="0,4,0,0"/>
+                            <Setter Property="Margin" Value="0,6,0,0"/>
                         </Style>
                     </GroupStyle.HeaderContainerStyle>
                     <GroupStyle.HeaderTemplate>
                         <DataTemplate>
-                            <TextBlock Text="{Binding Title}" Margin="8,2,2,0" FontSize="12" FontWeight="SemiBold"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
+                            <TextBlock Text="{Binding Title}" Margin="10,6,6,3"
+                                       FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
                                        AutomationProperties.HeadingLevel="Level2"/>
                         </DataTemplate>
                     </GroupStyle.HeaderTemplate>
                 </GroupStyle>
             </ListView.GroupStyle>
         </ListView>
+
         <ListView Grid.Row="1" x:Name="ResultList" SelectionMode="Single" IsItemClickEnabled="True"
                   Visibility="Collapsed" ItemClick="SearchResultClicked" PreviewKeyDown="ResultPreviewKeyDown"
                   ContainerContentChanging="ResultContainerChanging"
                   ItemContainerStyle="{StaticResource SettingsSidebarRowStyle}"
+                  Padding="0,2,0,8"
                   ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                   AutomationProperties.AutomationId="SettingsSearchResults"
                   AutomationProperties.Name="设置搜索结果"/>
-        <TextBlock Grid.Row="1" x:Name="EmptySearch" Text="没有匹配的设置" Visibility="Collapsed"
-                   Margin="9,10,5,0" VerticalAlignment="Top" TextWrapping="Wrap"
-                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                   AutomationProperties.AutomationId="SettingsSearchEmpty"
-                   AutomationProperties.LiveSetting="Polite"/>
+
+        <StackPanel Grid.Row="1" x:Name="EmptySearchPanel" Visibility="Collapsed"
+                    HorizontalAlignment="Center" VerticalAlignment="Top"
+                    Margin="12,38,12,0" Spacing="8">
+            <Border Width="38" Height="38" CornerRadius="19"
+                    Background="{StaticResource SettingsCardBrush}"
+                    BorderBrush="{StaticResource SettingsCardBorderBrush}" BorderThickness="1"
+                    HorizontalAlignment="Center">
+                <FontIcon Glyph="&#xE721;" FontSize="15" Foreground="{StaticResource Text3Brush}"/>
+            </Border>
+            <TextBlock x:Name="EmptySearch" Text="没有匹配的设置"
+                       FontSize="13" FontWeight="Medium" HorizontalAlignment="Center"
+                       Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                       AutomationProperties.AutomationId="SettingsSearchEmpty"
+                       AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock Text="尝试搜索 MCP、算法、WebDAV 或 布局"
+                       FontSize="11.5" HorizontalAlignment="Center" TextAlignment="Center"
+                       Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"/>
+        </StackPanel>
     </Grid>
 </UserControl>

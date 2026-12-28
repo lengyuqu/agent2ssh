@@ -214,6 +214,7 @@ public sealed partial class MainWindow
     {
         if (closed || exiting || closeDialog || editDialogOpen) return;
         if (settingsOpen) CloseSettings();
+        ActivateMainWindow();
         offlineDemoOpen = true;
         DemoTab.Header = "离线终端演示";
         SelectTerminalTab(null);

@@ -6,7 +6,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
+using Windows.UI;
 
 namespace Agent2SSHNative;
 
@@ -53,31 +55,49 @@ public sealed partial class MainWindow
     {
         var toggle = new ToggleSwitch
         {
-            Header = "关闭主窗口时最小化到任务栏",
             IsOn = settingsMinimizeOnClose,
-            OnContent = "保留会话并继续运行",
-            OffContent = "按退出流程关闭客户端"
+            MinWidth = 0,
+            OnContent = "",
+            OffContent = "",
+            HorizontalAlignment = HorizontalAlignment.Right
         };
         AutomationProperties.SetAutomationId(toggle, "SettingsMinimizeOnClose");
+        AutomationProperties.SetName(toggle, "关闭主窗口时最小化到任务栏");
+
         var feedback = PreferenceStatus("SettingsLifecycleStatus");
+        feedback.Margin = new Thickness(18, 0, 18, 12);
         feedback.Text = settingsLifecycleNotice ?? "";
         toggle.Toggled += (_, _) =>
         {
             settingsMinimizeOnClose = toggle.IsOn;
             settingsLifecycleNotice = SaveSettingsPreference("close-to-taskbar", settingsMinimizeOnClose.ToString());
-            feedback.Text = settingsLifecycleNotice ?? "已保存";
+            feedback.Text = settingsLifecycleNotice ?? (settingsMinimizeOnClose
+                ? "已保存：关闭主窗口时最小化到任务栏"
+                : "已保存：关闭主窗口时按退出流程处理");
         };
-        var window = PreferenceSection("关闭主窗口",
-            "最小化时继续运行终端与客户端传输。点击任务栏图标恢复窗口。");
-        window.Children.Add(toggle);
-        window.Children.Add(feedback);
 
-        var exit = PreferenceSection("退出客户端",
-            "退出前会检查本地会话、传输与草稿。共享 daemon 继续运行。");
+        var windowSection = new StackPanel();
+        windowSection.Children.Add(UiTheme.SettingsSectionTitle("窗口行为"));
+        var windowBody = new StackPanel();
+        windowBody.Children.Add(UiTheme.SettingsRow(
+            "关闭主窗口时最小化到任务栏",
+            "开启后保留终端会话与客户端传输，点击任务栏图标恢复窗口。",
+            toggle));
+        windowBody.Children.Add(feedback);
+        windowSection.Children.Add(UiTheme.SettingsGroup(windowBody));
+
+        var exitSection = new StackPanel();
+        exitSection.Children.Add(UiTheme.SettingsSectionTitle("退出与后台"));
         var exitButton = PreferenceButton("退出客户端…", "SettingsExitClient");
+        UiTheme.StyleButton(exitButton, "SettingsDangerButtonStyle");
         exitButton.Click += async (_, _) => await RequestMainWindowExitAsync(allowMinimize: false);
-        exit.Children.Add(exitButton);
-        return PreferencePage(window, exit);
+        exitSection.Children.Add(UiTheme.SettingsGroup(
+            UiTheme.SettingsRow(
+                "退出客户端",
+                "退出前检查本地会话、传输与草稿。共享 daemon 服务会继续在后台运行。",
+                exitButton)));
+
+        return PreferencePage(windowSection, exitSection);
     }
 
     private bool TryMinimizeOnWindowClose()
@@ -103,30 +123,84 @@ public sealed partial class MainWindow
             MaximumSettingsTerminalSize - MinimumSettingsTerminalSize + 1).ToArray();
         var sizePicker = new ComboBox
         {
-            Header = "默认终端字号",
             ItemsSource = sizes,
             SelectedItem = settingsTerminalSize,
-            MinWidth = 144
+            MinWidth = 96
         };
         AutomationProperties.SetAutomationId(sizePicker, "SettingsTerminalFontSize");
-        var sample = new TextBlock
+        AutomationProperties.SetName(sizePicker, "默认终端字号");
+
+        var reset = PreferenceButton("恢复默认", "SettingsTerminalFontReset");
+        UiTheme.StyleButton(reset, "SettingsGhostButtonStyle");
+        var sizeControls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        sizeControls.Children.Add(sizePicker);
+        sizeControls.Children.Add(reset);
+
+        var sampleText = new TextBlock
         {
-            Text = "user@host:~$ ls   中文   0123456789",
             FontFamily = new FontFamily("Cascadia Mono"),
             FontSize = settingsTerminalSize,
             TextWrapping = TextWrapping.Wrap,
             Foreground = UiTheme.Text1Brush
         };
+        sampleText.Inlines.Add(new Run { Text = "user@host", Foreground = new SolidColorBrush(Color.FromArgb(0xFF, 0x34, 0xD3, 0x99)) });
+        sampleText.Inlines.Add(new Run { Text = ":", Foreground = UiTheme.Text3Brush });
+        sampleText.Inlines.Add(new Run { Text = "~/app", Foreground = new SolidColorBrush(Color.FromArgb(0xFF, 0x60, 0xA5, 0xFA)) });
+        sampleText.Inlines.Add(new Run { Text = "$ ", Foreground = UiTheme.ActionBrush });
+        sampleText.Inlines.Add(new Run { Text = "ls   中文   0123456789", Foreground = UiTheme.Text1Brush });
+
+        var metaLabel = new TextBlock
+        {
+            Text = $"Cascadia Mono · {settingsTerminalSize} px",
+            FontFamily = new FontFamily("Cascadia Mono"),
+            FontSize = 11,
+            Foreground = UiTheme.Text3Brush,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var dots = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var hex in new[] { Color.FromArgb(0x88, 0xFF, 0x5F, 0x56), Color.FromArgb(0x88, 0xFF, 0xBD, 0x2E), Color.FromArgb(0x88, 0x27, 0xC9, 0x3F) })
+            dots.Children.Add(new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = new SolidColorBrush(hex) });
+        var terminalChrome = new Grid
+        {
+            Padding = new Thickness(12, 7, 12, 7),
+            Background = new SolidColorBrush(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(0, 0, 0, 1)
+        };
+        terminalChrome.Children.Add(dots);
+        terminalChrome.Children.Add(metaLabel);
+
+        var bodyWrap = new StackPanel { Padding = new Thickness(14, 12, 14, 14), Spacing = 4 };
+        bodyWrap.Children.Add(sampleText);
+
+        var previewStack = new StackPanel();
+        previewStack.Children.Add(terminalChrome);
+        previewStack.Children.Add(bodyWrap);
+
+        var previewSurface = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(0xFF, 0x08, 0x0B, 0x12)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Child = previewStack
+        };
+        var previewWrap = new StackPanel { Spacing = 8, Padding = new Thickness(16, 12, 16, 16) };
+        previewWrap.Children.Add(previewSurface);
+
         var fontStatus = PreferenceStatus("SettingsTerminalFontStatus");
         fontStatus.Text = settingsFontNotice ?? "";
-        var reset = PreferenceButton("恢复默认字号", "SettingsTerminalFontReset");
+        previewWrap.Children.Add(fontStatus);
+
         void ApplySize(int size)
         {
             settingsTerminalSize = size;
             ChangeFont(size);
-            sample.FontSize = size;
+            sampleText.FontSize = size;
+            metaLabel.Text = $"Cascadia Mono · {size} px";
             settingsFontNotice = SaveSettingsPreference("terminal-font-size", size.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            fontStatus.Text = settingsFontNotice ?? "已保存";
+            fontStatus.Text = settingsFontNotice ?? $"已保存 · {size} px";
         }
         sizePicker.SelectionChanged += (_, _) =>
         {
@@ -139,23 +213,27 @@ public sealed partial class MainWindow
             else
                 ApplySize(DefaultSettingsTerminalSize);
         };
-        var terminal = PreferenceSection("终端",
-            "立即应用到主窗口的终端。终端工具栏仍可临时缩放，点击工具栏里的字号可回到此设置。");
-        terminal.Children.Add(sizePicker);
-        terminal.Children.Add(UiTheme.Card(sample));
-        terminal.Children.Add(reset);
-        terminal.Children.Add(fontStatus);
+
+        var terminalSection = new StackPanel();
+        terminalSection.Children.Add(UiTheme.SettingsSectionTitle("终端字体"));
+        terminalSection.Children.Add(UiTheme.SettingsGroup(
+            UiTheme.SettingsRow(
+                "默认终端字号",
+                "即时应用于主窗口终端。工具栏仍可临时缩放，点击字号即可回到此默认值。",
+                sizeControls),
+            previewWrap));
 
         var modes = Enum.GetValues<LayoutMode>();
         var modePicker = new ComboBox
         {
-            Header = "工作区布局",
             ItemsSource = modes.Select(ModeTitle).ToArray(),
-            MinWidth = 144
+            MinWidth = 148
         };
         settingsLayoutPicker = modePicker;
         settingsLayoutStatus = PreferenceStatus("SettingsLayoutStatus");
+        settingsLayoutStatus.Margin = new Thickness(18, 0, 18, 12);
         AutomationProperties.SetAutomationId(modePicker, "SettingsWorkspaceLayout");
+        AutomationProperties.SetName(modePicker, "工作区布局");
         modePicker.SelectionChanged += (_, _) =>
         {
             if (!syncingSettingsLayout && modePicker.SelectedIndex >= 0)
@@ -165,11 +243,18 @@ public sealed partial class MainWindow
             }
         };
         RefreshAppearanceSettingsLayout();
-        var workspace = PreferenceSection("工作区",
-            "每种布局单独记住面板显隐和尺寸。");
-        workspace.Children.Add(modePicker);
-        workspace.Children.Add(settingsLayoutStatus);
-        return PreferencePage(terminal, workspace);
+
+        var workspaceSection = new StackPanel();
+        workspaceSection.Children.Add(UiTheme.SettingsSectionTitle("工作区布局"));
+        var workspaceBody = new StackPanel();
+        workspaceBody.Children.Add(UiTheme.SettingsRow(
+            "默认布局模式",
+            "标准、紧凑、专注三种模式分别记住面板显隐与尺寸。",
+            modePicker));
+        workspaceBody.Children.Add(settingsLayoutStatus);
+        workspaceSection.Children.Add(UiTheme.SettingsGroup(workspaceBody));
+
+        return PreferencePage(terminalSection, workspaceSection);
     }
 
     private void RefreshAppearanceSettingsLayout()
@@ -232,10 +317,10 @@ public sealed partial class MainWindow
         int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out size) &&
         size is >= MinimumSettingsTerminalSize and <= MaximumSettingsTerminalSize;
 
-    private static StackPanel PreferencePage(params StackPanel[] sections)
+    private static StackPanel PreferencePage(params UIElement[] sections)
     {
-        var page = new StackPanel { Spacing = 12 };
-        foreach (var section in sections) page.Children.Add(UiTheme.Card(section));
+        var page = new StackPanel { Spacing = 18 };
+        foreach (var section in sections) page.Children.Add(section);
         return page;
     }
 
@@ -246,7 +331,7 @@ public sealed partial class MainWindow
         {
             Text = title,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            FontSize = 15,
+            FontSize = 14,
             Foreground = UiTheme.Text1Brush
         });
         if (detail.Length > 0) section.Children.Add(PreferenceText(detail));
@@ -256,6 +341,7 @@ public sealed partial class MainWindow
     private static TextBlock PreferenceText(string text) => new()
     {
         Text = text,
+        FontSize = 12,
         TextWrapping = TextWrapping.Wrap,
         Foreground = UiTheme.Text2Brush
     };

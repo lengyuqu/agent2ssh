@@ -18,6 +18,8 @@ internal sealed record ConfigSnapshotInfo(
     [property: JsonPropertyName("created_at")] DateTimeOffset? CreatedAt,
     string[] Files)
 {
+    public string DisplayLabel => string.IsNullOrWhiteSpace(Label) ? "未命名快照" : Label!;
+    public string DisplayMeta => $"{(CreatedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "时间未知")} · {Files.Length} 个文件";
     public override string ToString()
     {
         string when = CreatedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) ?? "时间未知";
@@ -34,6 +36,7 @@ internal sealed record DeletedResult(bool Deleted);
 
 internal sealed record ConfigTemplateInfo(string Id, string Name, string Description, string[] Files)
 {
+    public string DisplayFiles => string.Join(" · ", Files);
     public override string ToString() => $"{Name}（{Id}）· {Description}";
 }
 

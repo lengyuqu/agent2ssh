@@ -15,9 +15,12 @@ public sealed partial class SettingsOverlayView : UserControl
     private void RefreshManagement(object sender, RoutedEventArgs e) => owner?.RefreshManagement(sender, e);
     private void ImportNetcatty(object sender, RoutedEventArgs e) => owner?.ImportNetcatty(sender, e);
     private void ImportHosts(object sender, RoutedEventArgs e) => owner?.ImportHosts(sender, e);
-    private void ShowCredentials(object sender, RoutedEventArgs e) => owner?.ShowWorkbenchCredentials(sender, e);
+    private void ShowCredentials(object sender, RoutedEventArgs e) => owner?.OpenCredentialsFromSettings(sender, e);
     private void ShowConfig(object sender, RoutedEventArgs e) => owner?.OpenSettings("config");
     private void ShowWebDav(object sender, RoutedEventArgs e) => owner?.OpenSettings("webdav");
+    private void ShowProxies(object sender, RoutedEventArgs e) => owner?.OpenSettings("proxies");
+    private void ShowTrust(object sender, RoutedEventArgs e) => owner?.OpenSettings("trust");
+    private void ShowKeys(object sender, RoutedEventArgs e) => owner?.OpenSettings("keys");
 
     private void ConfigImportPathChanged(object sender, TextChangedEventArgs e) => owner?.ConfigImportPathChanged(sender, e);
     private void BrowseConfigImport(object sender, RoutedEventArgs e) => owner?.BrowseConfigImport(sender, e);

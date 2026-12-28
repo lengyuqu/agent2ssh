@@ -55,7 +55,6 @@ public sealed partial class MainWindow
     {
         if (closed || closeDialog) return;
         if (paletteOpen) { PaletteInput.Focus(FocusState.Programmatic); return; }
-        if (settingsOpen) CloseSettings();
         paletteReturnFocus = FocusManager.GetFocusedElement(Root.XamlRoot) as FrameworkElement;
         paletteOpen = true;
         CommandPaletteOverlay.Visibility = Visibility.Visible;

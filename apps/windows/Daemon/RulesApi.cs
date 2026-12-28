@@ -31,6 +31,8 @@ internal sealed record RedactRuleInfo(
     [property: JsonPropertyName("is_builtin")] bool IsBuiltin)
 {
     internal string Origin => IsBuiltin ? "内置" : "自定义";
+    public string DisplayReplacement => Replacement.Length == 0 ? "（删除）" : Replacement;
+    public string DisplayOrigin => Origin;
     public override string ToString() => $"{Pattern}  →  {(Replacement.Length == 0 ? "（删除）" : Replacement)}  ·  {Origin}";
 }
 
@@ -44,7 +46,24 @@ internal sealed record HighlightRule(
 {
     internal string State => Enabled ? "已启用" : "已禁用";
     internal string Flags => (IsRegex ? "正则" : "文本") + (IsCaseSensitive ? " · 区分大小写" : " · 不区分大小写");
+    public string DisplayState => State;
+    public string DisplayFlags => Flags;
+    public string SafeColorHex => IsValidHexColor(Color) ? Color.Trim() : "#64748B";
     public override string ToString() => $"{Name} · {Keyword} · {Color} · {State} · {Flags}";
+
+    private static bool IsValidHexColor(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        string trimmed = value.Trim();
+        string hex = trimmed.StartsWith('#') ? trimmed[1..] : trimmed;
+        if (hex.Length is not (3 or 6 or 8)) return false;
+        foreach (char c in hex)
+        {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                return false;
+        }
+        return true;
+    }
 }
 
 internal sealed record WebhookConfig(

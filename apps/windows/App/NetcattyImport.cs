@@ -21,7 +21,7 @@ namespace Agent2SSHNative;
 /// </summary>
 public sealed partial class MainWindow
 {
-    private TextBlock ImportNotice => settingsOpen ? SettingsStatus : HostManagementNotice;
+    private TextBlock ImportNotice => settingsOpen && settingsWindow.IsActive ? SettingsStatus : HostManagementNotice;
     private bool netcattyBusy;
 
     internal void ImportNetcatty(object sender, RoutedEventArgs e) => _ = NetcattyDialog();

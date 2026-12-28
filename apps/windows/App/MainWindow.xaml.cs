@@ -14,6 +14,7 @@ public sealed partial class MainWindow : Window
 {
     internal static MainWindow? Active { get; private set; }
     private VtSession? demoTerminal;
+    private readonly SettingsWindow settingsWindow;
     private readonly TerminalSurface demoSurface = new();
     private TerminalSurface activeSurface => currentPane?.View ?? demoSurface;
     private Grid Surface => activeSurface.Surface;
@@ -44,6 +45,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        settingsWindow = new SettingsWindow(this);
         CommandPaletteViewHost.Bind(this);
         SettingsOverlayViewHost.Bind(this);
         RegisteredHubViewHost.Bind(this);
@@ -133,6 +135,7 @@ public sealed partial class MainWindow : Window
             RecordingWindow.CloseAll();
             PlaybooksWindow.ForceCloseForExit();
             ExecutionWindow.CloseIfOpen();
+            settingsWindow.ForceCloseForExit();
             topologyWindow?.Close();
             approvalPolicyWindow?.ForceClose();
             localEnvironmentEditor?.ForceClose();

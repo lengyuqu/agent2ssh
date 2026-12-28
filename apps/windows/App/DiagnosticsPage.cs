@@ -121,7 +121,7 @@ public sealed partial class MainWindow
         {
             // Same picker package the file panel uses: it is bound to this window, which the
             // WinRT one would need interop for.
-            var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(AppWindow.Id);
+            var picker = new Microsoft.Windows.Storage.Pickers.FileSavePicker(PickerWindowId(preferSettings: true));
             picker.SuggestedFileName = $"agent2ssh-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.log";
             picker.FileTypeChoices.Add("日志", new[] { ".log" });
             var file = await picker.PickSaveFileAsync();

@@ -16,7 +16,8 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    private FrameworkElement? ActiveManagementPane => settingsOpen ? settingsTool :
+    private FrameworkElement? ActiveManagementPane =>
+        settingsOpen && (settingsWindow.IsActive || ManagementPage.Visibility != Visibility.Visible) ? settingsTool :
         ManagementPage.Visibility == Visibility.Visible ? CredentialsPane : null;
 
     private HostGroup[] hostGroups = [];
@@ -329,7 +330,8 @@ public sealed partial class MainWindow
         CancelManagementReferenceLocation();
         var source = connection.Client;
         var ct = connection.Token;
-        var notice = settingsOpen || ManagementPage.Visibility == Visibility.Visible ? ManagementStatus :
+        var notice = settingsOpen && (settingsWindow.IsActive || ManagementPage.Visibility != Visibility.Visible) ||
+            ManagementPage.Visibility == Visibility.Visible ? ManagementStatus :
             !remotePage && !TerminalContentVisible ? WorkspaceHostNotice : HostManagementNotice;
         notice.Text = "";
         UpdateManagementActions();
@@ -399,7 +401,7 @@ public sealed partial class MainWindow
         content.Children.Add(feedback);
         var dialog = new ContentDialog
         {
-            XamlRoot = Root.XamlRoot, Title = title, PrimaryButtonText = primary, CloseButtonText = "取消",
+            XamlRoot = DialogXamlRoot(), Title = title, PrimaryButtonText = primary, CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
             Content = content
         };
@@ -485,7 +487,7 @@ public sealed partial class MainWindow
                 return false;
             }
             confirmingDiscard = true;
-            beforeDiscardFocus = FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
+            beforeDiscardFocus = FocusManager.GetFocusedElement(dialog.XamlRoot) as Control;
             scroller.IsEnabled = false;
             dialog.IsPrimaryButtonEnabled = false;
             dialog.DefaultButton = ContentDialogButton.None;
@@ -706,7 +708,7 @@ public sealed partial class MainWindow
         {
             try
             {
-                var picker = new FileOpenPicker(AppWindow.Id);
+                var picker = new FileOpenPicker(PickerWindowId());
                 picker.FileTypeFilter.Add("*");
                 if (await picker.PickSingleFileAsync() is { } result) field.Text = result.Path;
             }

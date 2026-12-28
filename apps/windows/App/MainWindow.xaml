@@ -3,7 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:views="using:Agent2SSHNative.Views"
     Title="Agent2SSH · Windows 控制台">
-    <Grid Background="{StaticResource Canvas1Brush}" x:Name="Root">
+    <Grid Background="Transparent" x:Name="Root">
         <Grid.ColumnDefinitions>
             <ColumnDefinition x:Name="NavColumn" Width="60"/>
             <ColumnDefinition x:Name="SidebarColumn" Width="0"/>
@@ -168,22 +168,22 @@
                     <TabView.Resources>
                         <SolidColorBrush x:Key="TabViewBackground" Color="Transparent"/>
                         <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#172132"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#131B29"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#111827"/>
-                        <SolidColorBrush x:Key="SolidBackgroundFillColorBaseBrush" Color="#111827"/>
-                        <SolidColorBrush x:Key="LayerOnMicaBaseAltFillColorDefaultBrush" Color="#111827"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#8B98AC"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#E6EDF5"/>
-                        <SolidColorBrush x:Key="TabViewBorderBrush" Color="#1C2637"/>
+                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#12FFFFFF"/>
+                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#0CFFFFFF"/>
+                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#1AFFFFFF"/>
+                        <SolidColorBrush x:Key="SolidBackgroundFillColorBaseBrush" Color="#1AFFFFFF"/>
+                        <SolidColorBrush x:Key="LayerOnMicaBaseAltFillColorDefaultBrush" Color="#1AFFFFFF"/>
+                        <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#94A3B8"/>
+                        <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#F8FAFC"/>
+                        <SolidColorBrush x:Key="TabViewBorderBrush" Color="#12FFFFFF"/>
                     </TabView.Resources>
                     <TabViewItem x:Name="DemoTab" Header="工作区" IsClosable="False"
                                  AutomationProperties.AutomationId="TerminalOfflineTab"/>
                     <TabView.TabStripFooter>
                         <Button x:Name="NewTerminalButton" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                Margin="6,0,4,0" Padding="8,3" MinHeight="26" CornerRadius="6"
+                                Margin="6,0,4,0" Padding="8,3" MinHeight="26" CornerRadius="7"
                                 Background="{StaticResource ActionSubtleBrush}" BorderBrush="{StaticResource ActionBorderBrush}"
-                                BorderThickness="1" Foreground="{StaticResource ActionBrush}"
+                                BorderThickness="1" Foreground="#5EEAD4"
                                 AutomationProperties.AutomationId="NewTerminalButton"
                                 AutomationProperties.Name="新建终端"
                                 ToolTipService.ToolTip="新建终端标签页（可为当前主机新建或选择其他主机） · Ctrl+Shift+T">
@@ -241,8 +241,8 @@
                            TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
                 <Button x:Name="LayoutButton" Padding="9,3" MinHeight="26"
                         AutomationProperties.AutomationId="LayoutButton"
-                        Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource EdgeBrush}" BorderThickness="1"
-                        CornerRadius="6" AutomationProperties.Name="布局与工具栏"
+                        Background="#12FFFFFF" BorderBrush="#1BFFFFFF" BorderThickness="1"
+                        CornerRadius="7" AutomationProperties.Name="布局与工具栏"
                         ToolTipService.ToolTip="布局与工具栏 · Ctrl+Shift+L">
                 <StackPanel Orientation="Horizontal" Spacing="6">
                     <FontIcon Glyph="&#xE7C4;" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
@@ -261,8 +261,7 @@
                                 <TextBlock Text="布局与工具栏" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                 <TextBlock Grid.Column="1" Text="Ctrl+Shift+L" FontSize="12" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
-                            <Border Background="{StaticResource Canvas0Brush}" BorderBrush="{StaticResource LineBrush}"
-                                    BorderThickness="1" CornerRadius="7" Padding="3" HorizontalAlignment="Left">
+                            <Border Style="{StaticResource SettingsSegmentContainerStyle}" HorizontalAlignment="Left">
                                 <StackPanel Orientation="Horizontal" Spacing="2">
                                     <RadioButton x:Name="LayoutStandard" GroupName="LayoutModes" Content="标准"
                                                  Style="{StaticResource SegmentedRadioStyle}" Checked="LayoutModeChecked"/>
@@ -554,7 +553,7 @@
                         AutomationProperties.Name="粘贴">
                     <FontIcon Glyph="&#xE77F;" FontSize="13.5" AutomationProperties.Name="粘贴"/>
                 </Button>
-                <Border Background="#162032" BorderBrush="#253349" BorderThickness="1" CornerRadius="6"
+                <Border Background="#10FFFFFF" BorderBrush="#18FFFFFF" BorderThickness="1" CornerRadius="7"
                         Margin="2,0,0,0" Padding="1">
                     <StackPanel Orientation="Horizontal" Spacing="0">
                         <Button x:Name="Smaller" Click="Zoom" Style="{StaticResource GhostButtonStyle}"
@@ -579,7 +578,7 @@
                 <ColumnDefinition x:Name="ReviewColumn" Width="0"/>
             </Grid.ColumnDefinitions>
 
-            <Grid Background="{StaticResource Canvas1Brush}" x:Name="TerminalPage">
+            <Grid Background="{StaticResource TerminalCanvasBrush}" x:Name="TerminalPage">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
@@ -617,13 +616,16 @@
                     </Grid>
                 </Grid>
                 <Border x:Name="WorkspaceWelcome" HorizontalAlignment="Center" VerticalAlignment="Center"
-                        Padding="24" Margin="18" MinWidth="280" MaxWidth="480"
+                        Background="{StaticResource SettingsCardBrush}"
+                        BorderBrush="{StaticResource SettingsCardBorderBrush}" BorderThickness="1"
+                        CornerRadius="14" Padding="28,24" Margin="18" MinWidth="300" MaxWidth="460"
                         AutomationProperties.AutomationId="WorkspaceWelcome">
                     <StackPanel Spacing="12">
                         <TextBlock x:Name="WorkspaceWelcomeTitle" FontSize="20" FontWeight="SemiBold"
                                    Foreground="{StaticResource Text1Brush}"
                                    AutomationProperties.AutomationId="WorkspaceWelcomeTitle"/>
                         <TextBlock x:Name="WorkspaceWelcomeDetail" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                   LineHeight="19"
                                    IsTextSelectionEnabled="True" AutomationProperties.AutomationId="WorkspaceWelcomeDetail"/>
                         <StackPanel x:Name="WorkspaceFirstUse" Orientation="Horizontal" Spacing="8" Visibility="Collapsed"
                                     AutomationProperties.AutomationId="WorkspaceFirstUse">
@@ -650,6 +652,7 @@
                                         AutomationProperties.AutomationId="WorkspaceEditHost"/>
                             </StackPanel>
                             <Button x:Name="WorkspaceBrowseHosts" Content="浏览主机…" Click="WorkspaceBrowseClick"
+                                    Style="{StaticResource GhostButtonStyle}" HorizontalAlignment="Left"
                                     AutomationProperties.AutomationId="WorkspaceBrowseHosts"/>
                         </StackPanel>
                         <Button x:Name="WorkspaceRetry" Content="重试" Click="DiscoverClick" Visibility="Collapsed"
@@ -668,65 +671,100 @@
                       AutomationProperties.AutomationId="CommandPanelOverlay"/>
             </Grid>
 
-            <Grid x:Name="ActivityPage" Visibility="Collapsed">
+            <Grid x:Name="ActivityPage" Background="{StaticResource Canvas1Brush}" Visibility="Collapsed">
                 <views:ActivityPageView x:Name="ActivityPageViewHost"/>
             </Grid>
 
-            <Grid x:Name="ManagementPage" Visibility="Collapsed">
+            <Grid x:Name="ManagementPage" Background="{StaticResource Canvas1Brush}" Visibility="Collapsed">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <Grid Margin="24,12,24,4" ColumnSpacing="12">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="凭据" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="CredentialStatusText" AutomationProperties.AutomationId="ManagementStatus" Grid.Column="1" TextWrapping="Wrap" MaxLines="2"
-                               VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-                    <Button Grid.Column="2" Content="刷新" Click="RefreshManagement" AutomationProperties.AutomationId="CredentialsRefresh"/>
-                </Grid>
+                <Border BorderBrush="{StaticResource SettingsDividerBrush}" BorderThickness="0,0,0,1" Padding="32,12">
+                    <Grid MaxWidth="680" HorizontalAlignment="Stretch" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="凭据" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CredentialStatusText" AutomationProperties.AutomationId="ManagementStatus" Grid.Column="1"
+                                   FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" MaxLines="2"
+                                   VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                        <Button Grid.Column="2" Content="刷新" Style="{StaticResource GhostButtonStyle}"
+                                Click="RefreshManagement" AutomationProperties.AutomationId="CredentialsRefresh"/>
+                    </Grid>
+                </Border>
                         <ScrollViewer Grid.Row="1" x:Name="CredentialsPane">
-                            <StackPanel Margin="12,8,16,20" Spacing="12" MaxWidth="860" HorizontalAlignment="Stretch">
-                                <Border Style="{StaticResource SectionCardStyle}">
-                                    <StackPanel Spacing="10">
-                                        <TextBlock Text="凭据库" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                                        <TextBlock x:Name="VaultStatus" x:FieldModifier="internal" Text="凭据库状态未知" FontSize="12.5" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
-                                        <StackPanel x:Name="CredentialTools" x:FieldModifier="internal" Orientation="Horizontal" Spacing="8">
-                                            <Button x:Name="VaultUnlock" x:FieldModifier="internal" Content="解锁凭据库" Style="{StaticResource PrimaryButtonStyle}" Click="UnlockVault" IsEnabled="False"/>
-                                            <Button x:Name="VaultRotate" x:FieldModifier="internal" Content="更改主密码" Click="RotatePassword" IsEnabled="False"/>
+                            <StackPanel Margin="32,20,32,28" Spacing="20" MaxWidth="680" HorizontalAlignment="Stretch">
+                                <StackPanel>
+                                    <TextBlock Text="凭据库" Style="{StaticResource SettingsSectionTitleStyle}"/>
+                                    <Border Style="{StaticResource SettingsGroupCardStyle}">
+                                        <StackPanel>
+                                            <StackPanel Padding="16,14" Spacing="4">
+                                                <TextBlock x:Name="VaultStatus" x:FieldModifier="internal" Text="凭据库状态未知"
+                                                           FontSize="13" Foreground="{StaticResource Text1Brush}" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <Border Style="{StaticResource SettingsCardFooterStyle}">
+                                                <StackPanel x:Name="CredentialTools" x:FieldModifier="internal" Orientation="Horizontal" Spacing="8">
+                                                    <Button x:Name="VaultUnlock" x:FieldModifier="internal" Content="解锁凭据库" Style="{StaticResource PrimaryButtonStyle}" Click="UnlockVault" IsEnabled="False"/>
+                                                    <Button x:Name="VaultRotate" x:FieldModifier="internal" Content="更改主密码" Click="RotatePassword" IsEnabled="False"/>
+                                                </StackPanel>
+                                            </Border>
                                         </StackPanel>
-                                    </StackPanel>
-                                </Border>
-                                <Border Style="{StaticResource SectionCardStyle}">
-                                    <StackPanel Spacing="10">
-                                        <TextBlock Text="SSH 认证提示" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                                        <TextBlock x:Name="PromptStatus" x:FieldModifier="internal" Text="暂无认证提示" FontSize="12.5" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
-                                        <ListView x:Name="PromptList" x:FieldModifier="internal" MaxHeight="160" SelectionMode="Single"
-                                                  SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="SSH 认证提示"/>
-                                        <Button x:Name="PromptAnswer" x:FieldModifier="internal" Content="应答所选提示" Click="AnswerAuthentication" IsEnabled="False"/>
-                                    </StackPanel>
-                                </Border>
-                                <Border Style="{StaticResource SectionCardStyle}">
-                                    <StackPanel Spacing="10">
-                                        <TextBlock Text="临时私钥口令" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                                        <ComboBox x:Name="PassphraseHost" x:FieldModifier="internal" PlaceholderText="选择主机" MinWidth="240"
-                                                  SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="临时口令主机"/>
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <Button x:Name="PassphraseRemember" x:FieldModifier="internal" Content="记忆口令" Style="{StaticResource PrimaryButtonStyle}" Click="RememberPassphrase" IsEnabled="False"/>
-                                            <Button x:Name="PassphraseForget" x:FieldModifier="internal" Content="清除此主机口令" Click="ForgetPassphrase" IsEnabled="False"/>
-                                            <Button x:Name="PassphraseClear" x:FieldModifier="internal" Content="清空所有临时口令" Style="{StaticResource DangerButtonStyle}" Click="ClearPassphrases" IsEnabled="False"/>
+                                    </Border>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="SSH 认证提示" Style="{StaticResource SettingsSectionTitleStyle}"/>
+                                    <Border Style="{StaticResource SettingsGroupCardStyle}">
+                                        <StackPanel>
+                                            <Border Style="{StaticResource SettingsCardHeaderStyle}">
+                                                <TextBlock x:Name="PromptStatus" x:FieldModifier="internal" Text="暂无认证提示" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                            </Border>
+                                            <ListView x:Name="PromptList" x:FieldModifier="internal" MaxHeight="180" SelectionMode="Single"
+                                                      ItemContainerStyle="{StaticResource SettingsDataRowStyle}" Padding="6,4"
+                                                      SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="SSH 认证提示"/>
+                                            <Border Style="{StaticResource SettingsCardFooterStyle}">
+                                                <Button x:Name="PromptAnswer" x:FieldModifier="internal" Content="应答所选提示" Click="AnswerAuthentication" IsEnabled="False"/>
+                                            </Border>
                                         </StackPanel>
-                                    </StackPanel>
-                                </Border>
+                                    </Border>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="临时私钥口令" Style="{StaticResource SettingsSectionTitleStyle}"/>
+                                    <Border Style="{StaticResource SettingsGroupCardStyle}">
+                                        <StackPanel>
+                                            <Grid Padding="16,13" ColumnSpacing="14">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="96"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="目标主机" FontSize="13" FontWeight="Medium" Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
+                                                <ComboBox Grid.Column="1" x:Name="PassphraseHost" x:FieldModifier="internal" PlaceholderText="选择主机" HorizontalAlignment="Stretch"
+                                                          SelectionChanged="ManagementSelectionChanged" AutomationProperties.Name="临时口令主机"/>
+                                            </Grid>
+                                            <Border Style="{StaticResource SettingsCardFooterStyle}">
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Button x:Name="PassphraseRemember" x:FieldModifier="internal" Content="记忆口令" Style="{StaticResource PrimaryButtonStyle}" Click="RememberPassphrase" IsEnabled="False"/>
+                                                    <Button Grid.Column="1" x:Name="PassphraseForget" x:FieldModifier="internal" Content="清除此主机口令" Style="{StaticResource GhostButtonStyle}" Click="ForgetPassphrase" IsEnabled="False"/>
+                                                    <Button Grid.Column="3" x:Name="PassphraseClear" x:FieldModifier="internal" Content="清空所有临时口令" Style="{StaticResource DangerButtonStyle}" Click="ClearPassphrases" IsEnabled="False"/>
+                                                </Grid>
+                                            </Border>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
                             </StackPanel>
                         </ScrollViewer>
             </Grid>
 
             <!-- review: the approval sidebar. Its own column so collapsing frees the width. -->
-            <Grid x:Name="RegisteredHubPage" Visibility="Collapsed">
+            <Grid x:Name="RegisteredHubPage" Background="{StaticResource Canvas1Brush}" Visibility="Collapsed">
                 <views:RegisteredHubView x:Name="RegisteredHubViewHost"/>
             </Grid>
 
@@ -812,7 +850,7 @@
         </Grid>
 
         <Grid Grid.Row="6" Grid.Column="2" x:Name="FootBar" Padding="14,0"
-              Background="{StaticResource Canvas0Brush}"
+              Background="#CC080C14"
               BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
             <Grid x:Name="FootStatus" ColumnSpacing="12" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>
@@ -883,9 +921,6 @@
             <Border Height="4" Width="112" HorizontalAlignment="Center" VerticalAlignment="Center"
                     Background="{StaticResource EdgeStrongBrush}" CornerRadius="2"/>
         </Button>
-
-        <!-- PW18 / PW22: settings and rules (extracted to Views/SettingsOverlayView.xaml). -->
-        <views:SettingsOverlayView x:Name="SettingsOverlayViewHost" Grid.Row="0" Grid.RowSpan="7" Grid.Column="0" Grid.ColumnSpan="3" Canvas.ZIndex="20"/>
 
         <!-- PW25: global command palette (extracted to Views/CommandPaletteView.xaml). -->
         <views:CommandPaletteView x:Name="CommandPaletteViewHost" Grid.Row="0" Grid.RowSpan="7" Grid.Column="0" Grid.ColumnSpan="3" Canvas.ZIndex="21"/>

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.UI;
 
 namespace Agent2SSHNative;
 
@@ -11,60 +13,127 @@ public sealed partial class MainWindow
     private TextBlock? reviewSettingsMode, reviewSettingsStatus, reviewSettingsWarning;
     private Button? reviewSettingsRefresh;
     private readonly Dictionary<string, RadioButton> reviewSettingsOptions = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Border> reviewSettingsOptionBorders = new(StringComparer.Ordinal);
 
     private FrameworkElement CreateReviewSettingsPane()
     {
-        var section = PreferenceSection("Agent 审批姿态",
-            "控制经 daemon 接收的 Agent、MCP 与 CLI 命令何时弹出审批卡。");
-        reviewSettingsMode = PreferenceText("");
-        AutomationProperties.SetAutomationId(reviewSettingsMode, "SettingsApprovalMode");
-        section.Children.Add(reviewSettingsMode);
+        var postureSection = new StackPanel();
+        postureSection.Children.Add(UiTheme.SettingsSectionTitle("Agent 审批姿态"));
 
+        reviewSettingsMode = new TextBlock
+        {
+            FontSize = 13.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = UiTheme.Text1Brush,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetAutomationId(reviewSettingsMode, "SettingsApprovalMode");
+
+        reviewSettingsRefresh = PreferenceButton("刷新状态", "SettingsApprovalModeRefresh");
+        UiTheme.StyleButton(reviewSettingsRefresh, "SettingsGhostButtonStyle");
+        reviewSettingsRefresh.Click += async (_, _) =>
+        {
+            if (client is { } source) await LoadApprovalMode(source);
+        };
+
+        var modeHeader = new Grid
+        {
+            Padding = new Thickness(16, 12, 12, 12),
+            ColumnSpacing = 12,
+            Background = new SolidColorBrush(Color.FromArgb(0x06, 0xFF, 0xFF, 0xFF))
+        };
+        modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var modeSummary = new StackPanel { Spacing = 2 };
+        modeSummary.Children.Add(reviewSettingsMode);
+        modeSummary.Children.Add(PreferenceText("控制经 daemon 接收的 Agent、MCP 与 CLI 命令何时弹出审批卡。"));
+        modeHeader.Children.Add(modeSummary);
+        Grid.SetColumn(reviewSettingsRefresh, 1);
+        reviewSettingsRefresh.VerticalAlignment = VerticalAlignment.Center;
+        modeHeader.Children.Add(reviewSettingsRefresh);
+
+        var warningHost = new StackPanel { Padding = new Thickness(16, 10, 16, 0) };
+        warningHost.Visibility = Visibility.Collapsed;
         reviewSettingsWarning = PreferenceStatus("SettingsApprovalModeWarning");
         reviewSettingsWarning.Foreground = UiTheme.RiskMediumBrush;
-        section.Children.Add(reviewSettingsWarning);
+        var warningBanner = UiTheme.SettingsWarningBanner(reviewSettingsWarning);
+        reviewSettingsWarning.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+            warningHost.Visibility = string.IsNullOrEmpty(reviewSettingsWarning.Text) ? Visibility.Collapsed : Visibility.Visible);
+        warningHost.Children.Add(warningBanner);
 
+        // Seamless full-width radio rows separated by 1px inset dividers (no box-in-box nesting).
+        var optionsHost = new StackPanel();
         reviewSettingsOptions.Clear();
-        foreach (var option in ApprovalMode.Choices)
+        reviewSettingsOptionBorders.Clear();
+        var choices = ApprovalMode.Choices;
+        for (int i = 0; i < choices.Length; i++)
         {
-            var content = new StackPanel { Spacing = 4 };
-            content.Children.Add(new TextBlock { Text = option.Title, TextWrapping = TextWrapping.Wrap });
+            var option = choices[i];
+            if (i > 0) optionsHost.Children.Add(UiTheme.SettingsDivider());
+
+            var content = new StackPanel { Spacing = 2 };
+            content.Children.Add(new TextBlock
+            {
+                Text = option.Title,
+                FontSize = 13.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.Medium,
+                Foreground = UiTheme.Text1Brush,
+                TextWrapping = TextWrapping.Wrap
+            });
             content.Children.Add(PreferenceText(option.Detail));
+
             var radio = new RadioButton
             {
                 Content = content,
                 GroupName = "SettingsApprovalPosture",
-                HorizontalAlignment = HorizontalAlignment.Stretch
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(8, 2, 2, 2)
             };
             AutomationProperties.SetAutomationId(radio, "SettingsApprovalMode_" + option.Id);
             AutomationProperties.SetName(radio, option.Title);
             AutomationProperties.SetHelpText(radio, option.Detail);
             radio.Click += async (_, _) => await ChangeApprovalModeAsync(option.Id);
+
+            var rowSurface = new Border
+            {
+                Background = UiTheme.TransparentBrush,
+                Padding = new Thickness(16, 12, 16, 12),
+                Child = radio
+            };
+
             reviewSettingsOptions.Add(option.Id, radio);
-            section.Children.Add(radio);
+            reviewSettingsOptionBorders.Add(option.Id, rowSurface);
+            optionsHost.Children.Add(rowSurface);
         }
 
-        reviewSettingsRefresh = PreferenceButton("刷新状态", "SettingsApprovalModeRefresh");
-        reviewSettingsRefresh.Click += async (_, _) =>
-        {
-            if (client is { } source) await LoadApprovalMode(source);
-        };
-        section.Children.Add(reviewSettingsRefresh);
         reviewSettingsStatus = PreferenceStatus("SettingsApprovalModeStatus");
-        section.Children.Add(reviewSettingsStatus);
+        reviewSettingsStatus.Margin = new Thickness(16, 0, 16, 12);
 
-        var policies = PreferenceSection("审批策略",
-            "编辑规则，或输入目标和命令预览命中的规则及审批结果。");
+        var bodyStack = new StackPanel();
+        bodyStack.Children.Add(warningHost);
+        bodyStack.Children.Add(optionsHost);
+        bodyStack.Children.Add(reviewSettingsStatus);
+        postureSection.Children.Add(UiTheme.SettingsGroup(modeHeader, bodyStack));
+
+        var policySection = new StackPanel();
+        policySection.Children.Add(UiTheme.SettingsSectionTitle("审批策略与预览"));
         var edit = PreferenceButton("编辑策略…", "SettingsApprovalPolicies");
+        UiTheme.StyleButton(edit, "SettingsPrimaryButtonStyle");
         var preview = PreferenceButton("预览命令…", "SettingsApprovalPreview");
+        UiTheme.StyleButton(preview, "SettingsSecondaryButtonStyle");
         edit.Click += (_, _) => OpenApprovalPolicies(preview: false);
         preview.Click += (_, _) => OpenApprovalPolicies(preview: true);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        actions.Children.Add(edit);
         actions.Children.Add(preview);
-        policies.Children.Add(actions);
+        actions.Children.Add(edit);
+        policySection.Children.Add(UiTheme.SettingsGroup(
+            UiTheme.SettingsRow(
+                "审批策略",
+                "编辑规则，或输入目标与命令预览命中的规则及审批结果。",
+                actions)));
+
         PaintReviewSettings();
-        return PreferencePage(section, policies);
+        return PreferencePage(postureSection, policySection);
     }
 
     private void PaintReviewSettings()
@@ -84,8 +153,15 @@ public sealed partial class MainWindow
             : "";
         foreach (var (id, radio) in reviewSettingsOptions)
         {
-            radio.IsChecked = capable && approvalMode?.Mode == id;
+            bool selected = capable && approvalMode?.Mode == id;
+            radio.IsChecked = selected;
             radio.IsEnabled = capable && known && !approvalModeBusy;
+            if (reviewSettingsOptionBorders.TryGetValue(id, out var border))
+            {
+                border.Background = selected
+                    ? new SolidColorBrush(Color.FromArgb(0x14, 0x2D, 0xD4, 0xBF))
+                    : UiTheme.TransparentBrush;
+            }
         }
         reviewSettingsRefresh.IsEnabled = capable && !approvalModeBusy && !approvalModeReading;
         reviewSettingsStatus.Text = approvalModeBusy ? "正在确认或切换审批姿态…"

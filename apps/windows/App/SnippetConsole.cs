@@ -286,7 +286,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetName(choice, title);
         var dialog = new ContentDialog
         {
-            XamlRoot = Content.XamlRoot, Content = choice, Title = title,
+            XamlRoot = DialogXamlRoot(preferSettings: settingsOpen), Content = choice, Title = title,
             PrimaryButtonText = "继续", CloseButtonText = "取消", IsPrimaryButtonEnabled = false
         };
         choice.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = choice.SelectedItem is T;

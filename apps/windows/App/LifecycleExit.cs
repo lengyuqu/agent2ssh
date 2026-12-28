@@ -601,6 +601,7 @@ public sealed partial class MainWindow
         try { stopActiveManagementDialog?.Invoke(); } catch { }
         PlaybooksWindow.ForceCloseForExit();
         ExecutionWindow.CloseIfOpen();
+        settingsWindow.ForceCloseForExit();
         SharedFileBatchWindow.ForceCloseForExit();
         SnippetRunWindow.ForceCloseForExit();
         RecordingWindow.CloseAll();

@@ -93,19 +93,27 @@
                     </Button.Flyout>
                 </Button>
             </Grid>
-            <StackPanel Grid.Row="1" Spacing="4">
-                <Grid ColumnSpacing="4">
+            <StackPanel Grid.Row="1" Spacing="5">
+                <Grid ColumnSpacing="5">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBox x:Name="Search" x:FieldModifier="internal" PlaceholderText="搜索主机、分组或标签" TextChanged="FilterHosts"
-                             PreviewKeyDown="HostSearchKey" AutomationProperties.Name="搜索主机"/>
+                    <Grid>
+                        <TextBox x:Name="Search" x:FieldModifier="internal" PlaceholderText="搜索主机、分组或标签…"
+                                 Style="{StaticResource SettingsSearchBoxStyle}" Padding="28,6,10,6"
+                                 TextChanged="FilterHosts" PreviewKeyDown="HostSearchKey"
+                                 AutomationProperties.Name="搜索主机"/>
+                        <FontIcon Glyph="&#xE721;" FontSize="11.5" Margin="10,0,0,0"
+                                  HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
+                                  Foreground="{StaticResource Text3Brush}"
+                                  AutomationProperties.AccessibilityView="Raw"/>
+                    </Grid>
                     <Button Grid.Column="1" x:Name="HostSortButton" x:FieldModifier="internal" Width="32" Padding="0" VerticalAlignment="Stretch"
                             Style="{StaticResource GhostButtonStyle}"
                             Click="ShowHostSort" Loaded="BindHostSortRefresh" Unloaded="UnbindHostSortRefresh"
                             AutomationProperties.Name="主机排序" AutomationProperties.AutomationId="HostSortButton">
-                        <FontIcon Glyph="&#xE8CB;" FontSize="14"/>
+                        <FontIcon Glyph="&#xE8CB;" FontSize="13.5"/>
                     </Button>
                 </Grid>
                 <StackPanel Orientation="Horizontal" Spacing="4">
@@ -133,13 +141,8 @@
                            AutomationProperties.AutomationId="HostEmpty"/>
                 <ListView Grid.Row="1" x:Name="HostList" x:FieldModifier="internal" SelectionMode="Single" DoubleTapped="DoubleOpen"
                           SelectionChanged="ChooseHost" ItemTemplate="{StaticResource SidebarHostTemplate}"
-                          ContainerContentChanging="HostRowChanged" AutomationProperties.Name="本机 SSH 主机列表">
-                    <ListView.ItemContainerStyle>
-                        <Style TargetType="ListViewItem">
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                        </Style>
-                    </ListView.ItemContainerStyle>
-                </ListView>
+                          ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                          ContainerContentChanging="HostRowChanged" AutomationProperties.Name="本机 SSH 主机列表"/>
             </Grid>
             <!-- PW04: the batch bar replaces the single-host actions while multi-select is on,
                  so a batch delete is never one click away from an accidental single open. -->
@@ -174,29 +177,33 @@
                 </Button>
             </Grid>
             <StackPanel Grid.Row="3" x:Name="HostSingleBar" x:FieldModifier="internal" Spacing="6">
-                <Grid x:Name="HostSelectionDetail" x:FieldModifier="internal" ColumnSpacing="4"
-                      Visibility="Collapsed" AutomationProperties.AutomationId="HostSelectionDetail">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="92">
-                        <StackPanel Spacing="2">
-                            <TextBlock x:Name="HostSelectionAlias" x:FieldModifier="internal" FontSize="13" FontWeight="SemiBold"
-                                       TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                       AutomationProperties.AutomationId="HostSelectionAlias"/>
-                            <TextBlock x:Name="HostSelectionAddress" x:FieldModifier="internal" FontSize="11" FontFamily="Cascadia Mono"
-                                       Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                       AutomationProperties.AutomationId="HostSelectionAddress"/>
-                        </StackPanel>
-                    </ScrollViewer>
-                    <Button Grid.Column="1" x:Name="HostEditSelected" x:FieldModifier="internal" Click="EditHost"
-                            Style="{StaticResource GhostButtonStyle}" Padding="6,2" VerticalAlignment="Top"
-                            ToolTipService.ToolTip="编辑所选主机" AutomationProperties.Name="编辑所选主机"
-                            AutomationProperties.AutomationId="HostEditSelected">
-                        <FontIcon Glyph="&#xE70F;" FontSize="12"/>
-                    </Button>
-                </Grid>
+                <Border x:Name="HostSelectionDetail" x:FieldModifier="internal"
+                        Background="#0BFFFFFF" BorderBrush="#14FFFFFF" BorderThickness="1"
+                        CornerRadius="8" Padding="10,8"
+                        Visibility="Collapsed" AutomationProperties.AutomationId="HostSelectionDetail">
+                    <Grid ColumnSpacing="4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="92">
+                            <StackPanel Spacing="2">
+                                <TextBlock x:Name="HostSelectionAlias" x:FieldModifier="internal" FontSize="13" FontWeight="SemiBold"
+                                           TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                           AutomationProperties.AutomationId="HostSelectionAlias"/>
+                                <TextBlock x:Name="HostSelectionAddress" x:FieldModifier="internal" FontSize="11" FontFamily="Cascadia Mono"
+                                           Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                           AutomationProperties.AutomationId="HostSelectionAddress"/>
+                            </StackPanel>
+                        </ScrollViewer>
+                        <Button Grid.Column="1" x:Name="HostEditSelected" x:FieldModifier="internal" Click="EditHost"
+                                Style="{StaticResource GhostButtonStyle}" Padding="6,2" VerticalAlignment="Top"
+                                ToolTipService.ToolTip="编辑所选主机" AutomationProperties.Name="编辑所选主机"
+                                AutomationProperties.AutomationId="HostEditSelected">
+                            <FontIcon Glyph="&#xE70F;" FontSize="12"/>
+                        </Button>
+                    </Grid>
+                </Border>
                 <Grid ColumnSpacing="5">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>

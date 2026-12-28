@@ -25,7 +25,6 @@ public sealed partial class MainWindow
 
     private void Page(FrameworkElement page)
     {
-        if (settingsOpen) CloseSettings();
         if (ActivityPage.Visibility == Visibility.Visible && page != ActivityPage)
             RememberActivityScroll();
         if (page != ActivityPage) activityNavigation++;
