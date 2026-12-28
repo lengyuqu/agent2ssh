@@ -276,7 +276,7 @@ function Read-PtyId([string]$alias) {
     # Events destination to read the session in every layout.
     Wait-Review {
         (Get-Control Input) -or (Get-Control ReviewTabs) -or
-            (Get-Control ManagementTabs) -or (Get-Control RegisteredHubRefresh)
+            (Get-Control CredentialsRefresh) -or (Get-Control RegisteredHubRefresh)
     } "No workbench surface for $alias"
     if (!(Get-Control SessionInfo)) {
         Invoke-Button PageMenu

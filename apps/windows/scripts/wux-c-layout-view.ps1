@@ -179,8 +179,7 @@ function Select-WuxIndependentEndpoint([string]$alias) {
 }
 
 function Test-WuxIndependentLayout([string]$local, [string]$remote) {
-    Invoke-Button ManagementTab
-    Invoke-Button OpenIndependentFilesButton
+    Invoke-Button IndependentFilesTab
     $condition = [System.Windows.Automation.AndCondition]::new(
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $app.Id),
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Window))
