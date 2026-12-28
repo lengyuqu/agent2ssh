@@ -648,7 +648,10 @@ struct MainWindow: View {
     @ViewBuilder private var approvalNotificationBanner: some View {
         if workspace.available, let revision = workspace.hostRevision, !workspace.approvals.isEmpty {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                if let request = approvalNotifications.visible(in: workspace.approvals, now: context.date) {
+                // The inspector already exposes the live count in both tabs.
+                // A floating card here could cover a different selected request.
+                if let request = approvalNotifications.visible(in: workspace.approvals, now: context.date,
+                                                               inspectorVisible: approvalDocked || approvalOverlayShown) {
                     ApprovalNotificationBanner(request: request,
                                                shortcutsAvailable: workspace.canReviewApprovalNotifications,
                                                busy: approvalNotifications.loading || approvalNotifications.submitting,

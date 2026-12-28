@@ -1104,12 +1104,19 @@ struct ApprovalPanel: View {
     }
 
     private func decide(_ request: Approval, _ decision: ApprovalNotificationDecision) {
-        let window = NSApp.keyWindow
+        // Accessibility can open a review before the main window becomes
+        // key. Only present a review here, never submit a decision.
+        guard inspectorTabVisible, let window = NSApp.keyWindow ?? NSApp.mainWindow, window.isVisible else {
+            workspace.noteAction(ModuleNavigationBlocker.windowUnavailable.message)
+            return
+        }
         Task {
             do {
                 try await decisionReview.open {
                     let plan = try await workspace.prepareApprovalListDecision(request, decision: decision)
-                    guard window?.isVisible == true else { throw CancellationError() }
+                    guard window.isVisible, workspace.isPresentedService, inspectorTabVisible else {
+                        throw CancellationError()
+                    }
                     return plan
                 }
             } catch is CancellationError {

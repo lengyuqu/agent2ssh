@@ -344,10 +344,15 @@ struct SharedTasksView: View {
                         .id(row.id)
                         .accessibilityIdentifier("shared-task-" + row.id)
                     }
-                    .onChange(of: revealToken, initial: true) { _, _ in
-                        if let selected, SharedTask.exactTask(selected, in: visibleRows) != nil {
-                            proxy.scrollTo(selected)
-                        }
+                    .task(id: revealToken) {
+                        // Let AppKit finish applying the new selection and filtered
+                        // rows before asking its table to scroll to the target.
+                        guard let target = selected else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled, isBound(to: scope), selected == target,
+                              let row = SharedTask.exactTask(target, in: sourceRows),
+                              filter.includes(row) else { return }
+                        proxy.scrollTo(target)
                     }
                 }
                 .frame(minHeight: 120, idealHeight: 200)

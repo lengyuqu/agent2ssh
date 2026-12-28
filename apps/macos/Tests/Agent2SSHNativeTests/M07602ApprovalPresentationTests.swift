@@ -13,6 +13,17 @@ struct M07602ApprovalPresentationTests {
                  rewrittenCommand: nil, revokedAt: nil)
     }
 
+    @Test func theInspectorSuppressesOnlyTheBannerAndDoesNotDismissThePendingRequest() throws {
+        let item = request()
+        let now = try #require(item.expiresAt).addingTimeInterval(-2)
+        let review = ApprovalNotificationReview()
+        #expect(review.visible(in: [item], now: now)?.id == item.id)
+        #expect(review.visible(in: [item], now: now, inspectorVisible: true) == nil)
+        #expect(review.visible(in: [item], now: now)?.id == item.id)
+        #expect(review.plan == nil && !review.submitting)
+        #expect(review.visible(in: [item], now: now.addingTimeInterval(3)) == nil)
+    }
+
     @Test func timeShowsTheLastSecondElapsedAndUnavailable() throws {
         let row = request()
         let expiry = try #require(row.expiresAt)
