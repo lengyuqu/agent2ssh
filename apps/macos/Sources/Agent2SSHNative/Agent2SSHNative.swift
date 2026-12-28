@@ -40,13 +40,14 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     private let systemConnectionMonitor = SystemConnectionMonitor()
     private var instance: ProfileInstance?
     private var statusItem: LifecycleStatusItem?
-    private weak var mainWindow: NSWindow?
+    private(set) weak var mainWindow: NSWindow?
     private var started = false
     var openSettings: (() -> Void)?
-    var presentCommandPalette: (() -> Void)?
+    var presentCommandPalette: ((NSWindow) -> Void)?
     var showApprovals: (() -> Void)?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        ModuleNavigationInput.startObservingSurfaces()
         instance = ProfileInstance(directory: preferences.directory) { [weak self] in
             self?.showMainWindow()
         }
@@ -102,14 +103,19 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     }
 
     func openGlobalCommandPalette() {
-        guard let window = mainWindow, let presentCommandPalette, !exit.busy,
-              NSApp.modalWindow == nil, NSApp.keyWindow?.sheetParent == nil,
-              window.attachedSheet == nil,
-              !NativeKeyboardInput.hasMarkedText(NSApp.keyWindow?.firstResponder)
-        else { return }
-        if !window.isKeyWindow { showMainWindow() }
-        guard window.isKeyWindow else { return }
-        presentCommandPalette()
+        ModuleNavigationInput.afterMenuTracking { [weak self] in
+            guard let self else { return }
+            let source = workspace.remoteWorkflow.active ?? workspace
+            guard !exit.busy else {
+                source.noteAction(ModuleNavigationBlocker.modal.message)
+                return
+            }
+            guard let window = mainWindow, let presentCommandPalette else {
+                source.noteAction(ModuleNavigationBlocker.windowUnavailable.message)
+                return
+            }
+            presentCommandPalette(window)
+        }
     }
 
     func closeMainWindow(_ window: NSWindow) {
@@ -392,7 +398,7 @@ struct MainWindow: View {
         .onAppear {
             workspace.dismissCommandPalette = { closeCommandPalette() }
             lifecycle?.openSettings = { openSettings() }
-            lifecycle?.presentCommandPalette = { openCommandPalette() }
+            lifecycle?.presentCommandPalette = { openCommandPalette(in: $0) }
         }
         .onChange(of: workspace.remoteWorkflow.active?.instanceToken) { _, _ in
             closeCommandPalette(restoreFocus: false)
@@ -499,10 +505,18 @@ struct MainWindow: View {
 
     private func navigateModule(_ request: ModuleNavigationRequest, revealMainWindow: Bool = false) {
         let module = request.module
-        guard !commandPaletteOpen, !paletteOpen, !servicePickerOpen,
-              workspace.remoteWorkflow.active == nil, !workspace.remoteWorkflow.busy,
-              !workspace.isCommandPaletteOpen, workspace.pendingSnippet == nil,
-              ModuleNavigationInput.allowsNavigation(), module.isAvailable(in: workspace) else { return }
+        if let blocker = mainNavigationBlocker(window: lifecycle?.mainWindow, source: workspace) {
+            workspace.noteAction(blocker)
+            return
+        }
+        guard !commandPaletteOpen, !workspace.isCommandPaletteOpen else {
+            workspace.noteAction(ModuleNavigationBlocker.popover.message)
+            return
+        }
+        guard workspace.remoteWorkflow.active == nil, module.isAvailable(in: workspace) else {
+            workspace.noteAction(L("当前服务不提供此模块"))
+            return
+        }
         guard request.scope.matches(workspace, module: module) else {
             workspace.noteAction(L("导航来源已变化，请重新选择。"))
             return
@@ -720,16 +734,33 @@ struct MainWindow: View {
 
     // MARK: PM25 · Command palette
 
+    private func mainNavigationBlocker(window: NSWindow?, source: Workspace) -> String? {
+        if let blocker = ModuleNavigationInput.blocker(destination: window) { return blocker.message }
+        if paletteOpen || servicePickerOpen { return ModuleNavigationBlocker.popover.message }
+        if source.pendingSnippet != nil { return ModuleNavigationBlocker.modal.message }
+        if workspace.remoteWorkflow.busy { return L("请等服务切换完成。") }
+        if workspace.remoteWorkflow.needsReselection || !source.isPresentedService {
+            return L("请重新选择服务。")
+        }
+        return nil
+    }
+
     /// Opens the single palette instance and records the first responder so
-    /// closing restores focus where the user was. Re-triggering while open
-    /// never creates a second panel; it just keeps focus in the search field.
-    private func openCommandPalette(mcpDirectory: Bool = false) {
-        guard !commandPaletteOpen, let window = NSApp.keyWindow else { return }
-        guard !servicePickerOpen, !workspace.remoteWorkflow.busy, !workspace.remoteWorkflow.needsReselection,
-              ModuleNavigationInput.allowsNavigation() else { return }
+    /// closing restores focus where the user was.
+    private func openCommandPalette(mcpDirectory: Bool = false, in requestedWindow: NSWindow? = nil) {
+        guard !commandPaletteOpen else { return }
         let scope = workspace.remoteWorkflow.active.map { ModuleNavigationScope.current($0, onTerminal: $0.tabs.displayed) }
             ?? navigationScope
-        guard scope.workspace.isPresentedService, scope.workspace.pendingSnippet == nil else { return }
+        let window = requestedWindow ?? lifecycle?.mainWindow ?? NSApp.keyWindow
+        if let blocker = mainNavigationBlocker(window: window, source: scope.workspace) {
+            scope.workspace.noteAction(blocker)
+            return
+        }
+        if let window, !window.isKeyWindow { lifecycle?.showMainWindow() }
+        guard let window, window.isKeyWindow else {
+            scope.workspace.noteAction(ModuleNavigationBlocker.windowUnavailable.message)
+            return
+        }
         paletteNavigationScope = scope
         scope.workspace.isCommandPaletteOpen = true
         paletteFocusReturn = CommandPaletteFocusReturn(window: window)
@@ -743,8 +774,12 @@ struct MainWindow: View {
     /// the selected host, page, tab or pane.
     private func closeCommandPalette(restoreFocus: Bool = true) {
         guard commandPaletteOpen else { return }
-        commandPaletteOpen = false
         let source = paletteNavigationScope?.workspace
+        if restoreFocus, let blocker = ModuleNavigationInput.blocker(destination: paletteFocusReturn?.window) {
+            source?.noteAction(blocker.message)
+            return
+        }
+        commandPaletteOpen = false
         paletteNavigationScope = nil
         source?.isCommandPaletteOpen = false
         let focus = paletteFocusReturn
@@ -752,9 +787,9 @@ struct MainWindow: View {
         guard restoreFocus, let focus else { return }
         DispatchQueue.main.async {
             guard !commandPaletteOpen, let window = focus.window, window.isKeyWindow,
-                  window.attachedSheet == nil, !focus.restore()
+                  ModuleNavigationInput.blocker(destination: window) == nil, !focus.restore()
             else { return }
-            if let session = source?.terminal, !session.isClosed {
+            if let session = source?.terminal, !session.isClosed, session.view.window === window {
                 session.focus()
             } else {
                 window.makeFirstResponder(nil)

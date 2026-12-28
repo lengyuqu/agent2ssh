@@ -532,7 +532,8 @@ struct PM25PaletteTests {
 
     @Test func paletteOverlayIsSingleInstanceAndRestoresFocus() throws {
         let source = try String(contentsOf: sourceURL("Agent2SSHNative.swift"), encoding: .utf8)
-        #expect(source.contains("guard !commandPaletteOpen, let window = NSApp.keyWindow else { return }"))
+        #expect(source.contains("guard !commandPaletteOpen else { return }"))
+        #expect(source.contains("mainNavigationBlocker(window: window, source: scope.workspace)"))
         #expect(source.contains("paletteFocusReturn = CommandPaletteFocusReturn(window: window)"))
         #expect(source.contains("window.isKeyWindow"))
         #expect(source.contains("session.focus()"))
