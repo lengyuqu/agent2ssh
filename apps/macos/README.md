@@ -1,6 +1,6 @@
 # Agent2SSH Native for macOS
 
-macOS 原生应用 0.7.5 支持 daemon 0.6.0 的已有主机配置，通过本地 HTTP、SSE 和 WebSocket 连接同一个服务。SSH 由 daemon 执行，终端由 AppKit 和官方 Ghostty VT 1.1.0 渲染。
+macOS 原生应用 0.7.6 支持 daemon 0.6.0 的已有主机配置，通过本地 HTTP、SSE 和 WebSocket 连接同一个服务。SSH 由 daemon 执行，终端由 AppKit 和官方 Ghostty VT 1.1.0 渲染。
 
 ## 使用
 
@@ -165,6 +165,14 @@ macOS 原生应用 0.7.5 支持 daemon 0.6.0 的已有主机配置，通过本�
 - Mac 与已登记服务的 SSH 主机之间需要 `sftp.browser.attach`。传输窗口只为文件建立连接，文件分块经所选服务中转，Mac 端读写在本机进行。旧服务不能建立独立文件连接时可用终端的文件面板。
 - 点击「文件传输」可查看后台任务。退出再开后，在原服务和配置下选择保存的队列，先点「核对目录队列」，检查状态后再点「继续目录队列」。普通目录队列可在原目标的终端文件面板核对，已登记服务也可从独立文件窗口选择恢复。打开应用不会自动提交剩余写入。已完成的文件保留，结果未知的文件须先核对，队列不重发这类写入。丢弃队列只清除本地恢复记录。
 
+## 追踪 Agent 操作
+
+- 右栏「审批」支持按完整请求 ID 或关键词查找待办。核对服务、来源、目标、命令和剩余时间后再决定。打开通知、定位审批和查看相关审计都不会代替你提交决定。收到批准回执表示服务已收下决定，执行是否成功还要看任务或审计结果。
+- 右栏「任务」优先列出待处理项目。点开任务可查看派发状态、退出码、输出及任务和请求编号。「在完整任务中定位」只打开同服务的原任务，必要时会清除遮挡目标的筛选。「活动 → 任务 → 后台执行」可按主机、来源、任务 ID、请求 ID、批次请求 ID 和状态筛选。
+- 单机和批量执行保留提交时的服务、目标与开始时间，后续修改草稿不会把旧结果改到新目标。非零退出表示命令已经运行，结果未知时先在原服务核对。窗口里的本地运行 ID 只用于这次本地对照。
+- 审批和任务中的关联审计按主机与可用来源查询，可能返回多条。原对象的编号供对照。要定位具体记录，请用审计记录 ID 或变更编号在已载入样本中精确查找。「退出关联筛选并恢复查询」返回先前条件。服务变更时重新核对。
+- 「复制操作标识」只复制用于对照的 JSON，包含类型、原编号、服务、目标和已有的来源等标识。命令、正文和标准输出不在其中。对外分享前仍需检查服务名和主机名。
+
 ## 审批和快捷终端
 
 - 支持改写的待审批请求显示「改写命令…」。核对服务、目标和原命令后输入修改内容，服务会对新命令重新评估。拒绝或取消改写不会批准原命令。回执不明时先查询审批和审计。已登记服务的改写要求两端支持 `remote.workflow.approval_rewrite`。选「预填到执行窗口…」只准备命令草稿，已有草稿须另行确认是否替换。
@@ -203,6 +211,7 @@ app="$PWD/apps/macos/.build/Agent2SSH Native.app"
 codesign --verify --deep --strict "$app"
 apps/macos/scripts/smoke.py --app "$app"
 apps/macos/scripts/smoke.py --app "$app" --faults
+python3 -B apps/macos/scripts/m076-agent-live.py --app "$app"  # 同主机两个真实 MCP 请求，只允许一次 SSH 写入
 python3 -B apps/macos/scripts/m075-files-live.py --app "$app"  # 真实 SSH，覆盖前复核、过期拖放和双向字节比对
 python3 -B apps/macos/scripts/sftp-smoke.py --app "$app"  # Python 需已安装 websocket-client
 python3 -B apps/macos/scripts/m5-remote-workflow.py --app "$app" --swift-live  # Python 需已安装 websocket-client

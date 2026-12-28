@@ -8,10 +8,11 @@ struct WorkbenchInspector: View {
     let workspace: Workspace
     let layout: LayoutPreferences
     @Binding var section: WorkbenchInspectorSection
-    let openAudit: (String, String?) -> Void
+    let openAudit: (AuditPrefill) -> Void
     let close: () -> Void
     let openJobs: () -> Void
     let localNavigation: AnyView
+    var locateJob: ((SharedTask, SharedTaskServiceScope) -> Void)? = nil
 
     private var showApprovals: Bool { section == .approvals }
 
@@ -108,7 +109,7 @@ struct WorkbenchInspector: View {
                     .accessibilityIdentifier("workbench-inspector-tasks-unsupported")
             } else {
                 let scope = SharedTaskServiceScope(workspace)
-                InspectorSharedTasks(workspace: workspace, scope: scope)
+                InspectorSharedTasks(workspace: workspace, scope: scope, openAudit: openAudit, locateJob: locateJob)
                     .id(scope)
             }
         }
@@ -117,61 +118,127 @@ struct WorkbenchInspector: View {
     }
 }
 
-/// The selection is an ID from the current server snapshot and can disappear
-/// as the task registry prunes completed work.
+/// Keep the original task identity while its status and output counts change.
 struct InspectorTaskSelection {
     private(set) var rows: [SharedTask]?
-    private(set) var selectedID: String?
     private(set) var selectionExpired = false
+    private(set) var hasCurrentSnapshot = false
+    private var selectedRow: SharedTask?
+    private var snapshotScope: SharedTaskServiceScope?
 
-    var selected: SharedTask? { rows?.first { $0.id == selectedID } }
+    var selectedID: String? { selectedRow?.id }
 
-    mutating func update(_ rows: [SharedTask]) {
+    var selected: SharedTask? {
+        guard let selectedRow, let current = snapshotTask(id: selectedRow.id), matches(current, selectedRow)
+        else { return nil }
+        return current
+    }
+
+    mutating func update(_ rows: [SharedTask], scope: SharedTaskServiceScope? = nil) {
+        if snapshotScope != scope {
+            if selectedID != nil { selectionExpired = true }
+            selectedRow = nil
+        }
+        snapshotScope = scope
         self.rows = rows
+        hasCurrentSnapshot = true
         if selectedID != nil, selected == nil {
-            selectedID = nil
+            selectedRow = nil
             selectionExpired = true
         }
     }
 
+    mutating func invalidateSnapshot() {
+        hasCurrentSnapshot = false
+    }
+
     mutating func select(_ id: String?) {
-        guard id == nil || rows?.contains(where: { $0.id == id }) == true else { return }
-        selectedID = id
+        if let id {
+            guard let row = snapshotTask(id: id) else { return }
+            selectedRow = row
+        } else {
+            selectedRow = nil
+        }
         selectionExpired = false
     }
+
+    func navigate(_ row: SharedTask, from scope: SharedTaskServiceScope, currentScope: SharedTaskServiceScope,
+                  canRead: Bool, action: (SharedTask, SharedTaskServiceScope) -> Void) -> Bool {
+        guard canRead, scope == currentScope, scope == snapshotScope, hasCurrentSnapshot,
+              let current = selected, matches(current, row) else { return false }
+        action(current, scope)
+        return true
+    }
+
+    private func snapshotTask(id: String) -> SharedTask? {
+        guard !id.isEmpty, let matchingRows = rows?.filter({ $0.id == id }), matchingRows.count == 1 else { return nil }
+        return matchingRows.first
+    }
+
+    private func matches(_ lhs: SharedTask, _ rhs: SharedTask) -> Bool {
+        lhs.id == rhs.id && lhs.host == rhs.host && lhs.source == rhs.source &&
+            lhs.requestId == rhs.requestId && lhs.batchRequestId == rhs.batchRequestId
+    }
+}
+
+struct InspectorTaskSummary {
+    private(set) var pending: [SharedTask] = []
+    private(set) var active: [SharedTask] = []
+    private(set) var unconfirmed: [SharedTask] = []
+    private(set) var completed: [SharedTask] = []
+
+    init(_ rows: [SharedTask]) {
+        for row in rows {
+            if row.outcomeUnknown {
+                unconfirmed.append(row)
+            } else if row.finished {
+                completed.append(row)
+            } else if row.status == "waiting_approval" || row.status == "queued" {
+                pending.append(row)
+            } else {
+                active.append(row)
+            }
+        }
+    }
+
+    var ordered: [SharedTask] { pending + active + unconfirmed + completed }
 }
 
 private struct InspectorSharedTasks: View {
     let workspace: Workspace
     let scope: SharedTaskServiceScope
+    let openAudit: (AuditPrefill) -> Void
+    let locateJob: ((SharedTask, SharedTaskServiceScope) -> Void)?
     @State private var selection = InspectorTaskSelection()
     @State private var readError: String?
+    @State private var navigationError: String?
 
     private var canRead: Bool {
-        !Task.isCancelled && scope == SharedTaskServiceScope(workspace) &&
+        !Task.isCancelled && scope == SharedTaskServiceScope(workspace) && scope.revision != nil &&
             workspace.isPresentedService && workspace.supportsShared(SharedJobsSection.exec.capability)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let readError {
-                Label(readError, systemImage: "exclamationmark.triangle")
+                VStack(alignment: .leading, spacing: 3) {
+                    Label(selection.rows == nil ? L("无法读取后台任务。") : L("任务列表未能更新，暂时无法定位。"),
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                    Text(readError).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("workbench-inspector-tasks-error")
+            }
+            if let navigationError {
+                Label(navigationError, systemImage: "exclamationmark.circle")
                     .font(.caption).foregroundStyle(.orange)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("workbench-inspector-tasks-error")
+                    .accessibilityIdentifier("workbench-inspector-task-navigation-error")
             }
             if let row = selection.selected {
-                Button(L("返回任务列表"), systemImage: "chevron.backward") { selection.select(nil) }
-                    .buttonStyle(.borderless).font(.caption)
-                    .accessibilityIdentifier("workbench-inspector-task-back")
-                ScrollView {
-                    SharedTaskDetail(workspace: workspace, row: row, readOnly: true)
-                        .id(row.id)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("workbench-inspector-task-detail")
+                taskDetail(row)
             } else {
                 if selection.selectionExpired {
                     Label(L("此任务已离开列表。"), systemImage: "info.circle")
@@ -179,7 +246,9 @@ private struct InspectorSharedTasks: View {
                         .accessibilityIdentifier("workbench-inspector-task-expired")
                 }
                 if let rows = selection.rows, !rows.isEmpty {
-                    taskList(rows)
+                    let summary = InspectorTaskSummary(rows)
+                    taskSummary(summary)
+                    taskList(summary.ordered)
                 } else if readError == nil, selection.rows == nil {
                     ProgressView(L("正在读取后台任务…"))
                         .controlSize(.small)
@@ -194,20 +263,88 @@ private struct InspectorSharedTasks: View {
         .task { await poll() }
     }
 
+    private func taskDetail(_ row: SharedTask) -> some View {
+        let canNavigate = canRead && selection.hasCurrentSnapshot
+        return VStack(alignment: .leading, spacing: 8) {
+            Button(L("返回任务列表"), systemImage: "chevron.backward") { selectTask(nil) }
+                .buttonStyle(.borderless).font(.caption)
+                .accessibilityIdentifier("workbench-inspector-task-back")
+            VStack(alignment: .leading, spacing: 6) {
+                if let locateJob {
+                    Button(L("在完整任务中定位"), systemImage: "arrow.up.right.square") {
+                        navigate(row, action: locateJob)
+                    }
+                    .accessibilityIdentifier("workbench-inspector-task-locate")
+                }
+                Button(L("查看相关审计"), systemImage: "list.bullet.rectangle") {
+                    navigate(row) { current, scope in
+                        let origin = AgentOperationReference.task(current, service: workspace.remoteServiceName)
+                        openAudit(AuditPrefill(host: current.host, source: current.source,
+                                               origin: origin, originScope: scope))
+                    }
+                }
+                .accessibilityIdentifier("workbench-inspector-task-audit")
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+            .disabled(!canNavigate)
+            ScrollView {
+                SharedTaskDetail(workspace: workspace, row: row, readOnly: true)
+                    .id(row.id)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("workbench-inspector-task-detail")
+        }
+    }
+
+    private func selectTask(_ id: String?) {
+        navigationError = nil
+        selection.select(id)
+    }
+
+    private func navigate(_ row: SharedTask, action: (SharedTask, SharedTaskServiceScope) -> Void) {
+        guard selection.navigate(row, from: scope, currentScope: SharedTaskServiceScope(workspace),
+                                 canRead: canRead, action: action) else {
+            navigationError = L("所选任务已失效，请重新选择。")
+            return
+        }
+        navigationError = nil
+    }
+
+    private func taskSummary(_ summary: InspectorTaskSummary) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(L("待处理 \(summary.pending.count.formatted()) · 进行中 \(summary.active.count.formatted()) · 已结束 \(summary.completed.count.formatted())"))
+                .foregroundStyle(.secondary)
+            if !summary.unconfirmed.isEmpty {
+                Text(L("\(summary.unconfirmed.count.formatted()) 项结果待确认"))
+                    .foregroundStyle(.orange)
+            }
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("workbench-inspector-task-summary")
+    }
+
     private func taskList(_ rows: [SharedTask]) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
                 ForEach(rows) { row in
-                    Button { selection.select(row.id) } label: {
+                    Button { selectTask(row.id) } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack {
                                 Text(row.host).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 4)
-                                Text(row.statusTitle).foregroundStyle(row.outcomeUnknown ? .orange : .secondary)
+                                Text(row.statusTitle)
+                                    .foregroundStyle(row.outcomeUnknown || row.status == "waiting_approval" ? .orange : .secondary)
                                 Image(systemName: "chevron.forward").foregroundStyle(.secondary)
                                     .accessibilityHidden(true)
                             }
                             Text(row.command).font(.caption.monospaced()).lineLimit(1)
+                            let source = row.source.isEmpty ? L("来源未记录") : L("来源：\(row.source)")
+                            Text(source).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                                .help(source)
                         }
                         .font(.caption)
                         .padding(7)
@@ -230,10 +367,11 @@ private struct InspectorSharedTasks: View {
                 let list = try await workspace.sharedGet(SharedTaskList.self, "/tasks",
                     capability: SharedJobsSection.exec.capability, revision: scope.revision)
                 guard canRead else { return }
-                selection.update(list.tasks)
+                selection.update(list.tasks, scope: scope)
                 readError = nil
             } catch {
                 guard canRead else { return }
+                selection.invalidateSnapshot()
                 readError = error.localizedDescription
             }
             try? await Task.sleep(for: .seconds(1))

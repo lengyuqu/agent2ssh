@@ -3,6 +3,16 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 private extension SingleTarget {
+    var kindTitle: String {
+        switch self {
+        case .unselected: L("尚未选择")
+        case .host: L("SSH 主机")
+        case .local: L("服务默认环境")
+        case .namedEnvironment: L("服务命名环境")
+        case .container: L("容器")
+        }
+    }
+
     func displayTitle(registered: Bool) -> String {
         guard registered else { return title }
         switch self {
@@ -237,6 +247,9 @@ struct ExecutionWindow: View {
             if let service = workspace.remoteServiceName {
                 Text(L("远程服务 · \(service)")).foregroundStyle(.secondary)
                     .accessibilityIdentifier("remote-workflow-execution-source")
+            } else {
+                Text(L("本地服务")).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("exec-local-service-source")
             }
             Picker(L("执行模式"), selection: Binding(get: { model.mode }, set: { model.setMode($0) })) {
                 ForEach(model.allowsPing ? ExecutionMode.allCases : [.single, .batch]) { mode in
@@ -613,9 +626,11 @@ private struct ExecutionPhaseBadge: View {
         case .idle, .checkingRisk: .secondary
         case .awaitingApproval: .orange
         case .running: .accentColor
-        case .success, .batchFinished, .pingFinished: .green
-        case .serviceUnavailable, .unknown: .orange
-        case .nonZeroExit, .noExitCode, .timedOut, .rejected, .failed: .red
+        case .success, .pingFinished: .green
+        case .batchFinished(let successful, let failed, let skipped):
+            successful > 0 && failed == 0 && skipped == 0 ? .green : .orange
+        case .serviceUnavailable, .unknown, .notExecuted, .noExitCode: .orange
+        case .nonZeroExit, .timedOut, .rejected, .failed: .red
         }
         HStack(spacing: 5) {
             if phase == .running || phase == .checkingRisk || phase == .awaitingApproval {
@@ -718,11 +733,12 @@ private struct ExecutionRiskPanel: View {
 
 private struct ApprovalBanner: View {
     let model: ExecutionModel
-    let targets: Set<String>
+    let trace: ExecutionRunTrace
+    let phase: ExecutionPhase
+    let targets: [String]
 
     var body: some View {
-        let active = model.singleRun?.phase.isActive == true || model.batchRun?.phase.isActive == true
-        if active && (hostPending > 0 || isPredicted) {
+        if phase.isActive && (hostPending > 0 || isPredicted) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "checkmark.shield").foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
@@ -749,20 +765,11 @@ private struct ApprovalBanner: View {
 
     /// Requests this app has pending on the run's own host(s).
     private var hostPending: Int {
-        if let run = model.singleRun, run.phase.isActive {
-            return model.pendingApprovals(for: run.target.hostName)
-        }
-        if let run = model.batchRun, run.phase.isActive {
-            return run.targets.reduce(0) { $0 + model.pendingApprovals(for: $1) }
-        }
-        return 0
+        guard trace.service == model.executionBinding else { return 0 }
+        return targets.reduce(0) { $0 + model.pendingApprovals(for: $1) }
     }
 
-    /// The preview said this command would need a decision. That is a
-    /// prediction, so the wording says so.
-    private var isPredicted: Bool {
-        model.singleRun?.phase == .awaitingApproval || model.batchRun?.phase == .awaitingApproval
-    }
+    private var isPredicted: Bool { phase == .awaitingApproval }
 
     private var headline: String {
         if isPredicted { return L("风险预览显示本次操作可能需要审批") }
@@ -770,8 +777,8 @@ private struct ApprovalBanner: View {
     }
 
     private var detail: String {
-        if model.sshOnly {
-            return L("请在所选远程服务核对并处理审批。")
+        if let service = trace.serviceAlias {
+            return L("请在原服务「\(service)」按审批请求标识核对。批准后仍需等待执行结果。")
         }
         var lines = [String]()
         if isPredicted {
@@ -780,7 +787,7 @@ private struct ApprovalBanner: View {
         if hostPending > 0 {
             lines.append(L("这些目标共有 \(hostPending) 条待决定的请求。"))
         }
-        lines.append(L("请在主窗口的审批侧栏处理。批准后仍需等待执行结果。"))
+        lines.append(L("请在主窗口的审批侧栏按请求标识核对。批准后仍需等待执行结果。"))
         return lines.joined(separator: "")
     }
 }
@@ -875,10 +882,11 @@ private struct ExecutionSinglePane: View {
                 ExecutionRiskPanel(risk: model.singleRisk, force: model.force,
                                    isLocal: !model.singleTargetNeedsConfirmation && model.singleTarget.isLocal,
                                    title: L("风险与策略"))
-                if let error = model.singleFormError {
+                if let error = model.singleFormError ?? model.executionServiceChange {
                     Text(error).font(.callout).foregroundStyle(.red)
                         .accessibilityIdentifier("exec-form-error")
                 }
+                singleTargetReview
                 HStack(spacing: 10) {
                     Button {
                         model.runSingle()
@@ -913,9 +921,11 @@ private struct ExecutionSinglePane: View {
                 }
                 if model.showAdvanced { advancedFields }
                 let draftTarget: SingleTarget = model.singleTargetNeedsConfirmation ? .unselected : model.singleTarget
-                ApprovalBanner(model: model, targets: Set([draftTarget.hostName].compactMap { $0 }))
+                if let run = model.singleRun {
+                    ApprovalBanner(model: model, trace: run.trace, phase: run.phase, targets: [run.request.host])
+                }
                 SingleResultView(run: model.singleRun, currentTarget: draftTarget,
-                                 currentCommand: model.singleCommand, remote: model.sshOnly)
+                                 currentCommand: model.singleCommand, currentBinding: model.executionBinding)
             }
             .padding(14)
         }
@@ -933,6 +943,20 @@ private struct ExecutionSinglePane: View {
                         .padding(.trailing, 90).padding(.top, 9)
                 }
         }
+    }
+
+    private var singleTargetReview: some View {
+        let target: SingleTarget = model.singleTargetNeedsConfirmation ? .unselected : model.singleTarget
+        return HStack(spacing: 10) {
+            Text(L("目标类型：\(target.kindTitle)"))
+            if case .host(let host) = target, let profile = model.executionRoute(host)?.profiles.first {
+                Text(L("SSH 端点：\(profile.executionEndpoint)")).textSelection(.enabled)
+            } else if let host = target.hostField {
+                Text(L("目标 ID：\(host)")).textSelection(.enabled)
+            }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .accessibilityIdentifier("exec-single-target-scope")
     }
 
     private var selectedTargetTitle: String {
@@ -1183,11 +1207,50 @@ struct ExecutionFailureEvidenceView: View {
     }
 }
 
+private extension RemoteEditorRoutePayload.Profile {
+    var executionEndpoint: String {
+        let address = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return "\(address):\(port ?? 22)"
+    }
+}
+
+private struct ExecutionRunMetadata: View {
+    let trace: ExecutionRunTrace
+    let startedAt: Date
+    let reference: AgentOperationReference
+    let identifier: String
+
+    var body: some View {
+        let service = trace.serviceAlias.map { L("远程服务 · \($0)") } ?? L("本地服务")
+        let source = trace.source ?? L("未知")
+        let start = startedAt.formatted(date: .abbreviated, time: .standard)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 14) {
+                Text(L("执行服务：\(service)"))
+                    .accessibilityIdentifier("\(identifier)-service")
+                Text(L("请求来源：\(source)"))
+                    .accessibilityIdentifier("\(identifier)-source")
+                Text(L("本地开始时间：\(start)"))
+                    .accessibilityIdentifier("\(identifier)-started")
+            }
+            .textSelection(.enabled)
+            HStack(spacing: 4) {
+                Text(L("本地运行 ID：\(reference.id)"))
+                    .monospaced().textSelection(.enabled)
+                    .accessibilityIdentifier("\(identifier)-local-run-id")
+                AgentReferenceButton(reference: reference, identifier: "\(identifier)-copy-local-run")
+            }
+            Text(L("本地运行 ID 仅用于在此窗口对照。服务请求使用各自的标识。"))
+        }
+        .font(.caption).foregroundStyle(.secondary)
+    }
+}
+
 private struct SingleResultView: View {
     let run: SingleRun?
     let currentTarget: SingleTarget
     let currentCommand: String
-    let remote: Bool
+    let currentBinding: ExecutionServiceBinding?
     @State private var copied = false
 
     var body: some View {
@@ -1196,9 +1259,9 @@ private struct SingleResultView: View {
                 HStack(spacing: 8) {
                     Text(L("执行结果")).font(.headline)
                     ExecutionPhaseBadge(phase: run.phase)
-                    if !run.phase.isActive,
-                       run.target != currentTarget || run.request.command != currentCommand {
-                        Text(L("下方为上一次执行的快照；当前草稿或目标已变化。"))
+                    if run.target != currentTarget || run.request.command != currentCommand
+                        || run.trace.service != currentBinding {
+                        Text(L("当前草稿与这次提交不同。"))
                             .font(.caption).foregroundStyle(.orange)
                             .accessibilityIdentifier("exec-result-stale")
                     }
@@ -1212,9 +1275,19 @@ private struct SingleResultView: View {
                         .accessibilityIdentifier("exec-copy")
                     }
                 }
+                ExecutionRunMetadata(trace: run.trace, startedAt: run.startedAt,
+                                     reference: run.trace.reference(id: run.id, host: run.request.host),
+                                     identifier: "exec-single-run")
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(L("目标：\(run.target.displayTitle(registered: remote))")).font(.caption).foregroundStyle(.secondary)
+                    let title = run.target.displayTitle(registered: run.trace.serviceAlias != nil)
+                    Text(L("目标：\(title)")).font(.caption).foregroundStyle(.secondary)
                         .textSelection(.enabled)
+                    Text(L("目标类型：\(run.target.kindTitle)"))
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let profile = run.trace.routes[run.request.host]?.profiles.first {
+                        Text(L("SSH 端点：\(profile.executionEndpoint)"))
+                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                     Text(L("命令：\(run.request.command)"))
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled)
@@ -1229,9 +1302,7 @@ private struct SingleResultView: View {
                     .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
                     .accessibilityIdentifier("exec-result-progress")
                 }
-                let detail = remote && run.phase == .awaitingApproval
-                    ? L("请在所选远程服务核对并处理审批。") : (run.userFailureMessage ?? run.phase.workbenchDetail)
-                if let detail, !run.phase.isActive || run.phase == .awaitingApproval || run.phase == .running {
+                if let detail = run.userFailureMessage ?? run.phase.workbenchDetail {
                     Text(detail).font(.caption).foregroundStyle(run.phase.isFailure ? .red : .secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -1310,6 +1381,9 @@ private struct ExecutionBatchPane: View {
                     Text(L("目标 \(model.selectedBatchTargets.count) 台"))
                         .font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("exec-batch-target-count")
+                    Text(L("目标类型：\(L("SSH 主机"))"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("exec-batch-target-scope")
                     Spacer()
                 }
                 commandEditor
@@ -1328,7 +1402,7 @@ private struct ExecutionBatchPane: View {
                 }
                 ExecutionRiskPanel(risk: model.batchRisk, force: model.force,
                                    isLocal: false, title: L("批量风险与策略"))
-                if let error = model.batchFormError {
+                if let error = model.batchFormError ?? model.executionServiceChange {
                     Text(error).font(.callout).foregroundStyle(.red)
                         .accessibilityIdentifier("exec-batch-form-error")
                 }
@@ -1368,7 +1442,9 @@ private struct ExecutionBatchPane: View {
                         .accessibilityIdentifier("exec-batch-advanced-toggle")
                 }
                 if model.showAdvanced { advancedFields }
-                ApprovalBanner(model: model, targets: Set(model.batchRun?.targets ?? []))
+                if let run = model.batchRun {
+                    ApprovalBanner(model: model, trace: run.trace, phase: run.phase, targets: run.targets)
+                }
                 BatchResultView(model: model)
             }
             .padding(14)
@@ -1407,7 +1483,12 @@ private struct ExecutionBatchPane: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     ForEach(targets, id: \.self) { host in
                                         HStack {
-                                            Text(host).font(.callout.monospaced())
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(host).font(.callout.monospaced())
+                                                if let profile = model.executionRoute(host)?.profiles.first {
+                                                    Text(profile.executionEndpoint).font(.caption).foregroundStyle(.secondary)
+                                                }
+                                            }
                                             Spacer()
                                             if hidden.contains(host) {
                                                 Text(L("被筛选隐藏")).font(.caption).foregroundStyle(.secondary)
@@ -1419,7 +1500,7 @@ private struct ExecutionBatchPane: View {
                                 }
                                 .padding(12)
                             }
-                            .frame(width: 300, height: CGFloat(min(targets.count, 10)) * 26 + 24)
+                            .frame(width: 300, height: CGFloat(min(targets.count, 10)) * 40 + 24)
                             .accessibilityIdentifier("exec-batch-review-targets")
                         }
                     if !hidden.isEmpty {
@@ -1521,6 +1602,7 @@ private struct ExecutionBatchPane: View {
 
 private struct BatchResultView: View {
     @Bindable var model: ExecutionModel
+    @State private var showFrozenTargets = false
 
     var body: some View {
         if let run = model.batchRun {
@@ -1530,9 +1612,16 @@ private struct BatchResultView: View {
                     ExecutionPhaseBadge(phase: run.phase)
                     Spacer()
                 }
-                Text(L("冻结快照：目标 \(run.targets.joined(separator: L("、")))"))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    .textSelection(.enabled)
+                ExecutionRunMetadata(trace: run.trace, startedAt: run.startedAt,
+                                     reference: run.trace.batchReference(id: run.id, targets: run.targets),
+                                     identifier: "exec-batch-run")
+                frozenTargets(run)
+                if run.targets != model.selectedBatchTargets || run.request.command != model.batchCommand
+                    || run.trace.service != model.executionBinding {
+                    Text(L("当前草稿与这次提交不同。"))
+                        .font(.caption).foregroundStyle(.orange)
+                        .accessibilityIdentifier("exec-batch-result-stale")
+                }
                 Text(L("命令：\(run.request.command)"))
                     .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                     .lineLimit(2).textSelection(.enabled)
@@ -1540,9 +1629,7 @@ private struct BatchResultView: View {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
                         Text(run.phase == .awaitingApproval
-                             ? (model.sshOnly
-                                ? L("请在所选远程服务核对并处理审批。")
-                                : L("预计需要审批。请在审批侧栏核对，批准后仍需等待执行结果。"))
+                             ? L("请求已提交，预计需要审批。")
                              : L("正在等待批量执行结果…关闭窗口只取消本地等待，不终止远端进程。"))
                             .font(.callout)
                     }
@@ -1575,6 +1662,7 @@ private struct BatchResultView: View {
                 } else if let details = run.failureTechnicalDetails {
                     WorkbenchTechnicalDetails(text: details, identifier: "exec-batch-rpc-error")
                 }
+                if let evidence = run.failureEvidence { ExecutionFailureEvidenceView(evidence: evidence) }
             }
             .padding(12)
             .background(.quinary.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
@@ -1589,24 +1677,51 @@ private struct BatchResultView: View {
         }
     }
 
+    private func frozenTargets(_ run: BatchRun) -> some View {
+        DisclosureGroup(isExpanded: $showFrozenTargets) {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(run.targets, id: \.self) { host in
+                    if let profile = run.trace.routes[host]?.profiles.first {
+                        Text(L("\(host) · \(profile.executionEndpoint)"))
+                    } else {
+                        Text(host)
+                    }
+                }
+            }
+            .textSelection(.enabled)
+        } label: {
+            Text(L("冻结目标：\(run.targets.count) 台 SSH 主机"))
+                .accessibilityIdentifier("exec-batch-frozen-targets")
+        }
+        .font(.caption).foregroundStyle(.secondary)
+    }
+
     private func summary(_ response: ExecMultiBatchResult) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let outcomes = model.batchRows.map(ExecutionBatchEvidence.Outcome.init)
+        let failed = outcomes.filter(\.hasNonZeroExit).count
+        let notExecuted = outcomes.filter { $0 == .notExecuted }.count
+        let unknown = outcomes.filter(\.isUnknown).count
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 12) {
                 summaryItem(L("主机"), "\(response.totalHosts)", "exec-batch-total")
                 summaryItem(L("成功"), "\(model.batchCommandSuccesses)", "exec-batch-successful", color: .green)
-                summaryItem(L("失败"), "\(model.batchCommandFailures)", "exec-batch-failed", color: model.batchCommandFailures > 0 ? .red : .secondary)
+                summaryItem(L("非零退出"), "\(failed)", "exec-batch-failed", color: failed > 0 ? .red : .secondary)
+                summaryItem(L("未执行"), "\(notExecuted)", "exec-batch-not-executed")
+                summaryItem(L("结果待核对"), "\(unknown)", "exec-batch-unknown")
                 summaryItem(L("跳过"), "\(response.skipped)", "exec-batch-skipped")
                 summaryItem(L("批次"), "\(response.batchesExecuted)", "exec-batch-batches")
                 summaryItem(L("耗时"), "\(response.totalDurationMs) ms", "exec-batch-duration")
                 Spacer()
             }
             if response.stoppedEarly {
-                Label(L("已达到失败数量上限，后续批次已停止启动。"), systemImage: "exclamationmark.triangle")
+                Label(L("已达到批量失败上限。"), systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("exec-batch-stopped-early")
             }
-            Text(L("仅退出码为 0 计为成功。非零退出、缺少退出码或连接错误计为失败。"))
-                .font(.caption2).foregroundStyle(.tertiary)
+            Text(unknown > 0
+                 ? L("逐台查看退出码、输出和派发状态。结果待核对的目标请先在原服务检查。")
+                 : L("仅退出码为 0 计为成功。"))
+                .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("exec-batch-daemon-summary")
         }
@@ -1630,8 +1745,7 @@ private struct BatchRowsView: View {
     @State private var copied = false
 
     private var rows: [BatchResultRow] {
-        let all = model.batchRows
-        return failedOnly ? all.filter(\.isFailure) : all
+        model.batchRows(failedOnly: failedOnly)
     }
 
     private var selected: BatchResultRow? {
@@ -1660,8 +1774,9 @@ private struct BatchRowsView: View {
                 .frame(width: 220)
                 .accessibilityIdentifier("exec-batch-row-list")
                 Divider()
-                if let row = selected {
-                    BatchRowDetail(row: row, copied: $copied)
+                if let row = selected, let run = model.batchRun {
+                    BatchRowDetail(row: row, reference: run.trace.reference(id: run.id, host: row.host),
+                                   copied: $copied)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     Text(L("选择左侧主机查看结果")).foregroundStyle(.secondary)
@@ -1673,24 +1788,16 @@ private struct BatchRowsView: View {
 
     private func rowButton(_ row: BatchResultRow) -> some View {
         let selected = selected?.host == row.host
-        let kind = row.failureKind
-        let color: Color = {
-            switch kind {
-            case .none: .green
-            case .skipped: .secondary
-            case .commandExit: .orange
-            case .networkOrExecutionError, .missingExitCode: .red
-            }
-        }()
+        let outcome = ExecutionBatchEvidence.Outcome(row)
         return Button {
             model.setBatchActiveHost(row.host)
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: kind.symbol)
-                    .foregroundStyle(color)
+                Image(systemName: outcome.symbol)
+                    .foregroundStyle(outcome.color)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(row.host).fontWeight(.medium).lineLimit(1)
-                    Text(kind.title).font(.caption2).foregroundStyle(color).lineLimit(1)
+                    Text(outcome.title).font(.caption2).foregroundStyle(outcome.color).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if let result = row.result, result.isTruncated {
@@ -1706,35 +1813,68 @@ private struct BatchRowsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("exec-batch-row-\(row.host)")
-        .accessibilityLabel(L("\(row.host)，\(kind.title)"))
+        .accessibilityLabel(L("\(row.host)，\(outcome.title)"))
     }
 }
 
-private extension ResultFailureKind {
+private extension ExecutionBatchEvidence.Outcome {
+    var title: String {
+        switch self {
+        case .success: ResultFailureKind.none.title
+        case .nonZeroExit(let code): ResultFailureKind.commandExit(code).title
+        case .notExecuted: L("未执行")
+        case .noExitCode: ResultFailureKind.missingExitCode.title
+        case .unknown: L("执行结果未知")
+        }
+    }
+
     var symbol: String {
         switch self {
-        case .none: "checkmark.circle.fill"
-        case .skipped: "forward.end"
-        default: "xmark.octagon.fill"
+        case .success: "checkmark.circle.fill"
+        case .notExecuted: "forward.end"
+        case .nonZeroExit: "xmark.octagon.fill"
+        case .noExitCode, .unknown: "questionmark.circle"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .success: .green
+        case .notExecuted: .secondary
+        case .nonZeroExit: .red
+        case .noExitCode, .unknown: .orange
+        }
+    }
+
+    var nextStep: String? {
+        switch self {
+        case .success: nil
+        case .notExecuted: L("确认未执行。请查看原因，修正后可手动提交。")
+        case .nonZeroExit: L("请查看退出码和输出，确认目标状态后再决定下一步。")
+        case .noExitCode, .unknown: L("请在原服务核对审计和目标状态，再决定是否另行提交。")
         }
     }
 }
 
 private struct BatchRowDetail: View {
     let row: BatchResultRow
+    let reference: AgentOperationReference
     @Binding var copied: Bool
+
+    private var outcome: ExecutionBatchEvidence.Outcome { .init(row) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text(row.host).font(.headline)
-                Text(row.failureKind.title)
+                Text(outcome.title)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(color)
+                    .foregroundStyle(outcome.color)
                     .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(color.opacity(0.14), in: Capsule())
+                    .background(outcome.color.opacity(0.14), in: Capsule())
                     .accessibilityIdentifier("exec-batch-row-detail-status")
                 Spacer()
+                AgentReferenceButton(reference: reference, identifier: "exec-batch-row-copy-local-run")
                 if row.result != nil {
                     Button(copied ? L("已复制") : L("复制结果")) {
                         copyToPasteboard(ExecutionModel.copyText(for: row))
@@ -1749,14 +1889,15 @@ private struct BatchRowDetail: View {
                 }
             }
             if row.skipped {
-                Label(L("跳过"), systemImage: "forward.end").foregroundStyle(.secondary)
-            } else if row.missing {
+                Label(L("批量策略跳过了此目标。"), systemImage: "forward.end").foregroundStyle(.secondary)
+            } else if row.missing || (row.result == nil && row.error == nil) {
                 Label(L("这台主机的执行结果未知。"), systemImage: "questionmark.circle")
                     .font(.callout).foregroundStyle(.orange)
                     .accessibilityIdentifier("exec-batch-row-missing")
             } else if let error = row.error, row.result == nil {
-                Label(L("未能确认这台主机的命令结果。"), systemImage: "wifi.exclamationmark")
-                    .font(.callout).foregroundStyle(.red)
+                Label(outcome == .notExecuted ? L("命令尚未派发。") : L("未能确认这台主机的命令结果。"),
+                      systemImage: outcome.symbol)
+                    .font(.callout).foregroundStyle(outcome.color)
                     .accessibilityIdentifier("exec-batch-row-network-error")
                 WorkbenchTechnicalDetails(
                     text: ExecutionModel.failureTechnicalDetails(
@@ -1786,6 +1927,10 @@ private struct BatchRowDetail: View {
                 OutputBlock(title: L("标准输出（stdout）"), text: result.stdout, identifier: "exec-batch-stdout")
                 OutputBlock(title: L("标准错误（stderr）"), text: result.stderr, identifier: "exec-batch-stderr")
             }
+            if let nextStep = outcome.nextStep {
+                Text(nextStep).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("exec-batch-row-next-step")
+            }
             if let result = row.result {
                 Text(L("风险：\(ReviewLabels.risk(result.riskLevel))"))
                     .font(.caption).foregroundStyle(.secondary)
@@ -1794,15 +1939,6 @@ private struct BatchRowDetail: View {
         .padding(8)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("exec-batch-detail")
-    }
-
-    private var color: Color {
-        switch row.failureKind {
-        case .none: .green
-        case .skipped: .secondary
-        case .commandExit: .orange
-        case .networkOrExecutionError, .missingExitCode: .red
-        }
     }
 }
 

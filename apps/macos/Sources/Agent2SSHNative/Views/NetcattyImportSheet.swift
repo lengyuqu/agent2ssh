@@ -180,9 +180,11 @@ struct NetcattyImportSheet: View {
                     }
                 }
             }
-            Text(L("导入的密码会在本机加密保存。"))
-                .font(.caption2).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if !skipCredentials {
+                Text(L("导入的密码会在本机加密保存。"))
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -255,7 +257,7 @@ struct NetcattyImportSheet: View {
                 Text(row.disposition).foregroundStyle(row.disposition == "conflict" ? .orange : .secondary)
             }
             if let target = row.target {
-                Text("\(target.alias) · \(target.username.map { $0 + "@" } ?? "")\(target.hostname):\(target.port) · \(target.group)")
+                Text(verbatim: "\(target.alias) · \(target.username.map { $0 + "@" } ?? "")\(target.hostname):\(target.port) · \(target.group)")
                     .foregroundStyle(.secondary)
                 if let jump = target.jumpAlias { Text(L("跳板：\(jump)")).foregroundStyle(.secondary) }
                 if let proxy = target.proxyId { Text(L("代理：\(proxy)")).foregroundStyle(.secondary) }

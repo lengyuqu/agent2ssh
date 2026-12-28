@@ -25,28 +25,8 @@ struct SecuritySettingsView: View {
         .task(id: workspace.instanceToken) {
             await store.loadRedactRules()
         }
-        .confirmationDialog(
-            store.pendingConfirmation?.title ?? L("确认操作？"),
-            isPresented: Binding(
-                get: {
-                    guard let action = store.pendingConfirmation?.action else { return false }
-                    switch action {
-                    case .deleteRedact, .resetRedact: return true
-                    default: return false
-                    }
-                },
-                set: { if !$0 { store.cancelConfirmation() } }),
-            presenting: store.pendingConfirmation
-        ) { plan in
-            Button(plan.confirmTitle, role: plan.isDestructive ? .destructive : nil) {
-                Task { await store.confirmPending() }
-            }
-            .accessibilityIdentifier("security-redact-confirm")
-            Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
-                .accessibilityIdentifier("security-redact-cancel")
-        } message: { plan in
-            Text(workspace.settingsConfirmation(plan.message))
-        }
+        .ruleConfirmationSheet(.redact, workspace: workspace,
+                               confirmID: "security-redact-confirm", cancelID: "security-redact-cancel")
     }
 
     @ViewBuilder private var redactionSection: some View {

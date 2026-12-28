@@ -221,10 +221,15 @@ struct SharedTasksView: View {
     let workspace: Workspace
     var submission: TaskSubmission? = nil
     var locateFromMCP = false
-    @State private var rows: [SharedTask] = []
+    @State private var observationScope: SharedTaskServiceScope?
+    @State private var rows: [SharedTask]?
+    @State private var filter = SharedTaskFilter()
     @State private var locatedRow: SharedTask?
     @State private var locateError: String?
     @State private var locateTask: Task<Void, Never>?
+    @State private var pendingLocation: McpTaskLocation?
+    @State private var revealToken = UUID()
+    @State private var listGeneration: UInt64 = 0
     @State private var selected: String?
     @State private var busy = false
     @State private var submitted = false
@@ -237,19 +242,28 @@ struct SharedTasksView: View {
     @State private var batchLookupBusy = false
     @State private var batchLookupGeneration: UInt64 = 0
 
-    private var displayedRows: [SharedTask] {
-        guard let locatedRow, !rows.contains(where: { $0.id == locatedRow.id }) else { return rows }
+    private var sourceRows: [SharedTask] {
+        let rows = rows ?? []
+        guard let locatedRow else { return rows }
+        if rows.contains(where: { $0.id == locatedRow.id }) {
+            return rows.map { $0.id == locatedRow.id ? locatedRow : $0 }
+        }
         return [locatedRow] + rows
     }
 
-
     var body: some View {
+        let scope = SharedTaskServiceScope(workspace)
+        let isCurrent = observationScope == scope && workspace.isPresentedService
+        let visibleRows = isCurrent ? sourceRows.filter(filter.includes) : []
+        let snapshotIsStale = isCurrent && rows != nil && (readError != nil || !workspace.available)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label(L("后台执行"), systemImage: "terminal").font(.headline)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                Text(L("\(rows.count) 项任务")).foregroundStyle(.secondary).font(.caption)
+                if isCurrent, rows != nil {
+                    Text(L("\(visibleRows.count) 项任务")).foregroundStyle(.secondary).font(.caption)
+                }
             }
             if let submission, !submitted {
                 VStack(alignment: .leading, spacing: 5) {
@@ -258,28 +272,40 @@ struct SharedTasksView: View {
                         .textSelection(.enabled)
                     Button(L("启动后台任务")) { start(submission) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(busy || !workspace.available || submission.revision != workspace.hostRevision ||
+                        .disabled(busy || !isCurrent || !workspace.available || submission.revision != workspace.hostRevision ||
                             !submission.routes.allSatisfy { $0.matches(hosts: workspace.hosts, proxies: workspace.proxies) })
                         .accessibilityIdentifier("shared-task-start")
                 }
             }
-            if let submissionMessage { Text(submissionMessage).foregroundStyle(.orange).font(.caption) }
-            if let locateError {
+            if isCurrent, let submissionMessage { Text(submissionMessage).foregroundStyle(.orange).font(.caption) }
+            if isCurrent, let locateError {
                 Text(locateError).foregroundStyle(.orange).font(.caption)
                     .accessibilityIdentifier("shared-task-location-message")
             }
-            if let readError { Text(readError).foregroundStyle(.orange).font(.caption) }
+            if isCurrent, let readError { Text(readError).foregroundStyle(.orange).font(.caption) }
+            if snapshotIsStale {
+                Text(L("任务列表可能已过期。")).foregroundStyle(.orange).font(.caption)
+                    .accessibilityIdentifier("shared-task-list-stale")
+            } else if !isCurrent || rows == nil {
+                Text(isCurrent && workspace.available && readError == nil
+                     ? L("正在读取后台任务…") : L("任务列表尚未加载。"))
+                    .foregroundStyle(.secondary).font(.caption)
+                    .accessibilityIdentifier("shared-task-list-unloaded")
+            }
             HStack {
                 TextField(L("批次请求 ID"), text: Binding(get: { batchLookupId }, set: { setBatchLookupId($0) }))
                     .accessibilityIdentifier("shared-batch-id")
                 Button(L("只读查询")) { lookupBatch() }
-                    .disabled(batchLookupBusy || batchLookupId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!isCurrent || batchLookupBusy ||
+                        batchLookupId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("shared-batch-lookup")
             }
-            if let batchLookupMessage { Text(batchLookupMessage).foregroundStyle(.orange).font(.caption).textSelection(.enabled) }
-            if let batchLookup {
+            if isCurrent, let batchLookupMessage {
+                Text(batchLookupMessage).foregroundStyle(.orange).font(.caption).textSelection(.enabled)
+            }
+            if isCurrent, let batchLookup {
                 ForEach(Array(batchLookup.results.enumerated()), id: \.offset) { _, row in
-                    let status = row.task?.statusTitle ?? L("结果不可用，可能已执行")
+                    let status = row.task?.presentationStatusTitle ?? L("结果不可用，可能已执行")
                     let suffix = (row.task?.id ?? row.taskId).map { " · " + $0 } ?? ""
                     Text("\(row.host) · \(status)\(suffix)")
                         .font(.caption).textSelection(.enabled)
@@ -287,26 +313,55 @@ struct SharedTasksView: View {
                 Text(L("只读查询；不可用不代表未执行，请勿重发。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if displayedRows.isEmpty {
-                Text(L("暂无后台执行任务")).foregroundStyle(.secondary).font(.caption)
-            } else {
-                List(displayedRows, selection: $selected) { row in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(row.host).fontWeight(.medium)
-                            Spacer()
-                            Text(row.statusTitle)
-                                .foregroundStyle(row.outcomeUnknown ? .orange : .secondary)
-                        }
-                        Text(row.command).lineLimit(1).font(.system(.caption, design: .monospaced))
-                        Text(row.source + " · " + row.id).font(.caption2).foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.middle)
-                    }
-                    .tag(row.id)
-                    .accessibilityIdentifier("shared-task-" + row.id)
+            if submission == nil { filters }
+            if visibleRows.isEmpty {
+                if isCurrent, rows != nil, !snapshotIsStale {
+                    Text(filter.isActive ? L("找不到符合筛选条件的任务。") : L("暂无后台执行任务"))
+                        .foregroundStyle(.secondary).font(.caption)
+                        .accessibilityIdentifier("shared-task-list-empty")
                 }
+            } else {
+                // Explicit location can reveal a previously filtered-out row.
+                // Use a new table for that navigation, so AppKit never applies a
+                // new selection inside its previous table's removal callback.
+                let tableID = revealToken
+                ScrollViewReader { proxy in
+                    List(visibleRows, selection: Binding(get: { selected }, set: { selection in
+                        guard tableID == revealToken, selected != selection else { return }
+                        if selection != nil {
+                            cancelLocation()
+                            locateError = nil
+                        }
+                        selected = selection
+                    })) { row in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(row.host).fontWeight(.medium)
+                                Spacer()
+                                Text(row.presentationStatusTitle)
+                                    .foregroundStyle(row.requiresResultVerification ? .orange : .secondary)
+                            }
+                            Text(row.command).lineLimit(1).font(.system(.caption, design: .monospaced))
+                            Text(row.source + " · " + row.id).font(.caption2).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        .tag(row.id)
+                        .id(row.id)
+                        .accessibilityIdentifier("shared-task-" + row.id)
+                    }
+                    .task {
+                        guard let target = selected else { return }
+                        // Wait for layout to commit, as in the approval locator.
+                        do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+                        guard !Task.isCancelled, tableID == revealToken, isBound(to: scope),
+                              selected == target, let row = SharedTask.exactTask(target, in: sourceRows),
+                              filter.includes(row) else { return }
+                        proxy.scrollTo(target)
+                    }
+                }
+                .id(tableID)
                 .frame(minHeight: 120, idealHeight: 200)
-                if let selected, let row = displayedRows.first(where: { $0.id == selected }) {
+                if let selected, let row = SharedTask.exactTask(selected, in: visibleRows) {
                     Divider()
                     SharedTaskDetail(workspace: workspace, row: row)
                         .id(row.id)
@@ -314,38 +369,95 @@ struct SharedTasksView: View {
             }
         }
         .padding(12)
-        .task(id: workspace.hostRevision) {
-            batchLookupGeneration &+= 1
-            batchLookupBusy = false
-            batchLookup = nil
-            if case let .some(.batch(_, id, _, _)) = submission, batchLookupId.isEmpty { setBatchLookupId(id.uuidString) }
-            rows = []
-            selected = nil
-            locatedRow = nil
-            locateError = nil
-            let revision = workspace.hostRevision
-            while !Task.isCancelled && workspace.hasSharedCapability("exec.tasks") {
-                await refresh(revision: revision)
+        .task(id: workspace.isPresentedService ? scope : nil) {
+            guard isBound(to: scope) else { return }
+            prepareObservation(scope)
+            while !Task.isCancelled && isBound(to: scope) && workspace.hasSharedCapability("exec.tasks") {
+                await refresh(scope)
                 try? await Task.sleep(for: .seconds(1))
             }
         }
-        .onDisappear { locateTask?.cancel() }
+        .onDisappear { cancelLocation() }
         .onChange(of: locateFromMCP ? workspace.mcpTaskLocation : nil, initial: true) { _, request in
-            guard let request else { return }
+            guard let request, workspace.mcpTaskLocation == request else { return }
             workspace.mcpTaskLocation = nil
-            selected = nil
-            locatedRow = nil
-            locateError = nil
-            locate(request)
+            locate(request, scope: scope)
         }
         .onChange(of: submission?.id) { _, _ in
-            if case let .some(.batch(_, id, _, _)) = submission { setBatchLookupId(id.uuidString) }
+            if case let .some(.batch(_, id, revision, _)) = submission, revision == workspace.hostRevision {
+                setBatchLookupId(id.uuidString)
+            }
         }
     }
 
-    private func locate(_ request: McpTaskLocation) {
+    private var filters: some View {
+        HStack {
+            TextField(L("搜索任务、请求或批次 ID、主机、来源"), text: $filter.search)
+                .accessibilityIdentifier("shared-task-search")
+            Picker(L("任务状态"), selection: $filter.status) {
+                ForEach(SharedTaskStatusFilter.allCases) { state in
+                    Text(state.title).tag(state)
+                }
+            }
+            .labelsHidden()
+            .accessibilityIdentifier("shared-task-status-filter")
+            Button(L("清空")) { filter = SharedTaskFilter() }
+                .disabled(!filter.isActive)
+                .accessibilityIdentifier("shared-task-clear-filters")
+        }
+    }
+
+    private func isBound(to scope: SharedTaskServiceScope) -> Bool {
+        scope == SharedTaskServiceScope(workspace) && workspace.isPresentedService
+    }
+
+    private func prepareObservation(_ scope: SharedTaskServiceScope) {
+        // Both the polling task and the first navigation can arrive at mount.
+        // Initializing once per service binding preserves whichever arrives first.
+        guard observationScope != scope else { return }
+        if observationScope != nil {
+            awaitingReceipt = false
+            submissionMessage = nil
+            setBatchLookupId("")
+        }
+        cancelLocation()
+        observationScope = scope
+        listGeneration &+= 1
+        batchLookupMessage = nil
+        if case let .some(.batch(_, id, revision, _)) = submission, scope.revision == revision,
+           !submitted, batchLookupId.isEmpty {
+            setBatchLookupId(id.uuidString)
+        }
+        rows = nil
+        selected = nil
+        locatedRow = nil
+        locateError = nil
+        readError = nil
+        filter = SharedTaskFilter()
+    }
+
+    private func cancelLocation() {
         locateTask?.cancel()
-        guard request.revision == workspace.hostRevision else {
+        locateTask = nil
+        pendingLocation = nil
+    }
+
+    private func show(_ row: SharedTask) {
+        listGeneration &+= 1
+        filter.reveal(row)
+        locatedRow = SharedTask.exactTask(row.id, in: rows ?? []) == row ? nil : row
+        selected = row.id
+        revealToken = UUID()
+    }
+
+    private func locate(_ request: McpTaskLocation, scope: SharedTaskServiceScope) {
+        guard isBound(to: scope) else { return }
+        prepareObservation(scope)
+        cancelLocation()
+        selected = nil
+        locatedRow = nil
+        locateError = nil
+        guard request.revision == scope.revision else {
             locateError = L("任务定位来自上一个服务实例，请重新选择。")
             return
         }
@@ -353,24 +465,36 @@ struct SharedTasksView: View {
             locateError = L("请输入完整的后台任务 ID。")
             return
         }
-        if let row = rows.first(where: { $0.id == request.id }) {
-            selected = row.id
+        if workspace.available, readError == nil,
+           let row = SharedTask.exactTask(request.id, in: rows ?? []) {
+            show(row)
             return
         }
+        pendingLocation = request
         locateTask = Task {
+            defer {
+                if pendingLocation == request {
+                    pendingLocation = nil
+                    locateTask = nil
+                }
+            }
             do {
                 let row = try await workspace.sharedGet(SharedTask.self,
                     "/tasks/" + DaemonSettings.pathSegment(request.id),
                     capability: "exec.tasks", revision: request.revision)
-                guard !Task.isCancelled, workspace.hostRevision == request.revision, selected == nil, row.id == request.id else { return }
-                locatedRow = row
-                selected = row.id
+                guard canFinishLocation(request, scope: scope) else { return }
+                guard row.id == request.id else { throw DaemonError(message: L("服务返回的任务标识不匹配。")) }
+                show(row)
             } catch {
-                guard !Task.isCancelled, workspace.hostRevision == request.revision else { return }
+                guard canFinishLocation(request, scope: scope) else { return }
                 locateError = L("无法定位任务 \(request.id)。")
                     + " " + error.localizedDescription
             }
         }
+    }
+
+    private func canFinishLocation(_ request: McpTaskLocation, scope: SharedTaskServiceScope) -> Bool {
+        !Task.isCancelled && isBound(to: scope) && pendingLocation == request && workspace.mcpTaskLocation == nil
     }
 
     private func setBatchLookupId(_ value: String) {
@@ -398,7 +522,8 @@ struct SharedTasksView: View {
         }
         batchLookupGeneration &+= 1
         let generation = batchLookupGeneration
-        let revision = workspace.hostRevision
+        let scope = SharedTaskServiceScope(workspace)
+        guard isBound(to: scope) else { return }
         batchLookupBusy = true
         batchLookup = nil
         batchLookupMessage = L("正在只读查询，结果尚未确认。")
@@ -407,39 +532,52 @@ struct SharedTasksView: View {
             do {
                 let report = try await workspace.sharedGet(SharedBatchLookup.self,
                     "/tasks/batches/" + DaemonSettings.pathSegment(id), capability: "exec.tasks.batch_lookup",
-                    revision: revision, query: [URLQueryItem(name: "source", value: "native")])
-                guard generation == batchLookupGeneration, revision == workspace.hostRevision,
+                    revision: scope.revision, query: [URLQueryItem(name: "source", value: "native")])
+                guard generation == batchLookupGeneration, isBound(to: scope),
                       batchLookupId.trimmingCharacters(in: .whitespacesAndNewlines) == id else { return }
                 batchLookup = report
                 batchLookupMessage = nil
             } catch {
-                guard generation == batchLookupGeneration, revision == workspace.hostRevision else { return }
+                guard generation == batchLookupGeneration, isBound(to: scope) else { return }
                 batchLookupMessage = L("查询失败，结果可能未知，请勿重发。") + " · " + error.localizedDescription
             }
         }
     }
 
-    private func refresh(revision: UUID?) async {
+    private func refresh(_ scope: SharedTaskServiceScope) async {
+        guard !Task.isCancelled, isBound(to: scope) else { return }
+        listGeneration &+= 1
+        let generation = listGeneration
         do {
             let report = try await workspace.sharedGet(SharedTaskList.self, "/tasks",
-                                                        capability: "exec.tasks", revision: revision)
-            guard !Task.isCancelled, workspace.hostRevision == revision else { return }
+                                                        capability: "exec.tasks", revision: scope.revision)
+            guard !Task.isCancelled, isBound(to: scope), generation == listGeneration else { return }
+            guard Set(report.tasks.map(\.id)).count == report.tasks.count else {
+                throw DaemonError(message: L("服务返回了重复的任务标识。"))
+            }
             rows = report.tasks
-            if awaitingReceipt, let submission, submission.revision == revision,
-               let match = report.tasks.first(where: { $0.requestId == submission.id.uuidString }) {
-                selected = match.id
+            if let locatedRow, report.tasks.contains(where: { $0.id == locatedRow.id }) {
+                self.locatedRow = nil
+            }
+            if pendingLocation == nil, awaitingReceipt,
+               case let .some(.single(request, id, revision, _)) = submission, revision == scope.revision,
+               let match = SharedTask.submissionReceipt(id.uuidString, host: request.host,
+                   source: request.source ?? "daemon", in: report.tasks) {
+                show(match)
                 awaitingReceipt = false
                 submissionMessage = L("已通过请求 ID 找到后台任务。")
             }
             readError = nil
         } catch {
-            guard !Task.isCancelled, workspace.hostRevision == revision else { return }
+            guard !Task.isCancelled, isBound(to: scope), generation == listGeneration else { return }
             readError = error.localizedDescription
         }
     }
 
     private func start(_ submission: TaskSubmission) {
-        guard !busy, !submitted, workspace.hostRevision == submission.revision else { return }
+        let scope = SharedTaskServiceScope(workspace)
+        guard !busy, !submitted, isBound(to: scope), scope.revision == submission.revision else { return }
+        prepareObservation(scope)
         let revision = submission.revision
         busy = true
         submitted = true
@@ -447,6 +585,7 @@ struct SharedTasksView: View {
             defer { busy = false }
             do {
                 try await workspace.verifySharedHostRoutes(submission.routes, revision: revision)
+                guard isBound(to: scope) else { return }
                 switch submission {
                 case let .single(original, id, _, route):
                     var request = original
@@ -454,15 +593,15 @@ struct SharedTasksView: View {
                     if workspace.remoteServiceName != nil { request.expectedRoute = RemoteEditorRoutePayload(route: route) }
                     let row = try await workspace.sharedPost(SharedTask.self, "/tasks",
                         capability: "exec.tasks", revision: revision, body: request)
-                    if workspace.hostRevision == revision { selected = row.id }
+                    if isBound(to: scope) { show(row) }
                 case let .batch(original, id, _, routes):
                     var request = original
                     request.requestId = id.uuidString
                     if workspace.remoteServiceName != nil { request.expectedRoutes = routes.map(RemoteEditorRoutePayload.init) }
                     let report = try await workspace.sharedPost(SharedMultiTaskResult.self, "/tasks/multi",
                         capability: "exec.multi_tasks", revision: revision, body: request)
-                    if workspace.hostRevision == revision {
-                        selected = report.results.compactMap(\.task).first?.id
+                    if isBound(to: scope) {
+                        if let first = report.results.compactMap(\.task).first { show(first) }
                         submissionMessage = report.results.compactMap { row in
                             row.error.map { row.host + ": " + $0.text }
                         }.joined(separator: "\n")
@@ -471,7 +610,7 @@ struct SharedTasksView: View {
             } catch {
                 // The durable request ID and list are the way back to an
                 // uncertain submission. Never manufacture a second start.
-                guard revision == workspace.hostRevision else { return }
+                guard isBound(to: scope) else { return }
                 submissionMessage = error.localizedDescription + " · " + submission.id.uuidString
                 if case .single = submission, (error as? DaemonError)?.kind == .resultUnknown {
                     awaitingReceipt = true
@@ -481,7 +620,7 @@ struct SharedTasksView: View {
                     submissionMessage = (submissionMessage ?? "") + " · " + L("请使用只读批次查询；结果可能未知，请勿重发。")
                 }
             }
-            await refresh(revision: revision)
+            await refresh(scope)
         }
     }
 }
@@ -502,68 +641,107 @@ struct SharedTaskDetail: View {
     let workspace: Workspace
     let row: SharedTask
     var readOnly = false
+    @State private var observation: Binding?
+    @State private var status: SharedTask?
     @State private var stdout = SharedOutputBuffer()
     @State private var stderr = SharedOutputBuffer()
     @State private var result: SharedTaskResult?
     @State private var error: String?
     @State private var stopping = false
 
+    private struct Binding: Equatable {
+        let scope: SharedTaskServiceScope
+        let reference: AgentOperationReference
+    }
+
     var body: some View {
-        let scope = SharedTaskServiceScope(workspace)
+        let binding = Binding(scope: SharedTaskServiceScope(workspace),
+                              reference: .task(row, service: workspace.remoteServiceName))
         VStack(alignment: .leading, spacing: 6) {
-            if readOnly {
-                Text(row.host).font(.headline).textSelection(.enabled)
-                    .accessibilityIdentifier("workbench-inspector-task-host")
-                Text(row.statusTitle)
-                    .fontWeight(.medium)
-                    .foregroundStyle(row.outcomeUnknown ? .orange : .primary)
-                    .accessibilityIdentifier("workbench-inspector-task-status")
-                Text(row.source).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                Text(row.command).font(.caption.monospaced())
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("workbench-inspector-task-command")
-                Text(row.dispatched ? L("已派发") : L("未派发"))
-                    .font(.caption).foregroundStyle(.secondary)
-                if let execution = result?.result {
-                    if let code = execution.exitCode { Text(L("退出码 \(code)")).font(.caption) }
-                    Text(L("耗时 \(execution.durationMs) 毫秒")).font(.caption)
-                }
+            if workspace.isPresentedService, observation == nil || observation == binding {
+                detail(binding, task: status ?? row)
             } else {
-                HStack {
-                    Text(row.statusTitle).fontWeight(.medium)
-                    if let code = result?.result?.exitCode { Text(L("退出码 \(code)")).font(.caption) }
-                    if row.outcomeUnknown { Text(L("结果待确认")).font(.caption).foregroundStyle(.orange) }
-                    Spacer()
-                    if !row.finished {
-                        Button(L("请求停止")) { stop() }
-                            .disabled(stopping || row.status == "cancelling")
-                            .accessibilityIdentifier("shared-task-stop")
-                    }
-                }
-            }
-            Text(row.id).font(.caption2.monospaced()).textSelection(.enabled)
-            if let request = row.requestId {
-                Text(L("请求 ID \(request)")).font(.caption2.monospaced()).textSelection(.enabled)
-            }
-            if let batch = row.batchRequestId {
-                Text(L("批次请求 ID \(batch)")).font(.caption2.monospaced()).textSelection(.enabled)
-            }
-            if let error { Text(error).font(.caption).foregroundStyle(.orange) }
-            if let failure = result?.error { Text(failure.text).font(.caption).foregroundStyle(.orange) }
-            if stdout.incomplete || stderr.incomplete {
-                Text(L("部分历史输出已截断。")).font(.caption).foregroundStyle(.orange)
-            }
-            if readOnly {
-                output.accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("workbench-inspector-task-output")
-            } else {
-                ScrollView { output }
-                    .frame(minHeight: 64, maxHeight: 220)
-                    .accessibilityIdentifier("shared-task-output")
+                Text(L("任务上下文已失效，请重新选择。")).font(.caption).foregroundStyle(.orange)
             }
         }
-        .task(id: scope) {
-            await loadOutput(scope: scope)
+        .task(id: binding) {
+            await loadOutput(binding)
+        }
+    }
+
+    @ViewBuilder
+    private func detail(_ binding: Binding, task: SharedTask) -> some View {
+        let reference = binding.reference
+        let service = reference.service.map { L("远程服务 · \($0)") } ?? L("本机服务")
+        Text(service).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        if readOnly {
+            Text(row.host).font(.headline).textSelection(.enabled)
+                .accessibilityIdentifier("workbench-inspector-task-host")
+        } else {
+            Text(L("目标 · \(row.host)")).font(.caption).textSelection(.enabled)
+        }
+        Text(L("来源 \(row.source)")).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        HStack {
+            Text(L("任务 ID \(reference.id)")).font(.caption2.monospaced()).textSelection(.enabled)
+            AgentReferenceButton(reference: reference, identifier: readOnly
+                ? "workbench-inspector-task-copy-reference" : "shared-task-copy-reference")
+        }
+        if let request = reference.requestID {
+            Text(L("请求 ID \(request)")).font(.caption2.monospaced()).textSelection(.enabled)
+        }
+        if let batch = reference.batchRequestID {
+            Text(L("批次请求 ID \(batch)")).font(.caption2.monospaced()).textSelection(.enabled)
+        }
+        if readOnly {
+            Text(row.command).font(.caption.monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("workbench-inspector-task-command")
+        }
+        HStack {
+            taskStatus(task)
+            if !readOnly && !task.finished {
+                Spacer()
+                Button(L("请求停止")) { stop(binding) }
+                    .disabled(stopping || task.status == "cancelling" || !workspace.available)
+                    .accessibilityIdentifier("shared-task-stop")
+            }
+        }
+        let dispatch = task.dispatched ? L("已派发") : L("未派发")
+        Text(L("派发状态 · \(dispatch)")).font(.caption).foregroundStyle(.secondary)
+        if task.requiresResultVerification {
+            Text(L("请先在原服务核对执行结果。")).font(.caption).foregroundStyle(.orange)
+        }
+        if let execution = result?.result {
+            HStack {
+                if let code = execution.exitCode { Text(L("退出码 \(code)")) }
+                Text(L("耗时 \(execution.durationMs) 毫秒"))
+            }
+            .font(.caption)
+        }
+        if let error { Text(error).font(.caption).foregroundStyle(.orange) }
+        if let failure = result?.error { Text(failure.text).font(.caption).foregroundStyle(.orange) }
+        if stdout.incomplete || stderr.incomplete {
+            Text(L("部分历史输出已截断。")).font(.caption).foregroundStyle(.orange)
+        }
+        if readOnly {
+            output.accessibilityElement(children: .contain)
+                .accessibilityIdentifier("workbench-inspector-task-output")
+        } else {
+            ScrollView { output }
+                .frame(minHeight: 64, maxHeight: 220)
+                .accessibilityIdentifier("shared-task-output")
+        }
+    }
+
+    @ViewBuilder
+    private func taskStatus(_ task: SharedTask) -> some View {
+        let label = Text(L("任务状态 · \(task.presentationStatusTitle)"))
+            .fontWeight(.medium)
+            .foregroundStyle(task.requiresResultVerification ? .orange : .primary)
+        if readOnly {
+            label.accessibilityIdentifier("workbench-inspector-task-status")
+        } else {
+            label
         }
     }
 
@@ -571,7 +749,7 @@ struct SharedTaskDetail: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(stdout.text).frame(maxWidth: .infinity, alignment: .leading)
             if !stderr.text.isEmpty {
-                Text("stderr").fontWeight(.semibold)
+                Text(L("标准错误")).fontWeight(.semibold)
                 Text(stderr.text).foregroundStyle(.orange)
             }
         }
@@ -579,58 +757,79 @@ struct SharedTaskDetail: View {
         .textSelection(.enabled)
     }
 
-    private func loadOutput(scope: SharedTaskServiceScope) async {
-        guard canRead(scope) else { return }
+    private func loadOutput(_ binding: Binding) async {
+        guard !Task.isCancelled, isBound(to: binding), observation == nil || observation == binding else { return }
+        observation = binding
         stdout = SharedOutputBuffer()
         stderr = SharedOutputBuffer()
+        status = nil
         result = nil
         error = nil
-        while canRead(scope) {
+        let revision = binding.scope.revision
+        let route = taskRoute(binding)
+        while !Task.isCancelled && isBound(to: binding) && workspace.hasSharedCapability("exec.tasks") {
             do {
-                let page = try await workspace.sharedPost(SharedTaskOutput.self, route + "/output",
-                    capability: "exec.tasks", revision: scope.revision,
+                let reply = try await workspace.sharedPost(SharedTaskDetailResponse<SharedTaskOutput>.self, route + "/output",
+                    capability: "exec.tasks", revision: revision,
                     body: SharedTaskOutputQuery(stdoutOffset: stdout.offset, stderrOffset: stderr.offset))
-                guard canRead(scope) else { return }
+                guard !Task.isCancelled, isBound(to: binding) else { return }
+                try verify(reply.task, binding)
+                let page = reply.payload
                 try stdout.append(page.stdout)
                 try stderr.append(page.stderr)
-                let status = try await workspace.sharedGet(SharedTask.self, route,
-                    capability: "exec.tasks", revision: scope.revision)
-                guard canRead(scope) else { return }
-                if status.finished && !page.stdout.hasMore && !page.stderr.hasMore &&
-                    stdout.offset >= status.stdoutBytes && stderr.offset >= status.stderrBytes {
-                    let snapshot = try await workspace.sharedGet(SharedTaskResult.self, route + "/result",
-                        capability: "exec.tasks", revision: scope.revision)
-                    guard canRead(scope) else { return }
-                    result = snapshot
+                status = reply.task
+                if reply.task.finished && !page.stdout.hasMore && !page.stderr.hasMore &&
+                    stdout.offset >= reply.task.stdoutBytes && stderr.offset >= reply.task.stderrBytes {
+                    let snapshot = try await workspace.sharedGet(SharedTaskDetailResponse<SharedTaskResult>.self, route + "/result",
+                        capability: "exec.tasks", revision: revision)
+                    guard !Task.isCancelled, isBound(to: binding) else { return }
+                    try verify(snapshot.task, binding)
+                    status = snapshot.task
+                    result = snapshot.payload
                     error = nil
                     return
                 }
                 error = nil
             } catch {
-                guard canRead(scope) else { return }
+                guard !Task.isCancelled, isBound(to: binding) else { return }
                 self.error = error.localizedDescription
             }
             try? await Task.sleep(for: .milliseconds(500))
         }
     }
 
-    private func canRead(_ scope: SharedTaskServiceScope) -> Bool {
-        !Task.isCancelled && scope == SharedTaskServiceScope(workspace) &&
-            (!readOnly || (workspace.isPresentedService && workspace.supportsShared("exec.tasks")))
+    private func isBound(to binding: Binding) -> Bool {
+        binding.scope == SharedTaskServiceScope(workspace) && workspace.isPresentedService &&
+            binding.reference == .task(row, service: workspace.remoteServiceName)
     }
 
-    private var route: String { "/tasks/" + DaemonSettings.pathSegment(row.id) }
+    private func taskRoute(_ binding: Binding) -> String {
+        "/tasks/" + DaemonSettings.pathSegment(binding.reference.id)
+    }
 
-    private func stop() {
-        guard !readOnly, !stopping, !row.finished else { return }
-        let revision = workspace.hostRevision
+    private func verify(_ returnedTask: SharedTask, _ binding: Binding) throws {
+        guard binding.reference == .task(returnedTask, service: workspace.remoteServiceName) else {
+            throw DaemonError(message: L("服务返回的任务标识不匹配。"))
+        }
+    }
+
+    private func stop(_ binding: Binding) {
+        guard !readOnly, !stopping, !(status ?? row).finished,
+              observation == binding, isBound(to: binding) else { return }
         stopping = true
         Task {
             defer { stopping = false }
             do {
-                _ = try await workspace.sharedPost(SharedTask.self, route + "/stop",
-                    capability: "exec.tasks", revision: revision)
-            } catch { self.error = error.localizedDescription }
+                guard isBound(to: binding) else { return }
+                let stopped = try await workspace.sharedPost(SharedTask.self, taskRoute(binding) + "/stop",
+                    capability: "exec.tasks", revision: binding.scope.revision)
+                guard isBound(to: binding) else { return }
+                try verify(stopped, binding)
+                status = stopped
+            } catch {
+                guard isBound(to: binding) else { return }
+                self.error = error.localizedDescription
+            }
         }
     }
 }

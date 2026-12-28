@@ -61,7 +61,7 @@ The project maintains native clients for Apple Silicon Macs (arm64) and Windows 
 
 | What to run | How to get it |
 | --- | --- |
-| **Native macOS 0.7.5** · Apple Silicon | Build the app bundle from the source tree with `apps/macos/scripts/build-app.sh release`. CI verifies the arm64 ZIP and DMG. [macOS build and launch guide](apps/macos/README.md) |
+| **Native macOS 0.7.6** · Apple Silicon | Build the app bundle from the source tree with `apps/macos/scripts/build-app.sh release`. CI verifies the arm64 ZIP and DMG. [macOS build and launch guide](apps/macos/README.md) |
 | **Native Windows 0.7.0** · Windows 11 x64 | Extract the CI artifact and run `Agent2SSH-Native-0.7.0-win-x64-Setup.exe`. The per-user installer includes WinUI and the Rust helpers. [Windows installation and build guide](apps/windows/README.md) |
 | **Earlier releases** | Find previous Tauri and standalone tool packages in [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases). Existing installations can continue using the CLI, MCP server and browser console. [Web console guide](docs/guides/web-console-guide.md) |
 

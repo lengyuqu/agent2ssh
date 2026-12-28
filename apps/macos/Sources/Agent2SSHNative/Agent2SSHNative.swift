@@ -188,6 +188,7 @@ struct MainWindow: View {
     @State private var windowWidth: CGFloat = 1190
     @State private var peek = PeekController()
     @State private var auditPrefill: AuditPrefill?
+    @State private var auditRelatedQuery = AuditRelatedQuery()
     @State private var approvalNotifications = ApprovalNotificationReview()
     @State private var registeredNotificationRoute: SystemNotifier.Route?
     /// The live sidebar width during a drag. `nil` means "use the stored
@@ -647,7 +648,10 @@ struct MainWindow: View {
     @ViewBuilder private var approvalNotificationBanner: some View {
         if workspace.available, let revision = workspace.hostRevision, !workspace.approvals.isEmpty {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                if let request = approvalNotifications.visible(in: workspace.approvals, now: context.date) {
+                // The inspector already exposes the live count in both tabs.
+                // A floating card here could cover a different selected request.
+                if let request = approvalNotifications.visible(in: workspace.approvals, now: context.date,
+                                                               inspectorVisible: approvalDocked || approvalOverlayShown) {
                     ApprovalNotificationBanner(request: request,
                                                shortcutsAvailable: workspace.canReviewApprovalNotifications,
                                                busy: approvalNotifications.loading || approvalNotifications.submitting,
@@ -655,7 +659,8 @@ struct MainWindow: View {
                         let route = SystemNotifier.Route(kind: .approval, id: request.id, host: request.host,
                                                          revision: revision, decision: decision)
                         handleApprovalNotificationRoute(route)
-                    }, dismiss: { approvalNotifications.dismiss(request.id) })
+                    }, dismiss: { approvalNotifications.dismiss(request.id) },
+                                               serviceName: workspace.remoteServiceName)
                     .padding(8)
                 }
             }
@@ -1246,6 +1251,7 @@ struct MainWindow: View {
                 case .audit: pagePanel(AuditView(workspace: workspace, layout: layout,
                                                  prefill: auditPrefill,
                                                  consumePrefill: { auditPrefill = nil },
+                                                 relatedQuery: $auditRelatedQuery,
                                                  goToTerminal: returnToTerminal))
                 case .credentials: pagePanel(CredentialsView(workspace: workspace, layout: layout))
                 }
@@ -1264,7 +1270,8 @@ struct MainWindow: View {
     private var inspector: some View {
         WorkbenchInspector(workspace: workspace, layout: layout, section: $inspectorSection,
                            openAudit: openAudit, close: closeInspector, openJobs: openJobs,
-                           localNavigation: AnyView(relatedApprovalNavigation))
+                           localNavigation: AnyView(relatedApprovalNavigation),
+                           locateJob: locateInspectorTask)
             .frame(width: inspectorWidth)
             .frame(maxHeight: .infinity)
             .background(NativeAppColors.raised)
@@ -1285,6 +1292,19 @@ struct MainWindow: View {
 
     private func showTasks() {
         revealInspector(.tasks)
+    }
+
+    private func locateInspectorTask(_ row: SharedTask, _ scope: SharedTaskServiceScope) {
+        guard !commandPaletteOpen, !workspace.isCommandPaletteOpen else { return }
+        if let reason = mainNavigationBlocker(window: lifecycle?.mainWindow, source: workspace) {
+            workspace.noteNavigationBlock(reason)
+            return
+        }
+        guard workspace.stageInspectorTask(row, from: scope) else {
+            workspace.noteAction(L("任务定位来自上一个服务实例，请重新选择。"))
+            return
+        }
+        openJobs()
     }
 
     private func openJobs() {
@@ -1319,8 +1339,19 @@ struct MainWindow: View {
         }
     }
 
-    private func openAudit(_ host: String, _ source: String?) {
-        auditPrefill = AuditPrefill(host: host, source: source)
+    private func openAudit(_ request: AuditPrefill) {
+        guard request.isCurrent(in: workspace) else {
+            workspace.noteAction(L("无法应用关联筛选。请返回原记录重新打开。"))
+            return
+        }
+        guard !commandPaletteOpen, !workspace.isCommandPaletteOpen else { return }
+        if let reason = mainNavigationBlocker(window: lifecycle?.mainWindow, source: workspace) {
+            workspace.noteNavigationBlock(reason)
+            return
+        }
+        overlays.dismissApprovalOverlay()
+        navigationApprovals = false
+        auditPrefill = request
         page = .audit
     }
 
@@ -1807,15 +1838,27 @@ struct SettingsView: View {
                         .accessibilityIdentifier("connection-settings-keys")
                 }
             }
-            DisclosureGroup(isExpanded: $algorithmsExpanded) {
-                if algorithmsExpanded {
-                    ConnectionAlgorithmSettingsView(workspace: workspace)
-                }
+            // A flexible scroll view inside DisclosureGroup can make the
+            // entire settings split view overflow while expanding on macOS.
+            Button {
+                algorithmsExpanded.toggle()
             } label: {
-                Text(L("高级：SSH 算法"))
+                HStack(spacing: 6) {
+                    Image(systemName: algorithmsExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 12)
+                    Text(L("高级：SSH 算法"))
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityValue(algorithmsExpanded ? L("已展开") : L("已收起"))
             .accessibilityIdentifier("connection-settings-advanced")
             .settingsAnchor(.algorithms)
+            if algorithmsExpanded {
+                ConnectionAlgorithmSettingsView(workspace: workspace)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

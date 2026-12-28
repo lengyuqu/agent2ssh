@@ -38,8 +38,9 @@ final class ApprovalNotificationReview {
     private var dismissed = Set<String>()
     private var readToken = UUID()
 
-    func visible(in pending: [Approval], now: Date = .now) -> Approval? {
-        pending.first {
+    func visible(in pending: [Approval], now: Date = .now, inspectorVisible: Bool = false) -> Approval? {
+        guard !inspectorVisible else { return nil }
+        return pending.first {
             !dismissed.contains($0.id) && $0.expiresAt.map { $0 > now } == true
         }
     }

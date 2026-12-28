@@ -44,23 +44,17 @@ struct RecordingSettingsView: View {
         .task(id: workspace.instanceToken) {
             await store.loadIfNeeded()
         }
-        .confirmationDialog(
-            L("永久删除终端录制？"),
-            isPresented: Binding(
-                get: { store.pendingDelete != nil },
-                set: { if !$0 { store.cancelDelete() } }),
-            presenting: store.pendingDelete
-        ) { plan in
-            Button(L("永久删除"), role: .destructive) {
-                Task { await store.confirmDelete() }
-            }
-            .accessibilityIdentifier("recording-delete-confirm")
-            Button(L("取消"), role: .cancel) { store.cancelDelete() }
-                .accessibilityIdentifier("recording-delete-cancel")
-        } message: { plan in
-            let info = plan.recording
-            Text(workspace.settingsConfirmation(L("将永久删除：「\(info.host)」（\(info.id)）\n创建：\(info.createdDisplay) · 时长：\(info.durationDisplay) · 大小：\(info.sizeDisplay) · 尺寸：\(info.dimensionDisplay)\n\n录制可能包含敏感终端输出，删除后无法恢复；不会删除其他录制。")))
-        }
+        .settingsConfirmationSheet(
+            store.pendingDelete, title: L("永久删除终端录制？"),
+            message: store.pendingDelete.map { plan in
+                let info = plan.recording
+                return workspace.settingsConfirmation(L("将永久删除：「\(info.host)」（\(info.id)）\n创建：\(info.createdDisplay) · 时长：\(info.durationDisplay) · 大小：\(info.sizeDisplay) · 尺寸：\(info.dimensionDisplay)\n\n录制可能包含敏感终端输出，删除后无法恢复；不会删除其他录制。"))
+            } ?? "",
+            confirmTitle: L("永久删除"), destructive: true,
+            confirmID: "recording-delete-confirm", cancelID: "recording-delete-cancel",
+            cancel: { if store.pendingDelete == $0 { store.cancelDelete() } },
+            submit: { store.submitDelete($0) }
+        )
     }
 
     private func unavailable(_ text: String, identifier: String) -> some View {

@@ -717,9 +717,9 @@ struct PM18PM23LiveTests {
         #expect(!exported.contains(manifest.diagnostics.secrets[0]))
         log.beginClearLog()
         log.cancelPendingClear()
-        #expect(await log.confirmClearLog() == false)
+        #expect(log.confirmClearLog() == false)
         log.beginClearLog()
-        #expect(await log.confirmClearLog())
+        #expect(log.confirmClearLog())
         #expect(log.logTail.isEmpty && log.logBytes == 0)
         #expect(try Data(contentsOf: log.logURL).isEmpty)
 

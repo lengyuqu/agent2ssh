@@ -126,8 +126,8 @@ final class DiagnosticsLog {
     }
 
     @discardableResult
-    func confirmClearLog() async -> Bool {
-        guard let plan = pendingClear else { return false }
+    func confirmClearLog(id: UUID? = nil) -> Bool {
+        guard let plan = pendingClear, id == nil || id == plan.id else { return false }
         pendingClear = nil
         guard plan.epoch == epoch, plan.path == logURL.path else {
             logError = L("日志目标或 daemon 实例已变化，旧确认已失效，未清空日志。")

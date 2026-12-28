@@ -20,6 +20,7 @@ private final class FakeRecordingService: RecordingService {
     var contents: [String: String] = [:]
     var errors: [String: any Error] = [:]
     var delays: [String: Int] = [:]
+    var listGate: TestReplyGate?
     var toggleGate: TestReplyGate?
     var calls: [String] = []
     var enabledUpdates: [Bool] = []
@@ -47,6 +48,7 @@ private final class FakeRecordingService: RecordingService {
 
     func listRecordings() async throws -> [RecordingInfo] {
         calls.append("list")
+        await listGate?.pause()
         await sleepIfNeeded("list")
         if let error = errors["list"] { throw error }
         return recordings
@@ -551,6 +553,43 @@ private let castHeader = #"{"version":2,"width":80,"height":24,"timestamp":17663
         #expect(store.configError?.contains("管理员令牌") == true)
     }
 
+    @Test func refreshWaitsForTheWarmupListAndReadsItOnce() async throws {
+        let service = FakeRecordingService()
+        service.recordings = [recordingInfo("sample")]
+        let gate = TestReplyGate()
+        defer { gate.release() }
+        service.listGate = gate
+        let store = boundStore(service)
+        let warmup = Task { await store.loadIfNeeded() }
+        try await gate.waitForRequest()
+        #expect(store.state == .ready && !store.listLoaded)
+        let release = Task { gate.release() }
+        await store.refresh()
+        #expect(store.list == service.recordings)
+        await release.value
+        await warmup.value
+        #expect(service.calls == ["config", "list"])
+    }
+
+    @Test func oldRefreshCannotReplaceANewServiceList() async throws {
+        let old = FakeRecordingService()
+        let gate = TestReplyGate()
+        defer { gate.release() }
+        old.listGate = gate
+        old.recordings = [recordingInfo("before")]
+        let store = boundStore(old)
+        let pending = Task { await store.refresh() }
+        try await gate.waitForRequest()
+        let new = FakeRecordingService()
+        new.recordings = [recordingInfo("after")]
+        store.bind(new, revision: UUID())
+        await store.refresh()
+        gate.release()
+        await pending.value
+        #expect(store.list == new.recordings)
+        #expect(new.calls == ["config", "list"])
+    }
+
     @Test func loadConfigAndListWithSearch() async throws {
         let service = FakeRecordingService()
         service.config = RecordingConfig(enabled: true)
@@ -615,7 +654,8 @@ private let castHeader = #"{"version":2,"width":80,"height":24,"timestamp":17663
         let store = boundStore(service)
         await store.loadIfNeeded()
         store.beginDelete(info)
-        #expect(store.pendingDelete?.recording.id == "aaaa")
+        let cancelled = try #require(store.pendingDelete)
+        #expect(cancelled.recording.id == "aaaa")
         #expect(service.deleteIds.isEmpty)
         store.cancelDelete()
         #expect(store.pendingDelete == nil)
@@ -623,7 +663,12 @@ private let castHeader = #"{"version":2,"width":80,"height":24,"timestamp":17663
         #expect(service.deleteIds.isEmpty)
 
         store.beginDelete(info)
-        #expect(await store.confirmDelete())
+        let plan = try #require(store.pendingDelete)
+        #expect(store.submitDelete(cancelled) == nil)
+        let task = try #require(store.submitDelete(plan))
+        store.cancelDelete()
+        #expect(store.submitDelete(plan) == nil)
+        #expect(await task.value)
         #expect(service.deleteIds == ["aaaa"])
         #expect(store.list.isEmpty)
         #expect(store.notice?.contains("不可恢复") == true)

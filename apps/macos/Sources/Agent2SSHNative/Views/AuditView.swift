@@ -5,10 +5,10 @@ import UniformTypeIdentifiers
 struct AuditView: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
-    /// A host/source pair an approval asked to look up. Applied once, then
-    /// cleared, so returning to the page later keeps the user's own filters.
+    /// A one-shot request to look up related records by host and source.
     var prefill: AuditPrefill?
     var consumePrefill: () -> Void = {}
+    var relatedQuery: Binding<AuditRelatedQuery>?
     /// Leaves the audit page for the terminal, optionally on a specific pane.
     /// Owned by the window: the page cannot un-hide itself, and removing the
     /// visibility guard instead would deliver text into a pane nobody is looking
@@ -17,6 +17,9 @@ struct AuditView: View {
     var exportOnly = false
     @State private var draft = AuditQuery()
     @State private var localFilters = AuditLocalFilters()
+    @State private var identifierFilter = AuditIdentifierFilter()
+    @State private var localRelatedQuery = AuditRelatedQuery()
+    @State private var relatedNotice: String?
     @State private var display = AuditDisplay()
     @State private var sort = AuditSort()
     @State private var startEnabled = false
@@ -27,7 +30,6 @@ struct AuditView: View {
     /// Multi-selection is keyed by record ID, never by row index.
     @State private var selection = Set<String>()
     @State private var detailID: String?
-    @State private var appliedPrefill: UUID?
     /// Charts are collapsed by default so the list keeps the space it had.
     @State private var chartsExpanded = false
     @State private var copyNotice: String?
@@ -62,22 +64,32 @@ struct AuditView: View {
 
     private func content(width contentWidth: CGFloat) -> some View {
         let review = workspace.review
-        let filtered = review.audit.filter { localFilters.matches($0) }
+        let scope = relation.scope
+        let sample = relatedScopeExpired ? [] : review.audit.filter {
+            (scope?.matches($0) ?? true) && identifierFilter.matches($0)
+        }
+        let filtered = sample.filter { localFilters.matches($0) }
         // The daemon already returns its newest-first order, including ties.
         let matches = sort == AuditSort() ? filtered : sort.sorted(filtered)
         let rows = Array(matches.prefix(display.limit))
         let narrow = AuditColumns.isNarrow(width: contentWidth > 0 ? contentWidth : nil)
         let renderedColumns = columns.rendered(width: contentWidth > 0 ? contentWidth : nil)
         return VStack(alignment: .leading, spacing: 0) {
-            filters
-            Divider()
-            actionsBar(rows: rows, matches: matches, width: contentWidth)
-            Divider()
-            statusBar(shown: rows.count, matched: matches.count)
-            if chartsExpanded, let sample = review.auditSampleQuery {
-                statistics(sample)
-            } else {
-                foldedCharts
+            filters.disabled(relatedScopeExpired)
+            if scope != nil || relatedNotice != nil {
+                Divider()
+                relatedScopeBar
+            }
+            if !relatedScopeExpired {
+                Divider()
+                actionsBar(rows: rows, matches: matches, width: contentWidth)
+                Divider()
+                statusBar(shown: rows.count, matched: matches.count)
+                if chartsExpanded, let query = review.auditSampleQuery {
+                    statistics(query, rows: sample)
+                } else {
+                    foldedCharts
+                }
             }
             if rows.isEmpty {
                 emptyState
@@ -122,23 +134,33 @@ struct AuditView: View {
         }
         .background(.background)
         .onAppear {
-            setDraft(review.auditQuery)
-            if !applyPrefillIfNeeded(), review.auditTime == nil, !review.auditLoading {
-                workspace.queryAudit(draft)
+            if let previous = relation.takeSavedView(binding: auditServiceBinding, applied: review.auditQuery) {
+                localFilters = previous.filters
+                identifierFilter = previous.identifier
+                setDraft(previous.draft)
+            } else {
+                setDraft(review.auditQuery)
+            }
+            if !applyPrefillIfNeeded(), relation.scope == nil, review.auditTime == nil, !review.auditLoading {
+                workspace.queryAudit(review.auditQuery)
             }
         }
         .onChange(of: prefill?.id) { _, _ in _ = applyPrefillIfNeeded() }
-        .onChange(of: detailID) { _, _ in pendingQuickTerminal = nil }
+        .onChange(of: detailID) { _, _ in
+            pendingInsertion = nil
+            pendingQuickTerminal = nil
+            copyNotice = nil
+        }
         .onChange(of: matches.map(\.id)) { _, _ in pruneSelection(matches) }
         .onChange(of: localFilters) { _, _ in
-            display.reset()
-            bulkNotice = nil
-            exporter.cancelPending(reason: .superseded)
+            sampleFiltersChanged()
         }
-        .onChange(of: workspace.instanceToken) { _, _ in
+        .onChange(of: identifierFilter) { _, _ in sampleFiltersChanged() }
+        .onChange(of: auditServiceBinding) { _, _ in
             exporter.cancelPending(reason: .daemonChanged)
             workspace.auditMaintenance.cancel()
             localFilters = .init()
+            identifierFilter = .init()
             resetSelection()
         }
         .sheet(item: Binding(get: { workspace.auditMaintenance.plan },
@@ -155,12 +177,75 @@ struct AuditView: View {
             exporter.cancelPending(reason: .superseded)
         }
         .onDisappear {
+            if relatedQuery != nil, !relatedScopeExpired {
+                relation.remember(querySnapshot, binding: auditServiceBinding)
+            }
             exporter.cancelPending(reason: .cancelled)
             workspace.auditMaintenance.cancel()
         }
     }
 
     // MARK: - Status, selection and export
+
+    private var relation: AuditRelatedQuery {
+        get { relatedQuery?.wrappedValue ?? localRelatedQuery }
+        nonmutating set {
+            if let relatedQuery {
+                relatedQuery.wrappedValue = newValue
+            } else {
+                localRelatedQuery = newValue
+            }
+        }
+    }
+
+    private var auditServiceBinding: AuditRelatedQuery.ServiceBinding {
+        .init(service: workspace.remoteServiceName, instance: workspace.instanceToken,
+              revision: workspace.hostRevision)
+    }
+
+    private var relatedScopeExpired: Bool {
+        guard let scope = relation.scope else { return false }
+        return !scope.isCurrent(binding: auditServiceBinding, applied: workspace.review.auditQuery)
+    }
+
+    private var relatedScopeBar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let scope = relation.scope {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    let service = scope.binding.service ?? L("本机服务")
+                    Text(L("关联筛选 · 服务：\(service) · 主机：\(scope.host)"))
+                        .fontWeight(.semibold)
+                    Spacer()
+                    Button(scope.binding == auditServiceBinding ? L("退出关联筛选并恢复查询") : L("退出关联筛选"),
+                           action: exitRelatedQuery)
+                        .buttonStyle(.borderless)
+                        .disabled(!workspace.isPresentedService)
+                        .accessibilityIdentifier("audit-related-exit")
+                }
+                if !relatedScopeExpired {
+                    if let origin = scope.origin {
+                        HStack(spacing: 5) {
+                            Text(origin.kind == .approval ? L("原审批请求") : L("原后台任务"))
+                            Text(origin.id).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                                .textSelection(.enabled).help(origin.id)
+                                .accessibilityIdentifier("audit-related-origin")
+                            AgentReferenceButton(reference: origin, identifier: "audit-related-copy-origin")
+                        }
+                    }
+                    let source = scope.source.map { L("来源：\($0)") } ?? L("未限定来源")
+                    Text(L("\(source) · 这些条件可能匹配多条记录。"))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let relatedNotice {
+                Text(relatedNotice).foregroundStyle(.orange)
+                    .accessibilityIdentifier("audit-related-notice")
+            }
+        }
+        .font(.caption).padding(.horizontal, 10).padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("audit-related-scope")
+    }
 
     private var pendingQuery: AuditQuery {
         var query = draft
@@ -177,7 +262,10 @@ struct AuditView: View {
         let review = workspace.review
         let title: String
         let icon: String
-        if review.auditLoading {
+        if relatedScopeExpired {
+            title = L("关联筛选已失效")
+            icon = "exclamationmark.triangle"
+        } else if review.auditLoading {
             title = L("正在查询…")
             icon = "clock"
         } else if review.auditError != nil {
@@ -186,8 +274,14 @@ struct AuditView: View {
         } else if review.auditSampleQuery == nil {
             title = workspace.available ? L("尚未载入审计记录") : L("daemon 离线，暂无审计快照")
             icon = "doc.text.magnifyingglass"
+        } else if !identifierFilter.isEmpty {
+            title = L("当前样本和筛选条件下找不到此标识")
+            icon = "doc.text.magnifyingglass"
         } else if review.audit.isEmpty {
             title = L("此时间范围和服务端条件下没有记录")
+            icon = "doc.text.magnifyingglass"
+        } else if relation.scope != nil, localFilters.isEmpty {
+            title = L("当前样本中没有匹配的关联记录")
             icon = "doc.text.magnifyingglass"
         } else {
             title = L("没有符合本地筛选的记录")
@@ -318,6 +412,7 @@ struct AuditView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("audit-local-scope")
             }
+            identifierControls
             Text(exportSummary(matched: matches.count, shown: rows.count, selected: selected.count))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -357,6 +452,24 @@ struct AuditView: View {
         .padding(.horizontal, 10).padding(.vertical, 6)
     }
 
+    private var identifierControls: some View {
+        HStack(spacing: 8) {
+            Picker(L("标识类型"), selection: $identifierFilter.field) {
+                ForEach(AuditIdentifierFilter.Field.allCases) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityIdentifier("audit-identifier-kind")
+            TextField(L("在已载入样本中按完整标识定位"), text: $identifierFilter.text)
+                .accessibilityIdentifier("audit-identifier-search")
+            Button(L("清除标识定位")) { identifierFilter.text = "" }
+                .buttonStyle(.borderless)
+                .disabled(identifierFilter.isEmpty)
+                .accessibilityIdentifier("audit-identifier-clear")
+        }
+        .font(.caption)
+    }
+
     private func narrowFoldedNote(width contentWidth: CGFloat) -> String? {
         guard contentWidth > 0 else { return nil }
         let folded = columns.foldedByNarrowLayout(width: contentWidth)
@@ -366,19 +479,23 @@ struct AuditView: View {
 
     private func exportSummary(matched: Int, shown: Int, selected: Int) -> String {
         let scopes = L("导出：全部匹配样本 \(matched) 条 · 表格已显示 \(shown) 条 · 所选 \(selected) 条。沿用审计写入时的脱敏。")
-        return localFilters.isEmpty ? scopes : scopes + L("本地筛选生效，服务端导出已禁用。")
+        return hasSampleFilters ? scopes + L("本地筛选生效，服务端导出已禁用。") : scopes
+    }
+
+    private var hasSampleFilters: Bool {
+        !localFilters.isEmpty || !identifierFilter.isEmpty || relation.scope != nil
     }
 
     private var serverExportAllowed: Bool {
         AuditExportPolicy.serverAllowed(filters: localFilters, online: workspace.available,
                                         loaded: workspace.review.auditSampleQuery != nil)
-            && !workspace.review.auditLoading && !exporter.busy
+            && !hasSampleFilters && !workspace.review.auditLoading && !exporter.busy
     }
 
     private func exportMenu(rows: [AuditEntry], matches: [AuditEntry], selected: [AuditEntry]) -> some View {
         Menu {
             Section(L("服务端重新查询已应用条件（上限 \(AuditQuery.limit) 条）")) {
-                if !localFilters.isEmpty {
+                if hasSampleFilters {
                     Text(L("本地筛选生效，请导出匹配样本。"))
                 }
                 exportButtons(.server, rows: [], enabled: serverExportAllowed, id: "server")
@@ -408,7 +525,7 @@ struct AuditView: View {
     }
 
     private func startExport(scope: AuditExportScope, format: AuditExportFormat, rows: [AuditEntry]) {
-        guard let query = workspace.review.auditSampleQuery,
+        guard !relatedScopeExpired, let query = workspace.review.auditSampleQuery,
               scope == .server ? serverExportAllowed : AuditExportPolicy.localAllowed(count: rows.count, busy: exporter.busy)
         else { return }
         let snapshot = AuditExportSnapshot(scope: scope, query: query, format: format,
@@ -418,6 +535,9 @@ struct AuditView: View {
         if scope != .server {
             message += L(" · \(rows.count) 条 · 服务端条件 \(AuditAppliedScope.summary(query))")
             if !localFilters.isEmpty { message += L(" · 本地筛选 \(localFilters.summary)") }
+            if !identifierFilter.isEmpty {
+                message += L(" · \(identifierFilter.field.title)：\(identifierFilter.text)")
+            }
         }
         message += L(" · \(format.title) · 沿用审计写入时的脱敏。")
         if snapshot.reachedLimit { message += L("已达样本上限，可能有更早的匹配项。") }
@@ -566,7 +686,9 @@ struct AuditView: View {
             HStack(spacing: 8) {
                 TextField(L("搜索审计"), text: $draft.search).accessibilityIdentifier("audit-search")
                 TextField(L("主机别名"), text: $draft.host).accessibilityIdentifier("audit-host")
+                    .disabled(relation.scope != nil)
                 TextField(L("来源"), text: $draft.agent).accessibilityIdentifier("audit-source")
+                    .disabled(relation.scope != nil)
             }
             .onSubmit(query)
             HStack(spacing: 8) {
@@ -616,7 +738,7 @@ struct AuditView: View {
             let current = workspace.review.auditQuery
             return current.hasCustomDates ? nil : current.range
         }, set: { range in
-            guard let range else { return }
+            guard !relatedScopeExpired, let range else { return }
             var requested = workspace.review.auditQuery
             requested.range = range
             requested.since = nil
@@ -646,21 +768,54 @@ struct AuditView: View {
         end = query.until ?? .now
     }
 
+    private var querySnapshot: AuditRelatedQuery.Snapshot {
+        .init(applied: workspace.review.auditQuery, draft: pendingQuery,
+              filters: localFilters, identifier: identifierFilter)
+    }
+
     @discardableResult
     private func applyPrefillIfNeeded() -> Bool {
-        guard let prefill, appliedPrefill != prefill.id else { return false }
-        appliedPrefill = prefill.id
-        let query = AuditQuery(host: prefill.host, agent: prefill.source ?? "")
+        guard let prefill, relation.scope?.prefillID != prefill.id else { return false }
+        guard workspace.isPresentedService, prefill.isCurrent(in: workspace), !prefill.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            consumePrefill()
+            relatedNotice = L("无法应用关联筛选。请返回原记录重新打开。")
+            return true
+        }
+        let query = relation.start(prefill, binding: auditServiceBinding, previous: querySnapshot)
+        relatedNotice = nil
         localFilters = .init()
+        identifierFilter = .init()
         setDraft(query)
         consumePrefill()
         submit(query)
         return true
     }
 
+    private func exitRelatedQuery() {
+        guard workspace.isPresentedService, let restoration = relation.exit(binding: auditServiceBinding) else { return }
+        let restored: AuditRelatedQuery.Snapshot
+        switch restoration {
+        case .previous(let snapshot):
+            restored = snapshot
+            relatedNotice = nil
+        case .expiredDates(let snapshot):
+            restored = snapshot
+            relatedNotice = L("此前的日期范围已失效，已用默认时间范围恢复其余条件。")
+        case .expiredBinding:
+            restored = .init()
+            relatedNotice = L("服务已变化，已打开当前服务的默认审计查询。")
+        }
+        submit(restored.applied)
+        setDraft(restored.draft)
+        localFilters = restored.filters
+        identifierFilter = restored.identifier
+    }
+
     private func clearFilters() {
+        guard !relatedScopeExpired else { return }
         localFilters = .init()
-        setDraft(AuditQuery())
+        identifierFilter = .init()
+        setDraft(relation.scope?.pin(AuditQuery()) ?? AuditQuery())
         query()
     }
 
@@ -668,12 +823,23 @@ struct AuditView: View {
         selection.removeAll()
         detailID = nil
         pendingInsertion = nil
+        pendingQuickTerminal = nil
+        copyNotice = nil
         bulkNotice = nil
+    }
+
+    private func sampleFiltersChanged() {
+        display.reset()
+        bulkNotice = nil
+        pendingInsertion = nil
+        pendingQuickTerminal = nil
+        exporter.cancelPending(reason: .superseded)
     }
 
     private func query() {
         let requested = pendingQuery
-        guard requested.valid else { return }
+        guard !relatedScopeExpired, requested.valid else { return }
+        relatedNotice = nil
         draft = requested
         submit(requested)
     }
@@ -712,9 +878,9 @@ struct AuditView: View {
         .padding(.horizontal, 10).padding(.vertical, 4)
     }
 
-    private func statistics(_ sample: AuditQuery) -> some View {
+    private func statistics(_ sample: AuditQuery, rows: [AuditEntry]) -> some View {
         let review = workspace.review
-        let stats = AuditStatistics.compute(rows: review.audit, range: sample.range, limit: AuditQuery.limit,
+        let stats = AuditStatistics.compute(rows: rows, range: sample.range, limit: AuditQuery.limit,
                                             now: sample.until ?? .now, since: sample.since, filters: localFilters,
                                             loadedCount: review.auditReceivedCount)
         return VStack(alignment: .leading, spacing: 6) {
@@ -1152,8 +1318,23 @@ struct AuditView: View {
 
     private func detail(_ entry: AuditEntry) -> some View {
         let replay = AuditReplay.of(entry)
+        let service = workspace.remoteServiceName
+        let serviceLabel = service ?? L("本机服务")
+        let source = AuditLocalFilters.sourceLabel(AuditLocalFilters.sourceKey(entry))
+        let host = entry.host.isEmpty ? L("目标未记录") : entry.host
+        let decision = entry.decision.map(ReviewLabels.decision) ?? L("决策未记录")
+        let result = ReviewLabels.outcome(entry.result)
         return ScrollView {
             VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(L("记录 ID：\(entry.id)")).font(.system(.caption, design: .monospaced))
+                    AgentReferenceButton(reference: .audit(entry, service: service), identifier: "audit-copy-reference")
+                    Spacer(minLength: 0)
+                }
+                Text(L("服务：\(serviceLabel) · 来源：\(source) · 目标：\(host)"))
+                    .accessibilityIdentifier("audit-detail-origin")
+                Text(L("决策：\(decision) · 执行结果：\(result)"))
+                    .accessibilityIdentifier("audit-detail-outcome")
                 Text(entry.command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                 // The rewrite and the request are two different commands. Both
                 // are shown, labelled, so neither is mistaken for the other.
@@ -1162,7 +1343,7 @@ struct AuditView: View {
                         .accessibilityIdentifier("audit-original-command")
                 }
                 if entry.decision == "approved_rewritten" {
-                    Text(L("这条记录执行的是改写后的命令，上方「原始命令」是当时请求的文本。"))
+                    Text(L("命令栏显示批准后的改写文本。「原始命令」是请求时的文本。"))
                         .font(.caption2).foregroundStyle(.secondary)
                         .accessibilityIdentifier("audit-rewritten-note")
                 }
@@ -1173,10 +1354,8 @@ struct AuditView: View {
                 HStack {
                     Text(ReviewLabels.risk(entry.riskLevel))
                     if let code = entry.executionExitCode { Text(L("退出码 \(code)")) }
-                    if entry.terminalInput { Text(L("仅记录终端输入交付")) }
                     Text(L("\(entry.durationMs.formatted()) 毫秒"))
                 }.foregroundStyle(.secondary)
-                Text(entry.id).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                 Divider()
                 HStack(spacing: 8) {
                     // Copy never executes; insert goes through the snippet path
@@ -1216,7 +1395,9 @@ struct AuditView: View {
                 if entry.terminalInput {
                     // A PTY write is delivery, not execution: the audit record
                     // cannot tell whether the remote shell ran anything.
-                    Text(L("这条记录只表示输入已送入终端，不代表远端命令执行成功。"))
+                    Text(entry.result == "terminal_input"
+                         ? L("这条记录只表示输入已送入终端，不代表远端命令执行成功。")
+                         : L("这条终端输入记录未提供远端命令的执行结果。"))
                         .font(.caption2).foregroundStyle(.secondary)
                         .accessibilityIdentifier("audit-terminal-only")
                 }

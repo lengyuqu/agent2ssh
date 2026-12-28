@@ -247,6 +247,34 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
         #expect(store.algoNotice?.contains("现有会话不会中断") == true)
     }
 
+    @Test func resetConsumesOnlyTheReviewedPlanBeforeSheetDismissal() async throws {
+        let service = FakeRulesService()
+        service.customAlgo = true
+        let store = RulesStore()
+        store.bind(service, revision: UUID(), capabilities: [])
+        await store.loadAlgo()
+        store.beginResetAlgo()
+        let cancelled = try #require(store.pendingConfirmation)
+        store.cancelConfirmation()
+        store.beginResetAlgo()
+        let plan = try #require(store.pendingConfirmation)
+        #expect(store.confirmRuleChange(cancelled, in: .algorithms) == nil)
+        #expect(store.confirmWebhookTest(plan) == nil)
+        let task = try #require(store.confirmRuleChange(plan, in: .algorithms))
+        store.cancelConfirmation()
+        #expect(store.confirmRuleChange(plan, in: .algorithms) == nil)
+        #expect(await task.value)
+        #expect(service.calls.filter { $0 == "resetAlgo" }.count == 1)
+        #expect(store.algoState?.custom == false)
+
+        store.beginResetAlgo()
+        let stale = try #require(store.pendingConfirmation)
+        let old = try #require(store.confirmRuleChange(stale, in: .algorithms))
+        store.reset()
+        #expect(await old.value == false)
+        #expect(service.calls.filter { $0 == "resetAlgo" }.count == 1)
+    }
+
     @Test func validationErrorKeepsDraftAndResetRequiresConfirmation() async throws {
         let service = FakeRulesService()
         service.errors["saveAlgo"] = DaemonError(message: "kex list is empty", status: 400, kind: .response)
@@ -340,7 +368,12 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
         #expect(await store.confirmPending() == false)
         #expect(service.calls.filter { $0 == "deleteRedact" }.isEmpty)
         store.beginDeleteRedactRule(renamed)
-        #expect(await store.confirmPending())
+        let deletePlan = try #require(store.pendingConfirmation)
+        #expect(store.confirmRuleChange(deletePlan, in: .algorithms) == nil)
+        let deletePlanTask = try #require(store.confirmRuleChange(deletePlan, in: .redact))
+        store.cancelConfirmation() // dismissal after submission
+        #expect(store.confirmRuleChange(deletePlan, in: .redact) == nil)
+        #expect(await deletePlanTask.value)
         #expect(store.redactRules.count == 1)
         #expect(service.calls.filter { $0 == "deleteRedact" }.count == 1)
 
@@ -350,7 +383,12 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
         await store.loadRedactRules(force: true)
         #expect(store.redactRules.count == 2)
         store.beginResetRedactRules()
-        #expect(await store.confirmPending())
+        let resetPlan = try #require(store.pendingConfirmation)
+        #expect(store.confirmRuleChange(resetPlan, in: .algorithms) == nil)
+        let resetPlanTask = try #require(store.confirmRuleChange(resetPlan, in: .redact))
+        store.cancelConfirmation() // dismissal after submission
+        #expect(store.confirmRuleChange(resetPlan, in: .redact) == nil)
+        #expect(await resetPlanTask.value)
         #expect(store.redactRules == builtinRedactRules())
     }
 
@@ -478,12 +516,22 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
         #expect(await store.confirmPending() == false)
         #expect(service.calls.filter { $0 == "deleteHighlight" }.isEmpty)
         store.beginDeleteHighlightRule(updated)
-        #expect(await store.confirmPending())
+        let deletePlan = try #require(store.pendingConfirmation)
+        #expect(store.confirmRuleChange(deletePlan, in: .algorithms) == nil)
+        let deletePlanTask = try #require(store.confirmRuleChange(deletePlan, in: .highlight))
+        store.cancelConfirmation() // dismissal after submission
+        #expect(store.confirmRuleChange(deletePlan, in: .highlight) == nil)
+        #expect(await deletePlanTask.value)
         #expect(store.highlightRules.isEmpty)
         #expect(store.highlightNotice?.contains("已删除") == true)
 
         store.beginResetHighlightRules()
-        #expect(await store.confirmPending())
+        let resetPlan = try #require(store.pendingConfirmation)
+        #expect(store.confirmRuleChange(resetPlan, in: .algorithms) == nil)
+        let resetPlanTask = try #require(store.confirmRuleChange(resetPlan, in: .highlight))
+        store.cancelConfirmation() // dismissal after submission
+        #expect(store.confirmRuleChange(resetPlan, in: .highlight) == nil)
+        #expect(await resetPlanTask.value)
         #expect(store.highlightRules == builtinHighlightRules())
         #expect(service.calls.filter { $0 == "resetHighlight" }.count == 1)
     }
@@ -1004,18 +1052,22 @@ private func waitUntilPM22(_ timeout: Duration = .seconds(2),
         #expect(log.logExists)
 
         log.beginClearLog()
-        #expect(log.pendingClear?.path == logURL.path)
+        let cancelled = try #require(log.pendingClear)
+        #expect(cancelled.path == logURL.path)
         log.cancelPendingClear()
-        #expect(await log.confirmClearLog() == false)
+        #expect(log.confirmClearLog() == false)
         #expect(try String(contentsOf: logURL, encoding: .utf8).contains("line one"), "取消清空零写入")
 
         log.beginClearLog()
         log.invalidatePending()
-        #expect(await log.confirmClearLog() == false, "实例变化后旧确认失效")
+        #expect(log.confirmClearLog() == false, "实例变化后旧确认失效")
         #expect(try String(contentsOf: logURL, encoding: .utf8).contains("line one"))
 
         log.beginClearLog()
-        #expect(await log.confirmClearLog())
+        let active = try #require(log.pendingClear)
+        #expect(!log.confirmClearLog(id: cancelled.id))
+        #expect(log.confirmClearLog(id: active.id))
+        #expect(!log.confirmClearLog(id: active.id))
         #expect(try Data(contentsOf: logURL).isEmpty)
         #expect(log.logExists)
         #expect(log.logTail.isEmpty)

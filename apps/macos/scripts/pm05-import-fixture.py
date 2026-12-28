@@ -250,13 +250,24 @@ def scenario_no_overwrite(fixture):
 
     path = fixture.root / "backup-overwrite.json"
     path.write_text(json.dumps(backup(hosts=[host(target, hostname="10.9.9.9")]), indent=2))
+    # Non-incremental import preserves a different route under a fresh alias.
+    # Re-importing the same route must then skip that alias (not create a third).
+    fresh = f"{target}-2"
+    assert fresh not in fixture.names()
+    status, preview = fixture.import_netcatty(path, dry_run=True)
+    assert status == 200 and preview["hostsImported"] == [fresh], preview
+    assert fresh not in fixture.names()
     status, report = fixture.import_netcatty(path, dry_run=False)
     assert status == 200, (status, report)
-    assert report["hostsImported"] == [], report
-    assert report["hostsSkippedExisting"] == [target], report
-    after = next(h for h in fixture.hosts() if h["name"] == target)
-    assert after["host"] == original_host, (after["host"], original_host)
-    print(f"PASS: 已存在的 {target} 未被覆盖（地址仍为 {original_host}）")
+    assert report["hostsImported"] == [fresh], report
+    assert report["hostsRenamed"] == [[target, fresh]], report
+    routes = {h["name"]: h["host"] for h in fixture.hosts()}
+    assert routes[target] == original_host and routes[fresh] == "10.9.9.9", routes
+    status, again = fixture.import_netcatty(path, dry_run=False)
+    assert status == 200 and again["hostsImported"] == [], again
+    assert again["hostsSkippedExisting"] == [fresh], again
+    assert {h["name"]: h["host"] for h in fixture.hosts()} == routes
+    print(f"PASS: 保留 {target}，不同地址另存为 {fresh}，再次导入零新增")
 
 
 def scenario_renamed(fixture):

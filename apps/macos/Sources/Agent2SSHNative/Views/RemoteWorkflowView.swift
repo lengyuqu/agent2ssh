@@ -211,6 +211,7 @@ struct RemoteWorkflowView: View {
     @State private var paletteForm: RemotePaletteForm?
     @State private var paletteTerminalRequest: UUID?
     @State private var auditPrefill: AuditPrefill?
+    @State private var auditRelatedQuery = AuditRelatedQuery()
     @State private var binaryFiles = BinaryFileWindowCoordinator()
     @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
     @State private var navigatingHosts = false
@@ -756,8 +757,17 @@ struct RemoteWorkflowView: View {
 
     private var registeredInspector: some View {
         WorkbenchInspector(workspace: workspace, layout: layout, section: $inspectorSection,
-                           openAudit: { host, source in
-                               auditPrefill = AuditPrefill(host: host, source: source)
+                           openAudit: { request in
+                               guard request.isCurrent(in: workspace) else {
+                                   workspace.noteAction(L("无法应用关联筛选。请返回原记录重新打开。"))
+                                   return
+                               }
+                               guard canNavigatePalette, workspace.remoteOperationsSupported else { return }
+                               guard !sessionDraftActive else {
+                                   workspace.noteAction(L("请先处理当前会话草稿，再切换观测页面。"))
+                                   return
+                               }
+                               auditPrefill = request
                                showInspector = false
                                page = .audit
                            }, close: {
@@ -770,11 +780,26 @@ struct RemoteWorkflowView: View {
                                }
                                showInspector = false
                                page = .tasks
-                           }, localNavigation: AnyView(EmptyView()))
+                           }, localNavigation: AnyView(EmptyView()),
+                           locateJob: locateInspectorTask)
             .frame(width: 320)
             .background(NativeAppColors.raised)
             .overlay(alignment: .leading) { Divider() }
             .shadow(radius: 10, x: -3)
+    }
+
+    private func locateInspectorTask(_ row: SharedTask, _ scope: SharedTaskServiceScope) {
+        guard canNavigatePalette else { return }
+        guard !sessionDraftActive else {
+            workspace.noteAction(L("请先处理当前会话草稿，再切换观测页面。"))
+            return
+        }
+        guard workspace.stageInspectorTask(row, from: scope) else {
+            workspace.noteAction(L("任务定位来自上一个服务实例，请重新选择。"))
+            return
+        }
+        showInspector = false
+        page = .tasks
     }
 
     private var registeredFooter: some View {
@@ -1086,7 +1111,8 @@ struct RemoteWorkflowView: View {
             TunnelsView(workspace: workspace, layout: layout)
         case .audit where workspace.remoteOperationsSupported:
             AuditView(workspace: workspace, layout: layout, prefill: auditPrefill,
-                      consumePrefill: { auditPrefill = nil })
+                      consumePrefill: { auditPrefill = nil },
+                      relatedQuery: $auditRelatedQuery)
         case .management where workspace.remoteManagementSupported:
             RemoteManagementView(workspace: workspace, location: managementLocation,
                                  openAudit: { openRemoteManagement(.audit) },

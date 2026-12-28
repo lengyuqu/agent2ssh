@@ -7,6 +7,20 @@ struct AuditPrefill: Identifiable, Equatable {
     let id = UUID()
     let host: String
     let source: String?
+    // Only host and source are submitted as filters. The caller's original
+    // object stays visible for comparison, never as a claimed audit match.
+    var origin: AgentOperationReference? = nil
+    var originScope: SharedTaskServiceScope? = nil
+
+    @MainActor func isCurrent(in workspace: Workspace) -> Bool {
+        guard let originScope else { return origin == nil }
+        guard let origin else { return false }
+        return workspace.isPresentedService && workspace.available && originScope.revision != nil
+            && originScope == SharedTaskServiceScope(workspace)
+            && origin.service == workspace.remoteServiceName
+            && origin.host.utf8.elementsEqual(host.utf8) && origin.source == source
+            && (origin.kind == .task || origin.kind == .approval) && !origin.id.isEmpty
+    }
 }
 
 @MainActor @Observable

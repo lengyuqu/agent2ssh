@@ -68,22 +68,15 @@ struct DiagnosticsSettingsView: View {
             await workspace.diagnostics.loadLog()
             generateReport()
         }
-        .confirmationDialog(
-            L("清空 app.log？"),
-            isPresented: Binding(
-                get: { workspace.diagnostics.pendingClear != nil },
-                set: { if !$0 { workspace.diagnostics.cancelPendingClear() } }),
-            presenting: workspace.diagnostics.pendingClear
-        ) { plan in
-            Button(L("清空日志"), role: .destructive) {
-                Task { await workspace.diagnostics.confirmClearLog() }
-            }
-            .accessibilityIdentifier("diag-log-clear-confirm")
-            Button(L("取消"), role: .cancel) { workspace.diagnostics.cancelPendingClear() }
-                .accessibilityIdentifier("diag-log-clear-cancel")
-        } message: { plan in
-            Text(L("将清空 \(plan.path)。\n\n当前内容不可恢复（daemon 之后写入的新日志仍会追加保存）。"))
-        }
+        .settingsConfirmationSheet(
+            workspace.diagnostics.pendingClear,
+            title: L("清空 app.log？"),
+            message: L("将清空 \(workspace.diagnostics.pendingClear?.path ?? "")。\n\n当前内容不可恢复（daemon 之后写入的新日志仍会追加保存）。"),
+            confirmTitle: L("清空日志"), destructive: true,
+            confirmID: "diag-log-clear-confirm", cancelID: "diag-log-clear-cancel",
+            cancel: { if workspace.diagnostics.pendingClear == $0 { workspace.diagnostics.cancelPendingClear() } },
+            submit: { workspace.diagnostics.confirmClearLog(id: $0.id) }
+        )
     }
 
     // MARK: Version & lifecycle
