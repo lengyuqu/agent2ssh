@@ -428,7 +428,9 @@ public sealed partial class ExecutionWindow : Window
 
     private void ModeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!ready || applyingDraft || !ReferenceEquals(e.OriginalSource, ModeTabs) ||
+        // WinUI can report the selected PivotItem as OriginalSource. The mode index
+        // distinguishes a real page transition from selection within that page.
+        if (!ready || applyingDraft || !ReferenceEquals(sender, ModeTabs) ||
             displayedMode == ModeTabs.SelectedIndex) return;
         pingSelectionGeneration++;
         pingNavigation?.Cancel();
