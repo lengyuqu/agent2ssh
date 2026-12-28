@@ -30,14 +30,21 @@ function RetainedHostVisible([string]$alias) {
 }
 
 function Password([string]$id, [string]$value) {
-    Wait-Control $id
-    $input = Get-Control $id
+    # Resolve the visible control in this dialog once. A previous round of an
+    # interactive challenge can still be leaving the automation tree.
+    $field = @{}
+    Wait-Review {
+        $field.Editor = Get-Control $id
+        $field.Editor -and $field.Editor.Current.IsEnabled -and !$field.Editor.Current.IsOffscreen
+    } "Password editor unavailable: $id"
+    $editor = $field.Editor
     $pattern = $null
-    if ($input.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
+    if ($editor.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
         try { $pattern.SetValue($value); return } catch {}
     }
     Activate-TestWindow
-    $input.SetFocus()
+    $editor.SetFocus()
+    if (!$editor.Current.HasKeyboardFocus) { throw "Password editor did not receive focus: $id" }
     Send-Keys "^a$value"
 }
 
