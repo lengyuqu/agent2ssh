@@ -273,44 +273,44 @@ function Open-Settings([string]$Category) {
     $open = $false
     try { $open = $overlay -and !$overlay.Current.IsOffscreen -and $overlay.Current.BoundingRectangle.Width -gt 100 } catch { }
     if (!$open) {
-        Invoke-Ctl $script:app.Window 'ManagementTab'
-        Wait-Ctl $script:app.Window 'OpenSettingsButton' | Out-Null
-        Invoke-Ctl $script:app.Window 'OpenSettingsButton'
+        Invoke-Ctl $script:app.Window 'SettingsTab'
         Wait-Until {
             $o = Get-Ctl $script:app.Window 'SettingsOverlay'
             $o -and !$o.Current.IsOffscreen -and $o.Current.BoundingRectangle.Width -gt 100
         } 'settings overlay visible' 10
-        Wait-Ctl $script:app.Window 'SettingsCategories' | Out-Null
+        Wait-Ctl $script:app.Window 'SettingsSearch' | Out-Null
     }
     Select-Category $Category
 }
 function Select-Category([string]$Title) {
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    $last = $null
-    while ($sw.Elapsed.TotalSeconds -lt 10) {
-        try {
-            $cats = Wait-Ctl $script:app.Window 'SettingsCategories' 5
-            $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Title)
-            $item = $cats.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-            if ($item) {
-                $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-                Start-Sleep -Milliseconds 350
-                # The category list can rebuild on selection; verify on a fresh lookup.
-                $fresh = Get-Ctl $script:app.Window 'SettingsCategories'
-                $now = if ($fresh) { $fresh.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond) } else { $null }
-                if ($now -and $now.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) { return }
-            }
-        } catch [System.Windows.Automation.ElementNotAvailableException] { $last = $_.Exception.Message }
-        catch [System.Windows.Automation.ElementNotEnabledException] { $last = $_.Exception.Message }
-        Start-Sleep -Milliseconds 150
+    $page = switch ($Title) {
+        '配置与同步' { 'configSync' }
+        'WebDAV 备份' { 'configSync' }
+        'SSH 算法' { 'connection' }
+        '脱敏规则' { 'security' }
+        'Webhook 通知' { 'notifications' }
+        '终端高亮' { 'terminal' }
+        default { $Title }
     }
-    $catsText = @(Get-Ctl $script:app.Window 'SettingsCategories' | ForEach-Object {
-        $_.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name }
-    }) -join ','
-    throw "TIMEOUT [$($script:step)]: settings category '$Title' not selectable (categories=[$catsText] lastError=$last)"
+    $window = $script:app.Window
+    $id = "SettingsNav_$page"
+    $row = Wait-Ctl $window $id
+    $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Until {
+        $fresh = Get-Ctl $window $id
+        $fresh -and $fresh.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+    } "settings page $page selected" 8
+    if ($page -eq 'configSync') {
+        $section = if ($Title -eq 'WebDAV 备份') { 'SettingsWebDavTab' } else { 'SettingsConfigTab' }
+        $button = Wait-Ctl $window $section
+        if ($button.Current.IsEnabled) { Invoke-Ctl $window $section }
+    }
 }
 function Close-Settings {
-    if (Get-Ctl $script:app.Window 'SettingsClose') { Invoke-Ctl $script:app.Window 'SettingsClose'; Start-Sleep -Milliseconds 300 }
+    if (Get-Ctl $script:app.Window 'SettingsClose') {
+        Invoke-Ctl $script:app.Window 'SettingsClose'
+        Wait-Until { !(Get-Ctl $script:app.Window 'SettingsSearch') } 'settings overlay closed' 8
+    }
 }
 function Open-Palette {
     Send-Keys '^+p'
@@ -1123,13 +1123,13 @@ time.sleep(300)
 
     $script:step = 'PW12 MCP integration'
     # ============================================================ PW12 MCP integration (CodeBuddy isolated)
-    Open-Palette
-    Palette-Go 'Agent 集成'
+    Open-Settings 'integrations'
+    Wait-Ctl $win 'AgentMcpSearch' | Out-Null
     Wait-Until { $l = Get-Ctl $win 'AgentMcpList'; if ($l) { @($l.FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like '*CodeBuddy*' }).Count -eq 1 } else { $false } } 'codebuddy listed' 15
     $mcpItems = @((Get-Ctl $win 'AgentMcpList').FindAll([System.Windows.Automation.TreeScope]::Children,[System.Windows.Automation.Condition]::TrueCondition))
     for ($attempt = 0; $attempt -lt 2; $attempt++) {
         if (Select-CodeBuddy) { break }
-        try { Invoke-Ctl $win 'ManagementRefresh' } catch { }
+        try { Invoke-Ctl $win 'AgentMcpRefresh' } catch { }
         Start-Sleep -Milliseconds 500
     }
     $recommendedText = Get-CtlText $win 'AgentMcpRecommended'
@@ -1153,7 +1153,7 @@ time.sleep(300)
     $cbObj.mcpServers | Add-Member -NotePropertyName 'later' -NotePropertyValue ([pscustomobject]@{ command = 'echo'; args = @('later') }) -Force
     ($cbObj | ConvertTo-Json -Depth 10) | Set-Content -LiteralPath $cbConfig -Encoding utf8
     # refresh list in UI
-    Invoke-Ctl $win 'ManagementRefresh'
+    Invoke-Ctl $win 'AgentMcpRefresh'
     Start-Sleep -Milliseconds 600
     if (!(Select-CodeBuddy)) { throw 'codebuddy not selectable after refresh (remove)' }
     Wait-Until { (Get-Ctl $win 'AgentMcpRemove').Current.IsEnabled } 'AgentMcpRemove enabled' 8
@@ -1175,7 +1175,7 @@ time.sleep(300)
     Remove-Item -LiteralPath $cbConfig -Force -ErrorAction SilentlyContinue
     $cbAbsent = Join-Path $codebuddy '.mcp.json'
     Remove-Item -LiteralPath $cbAbsent -Force -ErrorAction SilentlyContinue
-    Invoke-Ctl $win 'ManagementRefresh'
+    Invoke-Ctl $win 'AgentMcpRefresh'
     Start-Sleep -Milliseconds 600
     if (!(Select-CodeBuddy)) { throw 'codebuddy not selectable after file removal' }
     Wait-Until { (Get-Ctl $win 'AgentMcpInstall').Current.IsEnabled } 'AgentMcpInstall enabled (absent)' 8
@@ -1186,7 +1186,7 @@ time.sleep(300)
     # When no CodeBuddy config exists the daemon picks the first candidate: .mcp.json.
     if (!(Test-Path -LiteralPath $cbAbsent)) { throw "configure did not create .mcp.json (mcp.json exists=$(Test-Path -LiteralPath $cbConfig); dir=[$((Get-ChildItem $codebuddy -Force | ForEach-Object { $_.Name }) -join ',')])" }
     [void](Api 'Post' 'integrations/mcp/codebuddy' @{ action = 'rebind' })
-    Invoke-Ctl $win 'ManagementRefresh'
+    Invoke-Ctl $win 'AgentMcpRefresh'
     Start-Sleep -Milliseconds 600
     if (!(Select-CodeBuddy)) { throw 'codebuddy not selectable after rebind' }
     Wait-Until { (Get-Ctl $win 'AgentMcpRemove').Current.IsEnabled } 'AgentMcpRemove enabled after rebind' 8

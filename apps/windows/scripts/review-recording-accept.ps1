@@ -75,12 +75,9 @@ function Test-RecordingReplay {
 
     # Replay through the window: open it, play, pause, seek back, and confirm no input is sent.
     $beforeBytes = (Get-Label Bytes)
-    Invoke-Button ManagementTab
-    Wait-Ui 600
-    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    ($items | Where-Object { $_.Current.Name -like '*录制*' } | Select-Object -First 1).
-        GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Button SettingsTab
+    Wait-Review { Get-Control SettingsNav_recordings } 'REC: recording navigation'
+    (Get-Control SettingsNav_recordings).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Review { $null -ne (Get-Control RecordingList) } 'REC: recording page'
     Wait-Ui 900
     $recRows = (Get-Control RecordingList).FindAll([System.Windows.Automation.TreeScope]::Children,
@@ -128,6 +125,8 @@ function Test-RecordingReplay {
     Wait-Ui 900
 
     # Replay must never write to a terminal: the console's byte counter is unchanged.
+    Invoke-Button SettingsClose
+    Wait-Review { !(Get-Control SettingsSearch) } 'REC: settings closed'
     Invoke-Button TerminalTab
     Wait-Ui 600
     Write-Host "REC console bytes before=[$beforeBytes] after=[$(Get-Label Bytes)]"

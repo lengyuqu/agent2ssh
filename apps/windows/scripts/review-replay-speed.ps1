@@ -48,12 +48,9 @@ function Test-ReplaySpeed {
     # At 4x the 2s window consumes 8s of recording, so anything shorter clamps at the end.
     Assert-View ($rec.durationSeconds -ge 10) "SP: the recording is too short to measure 4x without clamping ($($rec.durationSeconds)s)"
 
-    Invoke-Button ManagementTab
-    Wait-Ui 600
-    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    ($items | Where-Object { $_.Current.Name -like '*录制*' } | Select-Object -First 1).
-        GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Button SettingsTab
+    Wait-Review { Get-Control SettingsNav_recordings } 'SP: recording navigation'
+    (Get-Control SettingsNav_recordings).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Review { $null -ne (Get-Control RecordingList) } 'SP: recording page'
     Wait-Ui 900
     $rows = (Get-Control RecordingList).FindAll([System.Windows.Automation.TreeScope]::Children,
@@ -173,6 +170,8 @@ function Test-ReplaySpeed {
     $closer = Sp-Control $replay 'RecordingClose'
     $closer.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Wait-Ui 800
+    Invoke-Button SettingsClose
+    Wait-Review { !(Get-Control SettingsSearch) } 'SP: settings closed'
     [void](Api 'recordings/config' @{ enabled = $false } 'Put')
     Write-Host 'SP PASS the replay window offers five speeds and the position advances faster at 4x'
 }
