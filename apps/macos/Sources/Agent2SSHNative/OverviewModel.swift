@@ -11,7 +11,7 @@ enum OverviewKind: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .hosts: L("主机与连接")
         case .approvals: L("待审批事项")
-        case .anomalies: L("异常与失败")
+        case .anomalies: L("业务异常")
         case .executions: L("最近执行与审计")
         case .credentials: L("凭据状态")
         case .daemon: L("daemon 运行状态")
@@ -71,6 +71,104 @@ struct OverviewSnapshot: Equatable, Sendable {
     let generatedAt: Date?
 
     func card(_ kind: OverviewKind) -> OverviewCard? { cards.first { $0.kind == kind } }
+}
+
+struct RecentSSHFailure: Identifiable, Equatable {
+    let id: UUID
+    let host: String
+    let route: String
+    let occurredAt: Date
+    let reason: SSHConnectionFailure
+}
+
+/// One recent result per configured route, scoped to a single workspace binding.
+struct RecentSSHFailures {
+    static let limit = 10
+    static let window: TimeInterval = 24 * 60 * 60
+
+    enum Outcome {
+        case connected, failed(SSHConnectionFailure), ignored
+    }
+
+    struct Attempt {
+        let id = UUID()
+        let host: String
+        let route: String
+    }
+
+    private var failures: [RecentSSHFailure] = []
+    private var attempts: [String: Attempt] = [:]
+
+    func recent(at now: Date) -> [RecentSSHFailure] {
+        failures.filter { $0.occurredAt > now.addingTimeInterval(-Self.window) }
+    }
+
+    mutating func begin(host: String, route: String) -> Attempt {
+        let attempt = Attempt(host: host, route: route)
+        attempts[host] = attempt
+        return attempt
+    }
+
+    mutating func finish(_ attempt: Attempt, with outcome: Outcome, now: Date = .now) {
+        guard attempts[attempt.host]?.id == attempt.id else { return }
+        attempts[attempt.host] = nil
+        switch outcome {
+        case .ignored:
+            return
+        case .connected:
+            failures.removeAll { $0.host == attempt.host && $0.route == attempt.route }
+        case .failed(let reason):
+            failures = recent(at: now).filter { $0.host != attempt.host }
+            failures.insert(RecentSSHFailure(id: attempt.id, host: attempt.host, route: attempt.route,
+                                             occurredAt: now, reason: reason), at: 0)
+            if failures.count > Self.limit { failures.removeLast() }
+        }
+    }
+
+    mutating func reconcile(hosts: Set<String>, route: (String) -> String?) {
+        func matches(_ host: String, _ digest: String) -> Bool {
+            hosts.contains(host) && route(host).map { $0 == digest } != false
+        }
+        failures.removeAll { failure in
+            !matches(failure.host, failure.route)
+        }
+        attempts = attempts.filter { matches($0.key, $0.value.route) }
+    }
+
+    /// A daemon response can describe policy or registration state instead of
+    /// a connection. Only the dedicated SSH response or a known transport
+    /// error from a retained connect belongs to this history.
+    static func failure(raw: String?, traceID: String?, requireTransportEvidence: Bool = false) -> SSHConnectionFailure? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let message = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let otherOutcomes = [
+            "approv", "command blocked", "execution gate paused", "scope denied",
+            "cancelled", "canceled", "ssh connect cancelled", "ssh connect canceled",
+            "server shutting down", "remote service registration changed",
+            "unknown host profile", "ssh route changed", "task panicked"
+        ]
+        guard !otherOutcomes.contains(where: { message.hasPrefix($0) || message.contains(": " + $0) })
+                && !message.contains("rejected by approver") else { return nil }
+        let reason = SSHConnectionFailure(raw: String(raw.prefix(2_048)), traceID: traceID)
+        guard requireTransportEvidence else { return reason }
+        let transportReasons = [
+            "failed to connect", "ssh connect failed", "failed to resolve",
+            "network is unreachable", "no route to host", "ssh handshake",
+            "proxy authentication", "proxy connect", "jump host", "name or service not known"
+        ]
+        return reason.kind != .unknown || transportReasons.contains(where: message.contains) ? reason : nil
+    }
+
+    static func retainedOutcome(_ error: (any Error)?) -> Outcome {
+        guard let error else { return .connected }
+        guard let error = error as? DaemonError, error.kind != .resultUnknown,
+              error.status == 400,
+              error.code?.hasPrefix("approval_") != true,
+              let failure = failure(raw: error.message, traceID: error.traceId,
+                                    requireTransportEvidence: error.code != "ssh_connect_failed" && error.code != "ssh_auth_failed")
+        else { return .ignored }
+        return .failed(failure)
+    }
 }
 
 /// Plain inputs, so the summary arithmetic is testable without a daemon.
