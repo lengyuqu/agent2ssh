@@ -26,8 +26,12 @@ internal sealed record RegisteredTerminalTarget(RegisteredConnectionBinding Bind
         Host.Name is { Length: > 0 } name && name != "local" && !name.StartsWith("local:", StringComparison.Ordinal) &&
         RegisteredConnectionSnapshot.ValidRoute(Route) && !Host.ChangesConnection(Route.Profiles[0]);
 
+    // A live pane and a directory can hold snapshots sampled in either order.
+    // Chronological health checks belong to the fresh read in VerifyRegisteredTerminal.
     internal bool Matches(RegisteredTerminalTarget other) =>
-        IsBound && other.IsBound && Binding.SameTarget(other.Binding) &&
+        IsBound && other.IsBound && Binding.Alias == other.Binding.Alias &&
+        Binding.Registry.Revision == other.Binding.Registry.Revision &&
+        Binding.Local.SameProcess(other.Binding.Local) && Binding.Peer.SameProcess(other.Binding.Peer) &&
         !Host.ChangesConnection(other.Host) && RegisteredConnectionOperation.SameRoute(Route, other.Route);
 }
 
