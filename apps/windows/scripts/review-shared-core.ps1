@@ -293,25 +293,17 @@ description = "use previous stdout"
                 throw 'UI tunnel save_current control missing'
             }
             Write-Host 'PASS UI 隧道 batch/save_current controls rendered'
-            Invoke-Ctl $win 'ManagementTab'
-            $null = Wait-Ctl $appProc 'ManagementTabs'
-            $mgmtPivot = Find-Ctl $win 'ManagementTabs'
-            $tabCond = [System.Windows.Automation.PropertyCondition]::new(
-                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                [System.Windows.Automation.ControlType]::TabItem)
-            $snippetTab = $null
-            for ($i = 0; $i -lt 50 -and !$snippetTab; $i++) {
-                $snippetTab = $mgmtPivot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond) |
-                    Where-Object { $_.Current.Name -like '*命令片段*' } | Select-Object -First 1
-                if (!$snippetTab) { Start-Sleep -Milliseconds 120 }
-            }
-            if (!$snippetTab) { throw 'management snippet tab missing' }
+            Invoke-Ctl $win 'SettingsTab'
+            $snippetTab = (Wait-Ctl $appProc 'SettingsNav_snippets').Control
             $snippetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
             Start-Sleep -Milliseconds 500
             $runControl = $null
             for ($i = 0; $i -lt 60 -and !$runControl; $i++) { $runControl = Find-Ctl $win 'SnippetRunSelected'; if (!$runControl) { Start-Sleep -Milliseconds 200 } }
             if (!$runControl) { throw 'UI SnippetRunSelected control missing' }
             Write-Host 'PASS UI 命令片段 page exposes 参数执行 control'
+            Invoke-Ctl $win 'SettingsClose'
+            for ($i = 0; $i -lt 30 -and (Find-Ctl $win 'SettingsSearch'); $i++) { Start-Sleep -Milliseconds 150 }
+            if (Find-Ctl $win 'SettingsSearch') { throw 'UI settings overlay stayed open' }
             $closedOk = $appProc.CloseMainWindow() -and $appProc.WaitForExit(10000) -and $appProc.ExitCode -eq 0
             if (!$closedOk) { throw "UI app did not close cleanly (exited=$($appProc.HasExited) code=$(try { $appProc.ExitCode } catch { '?' }))" }
             Write-Host "PASS UI native client UI probe closed cleanly$(if ($occupancyShown) { '; session occupancy verified' } else { '; occupancy selector note logged' })"

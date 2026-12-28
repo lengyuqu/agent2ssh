@@ -76,12 +76,14 @@ function P3-Pane([string]$text) {
         Where-Object { $_.Current.IsOffscreen -eq $false } |
         ForEach-Object { "$($_.Current.Name) $($_.Current.HelpText)" }) -join ' '
 }
-function P3-Category([string]$title) {
-    Wait-Review { $null -ne (Get-Control SettingsCategories) } 'settings categories'
-    $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $title)
-    $item = (Get-Control SettingsCategories).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-    if (!$item) { throw "Settings category not found: $title" }
-    $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+function P3-Category([string]$page) {
+    $id = "SettingsNav_$page"
+    Wait-Review { Get-Control $id } "settings navigation $page"
+    (Get-Control $id).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    if ($page -eq 'configSync') {
+        Wait-Review { Get-Control SettingsConfigTab } 'config section tabs'
+        if ((Get-Control SettingsConfigTab).Current.IsEnabled) { Invoke-Button SettingsConfigTab }
+    }
     Wait-Ui 500
 }
 function P3-HasRow([string]$listId, [string]$like) {
@@ -175,7 +177,7 @@ function Test-P3Features {
     Wait-Review { (P3-Text PaletteStatus) -like '*项*' } 'palette chinese results'
     P3-Snapshot '02-palette-chinese'
     P3-Press '{ENTER}'
-    Wait-Review { $null -ne (Get-Control SettingsCategories) } 'settings opened from palette'
+    Wait-Review { $null -ne (Get-Control SettingsSearch) } 'settings opened from palette'
     Assert-View ((P3-Text SettingsStatus) -like '*脱敏*') 'palette Chinese search opened redaction settings'
     P3-WaitText RedactStatus '*共*条规则*' 'redaction rules loaded'
     $redactBefore = @(P3-Get 'redact/rules')
@@ -232,7 +234,7 @@ function Test-P3Features {
 
     # ── PW22: Webhook (secret seeded, never echoed, blank keeps it) ───────────
     P3-Send 'Put' 'webhook/config' @{ url = 'http://127.0.0.1:18080/seed'; events = @('approval_required'); secret = 'p3-s3cret-value' } | Out-Null
-    P3-Category 'Webhook 通知'
+    P3-Category 'notifications'
     P3-WaitText WebhookStatus '*配置已保存*' 'webhook loaded'
     Assert-View ((P3-Value WebhookUrl) -eq 'http://127.0.0.1:18080/seed') 'webhook url shown'
     $webhookText = P3-Pane 'webhook'
@@ -262,7 +264,7 @@ function Test-P3Features {
     Write-Host 'P3 PASS webhook: load/save, url validation, events, blank secret preserved, never echoed'
 
     # ── PW22: SSH algorithms (validation, save, read-back, reset) ─────────────
-    P3-Category 'SSH 算法'
+    P3-Category 'connection'
     P3-WaitText AlgoMode '*当前生效*' 'algorithm state loaded'
     $kexDefault = P3-Value AlgoKex
     Assert-View ($kexDefault.Length -gt 0) 'default KEX list shown'
@@ -283,7 +285,7 @@ function Test-P3Features {
     Write-Host 'P3 PASS algorithms: empty list rejected, save read-back custom, reset read-back defaults'
 
     # ── PW22: terminal highlight rules ───────────────────────────────────────
-    P3-Category '终端高亮'
+    P3-Category 'terminal'
     P3-WaitText HighlightStatus '*共*条高亮规则*' 'highlight rules loaded'
     $highlightBefore = @(P3-Get 'highlight/rules')
     Invoke-Button HighlightAdd
@@ -331,7 +333,7 @@ function Test-P3Features {
     Write-Host 'P3 PASS highlight rules: add, disable, edit, reject bad color, delete, reset (daemon read-back)'
 
     # ── PW18: team config export/preview/import/read-back ────────────────────
-    P3-Category '配置与同步'
+    P3-Category 'configSync'
     Wait-Review { $null -ne (Get-Control ConfigImportPath) } 'config pane visible'
     Wait-Review { $null -ne (Get-Control ConfigSnapshotList) -and (P3-Text ConfigSnapshotStatus) -like '*快照*' } 'snapshot/template surface loaded'
 
@@ -439,7 +441,7 @@ function Test-P3Features {
 
     # close settings with Esc; focus returns to terminal
     P3-Press '{ESC}'
-    Wait-Review { $null -eq (Get-Control SettingsCategories) } 'settings closed by Esc'
+    Wait-Review { $null -eq (Get-Control SettingsSearch) } 'settings closed by Esc'
     Assert-View ((Get-Label FocusLabel) -eq '终端已聚焦') 'Esc closes settings and restores terminal focus'
     Write-Host 'P3 PASS settings overlay closes with Esc and restores terminal focus'
 

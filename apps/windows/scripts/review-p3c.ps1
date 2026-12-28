@@ -2,7 +2,7 @@
 <#
   P3 batch 2 rectification regressions (2026-12-22):
     - Settings global reachability (PageMenu mouse + Ctrl+,) across layouts
-    - Management pivot tail reachability at the default 970x690 window
+    - Settings navigation and Agent integration at default and narrow window sizes
     - O1 playbook 409 reload/notice/stale-reply/deleted/reload-fail/lost-run checks
     - O3 management dialog waiting feedback / stop-wait / timeout / double click /
       instance switch / read-back failure for import, WebDAV upload and restore
@@ -351,7 +351,7 @@ function Proxy-Stats { (Invoke-RestMethod "$proxyCtrl/stats" -NoProxy -TimeoutSe
 function Proxy-Count([string]$Path, [string]$Method = '') {
     @(Proxy-Stats | Where-Object { $_.path -eq $Path -and ($Method -eq '' -or $_.method -eq $Method) }).Count
 }
-function Open-Settings([string]$Category = 'config') {
+function Open-Settings([string]$Category = 'configSync') {
     $overlay = Get-Ctl $script:app.Window 'SettingsOverlay'
     if (!$overlay -or $overlay.Current.IsOffscreen -or $overlay.Current.BoundingRectangle.Width -lt 100) {
         Send-Keys '^,'
@@ -365,28 +365,34 @@ function Open-Settings([string]$Category = 'config') {
     Select-Category $Category
 }
 function Select-Category([string]$Title) {
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    $last = $null
-    while ($sw.Elapsed.TotalSeconds -lt 10) {
-        try {
-            $cats = Wait-Ctl $script:app.Window 'SettingsCategories' 5
-            $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Title)
-            $item = $cats.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-            if ($item) {
-                $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-                Start-Sleep -Milliseconds 350
-                $fresh = Get-Ctl $script:app.Window 'SettingsCategories'
-                $now = if ($fresh) { $fresh.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond) } else { $null }
-                if ($now -and $now.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) { return }
-            }
-        } catch [System.Windows.Automation.ElementNotAvailableException] { $last = $_.Exception.Message }
-        catch [System.Windows.Automation.ElementNotEnabledException] { $last = $_.Exception.Message }
-        Start-Sleep -Milliseconds 150
+    $page = switch ($Title) {
+        '配置与同步' { 'configSync' }
+        'WebDAV 备份' { 'configSync' }
+        'SSH 算法' { 'connection' }
+        '脱敏规则' { 'security' }
+        'Webhook 通知' { 'notifications' }
+        '终端高亮' { 'terminal' }
+        default { $Title }
     }
-    throw "TIMEOUT [$($script:step)]: settings category '$Title' not selectable in '$(Get-WindowLabel $script:app.Window)' lastError=$last"
+    $window = $script:app.Window
+    $id = "SettingsNav_$page"
+    $row = Wait-Ctl $window $id
+    $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Until {
+        $fresh = Get-Ctl $window $id
+        $fresh -and $fresh.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+    } "settings page $page selected" 8
+    if ($page -eq 'configSync') {
+        $section = if ($Title -eq 'WebDAV 备份') { 'SettingsWebDavTab' } else { 'SettingsConfigTab' }
+        $button = Wait-Ctl $window $section
+        if ($button.Current.IsEnabled) { Invoke-Ctl $window $section }
+    }
 }
 function Close-Settings {
-    if (Get-Ctl $script:app.Window 'SettingsClose') { Invoke-Ctl $script:app.Window 'SettingsClose'; Start-Sleep -Milliseconds 300 }
+    if (Get-Ctl $script:app.Window 'SettingsClose') {
+        Invoke-Ctl $script:app.Window 'SettingsClose'
+        Wait-Until { !(Get-Ctl $script:app.Window 'SettingsSearch') } 'settings overlay closed' 8
+    }
 }
 function Open-Palette {
     Focus-App
@@ -473,57 +479,6 @@ function Open-SettingsViaPageMenu {
         if ($menuAttempt -eq 1) { Snap (Join-Path $shots 'debug-settings-menu.png') }
     }
     Wait-SettingsVisible 'settings overlay via PageMenu'
-}
-function Get-PivotTabs {
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    $last = $null
-    do {
-        try {
-            $pivot = Get-Ctl $script:app.Window 'ManagementTabs'
-            if ($pivot) {
-                $cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                    [System.Windows.Automation.ControlType]::TabItem)
-                $tabs = @($pivot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond))
-                if ($tabs.Count -gt 0) { return $tabs }
-            }
-        } catch [System.Windows.Automation.ElementNotAvailableException] { $last = $_.Exception.Message }
-        catch [System.Windows.Automation.ElementNotEnabledException] { $last = $_.Exception.Message }
-        Start-Sleep -Milliseconds 80
-    } while ($sw.Elapsed.TotalSeconds -lt 8)
-    throw "TIMEOUT [$($script:step)]: ManagementTabs tab items not available after 8s$(if ($last) { " lastError=$last" })"
-}
-function Get-DesktopListItem([string]$Name) {
-    $appPid = if ($script:app -and $script:app.Process) { $script:app.Process.Id } else { -1 }
-    if ($appPid -le 0) { return $null }
-    $cond = [System.Windows.Automation.AndCondition]::new(
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [System.Windows.Automation.ControlType]::ListItem),
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $Name))
-    foreach ($top in [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
-        try {
-            if ($top.Current.ProcessId -ne $appPid) { continue }
-            $found = $top.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
-            if ($found -and !$found.Current.IsOffscreen -and $found.Current.BoundingRectangle.Width -ge 5) { return $found }
-        } catch [System.Windows.Automation.ElementNotAvailableException] { }
-    }
-    return $null
-}
-function Select-PickerSection([string]$Name) {
-    for ($attempt = 1; $attempt -le 3; $attempt++) {
-        if (!(Test-AppForeground)) { Focus-App }
-        $picker = Wait-Ctl $script:app.Window 'ManagementSectionPicker'
-        Click-Rect-NoFocus $picker.Current.BoundingRectangle
-        $item = $null
-        Wait-Until { $script:pickItem = Get-DesktopListItem $Name; $null -ne $script:pickItem } "picker item $Name" 4
-        $r = $script:pickItem.Current.BoundingRectangle
-        Click-PopupRect $r
-        Start-Sleep -Milliseconds 250
-        if ($null -eq (Get-DesktopListItem $Name)) { return }
-        Log "picker item $Name still visible after click (attempt $attempt); reopening picker"
-    }
-}
-function Get-TabByName([string]$Name) {
-    return (Get-PivotTabs | Where-Object { $_.Current.Name -eq $Name } | Select-Object -First 1)
 }
 function Wait-WindowByName([string]$Name, [int]$Seconds = 12) {
     $wanted = if ($script:app -and $script:app.Process) { $script:app.Process.Id } else { -1 }
@@ -886,7 +841,7 @@ try {
         # Standard: Ctrl+, from terminal
         Send-Keys '^,'
         Wait-SettingsVisible 'Ctrl+, from terminal standard'
-        if ((Get-CtlText $win 'SettingsOverlay') -notlike '*设置与规则*') { throw 'settings overlay inaccessible' }
+        if ((Get-CtlText $win 'SettingsOverlay') -ne '设置') { throw 'settings overlay inaccessible' }
         Snap (Join-Path $shots '09-settings-standard-terminal.png')
         $tFirst = [Diagnostics.Stopwatch]::StartNew()
         Close-Settings
@@ -950,175 +905,81 @@ try {
         Start-Sleep -Milliseconds 300
         Log 'Settings standard with sidebar collapsed: real-mouse PageMenu -> MenuSettings reachable'
 
-        # Management page keeps its button and Ctrl+,
-        Open-Palette; Palette-Go '管理'
-        Wait-Ctl $win 'ManagementTabs' | Out-Null
-        Wait-Ctl $win 'OpenSettingsButton' | Out-Null
-        Click-Ctl $win 'OpenSettingsButton'
-        Wait-SettingsVisible 'OpenSettingsButton'
+        # Credentials is a rail destination and the gear remains available on that page.
+        Click-Ctl $win 'CredentialsTab'
+        Wait-Ctl $win 'VaultStatus' | Out-Null
+        Click-Ctl $win 'SettingsTab'
+        Wait-SettingsVisible 'settings gear from credentials'
         Close-Settings
         Send-Keys '^,'
-        Wait-SettingsVisible 'Ctrl+, management'
+        Wait-SettingsVisible 'Ctrl+, credentials'
         Close-Settings
-        Log 'Settings management: existing OpenSettingsButton + Ctrl+, both reachable'
-        Pass 'Settings global reachability: terminal/activity/management, standard/compact/focus/collapsed sidebar via real mouse menu and Ctrl+,'
+        Pass 'Settings reached from terminal, activity and credentials across standard, compact, focus and collapsed-sidebar layouts'
     }
 
-    # ============================================================ Management pivot tail reachability
-    if (Want 'Pivot') {
-        $script:step = 'Pivot'
-        function Get-SelectedPivotNames {
-            return @(Get-PivotTabs | Where-Object {
-                try { $_.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected } catch { $false }
-            } | ForEach-Object { $_.Current.Name })
+    # Keep -Only Pivot as an alias for the replaced navigation regression.
+    if ((Want 'SettingsNavigation') -or (Want 'Pivot')) {
+        $script:step = 'SettingsNavigation'
+        function Wait-VisibleControl([string]$Id, [string]$Case) {
+            Wait-Until {
+                $control = Get-Ctl $script:app.Window $Id
+                $control -and !$control.Current.IsOffscreen -and $control.Current.BoundingRectangle.Width -gt 5
+            } $Case 10
         }
-        function Select-FirstViaMouse([string]$LayoutLabel) {
-            $cred = Get-TabByName '凭据'
-            $returned = $false
-            if ($cred -and !$cred.Current.IsOffscreen -and $cred.Current.BoundingRectangle.Width -ge 30) {
-                for ($try = 0; $try -lt 2 -and !$returned; $try++) {
-                    $c = Get-TabByName '凭据'
-                    if (!$c -or $c.Current.IsOffscreen -or $c.Current.BoundingRectangle.Width -lt 30) { break }
-                    Click-Rect $c.Current.BoundingRectangle
-                    Start-Sleep -Milliseconds 450
-                    $returned = ((Get-SelectedPivotNames) -contains '凭据')
-                }
-                if ($returned) { Log "$LayoutLabel return to first via real header click" }
-            }
-            if (!$returned) {
-                Select-PickerSection '凭据'
-                $returned = ((Get-SelectedPivotNames) -contains '凭据')
-                Log "$LayoutLabel return to first via visible ManagementSectionPicker=$returned"
-            }
-            if (!$returned) { throw "$LayoutLabel first tab not selectable via real header click or picker" }
-            Wait-Until { $e = Get-Ctl $script:app.Window 'VaultStatus'; $e -and !$e.Current.IsOffscreen } "$LayoutLabel vault content visible" 8
-        }
-        function Reach-AgentViaMouse([string]$LayoutLabel) {
-            $winRectNow = $script:app.Window.Current.BoundingRectangle
-            $agent = Get-TabByName 'Agent 集成'
-            if (!$agent) { throw "$LayoutLabel Agent 集成 tab missing" }
-            $rect = $agent.Current.BoundingRectangle
-            $visible = (!$agent.Current.IsOffscreen) -and $rect.Width -gt 10 -and $rect.Right -le ($winRectNow.Right + 4) -and $rect.Left -ge ($winRectNow.Left -4)
-            $how = 'none'
-            if ($visible) {
-                for ($try = 0; $try -lt 2; $try++) {
-                    $a = Get-TabByName 'Agent 集成'
-                    if (!$a -or $a.Current.IsOffscreen -or $a.Current.BoundingRectangle.Width -lt 10) { break }
-                    Click-Rect $a.Current.BoundingRectangle
-                    Start-Sleep -Milliseconds 450
-                    if ((Get-SelectedPivotNames) -contains 'Agent 集成') { $how = 'header-click'; break }
-                }
-            }
-            if ($how -eq 'none') {
-                # Mouse wheel over the header strip can scroll a clipped Pivot header.
-                $first = Get-TabByName '凭据'
-                $prect = $first.Current.BoundingRectangle
-                Focus-App
-                [void][P3CProbe]::SetCursorPos([int]($winRectNow.X + $winRectNow.Width / 2), [int]($prect.Y + $prect.Height / 2))
-                [P3CProbe]::mouse_event(0x0800, 0, 0, [uint32](-360), [UIntPtr]::Zero)
-                Start-Sleep -Milliseconds 400
-                $a2 = Get-TabByName 'Agent 集成'; $r2 = $a2.Current.BoundingRectangle
-                if ((!$a2.Current.IsOffscreen) -and $r2.Width -gt 10 -and $r2.Right -le ($winRectNow.Right + 4)) {
-                    Click-Rect $r2
-                    Start-Sleep -Milliseconds 400
-                    if ((Get-SelectedPivotNames) -contains 'Agent 集成') { $how = 'mouse-wheel' }
-                }
-            }
-            if ($how -eq 'none') {
-                # Visible overflow picker: real mouse click on a list item.
-                Select-PickerSection 'Agent 集成'
-                if ((Get-SelectedPivotNames) -contains 'Agent 集成') { $how = 'picker-mouse' }
-            }
-            if ($how -eq 'none') { throw "$LayoutLabel Agent 集成 not reachable by real mouse header, wheel or picker" }
-            Wait-Until { $e = Get-Ctl $script:app.Window 'AgentMcpList'; $e -and !$e.Current.IsOffscreen } "$LayoutLabel Agent content visible" 10
-            Log "$LayoutLabel Agent 集成 reached via $how; content visible"
-            return $how
-        }
-        function Reach-AgentViaKeyboard([string]$LayoutLabel) {
-            Select-FirstViaMouse $LayoutLabel
-            $first = Get-TabByName '凭据'
-            if ($first -and !$first.Current.IsOffscreen -and $first.Current.BoundingRectangle.Width -ge 30) {
-                Click-Rect $first.Current.BoundingRectangle
-                Start-Sleep -Milliseconds 300
-            }
-            $steps = 0
-            $reached = $false
-            for ($k = 0; $k -lt 14; $k++) {
-                if ((Get-SelectedPivotNames) -contains 'Agent 集成') { $reached = $true; break }
-                Send-Keys '{RIGHT}'
-                $steps++
-                Start-Sleep -Milliseconds 120
-            }
-            $selected = Get-SelectedPivotNames
-            Log "$LayoutLabel keyboard Right x$steps selected=[$($selected -join ',')] focus=[$(Get-ForegroundLabel)]"
-            if (-not $reached) {
-                $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-                Log "$LayoutLabel keyboard did not reach Agent 集成; focused=[$($focused.Current.Name)] id=[$($focused.Current.AutomationId)]"
-                throw "$LayoutLabel Agent 集成 not reachable by keyboard arrows from 凭据"
-            }
-            Wait-Until { $e = Get-Ctl $script:app.Window 'AgentMcpList'; $e -and !$e.Current.IsOffscreen } "$LayoutLabel Agent content visible (keyboard)" 10
-            $back = 0
-            for ($k = 0; $k -lt 14; $k++) {
-                if ((Get-SelectedPivotNames) -contains '凭据') { break }
-                Send-Keys '{LEFT}'
-                $back++
-                Start-Sleep -Milliseconds 120
-            }
-            if (-not ((Get-SelectedPivotNames) -contains '凭据')) { throw "$LayoutLabel keyboard could not return to 凭据" }
-            Wait-Until { $e = Get-Ctl $script:app.Window 'VaultStatus'; $e -and !$e.Current.IsOffscreen } "$LayoutLabel vault content visible (keyboard back)" 8
-            $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
-            Log "$LayoutLabel keyboard Left x$back returned to 凭据; focused=[$($focused.Current.Name)] id=[$($focused.Current.AutomationId)]"
-        }
-        function Test-PivotLayout([string]$LayoutLabel, [int]$Width, [int]$Height) {
+        function Test-SettingsLayout([string]$LayoutLabel, [int]$Width, [int]$Height) {
             if ($Width -gt 0 -and $Height -gt 0) {
                 $r = $script:app.Window.Current.BoundingRectangle
                 [void][P3CProbe]::MoveWindow($script:hw, [int]$r.X, [int]$r.Y, $Width, $Height, $true)
-                Start-Sleep -Milliseconds 700
                 Wait-Until {
                     $wr = $script:app.Window.Current.BoundingRectangle
                     [Math]::Abs($wr.Width - $Width) -le 30 -and [Math]::Abs($wr.Height - $Height) -le 40
                 } "$LayoutLabel window resized to ${Width}x${Height}" 6
             }
-            $winRect = $script:app.Window.Current.BoundingRectangle
-            Log "$LayoutLabel window rect at $([int]$winRect.X),$([int]$winRect.Y) $([int]$winRect.Width)x$([int]$winRect.Height) right=$([int]$winRect.Right)"
-            Open-Palette; Palette-Go '管理'
-            Wait-Until { $e = Get-Ctl $script:app.Window 'ManagementTabs'; $e -and !$e.Current.IsOffscreen -and $e.Current.BoundingRectangle.Width -gt 100 } "$LayoutLabel management page visible" 8
-            $names = @('凭据','SSH 密钥','主机分组','代理','SSH 信任','命令片段','终端录制','诊断','帮助','Agent 集成')
-            Wait-Until {
-                $nowTabs = @(Get-PivotTabs)
-                $nowNames = @($nowTabs | ForEach-Object { $_.Current.Name })
-                @($names | Where-Object { $_ -notin $nowNames }).Count -eq 0
-            } "$LayoutLabel pivot tabs loaded" 8
-            $lastLayout = ''; $stableTabs = $false
-            for ($p = 0; $p -lt 25; $p++) {
-                $tabs = @(Get-PivotTabs)
-                $layout = (@($tabs | ForEach-Object { $_.Current.Name + '@' + [int]$_.Current.BoundingRectangle.X + ',' + [int]$_.Current.BoundingRectangle.Width }) -join '|')
-                if ($layout -eq $lastLayout) { $stableTabs = $true; break }
-                $lastLayout = $layout
-                Start-Sleep -Milliseconds 100
-            }
-            if (!$stableTabs) { $tabs = @(Get-PivotTabs) }
-            Log ("$LayoutLabel tabs found=$($tabs.Count): " + (@($tabs | ForEach-Object { "$($_.Current.Name)[off=$($_.Current.IsOffscreen),sel=$($_.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected)]@$([int]$_.Current.BoundingRectangle.X),$([int]$_.Current.BoundingRectangle.Width)w" }) -join ' | '))
-            $missing = @($names | Where-Object { $_ -notin @($tabs | ForEach-Object { $_.Current.Name }) })
-            if ($missing.Count -gt 0) { throw "$LayoutLabel pivot tabs missing: $($missing -join ',')" }
-            # Mouse path: first -> tail -> first (real clicks / visible picker, no UIA selection).
-            Select-FirstViaMouse $LayoutLabel
-            $mouseHow = Reach-AgentViaMouse $LayoutLabel
-            Snap (Join-Path $shots "14-pivot-$LayoutLabel-agent.png")
-            Select-FirstViaMouse $LayoutLabel
-            Snap (Join-Path $shots "14-pivot-$LayoutLabel-first.png")
-            # Keyboard path: first -> tail -> first using real arrow keys.
-            Reach-AgentViaKeyboard $LayoutLabel
-            Snap (Join-Path $shots "14-pivot-$LayoutLabel-keyboard.png")
-            Log "$LayoutLabel mouse=$mouseHow keyboard=arrows both directions verified with content and screenshots"
+
+            Click-Ctl $win 'CredentialsTab'
+            Wait-VisibleControl 'VaultStatus' "$LayoutLabel credentials visible"
+            Click-Ctl $win 'SettingsTab'
+            Wait-SettingsVisible "$LayoutLabel settings via mouse"
+            Set-Value $win 'SettingsSearch' 'MCP 客户端'
+            Wait-VisibleControl 'SettingsSearchResult_mcp' "$LayoutLabel MCP result visible"
+            Click-Ctl $win 'SettingsSearchResult_mcp'
+            Wait-VisibleControl 'AgentMcpList' "$LayoutLabel MCP list visible via mouse"
+            if ((Get-Value $win 'SettingsSearch') -ne '') { throw "$LayoutLabel search did not clear after mouse selection" }
+            Click-Ctl $win 'AgentSkillTab'
+            Wait-VisibleControl 'AgentSkillList' "$LayoutLabel Skills list visible"
+            Click-Ctl $win 'AgentCliTab'
+            Wait-VisibleControl 'AgentCliState' "$LayoutLabel CLI status visible"
+            Click-Ctl $win 'AgentMcpTab'
+            Wait-VisibleControl 'AgentMcpList' "$LayoutLabel MCP list visible after returning"
+            Snap (Join-Path $shots "14-settings-$LayoutLabel-agent.png")
+            Close-Settings
+            Wait-VisibleControl 'VaultStatus' "$LayoutLabel credentials restored via close button"
+            Snap (Join-Path $shots "14-settings-$LayoutLabel-credentials.png")
+
+            Send-Keys '^,'
+            Wait-SettingsVisible "$LayoutLabel settings via keyboard"
+            $search = Wait-Ctl $win 'SettingsSearch'
+            $search.SetFocus()
+            Set-Value $win 'SettingsSearch' 'Skills'
+            Wait-VisibleControl 'SettingsSearchResult_skills' "$LayoutLabel skills result visible"
+            Send-Keys '{ENTER}'
+            Wait-VisibleControl 'AgentSkillList' "$LayoutLabel Skills list visible via keyboard"
+            if ((Get-Value $win 'SettingsSearch') -ne '') { throw "$LayoutLabel search did not clear after keyboard selection" }
+            Snap (Join-Path $shots "14-settings-$LayoutLabel-keyboard.png")
+            Send-Keys '{ESC}'
+            Wait-Until { !(Settings-Visible) } "$LayoutLabel settings closed via keyboard" 8
+            Wait-VisibleControl 'VaultStatus' "$LayoutLabel credentials restored via keyboard"
         }
-        Test-PivotLayout 'default' 0 0
-        Test-PivotLayout 'narrow' 880 690
-        # Restore the default window size for the sections that follow.
+        Test-SettingsLayout 'default' 0 0
+        Test-SettingsLayout 'narrow' 880 690
         $orig = $script:app.Window.Current.BoundingRectangle
         [void][P3CProbe]::MoveWindow($script:hw, [int]$orig.X, [int]$orig.Y, 986, 729, $true)
         Start-Sleep -Milliseconds 500
-        Pass 'Management pivot at default and narrow (880x690) windows: tail Agent 集成 reachable from first section by real mouse (header/wheel/picker) and keyboard arrows, returns to first, content and focus verified with screenshots'
+        Click-Ctl $win 'IndependentFilesTab'
+        $files = Wait-WindowByName '独立文件管理 · Agent2SSH'
+        $files.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        Wait-Until { !(@(Get-AppTopWindows | Where-Object { $_.Current.Name -eq '独立文件管理 · Agent2SSH' }).Count) } 'independent files window closed' 8
+        Pass 'Default and narrow settings navigation exercised with real mouse and keyboard, Agent subpanes rendered, credentials restored, and independent file manager opened from its rail entry'
     }
 
     $script:step = 'O1'
@@ -1469,7 +1330,7 @@ try {
         if ($pSwitch -ne 0) { throw "instance-switch import sent a POST to new instance: posts=$pSwitch" }
         # Prove the UI rediscovered and is connected to the replacement daemon.
         if (Settings-Visible) { Close-Settings }
-        Open-Palette; Palette-Go '管理'
+        Invoke-Ctl $win 'CredentialsTab'
         Wait-Until { (Get-CtlText $win 'ManagementStatus') -like "*daemon $newPid*" } 'new daemon instance discovered' 15
         Send-Keys '^,'
         Wait-SettingsVisible 'reopen settings after switch'
@@ -2008,7 +1869,7 @@ try {
             -not $overlayOpen
         } 'app reset settings after daemon restart (U5)' 20
         if (Settings-Visible) { Close-Settings }
-        Open-Palette; Palette-Go '管理'
+        Invoke-Ctl $win 'CredentialsTab'
         Wait-Until { (Get-CtlText $win 'ManagementStatus') -like "*daemon $newPid*" } 'new daemon rediscovered (U5)' 15
         Send-Keys '^,'
         Wait-SettingsVisible 'reopen settings after restart (U5)'

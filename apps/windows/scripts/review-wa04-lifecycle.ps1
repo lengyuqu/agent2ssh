@@ -274,20 +274,6 @@ function Ensure-HostSidebar($app) {
         Start-Sleep -Milliseconds 300
     }
 }
-function Select-ListCategory($window, [string]$listId, [string]$labelPart) {
-    $list = Find-Ctl $window $listId
-    Assert-True ($null -ne $list) "category list missing: $listId"
-    $cond = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
-    foreach ($item in $list.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)) {
-        if ($item.Current.Name -like "*$labelPart*") {
-            $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-            Start-Sleep -Milliseconds 300
-            return
-        }
-    }
-    throw "category '$labelPart' not found in $listId"
-}
 function Set-PlaybookDraftStable([int]$procId, [string]$value) {
     # Wait for initial Load() to complete (it does not ClearFields, but avoid racing Paint()).
     Start-Sleep -Seconds 2
@@ -610,14 +596,11 @@ try {
     $pbSurviveWin = Set-PlaybookDraftStable $app3.Id 'wa04-c6-draft-must-survive'
 
     $win3 = Get-MainWindow $app3
-    Invoke-Ui $win3 'ManagementTab'
-    $win3 = Get-MainWindow $app3
-    Invoke-Ui $win3 'OpenSettingsButton'
-    Start-Sleep -Milliseconds 800
-    $win3 = Get-MainWindow $app3
-    if (!(Find-Ctl $win3 'ConfigImportPath')) {
-        Select-ListCategory $win3 'SettingsCategories' '配置与同步'
-    }
+    Invoke-Ui $win3 'SettingsTab'
+    $win3 = Wait-Win $app3 'SettingsNav_configSync' 10
+    (Find-Ctl $win3 'SettingsNav_configSync').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $win3 = Wait-Win $app3 'SettingsConfigTab' 10
+    if ((Find-Ctl $win3 'SettingsConfigTab').Current.IsEnabled) { Invoke-Ui $win3 'SettingsConfigTab' }
     $win3 = Wait-Win $app3 'ConfigImportPath' 10
     $exportPath = Join-Path $testRoot 'team-export.json'
     $importPath = Join-Path $testRoot 'team-import.json'

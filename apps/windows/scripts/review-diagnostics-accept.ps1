@@ -13,13 +13,10 @@ function Test-DiagnosticsLifecycle {
     Write-Host "DG before: pid=$($healthBefore.pid) version=$($healthBefore.version) caps=$($healthBefore.capabilities.Count)"
 
     # The diagnostics page must show the daemon's own numbers, not a copy.
-    Invoke-Button ManagementTab
-    Wait-Review { $null -ne (Get-Control ManagementTabs) } 'DG: management'
-    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    ($items | Where-Object { $_.Current.Name -like '*诊断*' } | Select-Object -First 1).
-        GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Wait-Ui 1600
+    Invoke-Button SettingsTab
+    Wait-Review { Get-Control SettingsNav_diagnostics } 'DG: diagnostics navigation'
+    (Get-Control SettingsNav_diagnostics).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Review { (Get-Label DiagnosticsVersion) -like "*$($healthBefore.pid)*" } 'DG: daemon identity displayed'
     $pane = Get-Control DiagnosticsPane
     Assert-View ($null -ne $pane) 'DG: diagnostics pane missing'
     $text = ($pane.FindAll([System.Windows.Automation.TreeScope]::Descendants,
@@ -40,11 +37,9 @@ function Test-DiagnosticsLifecycle {
     Assert-View ($logText.Length -gt 0) 'DG: log tail is empty'
 
     # The help page carries the checklist and the ownership statement.
-    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    ($items | Where-Object { $_.Current.Name -like '*帮助*' } | Select-Object -First 1).
-        GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Wait-Ui 900
+    Wait-Review { Get-Control SettingsNav_about } 'DG: help navigation'
+    (Get-Control SettingsNav_about).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Review { Get-Control HelpPane } 'DG: help pane'
     $helpPane = Get-Control HelpPane
     $helpText = ($helpPane.FindAll([System.Windows.Automation.TreeScope]::Descendants,
         [System.Windows.Automation.Condition]::TrueCondition) |
@@ -53,6 +48,8 @@ function Test-DiagnosticsLifecycle {
     Assert-View ($helpText -like '*共享*' -or $helpText -like '*不会停止*') 'DG: the ownership statement is missing'
 
     # Closing the window must not stop the daemon.
+    Invoke-Button SettingsClose
+    Wait-Review { !(Get-Control SettingsSearch) } 'DG: settings closed'
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     Start-Sleep -Milliseconds 2500
     $healthAfter = Api 'health'
