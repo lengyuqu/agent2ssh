@@ -1,5 +1,7 @@
 using System;
-using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 
 namespace Agent2SSHNative;
@@ -12,6 +14,7 @@ namespace Agent2SSHNative;
 public sealed partial class MainWindow
 {
     private LocalEnvironmentEditorWindow? localEnvironmentEditor;
+    private int executionEntryGeneration;
     internal DaemonClient? LocalEnvironmentSource => !closed && !exiting && !closeDialog ? client : null;
 
     public void OpenLocalEnvironmentEditor()
@@ -35,37 +38,114 @@ public sealed partial class MainWindow
 
     private void ShowExecution(object sender, RoutedEventArgs e) => ShowExecutionForHost(null);
 
-    private void ShowExecutionForHost(HostEntry? host)
+    private async void ShowExecutionForHost(HostEntry? host)
     {
-        if (closed) return;
-        if (client is not { } source || inventory is not { } snapshot)
+        if (!TryExecutionDirectory(out var source, out var snapshot)) return;
+        int generation = ++executionEntryGeneration;
+        bool Current() => !closed && !exiting && !closeDialog && source == client && generation == executionEntryGeneration;
+        if (host == null)
         {
-            if (!remotePage) Bytes.Text = "执行需要先连接本地 daemon";
-            else HostManagementNotice.Text = "执行需要先连接本地 daemon";
-            if (finding == null) _ = DiscoverHosts();
+            ExecutionWindow.Show(source, snapshot.Hosts);
             return;
         }
-        ExecutionWindow.Show(source, snapshot.Hosts, host?.Name);
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var current = await ReadExecutionDirectory(source, timeout.Token);
+            if (!Current()) return;
+            var route = ExecutionModel.ResolveEntryRoute(host, null, current.Hosts, current.Proxies);
+            await ExecutionWindow.OpenSshDraft(source, current.Hosts, current.Proxies, route, host.Name, originCurrent: Current);
+        }
+        catch (Exception ex)
+        {
+            if (!Current()) return;
+            ReportExecutionEntry($"无法核对主机 {host.Name} · {ex.Message}");
+            await ExecutionWindow.OpenSshDraft(source, snapshot.Hosts, null, null, host.Name, originCurrent: Current);
+        }
     }
 
-    /// <summary>The sidebar's selection, so the window opens on the host the user was looking at.</summary>
-    private void ShowExecutionForSelectedHost(object sender, RoutedEventArgs e)
+    private async void ShowExecutionForSelectedHost(object sender, RoutedEventArgs e)
     {
-        if (currentPane is { IsLocal: false } && TerminalPage.Visibility == Visibility.Visible)
+        if (!TryExecutionDirectory(out var source, out var snapshot)) return;
+        int generation = ++executionEntryGeneration;
+        var pane = TerminalPage.Visibility == Visibility.Visible ? currentPane : null;
+        if (pane == null)
         {
-            Warn("使用登记服务命令面板打开该主机的执行工作台。");
+            ExecutionWindow.Show(source, snapshot.Hosts);
             return;
         }
-        // A terminal selection prefills the command; without one this is the host-only entry.
-        string? selected = SelectionText();
-        ShowExecutionForHost((HostList.SelectedItem as Item)?.Host ?? (currentPane is { IsLocal: true } pane ? pane.Host : null));
-        if (selected is { Length: > 0 } && ExecutionWindow.Open is { } window) window.Prefill(selected);
+
+        bool Current() => !closed && !exiting && !closeDialog && source == client &&
+            generation == executionEntryGeneration && pane == currentPane && TerminalPage.Visibility == Visibility.Visible;
+        if (pane.Source != source)
+        {
+            if (pane.IsLocal) await ExecutionWindow.OpenSshDraft(source, snapshot.Hosts, null, null, pane.Host.Name, originCurrent: Current);
+            else ReportExecutionEntry(RegisteredTerminalTarget.Changed);
+            return;
+        }
+
+        // Capture the selection and identity together before any asynchronous directory read.
+        string? selection = SelectionText();
+        string? command = string.IsNullOrWhiteSpace(selection) ? null : selection;
+        if (pane.RegisteredTarget is { } registered)
+        {
+            string raw = command == null ? JsonSerializer.Serialize(new { host = registered.Host.Name }) :
+                JsonSerializer.Serialize(new { host = registered.Host.Name, command });
+            var message = await PaletteWorkspace().OpenOperationAsync(registered.Binding, "ssh_exec", raw, registered.Route, Current);
+            if (Current() && message != null) ReportExecutionEntry(message);
+            return;
+        }
+
+        if (pane.ExecutionRoute is not { } bound)
+        {
+            await ExecutionWindow.OpenSshDraft(source, snapshot.Hosts, null, null, pane.Host.Name, originCurrent: Current);
+            return;
+        }
+
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var current = await ReadExecutionDirectory(source, timeout.Token);
+            if (!Current()) return;
+            var route = ExecutionModel.ResolveEntryRoute(pane.Host, bound, current.Hosts, current.Proxies);
+            await ExecutionWindow.OpenSshDraft(source, current.Hosts, current.Proxies, route, pane.Host.Name, command, Current);
+        }
+        catch (Exception ex)
+        {
+            if (!Current()) return;
+            ReportExecutionEntry($"无法核对终端目标 {pane.Host.Name} · {ex.Message}");
+            await ExecutionWindow.OpenSshDraft(source, snapshot.Hosts, null, null, pane.Host.Name, originCurrent: Current);
+        }
     }
 
-    /// <summary>
-    /// A terminal selection prefills the command: the user pointed at text, so the window opens
-    /// with it rather than making them retype it. Nothing is executed by this path.
-    /// </summary>
+    private static async Task<(HostEntry[] Hosts, HostProxy[] Proxies)> ReadExecutionDirectory(DaemonClient source,
+        CancellationToken ct)
+    {
+        await source.Verify(ct);
+        var hosts = source.Hosts(ct);
+        var proxies = source.Proxies(ct);
+        await Task.WhenAll(hosts, proxies);
+        return (await hosts, await proxies);
+    }
+
+    private bool TryExecutionDirectory(out DaemonClient source, out Inventory snapshot)
+    {
+        source = client!;
+        snapshot = inventory!;
+        if (closed || exiting || closeDialog) return false;
+        if (source != null && snapshot != null) return true;
+        ReportExecutionEntry("执行需要先连接本地 daemon");
+        if (finding == null) _ = DiscoverHosts();
+        return false;
+    }
+
+    private void ReportExecutionEntry(string message)
+    {
+        if (TerminalPage.Visibility == Visibility.Visible) Warn(message);
+        else HostManagementNotice.Text = message;
+    }
+
     /// <summary>The selected terminal text, read the same way the copy command reads it.</summary>
     private string? SelectionText()
     {

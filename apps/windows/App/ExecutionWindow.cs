@@ -31,7 +31,7 @@ public sealed partial class ExecutionWindow : Window
         identityKey.Length > 0 && recoverableRequestInstance == identityKey ? recoverableRequestId : null;
     private bool closed, previewing, ready, confirmingSingleBackground;
     private int previewGeneration, catalogGeneration, proxyGeneration, displayedMode = -1;
-    private string? pendingPrefillText;
+
     private bool filteringBatch, loadingCatalog, checkingTargets;
     private readonly DispatcherTimer targetClock = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly HashSet<string> batchSelection = new(StringComparer.Ordinal);
@@ -45,45 +45,14 @@ public sealed partial class ExecutionWindow : Window
     internal ExecutionWindowLifecycle LifecycleSnapshot =>
         new(running != null, activeRunKind, activeRequestId, unconfirmedRequestId, lastRequestId);
 
-    /// <summary>Opens the singleton, or brings the existing one forward. An existing selection
-    /// or an in-flight run is never overwritten by a reopen.</summary>
-    internal static ExecutionWindow Show(DaemonClient client, HostEntry[] hosts, string? host)
+    internal static ExecutionWindow Show(DaemonClient client, HostEntry[] hosts)
     {
-        if (Open is { } existing)
-        {
-            existing.RefreshHosts(hosts);
-            if (existing.running == null) existing.Preselect(host);
-            _ = existing.LoadRouteProxies();
-            existing.Activate();
-            return existing;
-        }
-        var window = new ExecutionWindow(client, hosts, host);
-        Open = window;
+        var window = Open ??= new ExecutionWindow(client, hosts);
         window.Activate();
         return window;
     }
 
-    internal static string PrefillTopologyHost(DaemonClient source, HostEntry[] hosts, HostProxy[] proxies, string alias)
-    {
-        if (Open is { } existing)
-        {
-            if (existing.running != null || existing.previewing)
-                return "执行窗口有进行中的请求，请待其完成后再预填。";
-            if (existing.client != source) existing.Close();
-        }
-        var window = Open ?? Show(source, hosts, null);
-        window.RefreshHosts(hosts, proxies);
-        window.routeProxiesLoaded = true;
-        window.ModeTabs.SelectedIndex = 0;
-        window.captureSelection = null;
-        window.LocalMode.IsChecked = false;
-        window.SingleTarget.SelectedItem = alias;
-        window.UpdateMode();
-        window.Activate();
-        return $"已为执行窗口预填 {alias}";
-    }
-
-    private ExecutionWindow(DaemonClient client, HostEntry[] hosts, string? host)
+    private ExecutionWindow(DaemonClient client, HostEntry[] hosts)
     {
         this.client = client;
         this.hosts = hosts;
@@ -99,7 +68,6 @@ public sealed partial class ExecutionWindow : Window
         }
         AppWindow.ResizeClient(new SizeInt32(980, 720));
         BuildTargets();
-        Preselect(host);
         ready = true;
         LocalTarget.SelectionChanged += TargetChanged;
         BatchTargets.SelectionChanged += TargetChanged;
@@ -174,6 +142,7 @@ public sealed partial class ExecutionWindow : Window
     private void RefreshHosts(HostEntry[] updated, HostProxy[]? updatedProxies = null)
     {
         if (closed) return;
+        directoryRevision++;
         string? single = SingleTarget.SelectedItem as string;
         var selectedBatch = SelectedBatchHosts();
         var selectedPing = PingTargets.SelectedItems.OfType<string>().ToArray();
@@ -182,10 +151,15 @@ public sealed partial class ExecutionWindow : Window
         bool keepSingle = single != null && SameRoute(single);
         var keptBatch = selectedBatch.Where(SameRoute).ToHashSet(StringComparer.Ordinal);
         bool changed = (single != null && !keepSingle) || keptBatch.Count != selectedBatch.Length;
+        var previousVisibleBatch = ReadBatchSelection().Visible;
         string? group = BatchGroup.SelectedIndex > 0 ? BatchGroup.SelectedItem as string : null;
         string? tag = BatchTag.SelectedIndex > 0 ? BatchTag.SelectedItem as string : null;
         hosts = updated;
-        if (updatedProxies != null) routeProxies = updatedProxies;
+        if (updatedProxies != null)
+        {
+            routeProxies = updatedProxies;
+            routeProxiesLoaded = true;
+        }
         pingResults.InvalidateRoutes(hosts, routeProxies);
         PaintPingRows();
         var names = hosts.Select(item => item.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
@@ -211,7 +185,15 @@ public sealed partial class ExecutionWindow : Window
         foreach (string name in selectedPing.Where(name => names.Contains(name, StringComparer.Ordinal)))
             PingTargets.SelectedItems.Add(name);
         refreshingHosts = filteringBatch = false;
-        InvalidatePreview();
+        bool scopeChanged = keptBatch.Count != selectedBatch.Length || !previousVisibleBatch.SequenceEqual(ReadBatchSelection().Visible);
+        if (applyingDraft)
+        {
+            if (scopeChanged) batchScope = null;
+            return;
+        }
+        if (scopeChanged) InvalidateBatchScope();
+        else if (changed) InvalidatePreview();
+        else UpdateMode();
         if (changed && running == null) ResultStatus.Text = "主机连接配置已变化，请重新选择目标；未执行命令。";
     }
 
@@ -235,7 +217,7 @@ public sealed partial class ExecutionWindow : Window
             LocalTarget.ItemsSource = environments;
             LocalTarget.SelectedItem = selected;
             loadingCatalog = false;
-            if (selected == null && keep != null && ready) previewGeneration++;
+            if (selected == null && keep != null && ready) InvalidatePreview();
             LocalEnvironmentNote.Text = selected == null && keep != null
                 ? $"环境 {keep} 已删除、更名或无效，请重新选择。"
                 : environments.Any(item => !item.Valid)
@@ -249,7 +231,7 @@ public sealed partial class ExecutionWindow : Window
             loadingCatalog = true;
             LocalTarget.ItemsSource = Array.Empty<LocalEnvironment>();
             loadingCatalog = false;
-            if (ready && keep != null) previewGeneration++;
+            if (ready && keep != null) InvalidatePreview();
             LocalEnvironmentNote.Text = $"环境 {keep ?? "（未选择）"} 的目录读取失败，请重新选择 · {SharedCoreModel.ErrorText(ex)}";
         }
         if (ready) UpdateMode();
@@ -265,128 +247,36 @@ public sealed partial class ExecutionWindow : Window
         _ => null
     };
 
-    internal async void PrefillAudit(string? target, string command)
-    {
-        if (closed || RemoteCaptureRunning) return;
-        InvalidatePreview();
-        ModeTabs.SelectedIndex = 0;
-        pendingPrefillText = command;
-        CommandInput.Text = command;
-        captureSelection = null;
-        SingleTarget.SelectedItem = null;
-        LocalTarget.SelectedItem = null;
-        string id = target?.Trim() ?? "";
-        LocalMode.IsChecked = ExecutionModel.IsLocal(id);
-        // TextBox.TextChanged may be delivered after this method returns to the UI queue.
-        // Drain that programmatic change before taking the generation used to protect the
-        // asynchronous lookup; otherwise the prefill invalidates its own target selection.
-        await Task.Yield();
-        if (closed || ModeTabs.SelectedIndex != 0 || CommandInput.Text != command ||
-            LocalMode.IsChecked != ExecutionModel.IsLocal(id) ||
-            SingleTarget.SelectedItem != null || LocalTarget.SelectedItem != null) return;
-        int prefillGeneration = previewGeneration;
-        if (id == "local")
-        {
-            if (client.Supports("local-environments.list")) await LoadLocalEnvironments();
-            if (closed || prefillGeneration != previewGeneration) return;
-            LocalTarget.SelectedItem = LocalTarget.Items.OfType<LocalEnvironment>().FirstOrDefault(item => item.Id == id && item.Valid)
-                ?? (object?)LocalTarget.Items.OfType<string>().FirstOrDefault(item => item == id);
-        }
-        else if (ExecutionModel.IsLocal(id))
-        {
-            await LoadLocalEnvironments();
-            if (closed || prefillGeneration != previewGeneration) return;
-            LocalTarget.SelectedItem = LocalTarget.Items.OfType<LocalEnvironment>().FirstOrDefault(item => item.Id == id && item.Valid);
-        }
-        else if (hosts.Any(item => item.Name == id)) SingleTarget.SelectedItem = id;
-        if (closed) return;
-        if ((LocalMode.IsChecked == true ? LocalId() : SingleTarget.SelectedItem as string) == null)
-            LocalEnvironmentNote.Text = $"审计目标「{id}」不可映射或已失效，请重新选择；未执行命令。";
-        UpdateMode();
-        CommandInput.Focus(FocusState.Programmatic);
-    }
-
-    private void Preselect(string? host)
-    {
-        if (host != null && hosts.Any(item => item.Name == host))
-        {
-            captureSelection = null;
-            LocalMode.IsChecked = false;
-            SingleTarget.SelectedItem = host;
-            BatchGroup.SelectedIndex = 0;
-            BatchTag.SelectedIndex = 0;
-            batchSelection.Clear();
-            BatchTargets.SelectedItems.Clear();
-            BatchTargets.SelectedItems.Add(host);
-            batchSelection.Add(host);
-            PingTargets.SelectedItems.Clear();
-            PingTargets.SelectedItems.Add(host);
-        }
-        InvalidatePreview();
-        UpdateMode();
-    }
-
-    /// <summary>Fills the command box from a terminal selection; it never runs anything.</summary>
-    internal void Prefill(string command)
-    {
-        if (closed || RemoteCaptureRunning) return;
-        CommandInput.Text = command;
-        ModeTabs.SelectedIndex = 0;
-        CommandInput.Focus(FocusState.Programmatic);
-    }
-
-    internal bool NavigateFromPalette(string destination)
-    {
-        if (closed || running != null || choosingCapture) return false;
-        switch (destination)
-        {
-            case "open-execution-single":
-                ModeTabs.SelectedIndex = 0;
-                captureSelection = null;
-                LocalMode.IsChecked = false;
-                break;
-            case "open-execution-local":
-                ModeTabs.SelectedIndex = 0;
-                LocalMode.IsChecked = true;
-                break;
-            case "open-execution-batch":
-                ModeTabs.SelectedIndex = 1;
-                break;
-            case "open-execution-ping":
-                ModeTabs.SelectedIndex = 2;
-                break;
-        }
-        InvalidatePreview();
-        return true;
-    }
-
     private void InvalidatePreview()
     {
         if (!ready) return;
         previewGeneration++;
+        ClearPreview();
+        observedInput = ReadDraftInput();
         UpdateMode();
     }
     private void TargetChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (refreshingHosts) return;
-        if (ReferenceEquals(sender, LocalTarget) && !loadingCatalog && LocalTarget.SelectedItem != null)
+        if (!ready || applyingDraft || refreshingHosts || loadingCatalog) return;
+        if (ReferenceEquals(sender, BatchTargets))
         {
-            captureSelection = null;
-            captureNotice = "";
-            if (LocalTarget.SelectedItem is LocalEnvironment { Valid: false } invalid)
-                LocalEnvironmentNote.Text = $"环境 {invalid.Id} 无效：{invalid.Unusable}。请重新选择。";
-        }
-        if (ReferenceEquals(sender, BatchTargets) && !filteringBatch)
-        {
+            if (filteringBatch) return;
             foreach (string item in e.RemovedItems.OfType<string>()) batchSelection.Remove(item);
             foreach (string item in e.AddedItems.OfType<string>()) batchSelection.Add(item);
+            InvalidateBatchScope();
+            return;
         }
-        if (!loadingCatalog) InvalidatePreview();
+        if (ReferenceEquals(sender, LocalTarget) && LocalTarget.SelectedItem != null)
+        {
+            _ = ChangeDraftFromControls(ReadDraftPosition() with { Capture = null });
+            return;
+        }
+        _ = ChangeDraftFromControls(ReadDraftPosition());
     }
 
     private void BatchFilterChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!ready || refreshingHosts) return;
+        if (!ready || refreshingHosts || DraftTransitionBusy) return;
         string? group = BatchGroup.SelectedIndex > 0 ? BatchGroup.SelectedItem as string : null;
         string? tag = BatchTag.SelectedIndex > 0 ? BatchTag.SelectedItem as string : null;
         filteringBatch = true;
@@ -394,18 +284,26 @@ public sealed partial class ExecutionWindow : Window
         foreach (string host in BatchTargets.Items.OfType<string>())
             if (batchSelection.Contains(host)) BatchTargets.SelectedItems.Add(host);
         filteringBatch = false;
-        InvalidatePreview();
+        InvalidateBatchScope();
     }
     private void SelectFiltered(object sender, RoutedEventArgs e)
     {
+        if (DraftTransitionBusy) return;
         foreach (string host in BatchTargets.Items.OfType<string>().ToArray())
             if (!BatchTargets.SelectedItems.Contains(host)) BatchTargets.SelectedItems.Add(host);
     }
     private void ClearBatchSelection(object sender, RoutedEventArgs e)
     {
+        if (!DraftTransitionBusy) ResetBatchSelection();
+    }
+
+    private void ResetBatchSelection()
+    {
+        filteringBatch = true;
         batchSelection.Clear();
         BatchTargets.SelectedItems.Clear();
-        InvalidatePreview();
+        filteringBatch = false;
+        InvalidateBatchScope();
     }
     private string[] SelectedBatchHosts() => batchSelection.OrderBy(item => item, StringComparer.Ordinal).ToArray();
 
@@ -437,9 +335,6 @@ public sealed partial class ExecutionWindow : Window
         (LocalMode.IsChecked == true) == local &&
         (local ? LocalId() == host : SingleTarget.SelectedItem as string == host);
 
-    private bool IsCurrentBatch(int generation) =>
-        !closed && generation == previewGeneration && ModeTabs.SelectedIndex == 1;
-
     private void ReportStalePreflight()
     {
         if (!closed) ResultStatus.Text = "目标或参数已变化，未执行命令。";
@@ -454,7 +349,7 @@ public sealed partial class ExecutionWindow : Window
     /// clear a selection the user made while the daemon was being queried.</summary>
     private async Task CheckSelectedTargets()
     {
-        if (closed || checkingTargets || running != null || ModeTabs.SelectedIndex == 2) return;
+        if (closed || checkingTargets || DraftTransitionBusy || ModeTabs.SelectedIndex == 2) return;
         bool batch = ModeTabs.SelectedIndex == 1;
         bool local = !batch && LocalMode.IsChecked == true;
         if (local && captureSelection != null) return; // Capture validates fresh discovery immediately before submission.
@@ -482,9 +377,9 @@ public sealed partial class ExecutionWindow : Window
                 missing = [];
             }
             if (closed || running != null || generation != previewGeneration || missing.Length == 0) return;
-            if (batch) ClearBatchSelection(this, new RoutedEventArgs());
-            else if (local) LocalTarget.SelectedItem = null;
-            else SingleTarget.SelectedItem = null;
+            if (batch) ResetBatchSelection();
+            else if (local) RevokeTarget(local: true);
+            else RevokeTarget(local: false);
             string message = $"目标 {string.Join("、", missing)} 已删除、更名或无效，请重新选择；未执行命令。";
             LocalEnvironmentNote.Text = message;
             ResultStatus.Text = message;
@@ -494,17 +389,17 @@ public sealed partial class ExecutionWindow : Window
         {
             if (closed || running != null || generation != previewGeneration) return;
             AcceptFreshRouteDirectory(change);
-            if (batch) ClearBatchSelection(this, new RoutedEventArgs());
-            else SingleTarget.SelectedItem = null;
+            if (batch) InvalidateBatchScope();
+            else RevokeTarget(local: false);
             ResultStatus.Text = $"目标 {string.Join("、", selected)} 的连接配置已变化，请重新选择；未执行命令。";
             UpdateMode();
         }
         catch (Exception ex)
         {
             if (closed || running != null || generation != previewGeneration) return;
-            if (batch) ClearBatchSelection(this, new RoutedEventArgs());
-            else if (local) LocalTarget.SelectedItem = null;
-            else SingleTarget.SelectedItem = null;
+            if (batch) ResetBatchSelection();
+            else if (local) RevokeTarget(local: true);
+            else RevokeTarget(local: false);
             string message = $"无法读取目标 {string.Join("、", selected)}，请重新选择；未执行命令 · {SharedCoreModel.ErrorText(ex)}";
             LocalEnvironmentNote.Text = message;
             ResultStatus.Text = message;
@@ -515,74 +410,70 @@ public sealed partial class ExecutionWindow : Window
 
     private void InputChanged(object sender, TextChangedEventArgs e)
     {
-        // TextChanged can arrive after the audit prefill has begun its asynchronous lookup.
-        // That one programmatic change was already invalidated by PrefillAudit. Any user
-        // edit, including an edit made while the lookup runs, still advances the generation.
-        if (ReferenceEquals(sender, CommandInput) && pendingPrefillText is { } expected)
-        {
-            pendingPrefillText = null;
-            if (CommandInput.Text == expected) return;
-        }
+        // Compare actual values; programmatic TextChanged can arrive after the draft was applied.
+        var edited = ReadDraftInput();
+        if (edited == observedInput) return;
+        if (applyingDraft) return;
         if (ReferenceEquals(sender, OutputLimitBox)) outputUnitNotice = "";
         InvalidatePreview();
     }
+
     private void ToggleLocal(object sender, RoutedEventArgs e)
     {
-        if (ReferenceEquals(sender, LocalMode) && LocalMode.IsChecked != true) captureSelection = null;
-        InvalidatePreview();
-    }
-    private void ModeChanged(object sender, SelectionChangedEventArgs e)
-    {
-        // SelectionChanged also bubbles from controls inside the Pivot. Only an actual change
-        // of its selected mode invalidates a preview or an in-flight audit prefill.
-        if (ready && displayedMode != ModeTabs.SelectedIndex)
-        {
-            pingSelectionGeneration++;
-            pingNavigation?.Cancel();
-            InvalidatePreview();
-        }
+        if (!ready || applyingDraft) return;
+        if (ReferenceEquals(sender, LocalMode))
+            _ = ChangeDraftFromControls(ReadDraftPosition() with { Capture = null });
+        else InvalidatePreview();
     }
 
-    /// <summary>
-    /// Shows the controls the current mode uses. The command box is shared, so switching a mode
-    /// never clears what the user typed.
-    /// </summary>
+    private void ModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!ready || applyingDraft || !ReferenceEquals(e.OriginalSource, ModeTabs) ||
+            displayedMode == ModeTabs.SelectedIndex) return;
+        pingSelectionGeneration++;
+        pingNavigation?.Cancel();
+        _ = ChangeDraftFromControls(ReadDraftPosition());
+    }
+
+    /// <summary>Paints availability from the current draft and in-flight operation.</summary>
     private void UpdateMode()
     {
         if (closed || !ready) return;
         displayedMode = ModeTabs.SelectedIndex;
+        observedPosition = ReadDraftPosition();
+        observedInput ??= ReadDraftInput();
         bool local = LocalMode.IsChecked == true;
         bool batch = ModeTabs.SelectedIndex == 1;
         bool ping = ModeTabs.SelectedIndex == 2;
-        SingleTarget.IsEnabled = !local && !batch && !ping;
-        bool remoteCaptureRunning = RemoteCaptureRunning;
-        LocalMode.IsEnabled = !remoteCaptureRunning;
-        LocalTarget.IsEnabled = local && !batch && !ping && captureSelection?.Service == null;
-        SinglePane.IsEnabled = !batch && !ping;
-        ModeTabs.IsLocked = remoteCaptureRunning;
+        bool draftEditable = !DraftTransitionBusy;
+        SingleTarget.IsEnabled = draftEditable && !local && !batch && !ping;
+        LocalMode.IsEnabled = draftEditable;
+        LocalTarget.IsEnabled = draftEditable && local && !batch && !ping && captureSelection?.Service == null;
+        ModeTabs.IsLocked = !draftEditable;
         PaintCaptureControls(local);
         bool container = local && captureSelection != null;
         PaintExecutionInput(container);
         bool inputValid = SingleInputProblem(container) == null;
-        CommandInput.IsEnabled = !ping && !remoteCaptureRunning;
+        CommandInput.IsEnabled = draftEditable && !ping;
+        BatchTargets.IsEnabled = BatchTag.IsEnabled = BatchGroup.IsEnabled =
+            SelectFilteredButton.IsEnabled = ClearBatchSelectionButton.IsEnabled = draftEditable;
         bool targetValid = local ? LocalId() != null :
             SingleTarget.SelectedItem is string selectedHost && SelectedRoute(selectedHost) != null;
         bool commandValid = CommandInput.Text.Trim().Length > 0;
         bool boundRoutes = client.Supports("exec.bound_routes");
-        RunSingleButton.IsEnabled = !batch && !ping && running == null && !choosingCapture && inputValid && targetValid && commandValid && (local || boundRoutes);
+        RunSingleButton.IsEnabled = !batch && !ping && draftEditable && !choosingCapture && inputValid && targetValid && commandValid && (local || boundRoutes);
         bool batchRoutesValid = batchSelection.Count > 0 && batchSelection.All(name => SelectedRoute(name) != null);
         if (running == null && routeProxiesLoaded && !ping &&
             (batch ? batchSelection.Count > 0 && !batchRoutesValid : !local && SingleTarget.SelectedItem is string && !targetValid))
             ResultStatus.Text = "主机的跳板或代理配置无法解析，请刷新后重新选择；未执行命令。";
         if (running == null && !ping && !boundRoutes && (batch || !local))
             ResultStatus.Text = "当前 daemon 不支持绑定 SSH 目标，请升级 daemon；本地执行仍可用。";
-        PreviewButton.IsEnabled = !ping && !remoteCaptureRunning && commandValid && (batch ? batchRoutesValid : targetValid && inputValid);
+        PreviewButton.IsEnabled = !ping && draftEditable && !previewing && commandValid && (batch ? batchRoutesValid : targetValid && inputValid);
         SingleResults.Visibility = batch || ping ? Visibility.Collapsed : Visibility.Visible;
         PingList.Visibility = ping ? Visibility.Visible : Visibility.Collapsed;
         BatchResultsPanel.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
-        int hidden = batchSelection.Count - BatchTargets.SelectedItems.Count;
-        BatchSelectionNote.Text = $"已选 {batchSelection.Count} 台" + (hidden > 0 ? $"（{hidden} 台被筛选隐藏）" : "");
-        RunBatchButton.IsEnabled = batch && running == null && batchRoutesValid && commandValid && boundRoutes;
+        PaintBatchScope(draftEditable);
+        RunBatchButton.IsEnabled = batch && draftEditable && batchRoutesValid && commandValid && boundRoutes;
         PaintPingControls(ping);
         bool tasks = client.Supports("exec.tasks");
         bool multiTasks = client.Supports("exec.multi_tasks");
@@ -595,11 +486,15 @@ public sealed partial class ExecutionWindow : Window
             ? "由 daemon 托管；在活动 → 任务查看结果。" : "请升级 daemon 以绑定后台任务目标。");
         ToolTipService.SetToolTip(BackgroundBatchButton, client.Supports("exec.tasks.bound_routes")
             ? "为每台主机创建 daemon 托管任务。" : "请升级 daemon 以绑定后台任务目标。");
-        BackgroundSingleButton.IsEnabled = tasks && client.Supports("exec.tasks.bound_routes") && !local && !batch && !ping && running == null && !confirmingSingleBackground &&
+        BackgroundSingleButton.IsEnabled = tasks && client.Supports("exec.tasks.bound_routes") && !local && !batch && !ping && draftEditable &&
             inputValid && targetValid && commandValid;
-        BackgroundBatchButton.IsEnabled = multiTasks && client.Supports("exec.tasks.bound_routes") && batch && running == null &&
+        BackgroundBatchButton.IsEnabled = multiTasks && client.Supports("exec.tasks.bound_routes") && batch && draftEditable &&
             batchRoutesValid && CommandInput.Text.Trim().Length > 0;
-        if (ping) return;
+    }
+
+    private void ClearPreview()
+    {
+        previewShown = false;
         RiskBadge.Text = "风险未知 · 预览后显示";
         RiskNotice.Text = "";
         PolicyText.Text = "";
@@ -613,7 +508,9 @@ public sealed partial class ExecutionWindow : Window
     /// </summary>
     private async Task Preview()
     {
-        if (closed || previewing || ModeTabs.SelectedIndex == 2) return;
+        if (closed || DraftTransitionBusy || previewing || ModeTabs.SelectedIndex == 2) return;
+        var scope = ModeTabs.SelectedIndex == 1 ? await GetBatchScope() : null;
+        if (closed || DraftTransitionBusy || ModeTabs.SelectedIndex == 1 && scope == null) return;
         string command = CommandInput.Text;
         if (command.Trim().Length == 0)
         {
@@ -621,17 +518,17 @@ public sealed partial class ExecutionWindow : Window
             return;
         }
         previewing = true;
+        UpdateMode();
         int generation = previewGeneration;
         try
         {
-            if (ModeTabs.SelectedIndex == 1)
+            if (scope != null)
             {
-                var targets = SelectedBatchHosts();
-                if (targets.Length == 0) { RiskBadge.Text = "未选择主机"; return; }
-                var plan = await client.Preview(ExecutionModel.PreviewRequest(command, targets, null, [], null),
-                    CancellationToken.None);
-                if (closed || generation != previewGeneration) return;
-                RiskBadge.Text = ExecutionModel.RiskLabel(plan.OverallRisk);
+                await VerifyBatchScope(scope, CancellationToken.None);
+                if (changingDraft || !IsCurrentBatch(generation, scope)) return;
+                var plan = await client.Preview(scope.Preview(command, TimeoutSeconds()), CancellationToken.None);
+                if (changingDraft || !IsCurrentBatch(generation, scope)) return;
+                RiskBadge.Text = $"{ExecutionModel.RiskLabel(plan.OverallRisk)} · {scope.Targets.Length} 台";
                 var blocked = plan.Targets.Where(item => item.Blocked).Select(item => item.Host).ToArray();
                 RiskNotice.Text = blocked.Length > 0 ? $"以下目标禁止执行：{string.Join("、", blocked)}"
                     : plan.RequiresApproval ? "整体高风险：执行会生成审批请求，需在审批侧栏批准。"
@@ -652,14 +549,28 @@ public sealed partial class ExecutionWindow : Window
                 var check = service == null
                     ? await client.CheckRisk(command, host == "local" ? null : host, CancellationToken.None)
                     : await client.CheckRemoteContainerRisk(service, command, host, CancellationToken.None);
-                if (closed || generation != previewGeneration) return;
+                if (closed || changingDraft || generation != previewGeneration) return;
                 RiskBadge.Text = ExecutionModel.RiskLabel(check.RiskLevel);
                 var (_, reason) = ExecutionModel.CanRun(check.RiskLevel, service == null && ForceToggle.IsChecked == true);
                 RiskNotice.Text = reason ?? "";
             }
+            previewShown = true;
+            observedInput = ReadDraftInput();
         }
-        catch (Exception ex) { if (!closed && generation == previewGeneration) RiskNotice.Text = $"预览失败 · {SharedCoreModel.ErrorText(ex)}"; }
-        finally { previewing = false; }
+        catch (ForegroundRouteChanged change) when (scope != null)
+        {
+            if (!changingDraft && IsCurrentBatch(generation, scope)) BatchRouteChanged(change);
+        }
+        catch (Exception ex)
+        {
+            if (!closed && !changingDraft && generation == previewGeneration)
+                RiskNotice.Text = $"预览失败 · {SharedCoreModel.ErrorText(ex)}";
+        }
+        finally
+        {
+            previewing = false;
+            if (!closed) UpdateMode();
+        }
     }
 
     private async void LoadPolicy(object sender, RoutedEventArgs e)
@@ -672,22 +583,23 @@ public sealed partial class ExecutionWindow : Window
             return;
         }
         if (SingleTarget.SelectedItem is not string host) { PolicyText.Text = "请先选择主机"; return; }
+        int generation = previewGeneration;
         try
         {
             var policy = await client.HostPolicy(host, CancellationToken.None);
-            if (closed) return;
+            if (changingDraft || !IsCurrentSingle(generation, false, host)) return;
             PolicyText.Text = $"{host} · 低 {policy.Low} · 中 {policy.Medium} · 高 {policy.High}" +
                 (policy.AiAllowed ? "" : " · 已禁止 Agent 执行") +
                 (policy.RiskOverride == null ? "" : $" · 风险覆盖 {policy.RiskOverride}") +
                 (policy.Policies.Length == 0 ? "" : $" · 策略 {string.Join("、", policy.Policies)}");
         }
-        catch (Exception ex) { if (!closed) PolicyText.Text = $"读取策略失败 · {SharedCoreModel.ErrorText(ex)}"; }
+        catch (Exception ex) { if (!changingDraft && IsCurrentSingle(generation, false, host)) PolicyText.Text = $"读取策略失败 · {SharedCoreModel.ErrorText(ex)}"; }
     }
 
     /// <summary>Runs one command. The only place this window posts a single-target execution.</summary>
     private async void RunSingle(object sender, RoutedEventArgs e)
     {
-        if (closed || running != null || choosingCapture || ModeTabs.SelectedIndex != 0) return;
+        if (closed || DraftTransitionBusy || ModeTabs.SelectedIndex != 0) return;
         string command = CommandInput.Text;
         if (command.Trim().Length == 0) { ResultStatus.Text = "请输入命令"; return; }
         bool local = LocalMode.IsChecked == true;
@@ -735,7 +647,7 @@ public sealed partial class ExecutionWindow : Window
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     if (!IsCurrentSingle(generation, local, host)) { ReportStalePreflight(); return; }
-                    LocalTarget.SelectedItem = null;
+                    RevokeTarget(local: true);
                     LocalEnvironmentNote.Text = $"环境 {host} 的目录读取失败，请重新选择 · {SharedCoreModel.ErrorText(ex)}";
                     ResultStatus.Text = "无法验证目标，未执行命令";
                     return;
@@ -743,7 +655,7 @@ public sealed partial class ExecutionWindow : Window
                 if (!current.Any(item => item.Id == host && item.Valid))
                 {
                     if (!IsCurrentSingle(generation, local, host)) { ReportStalePreflight(); return; }
-                    LocalTarget.SelectedItem = null;
+                    RevokeTarget(local: true);
                     LocalEnvironmentNote.Text = $"环境 {host} 已删除、更名或无效，请重新选择。";
                     ResultStatus.Text = "目标不可用，未执行命令";
                     return;
@@ -760,14 +672,14 @@ public sealed partial class ExecutionWindow : Window
                 {
                     if (!IsCurrentSingle(generation, local, host)) { ReportStalePreflight(); return; }
                     AcceptFreshRouteDirectory(change);
-                    SingleTarget.SelectedItem = null;
+                    RevokeTarget(local: false);
                     ResultStatus.Text = $"主机 {host} 的连接配置已变化，请重新选择；未执行命令。";
                     return;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     if (!IsCurrentSingle(generation, local, host)) { ReportStalePreflight(); return; }
-                    SingleTarget.SelectedItem = null;
+                    RevokeTarget(local: false);
                     ResultStatus.Text = $"无法读取主机 {host}，请重新选择；未执行命令 · {SharedCoreModel.ErrorText(ex)}";
                     return;
                 }
@@ -822,7 +734,7 @@ public sealed partial class ExecutionWindow : Window
         {
             if (!closed)
             {
-                if (IsCurrentSingle(generation, local, host)) SingleTarget.SelectedItem = null;
+                if (IsCurrentSingle(generation, local, host)) RevokeTarget(local: false);
                 ResultStatus.Text = ex.Code == "route_unavailable"
                     ? $"无法核验主机 {host} 的连接配置，请刷新并重新选择；daemon 未执行命令。"
                     : $"主机 {host} 的连接配置已变化，请刷新并重新选择；daemon 未执行命令。";
@@ -867,13 +779,14 @@ public sealed partial class ExecutionWindow : Window
     /// <summary>Runs the batch. Comparison is computed from these results, never re-executed.</summary>
     private async void RunBatch(object sender, RoutedEventArgs e)
     {
-        if (closed || running != null || ModeTabs.SelectedIndex != 1) return;
-        var targets = SelectedBatchHosts();
-        if (targets.Length == 0) { ResultStatus.Text = "请选择至少一台主机"; return; }
+        if (closed || DraftTransitionBusy || ModeTabs.SelectedIndex != 1) return;
         if (!client.Supports("exec.bound_routes"))
         { ResultStatus.Text = "当前 daemon 不支持绑定 SSH 目标，请升级 daemon；未执行命令。"; return; }
+        if (await GetBatchScope() is not { } scope || DraftTransitionBusy) return;
+        var targets = scope.Targets;
         string command = CommandInput.Text;
         if (command.Trim().Length == 0) { ResultStatus.Text = "请输入命令"; return; }
+        var batchRequest = scope.Request(command, ForceToggle.IsChecked == true, TimeoutSeconds());
         int generation = previewGeneration;
         using var cancel = running = new CancellationTokenSource();
         activeRunKind = "batch";
@@ -881,28 +794,9 @@ public sealed partial class ExecutionWindow : Window
         UpdateMode();
         try
         {
-            SharedHostRoute[] routes;
-            try { routes = await VerifyForegroundRoutes(targets, cancel.Token); }
-            catch (ForegroundRouteChanged change)
-            {
-                if (!IsCurrentBatch(generation)) { ReportStalePreflight(); return; }
-                AcceptFreshRouteDirectory(change);
-                ClearBatchSelection(this, new RoutedEventArgs());
-                ResultStatus.Text = "主机、跳板或代理配置已变化，请重新选择；未执行命令。";
-                return;
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                if (!IsCurrentBatch(generation)) { ReportStalePreflight(); return; }
-                ClearBatchSelection(this, new RoutedEventArgs());
-                ResultStatus.Text = $"无法读取主机列表，请重新选择；未执行命令 · {SharedCoreModel.ErrorText(ex)}";
-                return;
-            }
-            if (!IsCurrentBatch(generation)) { if (!closed) ResultStatus.Text = "执行参数已变化，未执行命令"; return; }
+            await VerifyBatchScope(scope, cancel.Token);
+            if (!IsCurrentBatch(generation, scope)) { ReportStalePreflight(); return; }
             ExecutionModel.RecordExecution();
-            var batchRequest = new ExecMultiRequest(targets, command,
-                ForceToggle.IsChecked == true, TimeoutSeconds())
-            { ExpectedRoutes = routes.Select(route => route.Expectation).ToArray() };
             if (client.Supports("exec.multi_grouped"))
                 batchRequest = batchRequest with { StrictPreflight = true, Grouped = true };
             var batch = await client.ExecMulti(batchRequest, cancel.Token);
@@ -917,15 +811,23 @@ public sealed partial class ExecutionWindow : Window
                 (batch.StoppedEarly ? " · 触发提前停止" : "") + $" · {batch.TotalDurationMs} ms";
             RenderBatch(recorded);
         }
+        catch (ForegroundRouteChanged change)
+        {
+            if (IsCurrentBatch(generation, scope)) BatchRouteChanged(change);
+        }
         catch (DaemonApiException ex) when (ex.Code is "route_changed" or "route_unavailable")
         {
             if (!closed)
             {
-                if (IsCurrentBatch(generation)) ClearBatchSelection(this, new RoutedEventArgs());
+                if (IsCurrentBatch(generation, scope)) ResetBatchSelection();
                 ResultStatus.Text = ex.Code == "route_unavailable"
                     ? "无法核验目标连接配置，请刷新并重新选择；daemon 未执行命令。"
-                    : "主机、跳板或代理配置已变化，请刷新并重新选择；daemon 未执行命令。";
+                    : "主机、跳板或代理配置已变化，请重新选择；daemon 未执行命令。";
             }
+        }
+        catch (ManagementResultUnknownException error)
+        {
+            if (!closed) ResultStatus.Text = $"批量执行结果未知 · {SharedCoreModel.ErrorText(error)} 请先核对所选目标与审计记录。";
         }
         catch (OperationCanceledException) { if (!closed) ResultStatus.Text = "已取消请求；结果未确认"; }
         catch (Exception ex) { if (!closed) ResultStatus.Text = $"批量执行失败 · {SharedCoreModel.ErrorText(ex)}"; }
@@ -1027,32 +929,12 @@ public sealed partial class ExecutionWindow : Window
         return await dialog.ShowAsync() == ContentDialogResult.Primary;
     }
 
-    private async Task<SharedHostRoute[]?> PrepareBackgroundTargets(string[] aliases, CancellationToken ct)
-    {
-        try
-        {
-            var proxies = await client.Proxies(ct);
-            var routes = aliases.Select(alias => SharedHostRoute.Create(alias, hosts, proxies)).ToArray();
-            if (routes.Any(route => route == null))
-            {
-                RiskNotice.Text = "目标主机的跳板或代理配置无法解析，请刷新主机配置后再试。";
-                return null;
-            }
-            return routes.Select(route => route!).ToArray();
-        }
-        catch (Exception error)
-        {
-            if (!closed) RiskNotice.Text = $"读取主机连接配置失败 · {SharedCoreModel.ErrorText(error)}";
-            return null;
-        }
-    }
-
     private async void RunSingleBackground(object sender, RoutedEventArgs e)
     {
-        if (closed || running != null || confirmingSingleBackground || ModeTabs.SelectedIndex != 0 ||
+        if (closed || DraftTransitionBusy || ModeTabs.SelectedIndex != 0 ||
             LocalMode.IsChecked == true || !client.Supports("exec.tasks.bound_routes")) return;
         confirmingSingleBackground = true;
-        BackgroundSingleButton.IsEnabled = false;
+        UpdateMode();
         try { await ConfirmAndRunSingleBackground(); }
         finally
         {
@@ -1069,7 +951,8 @@ public sealed partial class ExecutionWindow : Window
         if (!TrySingleRequest(host, command, false, out var request)) return;
         int generation = previewGeneration;
         using var probe = new CancellationTokenSource();
-        if (await PrepareBackgroundTargets([host], probe.Token) is not { } frozen) return;
+        if (SelectedRoute(host) is not { } selectedRoute) return;
+        SharedHostRoute[] frozen = [selectedRoute];
         if (!IsCurrentSingle(generation, false, host)) { ReportStalePreflight(); return; }
         var route = frozen[0];
         var id = Guid.NewGuid().ToString("D");
@@ -1145,24 +1028,29 @@ public sealed partial class ExecutionWindow : Window
 
     private async void RunBatchBackground(object sender, RoutedEventArgs e)
     {
-        if (closed || running != null || ModeTabs.SelectedIndex != 1 || !client.Supports("exec.multi_tasks") ||
+        if (closed || DraftTransitionBusy || ModeTabs.SelectedIndex != 1 || !client.Supports("exec.multi_tasks") ||
             !client.Supports("exec.tasks.bound_routes")) return;
-        var targets = SelectedBatchHosts();
-        if (targets.Length == 0) { RiskNotice.Text = "请选择至少一台主机"; return; }
+        if (await GetBatchScope() is not { } scope || DraftTransitionBusy) return;
+        var targets = scope.Targets;
         string command = CommandInput.Text;
         if (command.Trim().Length == 0) { RiskNotice.Text = "请输入命令"; return; }
         bool force = ForceToggle.IsChecked == true;
         int? timeout = TimeoutSeconds();
         int generation = previewGeneration;
-        using var probe = new CancellationTokenSource();
-        if (await PrepareBackgroundTargets(targets, probe.Token) is not { } frozen) return;
-        if (!IsCurrentBatch(generation)) { ReportStalePreflight(); return; }
-        string routes = string.Join("\n", frozen.Select(route => $"· {route.Host.Name} · {route.Address} · {route.ChainSummary()}"));
-        string detail = $"{targets.Length} 台主机：\n{routes}\n命令：\n{command}\n" +
+        string routes = string.Join("\n", scope.AllRoutes.Where(route => targets.Contains(route.Host.Name, StringComparer.Ordinal))
+            .Select(route => $"· {route.Host.Name} · {route.Address} · {route.ChainSummary()}"));
+        string detail = $"{scope.Label} {targets.Length} 台主机：\n{routes}\n命令：\n{command}\n" +
             $"强制：{(force ? "是" : "否")} · 超时：{timeout?.ToString() ?? "默认"} 秒\n" +
             "为每台主机各创建一个 daemon 托管任务；确认后只提交一次，结果在「活动 → 任务」查看。";
-        if (!await ConfirmBackground("后台批量执行", detail) || closed) return;
-        if (!IsCurrentBatch(generation)) { ReportStalePreflight(); return; }
+        confirmingBatchScope = true;
+        UpdateMode();
+        try { if (!await ConfirmBackground("后台批量执行", detail) || closed) return; }
+        finally
+        {
+            confirmingBatchScope = false;
+            if (!closed) UpdateMode();
+        }
+        if (!IsCurrentBatch(generation, scope)) { ReportStalePreflight(); return; }
         var id = Guid.NewGuid().ToString("D");
         using var cancel = running = new CancellationTokenSource();
         activeRunKind = "bg-batch";
@@ -1170,18 +1058,19 @@ public sealed partial class ExecutionWindow : Window
         RiskNotice.Text = "";
         ResultStatus.Text = "正在提交后台批量任务…";
         UpdateMode();
+        bool submitting = false;
         try
         {
-            await VerifyBackgroundRoutes(frozen, cancel.Token);
-            if (!IsCurrentBatch(generation)) { ReportStalePreflight(); return; }
-            var request = new ExecMultiRequest(targets, command, force, timeout)
+            await VerifyBatchScope(scope, cancel.Token);
+            if (!IsCurrentBatch(generation, scope)) { ReportStalePreflight(); return; }
+            var request = scope.Request(command, force, timeout) with
             {
                 RequestId = id,
                 StrictPreflight = true,
                 Grouped = true,
-                Source = "native",
-                ExpectedRoutes = frozen.Select(route => route.Expectation).ToArray()
+                Source = "native"
             };
+            submitting = true;
             var report = await client.StartTaskMulti(request, cancel.Token);
             lastRequestId = id;
             unconfirmedRequestId = null;
@@ -1194,8 +1083,25 @@ public sealed partial class ExecutionWindow : Window
                 (failures.Length == 0 ? "" : $" · 未创建：{string.Join("；", failures)}");
             MainWindow.Active?.OpenSharedJobs(id);
         }
+        catch (ForegroundRouteChanged change)
+        {
+            if (IsCurrentBatch(generation, scope)) BatchRouteChanged(change);
+        }
+        catch (DaemonApiException ex) when (ex.Code is "route_changed" or "route_unavailable")
+        {
+            if (!closed)
+            {
+                if (IsCurrentBatch(generation, scope)) ResetBatchSelection();
+                ResultStatus.Text = "无法核验目标连接配置，请刷新并重新选择；daemon 未执行命令。";
+            }
+        }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
+            if (!submitting)
+            {
+                if (!closed) ResultStatus.Text = "已取消，未提交后台任务。";
+                return;
+            }
             lastRequestId = id;
             unconfirmedRequestId = id;
             recoverableRequestId = id;

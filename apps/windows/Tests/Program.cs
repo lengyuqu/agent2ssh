@@ -52,6 +52,7 @@ try
     TunnelBatchTests.Verify();
     WorkspaceTests.Verify();
     FeatureTests.Verify();
+    WuxAExecutionTests.Verify();
     LocalEnvironmentCaptureTests.Verify();
     RemoteEnvironmentTests.Verify();
     RemoteContainerTests.Verify();

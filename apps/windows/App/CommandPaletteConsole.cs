@@ -591,26 +591,18 @@ public sealed partial class MainWindow
 
     private string? OpenPaletteInput(DaemonClient source, HostEntry[] hosts)
     {
-        var selected = (HostList.SelectedItem as Item)?.Host ??
-            (currentPane is { IsLocal: true } pane && pane.Source == source ? pane.Host : null);
-        if (selected != null && !hosts.Any(host => !host.ChangesConnection(selected)))
-            return "当前主机连接配置已变化，请重新选择。";
-        var window = ExecutionWindow.Show(source, hosts, selected?.Name);
-        window.OpenInputOptions();
-        return null;
+        var window = ExecutionWindow.Show(source, hosts);
+        return window.OpenInputFromPalette(source);
     }
 
     private string? OpenPaletteExecution(string id)
     {
         if (client is not { } source || inventory is not { } snapshot)
             return "正在核对本地 daemon 与主机目录，请稍后重新选择。";
-        var selected = (HostList.SelectedItem as Item)?.Host ??
-            (currentPane is { IsLocal: true } pane && pane.Source == source ? pane.Host : null);
-        if (id == "open-execution-local") selected = null;
-        if (selected != null && !snapshot.Hosts.Any(host => !host.ChangesConnection(selected)))
-            return "当前主机连接配置已变化，请重新选择。";
-        var window = ExecutionWindow.Show(source, snapshot.Hosts, selected?.Name);
-        return window.NavigateFromPalette(id) ? null : "执行工作台有正在运行的任务，保留当前视图。";
+        var window = ExecutionWindow.Show(source, snapshot.Hosts);
+        if (window.ApprovalPrefillRefusal(source, allowPreview: true) is { } refusal) return refusal;
+        _ = window.NavigateFromPalette(id);
+        return null;
     }
 
     private void OpenManagementSection(int index)
