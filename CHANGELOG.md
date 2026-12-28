@@ -9,7 +9,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 ## [Unreleased]
 
 ### Native desktop
-- The Windows and macOS native clients now report 0.7.0. Their bundled Rust helpers retain their shared package version.
+- The macOS native client now reports 0.7.1. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.
 - Windows now links the registered service overview and connection graph to the selected host, terminal, execution form, proxy and tunnels. Tab moves stay within their service workspace.
 - CI now builds only the native Apple Silicon and Windows x86-64 clients and retains packages as workflow artifacts. CNB checks documentation only. Tauri desktop support ends after the macOS 0.7.0 milestone. Future Linux desktop support depends on community maintainers for a native client.
 
