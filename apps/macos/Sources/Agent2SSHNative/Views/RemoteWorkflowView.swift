@@ -822,7 +822,7 @@ struct RemoteWorkflowView: View {
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(!workspace.isPresentedService || !workspace.available || (workspace.hosts.isEmpty && !workspace.supportsShared("remote.workflow.advanced")))
             .accessibilityIdentifier("remote-workflow-execution")
-            activityMenu
+            activityMenu.fixedSize()
             if workspace.remoteOperationsSupported {
                 Button(workspace.approvals.isEmpty ? L("审批") : L("待审批 \(workspace.approvals.count)"),
                        systemImage: "checkmark.shield") {
@@ -845,7 +845,7 @@ struct RemoteWorkflowView: View {
                     .accessibilityLabel(workspace.remoteOperationsUnavailableMessage)
                     .accessibilityIdentifier("remote-workflow-non-file-unavailable")
             }
-            operationMenu
+            operationMenu.fixedSize()
             Spacer(minLength: 0)
             RelatedNavigation(source: navigationSource, workspace: workspace, inline: true,
                               excluding: [.terminal, .audit, .approvals, .activity]) { module in

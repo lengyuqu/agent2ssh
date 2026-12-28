@@ -33,6 +33,26 @@ struct M07403TitleBarTests {
         }
     }
 
+    @Test func retainedFilesActionUsesTheCurrentLayoutAndRequiresTheTerminalPage() {
+        let workspace = Workspace()
+        let host = Host(name: "test", host: "192.0.2.1")
+        workspace.seedForTest(hosts: [host], capabilities: ["sftp.terminal"])
+        _ = workspace.tabs.insert(host)
+        let layout = testLayoutPreferences()
+        let action = TerminalFilePanelAction(workspace: workspace, layout: layout)
+        #expect(!action.isOpen)
+        for mode in LayoutMode.allCases {
+            layout.select(mode)
+            layout.set(.files, shown: true)
+            workspace.tabs.displayed = false
+            action.toggle()
+            #expect(layout.visible(.files))
+            workspace.tabs.displayed = true
+            action.toggle()
+            #expect(!layout.visible(.files))
+        }
+    }
+
     @Test func placementAndMenusRetainTheirDistinctActions() throws {
         let chrome = try repairSource("Views/TopChrome.swift")
         let terminal = try repairSource("Views/TerminalPage.swift")
@@ -45,7 +65,10 @@ struct M07403TitleBarTests {
         #expect(chrome.contains("accessibilityIdentifier(\"open-independent-files\")"))
         #expect(terminal.contains("layout.set(.files, shown: !open)"))
         #expect(terminal.contains("accessibilityIdentifier(\"toggle-terminal-files\")"))
-        #expect(terminal.contains(".keyboardShortcut(\"f\", modifiers: [.command, .shift])"))
+        let commands = try repairSource("Views/ConsoleCommands.swift")
+        #expect(terminal.contains("panel.toggle()"))
+        #expect(commands.contains("filePanel?.toggle()"))
+        #expect(commands.contains(".keyboardShortcut(\"f\", modifiers: [.command, .shift])"))
         #expect(terminal.contains("workspace.terminal?.openCommandPanel(.blocks)"))
         #expect(terminal.contains("workspace.terminal?.openCommandPanel(.history)"))
     }

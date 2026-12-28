@@ -40,7 +40,16 @@ private struct ConsoleActionsKey: FocusedValueKey {
     typealias Value = ConsoleActions
 }
 
+private struct TerminalFilePanelKey: FocusedValueKey {
+    typealias Value = TerminalFilePanelAction
+}
+
 extension FocusedValues {
+    var terminalFilePanel: TerminalFilePanelAction? {
+        get { self[TerminalFilePanelKey.self] }
+        set { self[TerminalFilePanelKey.self] = newValue }
+    }
+
     var consoleActions: ConsoleActions? {
         get { self[ConsoleActionsKey.self] }
         set { self[ConsoleActionsKey.self] = newValue }
@@ -52,6 +61,8 @@ struct ConsoleCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.consoleActions) private var actions
     @FocusedValue(\.moduleNavigation) private var navigation
+
+    @FocusedValue(\.terminalFilePanel) private var filePanel
 
     var body: some Commands {
         let _ = AppearancePreferences.shared.language
@@ -97,6 +108,9 @@ struct ConsoleCommands: Commands {
                 .keyboardShortcut("]", modifiers: [.command, .option])
                 .disabled((actions?.paneCount ?? 0) < 2)
             Divider()
+            Button(L("打开 / 收起终端文件面板")) { filePanel?.toggle() }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .disabled(filePanel?.canToggle != true)
             Button(L("显示或隐藏主机侧栏")) { actions?.toggleSidebar() }
                 .keyboardShortcut("s", modifiers: [.command, .option])
             Button(L("显示或隐藏审批")) { actions?.toggleApprovals() }

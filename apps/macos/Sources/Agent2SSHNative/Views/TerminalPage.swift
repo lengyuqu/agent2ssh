@@ -39,6 +39,40 @@ struct WelcomeStatePresentation: Equatable, Sendable {
     }
 }
 
+/// The system menu must work even when focus mode removes the whole tab bar.
+/// Read the current pane and visibility again when invoking a retained action.
+@MainActor
+struct TerminalFilePanelAction {
+    let workspace: Workspace
+    let layout: LayoutPreferences
+
+    private var hasDraft: Bool {
+        workspace.remoteEditors.activeDraft?.openedFromRecovery == true
+            || workspace.remoteEditors.activeDraft?.fileSide == .local
+    }
+
+    private var availability: TerminalSession.FileAvailability {
+        workspace.terminal?.fileAvailability(
+            serviceAvailable: workspace.available,
+            declaresFiles: workspace.daemonHealth?.supports("sftp.terminal") == true,
+            allowsFiles: workspace.supportsTerminalFiles) ?? .disconnected
+    }
+
+    var help: String { hasDraft ? TerminalSession.FileAvailability.available.help : availability.help }
+    var isOpen: Bool { layout.visible(.files) && (hasDraft || workspace.supportsTerminalFiles) }
+    var canToggle: Bool {
+        workspace.isPresentedService && workspace.tabs.displayed && workspace.terminal != nil
+            && (isOpen || hasDraft || availability == .available)
+    }
+
+    func toggle() {
+        guard canToggle else { return }
+        let open = isOpen
+        layout.set(.files, shown: !open)
+        if open { workspace.terminal?.focus() }
+    }
+}
+
 struct TerminalPage: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
@@ -58,6 +92,7 @@ struct TerminalPage: View {
             content(height: geometry.size.height,
                     fileLimit: max(150, geometry.size.height - max(190, paneHeight + 45)))
         }
+        .focusedSceneValue(\.terminalFilePanel, TerminalFilePanelAction(workspace: workspace, layout: layout))
     }
 
     private func content(height: CGFloat, fileLimit: CGFloat) -> some View {
@@ -568,23 +603,15 @@ struct TerminalTabBar: View {
     }
 
     private var filesButton: some View {
-        let hasReopenableDraft = workspace.remoteEditors.activeDraft?.openedFromRecovery == true
-            || workspace.remoteEditors.activeDraft?.fileSide == .local
-        let availability = workspace.terminal?.fileAvailability(
-            serviceAvailable: workspace.available,
-            declaresFiles: workspace.daemonHealth?.supports("sftp.terminal") == true,
-            allowsFiles: workspace.supportsTerminalFiles) ?? .disconnected
-        let open = layout.visible(.files) && (hasReopenableDraft || workspace.supportsTerminalFiles)
-        let canToggle = open || hasReopenableDraft || availability == .available
-        let help = hasReopenableDraft ? TerminalSession.FileAvailability.available.help : availability.help
+        let panel = TerminalFilePanelAction(workspace: workspace, layout: layout)
+        let open = panel.isOpen
+        let help = panel.help
         // The enclosing hit area can show the reason even when the button is disabled.
         return HStack(spacing: 0) {
             Button(open ? L("关闭终端文件面板") : L("打开文件面板"), systemImage: open ? "folder.fill" : "folder") {
-                layout.set(.files, shown: !open)
-                if open { workspace.terminal?.focus() }
+                panel.toggle()
             }
-            .disabled(!canToggle)
-            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .disabled(!panel.canToggle)
             .accessibilityHint(help)
             .accessibilityIdentifier("toggle-terminal-files")
         }
