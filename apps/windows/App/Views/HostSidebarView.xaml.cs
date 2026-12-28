@@ -12,6 +12,8 @@ public sealed partial class HostSidebarView : UserControl
 
     internal void Bind(MainWindow main) => owner = main;
 
+    private void BrowseRegisteredHosts(object sender, RoutedEventArgs e) => owner?.OpenRegisteredConnections();
+    private void OpenRegisteredHub(object sender, RoutedEventArgs e) => owner?.ShowRegisteredHub();
     private void BindHostSortRefresh(object sender, RoutedEventArgs e) => owner?.BindHostSortRefresh(sender, e);
     private void ChooseHost(object sender, SelectionChangedEventArgs e) => owner?.ChooseHost(sender, e);
     private void ClearBatch(object sender, RoutedEventArgs e) => owner?.ClearBatch(sender, e);

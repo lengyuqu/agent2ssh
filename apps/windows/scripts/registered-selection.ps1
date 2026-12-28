@@ -16,3 +16,15 @@ function Select-RegisteredRow($box, $item, $expand, [string]$name, [switch]$Cont
         catch { if ($box.Current.IsEnabled -and $expand.Current.ExpandCollapseState -eq 'Expanded') { throw } }
     }
 }
+
+# A WinUI MenuFlyoutSubItem exposes ExpandCollapse when its peer is available.
+# Keyboard Right opens the submenu on WinUI builds that omit that pattern.
+function Expand-RegisteredActions($submenu) {
+    $pattern = $null
+    if ($submenu.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Expand()
+        return
+    }
+    $submenu.SetFocus()
+    [System.Windows.Forms.SendKeys]::SendWait('{RIGHT}')
+}

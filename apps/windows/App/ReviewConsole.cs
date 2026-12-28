@@ -740,7 +740,7 @@ public sealed partial class MainWindow
         var card = Tile(content);
         card.Tag = item;
         AutomationProperties.SetAutomationId(card, $"Approval-{item.Id:D}");
-        content.Children.Add(Label(Join(item.Host, item.Context?.HostAddress, item.Context?.Source,
+        content.Children.Add(Label(Join("本机", item.Host, item.Context?.HostAddress, item.Context?.Source,
             RiskLabel(item.RiskLevel), item.Context?.RiskDetails?.MatchedPolicy), strong: true));
         var command = Label(item.RewrittenCommand == null ? item.Command : $"请求原文 · {item.Command}", command: true);
         AutomationProperties.SetAutomationId(command, $"Command-{item.Id:D}");

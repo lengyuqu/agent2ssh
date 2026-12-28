@@ -43,7 +43,9 @@ public sealed partial class MainWindow
         internal string TargetLabel => RegisteredTarget is { } registered ?
             $"{registered.Binding.Alias} / {Host.Name}" : Host.Name;
         internal TerminalFileWorkspace Files { get; } = new();
-        internal string Label => $"{TargetLabel} · {Number}";
+        internal string SourceLabel => RegisteredTarget is { } registered ? $"登记「{registered.Binding.Alias}」" : "本机";
+        internal string ScopedTargetLabel => IsLocal ? $"{SourceLabel} · {TargetLabel}" : TargetLabel;
+        internal string Label => $"{ScopedTargetLabel} · {Number}";
         internal bool CanReturn => Session.State is PtyState.Connecting or PtyState.Connected or PtyState.Streaming;
         internal Task Pump = Task.CompletedTask;
         internal (ushort Columns, ushort Rows, uint CellWidth, uint CellHeight) Size;
@@ -466,9 +468,11 @@ public sealed partial class MainWindow
         string title = TabTitle(group, activePane, count);
         if (unread) title += " •";
         if (!Equals(group.Item.Header, title)) group.Item.Header = title;
-        string endpoint = activePane.IsLocal ? activePane.Host.Address : $"{activePane.TargetLabel} · {activePane.Host.Address}";
+        string endpoint = $"{activePane.ScopedTargetLabel} · {activePane.Host.Address}";
+        AutomationProperties.SetName(group.Item, title);
+        AutomationProperties.SetHelpText(group.Item, endpoint);
         ToolTipService.SetToolTip(group.Item, tabNames.TryGetValue(group, out var named) && named.Length > 0
-            ? $"{named} · {activePane.Host.Name} · {endpoint} · {TabStatus(activePane)}"
+            ? $"{named} · {endpoint} · {TabStatus(activePane)}"
             : $"{endpoint} · {TabStatus(activePane)}");
         PaintPaneHeader(tab);
     }
