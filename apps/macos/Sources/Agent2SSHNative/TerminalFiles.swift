@@ -704,9 +704,20 @@ final class TerminalFiles {
         startTransfer(plan, host: host, using: api)
     }
 
+    func recheckFileConflict() {
+        guard let conflict = fileConflict, !conflict.checking, let api else { return }
+        compareFileConflict(conflict, using: api)
+    }
+
     func confirmFileConflict() {
         guard let conflict = fileConflict, !conflict.checking, conflict.comparison != nil, let api else { return }
-        compareFileConflict(conflict, using: api)
+        compareFileConflict(conflict, using: api, decision: .overwrite)
+    }
+
+    func skipIdenticalFileConflict() {
+        guard let conflict = fileConflict, !conflict.checking,
+              conflict.comparison?.contentsMatch == true, let api else { return }
+        compareFileConflict(conflict, using: api, decision: .skipIdentical)
     }
 
     func cancelFileConflict() {
@@ -722,9 +733,13 @@ final class TerminalFiles {
         navigate(target.side, target.directory, reveal: target.entry.id)
     }
 
-    private func compareFileConflict(_ conflict: TerminalFileConflict, using api: any TerminalFileTransport) {
+    private enum FileConflictDecision { case overwrite, skipIdentical }
+
+    private func compareFileConflict(_ conflict: TerminalFileConflict, using api: any TerminalFileTransport,
+                                     decision: FileConflictDecision? = nil) {
         var pending = conflict
         pending.checking = true
+        pending.comparison = nil
         pending.message = nil
         fileConflict = pending
         fileConflictWork = Task { [weak self] in
@@ -736,14 +751,18 @@ final class TerminalFiles {
                 try requireFileConflict(conflict, inCurrentDirectories: true)
                 pending.checking = false
                 pending.comparison = comparison
-                if let previous = conflict.comparison {
-                    if previous == comparison {
-                        fileConflictWork = nil
-                        fileConflict = nil
-                        startTransfer(conflict.plan, host: conflict.host, using: api, conflict: pending)
-                        return
-                    }
+                if let previous = conflict.comparison, previous != comparison {
                     pending.message = TerminalFileConflict.changed.message
+                } else if conflict.comparison != nil, let decision {
+                    fileConflictWork = nil
+                    fileConflict = nil
+                    switch decision {
+                    case .overwrite:
+                        startTransfer(conflict.plan, host: conflict.host, using: api, conflict: pending)
+                    case .skipIdentical:
+                        note(L("已跳过相同文件：\(conflict.source.entry.name)"))
+                    }
+                    return
                 }
             } catch {
                 guard fileConflict?.id == conflict.id, !Task.isCancelled else { return }
