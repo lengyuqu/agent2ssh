@@ -321,8 +321,13 @@ struct SharedTasksView: View {
                         .accessibilityIdentifier("shared-task-list-empty")
                 }
             } else {
+                // Explicit location can reveal a previously filtered-out row.
+                // Use a new table for that navigation, so AppKit never applies a
+                // new selection inside its previous table's removal callback.
+                let tableID = revealToken
                 ScrollViewReader { proxy in
                     List(visibleRows, selection: Binding(get: { selected }, set: { selection in
+                        guard tableID == revealToken, selected != selection else { return }
                         if selection != nil {
                             cancelLocation()
                             locateError = nil
@@ -344,17 +349,17 @@ struct SharedTasksView: View {
                         .id(row.id)
                         .accessibilityIdentifier("shared-task-" + row.id)
                     }
-                    .task(id: revealToken) {
-                        // Let AppKit finish applying the new selection and filtered
-                        // rows before asking its table to scroll to the target.
+                    .task {
                         guard let target = selected else { return }
-                        await Task.yield()
-                        guard !Task.isCancelled, isBound(to: scope), selected == target,
-                              let row = SharedTask.exactTask(target, in: sourceRows),
+                        // Wait for layout to commit, as in the approval locator.
+                        do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+                        guard !Task.isCancelled, tableID == revealToken, isBound(to: scope),
+                              selected == target, let row = SharedTask.exactTask(target, in: sourceRows),
                               filter.includes(row) else { return }
                         proxy.scrollTo(target)
                     }
                 }
+                .id(tableID)
                 .frame(minHeight: 120, idealHeight: 200)
                 if let selected, let row = SharedTask.exactTask(selected, in: visibleRows) {
                     Divider()
