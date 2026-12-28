@@ -740,9 +740,7 @@ function Test-Review {
         Wait-Decision $id '已批准'
         Invoke-Button ActivityTab
         if ($before -eq (Get-Label SessionInfo)) { throw 'No additional terminal output while reviewing' }
-        $tab = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
-            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, '审计'))
-        $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Invoke-Button AuditTab
         Wait-Review { $null -ne (Get-Control AuditHost) } 'Audit filter ready'
         $filter = (Get-Control AuditHost).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
         $filter.SetValue('w3-one')

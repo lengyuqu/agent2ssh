@@ -59,14 +59,21 @@ function Select-Index([string]$id, [int]$index) {
 
 function Management-Pane([string]$header) {
     Invoke-Button ManagementTab
-    $pickerCondition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $header)
-    $pattern = [System.Windows.Automation.SelectionItemPattern]::Pattern
-    Wait-Review {
-        $node = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$pickerCondition)
-        $null -ne $node
-    } "Missing management tab $header"
-    $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$pickerCondition).GetCurrentPattern($pattern).Select()
+    # The rail also contains a Credentials label. Match only selectable items
+    # inside the navigation surface that is visible at the current width.
+    $compact = Wux-Visible ManagementSectionPicker
+    $navigation = if ($compact) { Get-Control ManagementSectionPicker } else { Get-Control ManagementTabs }
+    if ($compact) {
+        $expand = $navigation.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $expand.Expand()
+    }
+    $matchItem = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $header),
+        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty, $true))
+    $scope = [System.Windows.Automation.TreeScope]::Descendants
+    Wait-Review { $navigation.FindFirst($scope, $matchItem) } "Missing management destination $header"
+    $navigation.FindFirst($scope, $matchItem).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    if ($compact -and $expand.Current.ExpandCollapseState -eq 'Expanded') { $expand.Collapse() }
     $firstControl = @{凭据='VaultStatus'; 'SSH 密钥'='KeyList'; 主机分组='GroupList'; 代理='ProxyList'; 'SSH 信任'='TrustImport'}[$header]
     if ($firstControl) { Wait-Control $firstControl }
     Wait-Review { (Get-Label ManagementStatus) -like 'daemon *' } "Management data unavailable on $header"

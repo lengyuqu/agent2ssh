@@ -724,8 +724,9 @@ function Test-P2Surfaces {
     Wait-Ui 300
     P1-Snapshot '07-approval-filter'
 
-    # PW09: the activity page gained filters and an attention strip.
-    Invoke-Button ActivityTab
+    # The rail resumes the last activity section, which can be Tunnels here.
+    Invoke-Button PageMenu
+    Invoke-Button MenuActivityEvents
     Wait-Review { $null -ne (Get-Control ActivityFilter) } 'PW09: activity filter row'
     P1-SetText $window 'ActivityFilter' '审批'
     Wait-Ui 500
