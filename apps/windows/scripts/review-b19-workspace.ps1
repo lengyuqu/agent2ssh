@@ -216,7 +216,7 @@ function State {
     }
 }
 function Same-State($before, $after, [string]$message) {
-    Check (($before | ConvertTo-Json -Compress) -ceq ($after | ConvertTo-Json -Compress)) $message
+    Check (($before | ConvertTo-Json -Depth 12 -Compress) -ceq ($after | ConvertTo-Json -Depth 12 -Compress)) $message
 }
 function New-Socket($binding, $route, [string]$alias) {
     $socket = [Net.WebSockets.ClientWebSocket]::new()
@@ -479,7 +479,7 @@ function Window-Of([string]$id) {
 function Directory-Reveal {
     Show-ServiceWindow Connections
     Select-Service RegisteredConnections $east
-    $directory = Await { Window-Of RegisteredConnectionsRoot } 'The directory window did not open.'
+    $directory = Await { Window-Of RegisteredConnectionsService } 'The directory window did not open.'
     $directoryHandle = [IntPtr]$directory.Current.NativeWindowHandle
     $dpi = [B19TerminalDesktop]::GetDpiForWindow($directoryHandle)
     Check ([B19TerminalDesktop]::Resize($directoryHandle, 565, 635)) 'Could not resize the fixture directory.'
@@ -701,12 +701,27 @@ public static class B19TerminalDesktop
         Tab-Menu $splitTab
         Check ((Control TabContextMoveRight).Current.IsEnabled) 'Same-service menu did not offer the candidate before the registry update.'
         Check ((Register -newRevision) -cne $revision) 'Unable to change the fixture registry revision.'
+        # The broker checks the registry every second and ends the previous
+        # revision's relays independently of the menu. Observe this BEFORE
+        # clicking so closure cannot hide any side effect from the stale item.
+        $null = Await {
+            $eastUsage = (Api $eastPeer '/sessions/usage').sessions
+            $westUsage = (Api $westPeer '/sessions/usage').sessions
+            !$eastUsage.Count -and !$westUsage.Count
+        } 'Registry change did not retire the five registered peer PTYs.'
+        $retired = State
+        Evidence after_registry_change $retired
+        $expected = $afterMoves | ConvertTo-Json -Depth 12 | ConvertFrom-Json -AsHashtable
+        $expected.daemons[1].sessions = @()
+        $expected.daemons[2].sessions = @()
+        Same-State $expected $retired 'Registry change altered the local PTY, input counts, login or connection counts.'
+        Check (Visible TabContextMoveRight) 'Pending move menu closed before the stale click.'
         Click TabContextMoveRight
         $null = Await { (Label Bytes) -like '*已变化*' } 'The stale move did not report the changed registration.'
         Order $movedOrder
         $final = State
-        Same-State $afterMoves $final 'Stale move or refused drops touched a connection or PTY.'
         Evidence after_stale $final
+        Same-State $retired $final 'Stale move or refused drops touched a connection or PTY.'
         Pass 'Local, foreign, intervening-service, cross-window, and stale registry targets could not move a tab.'
     }
 } catch {
