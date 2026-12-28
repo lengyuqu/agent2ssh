@@ -2100,10 +2100,14 @@ private struct ExecutionPingPane: View {
                     .disabled(model.pingBusy)
                     .accessibilityIdentifier("m12-ping-recheck-\(host)")
             }
-            if let error = result?.error, !error.isEmpty {
-                Text(error).font(.caption).foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("exec-ping-reason-\(host)")
+            if let result, !reachable {
+                let failure = SSHConnectionFailure(raw: result.error, traceID: result.traceId)
+                HStack(alignment: .top, spacing: 8) {
+                    SSHFailureSummary(failure: failure, identifier: "exec-ping-reason-\(host)")
+                    Spacer(minLength: 0)
+                    SSHFailureDetailsButton(failure: failure, identifier: "exec-ping-\(host)")
+                        .controlSize(.small)
+                }
             }
             if result != nil, let status = model.pingActionErrors[host]
                 ?? model.pingNavigationRestriction(host, openTerminal: true) {

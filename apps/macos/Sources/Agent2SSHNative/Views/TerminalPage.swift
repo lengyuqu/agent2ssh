@@ -69,7 +69,7 @@ struct TerminalPage: View {
                     sessionNotice(session)
                 }
                 QuickTerminalPrefillView(session: session, pageDisplayed: workspace.tabs.displayed)
-                TerminalSplitView(tab: tab, workspace: workspace, layout: layout)
+                TerminalSplitView(tab: tab, workspace: workspace, layout: layout, onHostAction: { action = $0 })
                     .id(tab.id)
                     .frame(minHeight: 138, maxHeight: .infinity)
                 let draft = workspace.remoteEditors.visibleDraft(in: layout)
@@ -128,12 +128,22 @@ struct TerminalPage: View {
             Image(systemName: session.error == nil ? "terminal" : "exclamationmark.triangle.fill")
                 .foregroundStyle(session.error == nil ? Color.secondary : .orange)
             VStack(alignment: .leading, spacing: 4) {
-                Text(workspace.restoredPaneNotice(session) ?? session.error ?? L("SSH 连接已结束，仍可查看输出。"))
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("terminal-error")
-                if !session.isClosed {
-                    Text(L("请核对远端输入行。如需清除残留输入，可按 Control-C。"))
-                        .font(.caption).foregroundStyle(.secondary)
+                if let failure = session.connectionFailure {
+                    SSHFailureSummary(failure: failure, identifier: "terminal-error")
+                    HStack(spacing: 6) {
+                        SSHFailureDetailsButton(failure: failure, identifier: "terminal-error")
+                        TerminalSSHFailureActions(session: session, workspace: workspace, failure: failure,
+                                                  identifier: "terminal-error", onHostAction: { action = $0 })
+                    }
+                    .controlSize(.small)
+                } else {
+                    Text(workspace.restoredPaneNotice(session) ?? session.error ?? L("SSH 连接已结束，仍可查看输出。"))
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("terminal-error")
+                    if !session.isClosed {
+                        Text(L("请核对远端输入行。如需清除残留输入，可按 Control-C。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             Spacer()
