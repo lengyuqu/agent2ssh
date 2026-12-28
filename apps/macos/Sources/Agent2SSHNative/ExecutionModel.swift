@@ -918,15 +918,22 @@ final class ExecutionModel {
         let oldHosts = hosts
         hosts = newHosts
         groups = newGroups
-        let names = Set(newHosts.map(\.name))
-        batchSelection.formIntersection(names)
-        if oldSelection != batchSelection { batchSelectionNeedsReview = !batchSelection.isEmpty }
-        if oldSelection != batchSelection || oldHidden != hiddenBatchTargets { confirmedHiddenBatchTargets = nil }
-        pingSelection.formIntersection(names)
+        // A filtered alias can keep its name while moving to a different endpoint.
+        // Invalidate the reviewed batch even when the visible subset is unchanged.
+        let previous = Dictionary(oldHosts.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let current = Dictionary(newHosts.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        batchSelection.formIntersection(current.keys)
+        pingSelection.formIntersection(current.keys)
         reconcilePingRoutes()
         func hostChanged(_ name: String) -> Bool {
-            guard let new = newHosts.first(where: { $0.name == name }) else { return true }
-            return oldHosts.first(where: { $0.name == name }).map { new.changesConnection(from: $0) } ?? false
+            guard let new = current[name] else { return true }
+            return previous[name].map { new.changesConnection(from: $0) } ?? false
+        }
+        if oldSelection != batchSelection || batchSelection.contains(where: { hostChanged($0) }) {
+            batchSelectionNeedsReview = !batchSelection.isEmpty
+            confirmedHiddenBatchTargets = nil
+        } else if oldHidden != hiddenBatchTargets {
+            confirmedHiddenBatchTargets = nil
         }
         if let consoleSSHHost, hostChanged(consoleSSHHost) { self.consoleSSHHost = nil }
         if case .host(let name) = singleTarget, hostChanged(name) {

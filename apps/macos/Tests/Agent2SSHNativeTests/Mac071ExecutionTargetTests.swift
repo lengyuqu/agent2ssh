@@ -191,6 +191,27 @@ struct Mac071ExecutionTargetTests {
         #expect(service.batchRequests.map(\.hosts) == [["alpha", "beta"]])
     }
 
+    @Test("Changing a hidden endpoint invalidates prior confirmation, even with the same alias")
+    func changedHiddenEndpoint() throws {
+        let (model, service) = makeModel()
+        model.setMode(.batch)
+        model.setBatchCommand("echo frozen")
+        model.setBatchSelection(["alpha", "beta"])
+        model.setHostQuery("alpha")
+        model.confirmBatchTargets()
+        model.sync(hosts: [Self.host("alpha"), Self.host("beta")], groups: [])
+        #expect(model.canRunBatch)
+
+        var replacement = Self.host("beta")
+        replacement.port = 2222
+        model.sync(hosts: [Self.host("alpha"), replacement], groups: [])
+        #expect(model.batchTargetsNeedConfirmation)
+        #expect(!model.runBatch())
+        #expect(service.batchRequests.isEmpty)
+        model.keepVisibleBatchTargets()
+        #expect(try model.makeBatchRequest().hosts == ["alpha"])
+    }
+
     private func makeModel() -> (ExecutionModel, RecordingExecutionService) {
         let service = RecordingExecutionService()
         let model = ExecutionModel(service: service, hosts: [Self.host("alpha"), Self.host("beta")],
