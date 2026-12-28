@@ -38,6 +38,7 @@ struct HostSidebar: View {
     @Bindable var layout: LayoutPreferences
     var compact = false
     var onSearchFocusChange: (Bool) -> Void = { _ in }
+    var onServicePresentationChange: (Bool) -> Void = { _ in }
     @State private var filters = HostSidebarFilterState()
     private var search: String { filters.current.query }
     private var filter: HostAttributeFilter { filters.current.attributes }
@@ -120,6 +121,8 @@ struct HostSidebar: View {
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless)
             .padding(.horizontal, 12).padding(.vertical, compact ? 6 : 10)
+            RemoteWorkflowPicker(local: workspace, showFileButton: false,
+                                 onPresentationChange: onServicePresentationChange, inHostSidebar: true)
             if !workspace.hosts.isEmpty {
                 searchField
                 filterBar()

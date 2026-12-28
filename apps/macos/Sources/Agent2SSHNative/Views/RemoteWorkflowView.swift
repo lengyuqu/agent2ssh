@@ -4,6 +4,7 @@ struct RemoteWorkflowPicker: View {
     let local: Workspace
     var showFileButton: Bool = true
     var onPresentationChange: (Bool) -> Void = { _ in }
+    var inHostSidebar = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var presented = false
 
@@ -13,6 +14,8 @@ struct RemoteWorkflowPicker: View {
         Group {
             if showFileButton {
                 serviceBar
+            } else if inHostSidebar {
+                if workflow.hasRegisteredServices { sidebarControl }
             } else if workflow.hasRegisteredServices || workflow.error != nil {
                 inlineControls
             } else {
@@ -29,6 +32,29 @@ struct RemoteWorkflowPicker: View {
         .onDisappear {
             if presented { onPresentationChange(false) }
         }
+    }
+
+    private var sidebarControl: some View {
+        Button(action: toggleServices) {
+            HStack(spacing: 6) {
+                Label(L("本地服务"), systemImage: "desktopcomputer")
+                    .lineLimit(1)
+                    .accessibilityIdentifier("remote-workflow-service")
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .font(.callout)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .help(L("切换服务…"))
+        .accessibilityLabel(L("本地服务 · 切换服务…"))
+        .accessibilityIdentifier("remote-workflow-picker")
+        .popover(isPresented: $presented, arrowEdge: .bottom) { serviceList }
     }
 
     private var inlineControls: some View {
@@ -65,6 +91,7 @@ struct RemoteWorkflowPicker: View {
         HStack(spacing: 10) {
             if let alias = workflow.active?.remoteServiceName {
                 Label(L("远程服务 · \(alias)"), systemImage: "server.rack")
+                    .lineLimit(1).truncationMode(.middle).help(alias)
                     .accessibilityIdentifier("remote-workflow-service")
             } else if workflow.hasRegisteredServices {
                 Label(L("本地服务"), systemImage: "desktopcomputer")
@@ -139,9 +166,13 @@ struct RemoteWorkflowPicker: View {
                         }
                     } label: {
                         HStack {
-                            Text(entry.alias)
+                            Text(entry.alias).lineLimit(1).truncationMode(.middle).help(entry.alias)
+                                .layoutPriority(1)
                             Spacer(minLength: 12)
-                            Text(entry.origin ?? "").foregroundStyle(.secondary)
+                            if let origin = entry.origin {
+                                Text(origin).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle).help(origin)
+                            }
                         }
                     }
                     .disabled(workflow.busy)
@@ -155,7 +186,7 @@ struct RemoteWorkflowPicker: View {
             }
         }
         .padding(12)
-        .frame(minWidth: 330)
+        .frame(minWidth: 330, idealWidth: 420, maxWidth: 500)
     }
 
     private func confirmLeaving(_ workspace: Workspace) -> Bool {
@@ -197,15 +228,8 @@ struct RemoteWorkflowView: View {
     @FocusState private var searching: Bool
 
     var body: some View {
-        let scope = navigationScope
         VStack(spacing: 0) {
             controls
-            Divider()
-            observationControls
-            operationControls
-            RelatedNavigation(source: navigationSource, workspace: workspace) { module in
-                navigateModule(ModuleNavigationRequest(module: module, scope: scope))
-            }
             Divider()
             BroadcastStatusBanner(workspace: workspace, model: workspace.broadcast)
             FileDraftRecoveryBanner(store: workspace.remoteEditors)
@@ -669,13 +693,16 @@ struct RemoteWorkflowView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 10) {
+        let scope = navigationScope
+        return HStack(spacing: 8) {
             Button(L("终端"), systemImage: "terminal") { page = .terminal }
+                .labelStyle(.iconOnly).help(L("终端"))
                 .accessibilityIdentifier("remote-workflow-terminal")
             Button(L("文件"), systemImage: "folder") {
                 page = .terminal
                 layout.set(.files, shown: !layout.visible(.files))
             }
+            .labelStyle(.iconOnly).help(L("文件"))
             .disabled(!workspace.supportsTerminalFiles || workspace.terminal == nil)
             .accessibilityIdentifier("remote-workflow-files")
             Button(L("执行命令…"), systemImage: "play.rectangle") {
@@ -684,9 +711,110 @@ struct RemoteWorkflowView: View {
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(!workspace.available || (workspace.hosts.isEmpty && !workspace.supportsShared("remote.workflow.advanced")))
             .accessibilityIdentifier("remote-workflow-execution")
+            activityMenu
+            if workspace.remoteOperationsSupported {
+                Button(L("审计"), systemImage: "list.bullet.rectangle") { page = .audit }
+                    .disabled(!workspace.available)
+                    .accessibilityIdentifier("remote-workflow-audit")
+                Button(workspace.approvals.isEmpty ? L("审批") : L("待审批 \(workspace.approvals.count)"),
+                       systemImage: "checkmark.shield") { page = .approvals }
+                    .disabled(!workspace.available)
+                    .accessibilityIdentifier("remote-workflow-approvals")
+                if page == .approvals, RemoteManagementDestination.review.isAvailable(in: workspace) {
+                    Button(L("审批策略"), systemImage: "list.clipboard") { openRemoteManagement(.review) }
+                        .disabled(!workspace.available)
+                        .accessibilityIdentifier("remote-approval-open-policy")
+                }
+            } else {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(.secondary)
+                    .help(workspace.remoteOperationsUnavailableMessage)
+                    .accessibilityLabel(workspace.remoteOperationsUnavailableMessage)
+                    .accessibilityIdentifier("remote-workflow-non-file-unavailable")
+            }
+            if workspace.remoteManagementSupported {
+                Button(L("管理"), systemImage: "gearshape") { openRemoteManagement(.hosts) }
+                    .accessibilityIdentifier("remote-workflow-management")
+                    .disabled(!workspace.available || workflow.needsReselection)
+            } else {
+                Image(systemName: "gearshape")
+                    .foregroundStyle(.secondary)
+                    .help(workspace.remoteManagementUnavailableMessage)
+                    .accessibilityLabel(L("远程管理不可用"))
+                    .accessibilityIdentifier("remote-workflow-management-unavailable")
+            }
+            operationMenu
+            Spacer(minLength: 0)
+            RelatedNavigation(source: navigationSource, workspace: workspace, inline: true) { module in
+                navigateModule(ModuleNavigationRequest(module: module, scope: scope))
+            }
+            Button(L("刷新"), systemImage: "arrow.clockwise") {
+                Task { await workflow.refreshActive() }
+            }
+            .labelStyle(.iconOnly)
+            .help(L("刷新"))
+            .disabled(workflow.busy || workflow.needsReselection)
+            .accessibilityIdentifier("remote-workflow-refresh-current")
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(NativeAppColors.chrome)
+    }
+
+    private var activityMenuTitle: String {
+        switch page {
+        case .dashboard: NavigationModule.dashboard.title
+        case .activity: NavigationModule.activity.title
+        case .topology: NavigationModule.topology.title
+        case .tasks: L("后台执行")
+        case .sessions: L("会话")
+        case .tunnels: L("隧道")
+        default: L("活动")
+        }
+    }
+
+    private var activityMenu: some View {
+        Menu(activityMenuTitle, systemImage: "waveform.path") {
+            ForEach([NavigationModule.dashboard, .activity, .topology]) { module in
+                Button(module.title, systemImage: module.icon) {
+                    navigateModule(ModuleNavigationRequest(module: module, scope: navigationScope))
+                }
+                .disabled(!module.isAvailable(in: workspace))
+                .accessibilityIdentifier("remote-workflow-\(module.id)")
+            }
+            Divider()
             Button(L("后台执行"), systemImage: "list.bullet.rectangle") { page = .tasks }
                 .disabled(!workspace.hasSharedCapability("exec.tasks"))
                 .accessibilityIdentifier("remote-workflow-tasks")
+            if workspace.remoteOperationsSupported {
+                Button(L("会话"), systemImage: "rectangle.stack") { page = .sessions }
+                    .disabled(!workspace.available)
+                    .accessibilityIdentifier("remote-workflow-sessions")
+                Button(L("隧道"), systemImage: "arrow.left.arrow.right") { page = .tunnels }
+                    .disabled(!workspace.available)
+                    .accessibilityIdentifier("remote-workflow-tunnels")
+            }
+        }
+        .help(L("活动"))
+        .accessibilityIdentifier("remote-workflow-activity-menu")
+    }
+
+    private var operationMenu: some View {
+        Menu(L("更多操作"), systemImage: "ellipsis.circle") {
+            if workspace.remoteOperationsSupported {
+                Button(L("剧本"), systemImage: "text.book.closed") {
+                    workspace.playbooks.launch(host: workspace.selected)
+                }
+                .disabled(!workspace.available)
+                .accessibilityIdentifier("remote-workflow-playbooks")
+                Button(L("命令片段"), systemImage: "text.badge.plus") { workspace.remoteSnippetsPresented = true }
+                    .disabled(!workspace.available)
+                    .accessibilityIdentifier("remote-workflow-snippets")
+                Button(L("广播"), systemImage: "megaphone") { workspace.openBroadcast() }
+                    .disabled(!workspace.available || (workspace.broadcastCandidates().count < 2 && !workspace.broadcast.hasRunState))
+                    .accessibilityIdentifier("remote-workflow-broadcast")
+                Divider()
+            }
             if workspace.hasSharedCapability("remote.workflow.advanced") {
                 Menu(L("高级文件"), systemImage: "doc.badge.gearshape") {
                     Button(L("读取 Base64 文件")) {
@@ -704,7 +832,6 @@ struct RemoteWorkflowView: View {
                     }
                     .accessibilityIdentifier("remote-workflow-ordered-sftp")
                 }
-                .fixedSize()
                 .accessibilityIdentifier("remote-workflow-advanced-files")
                 .disabled(!workspace.available || workspace.hosts.isEmpty)
             }
@@ -715,55 +842,19 @@ struct RemoteWorkflowView: View {
                 .accessibilityIdentifier("remote-workflow-managed-transfers")
                 .disabled(!workspace.available)
             }
-            if workspace.remoteManagementSupported {
-                Button(L("管理"), systemImage: "gearshape") { openRemoteManagement(.hosts) }
-                    .accessibilityIdentifier("remote-workflow-management")
-                    .disabled(!workspace.available || workflow.needsReselection)
-            } else {
-                Text(L("远程管理不可用")).font(.caption).foregroundStyle(.secondary)
-                    .help(workspace.remoteManagementUnavailableMessage)
-                    .accessibilityIdentifier("remote-workflow-management-unavailable")
+            Button(L("命令风险检查")) {
+                operationDetails = .risk(command: nil, host: workspace.selected)
             }
-            Menu {
-                Button(L("命令风险检查")) {
-                    operationDetails = .risk(command: nil, host: workspace.selected)
-                }
-                .disabled(!workspace.available)
-                .accessibilityIdentifier("remote-workflow-risk-check")
-                Button(L("远端文件属性")) {
-                    operationDetails = .file(host: nil, path: nil)
-                }
-                .disabled(!McpPaletteCondition.fileProperties.availability(in: workspace).isEnabled)
-                .accessibilityIdentifier("remote-workflow-file-properties")
-            } label: {
-                Label(L("更多操作"), systemImage: "ellipsis.circle")
+            .disabled(!workspace.available)
+            .accessibilityIdentifier("remote-workflow-risk-check")
+            Button(L("远端文件属性")) {
+                operationDetails = .file(host: nil, path: nil)
             }
-            .fixedSize()
-            .accessibilityIdentifier("remote-workflow-inspections")
-            Spacer()
-            Button(L("刷新"), systemImage: "arrow.clockwise") {
-                Task { await workflow.refreshActive() }
-            }
-            .disabled(workflow.busy || workflow.needsReselection)
-            .accessibilityIdentifier("remote-workflow-refresh-current")
+            .disabled(!McpPaletteCondition.fileProperties.availability(in: workspace).isEnabled)
+            .accessibilityIdentifier("remote-workflow-file-properties")
         }
-        .padding(8)
-        .background(NativeAppColors.chrome)
-    }
-
-    private var observationControls: some View {
-        HStack(spacing: 8) {
-            ForEach([NavigationModule.dashboard, .activity, .topology]) { module in
-                Button(module.title, systemImage: module.icon) {
-                    navigateModule(ModuleNavigationRequest(module: module, scope: navigationScope))
-                }
-                .disabled(!module.isAvailable(in: workspace))
-                .accessibilityIdentifier("remote-workflow-\(module.id)")
-            }
-            Spacer(minLength: 0)
-        }
-        .controlSize(.small)
-        .padding(.horizontal, 8).padding(.vertical, 5)
+        .help(L("更多操作"))
+        .accessibilityIdentifier("remote-workflow-inspections")
     }
 
     private func canNavigateRemoteOverview(_ route: OverviewRoute) -> Bool {
@@ -924,45 +1015,6 @@ struct RemoteWorkflowView: View {
         .accessibilityIdentifier("remote-workflow-activity-page")
     }
 
-    @ViewBuilder private var operationControls: some View {
-        if workspace.remoteOperationsSupported {
-            HStack(spacing: 8) {
-                Button(L("剧本"), systemImage: "text.book.closed") {
-                    workspace.playbooks.launch(host: workspace.selected)
-                }
-                .accessibilityIdentifier("remote-workflow-playbooks")
-                Button(L("命令片段"), systemImage: "text.badge.plus") { workspace.remoteSnippetsPresented = true }
-                    .accessibilityIdentifier("remote-workflow-snippets")
-                Button(L("广播"), systemImage: "megaphone") { workspace.openBroadcast() }
-                    .disabled(workspace.broadcastCandidates().count < 2 && !workspace.broadcast.hasRunState)
-                    .accessibilityIdentifier("remote-workflow-broadcast")
-                Button(L("会话"), systemImage: "rectangle.stack") { page = .sessions }
-                    .accessibilityIdentifier("remote-workflow-sessions")
-                Button(L("隧道"), systemImage: "arrow.left.arrow.right") { page = .tunnels }
-                    .accessibilityIdentifier("remote-workflow-tunnels")
-                Button(L("审计"), systemImage: "list.bullet.rectangle") { page = .audit }
-                    .accessibilityIdentifier("remote-workflow-audit")
-                Button(workspace.approvals.isEmpty ? L("审批") : L("待审批 \(workspace.approvals.count)"),
-                       systemImage: "checkmark.shield") { page = .approvals }
-                    .accessibilityIdentifier("remote-workflow-approvals")
-                if page == .approvals, RemoteManagementDestination.review.isAvailable(in: workspace) {
-                    Button(L("审批策略"), systemImage: "list.clipboard") { openRemoteManagement(.review) }
-                        .accessibilityIdentifier("remote-approval-open-policy")
-                }
-                Spacer(minLength: 0)
-            }
-            .controlSize(.small)
-            .padding(8)
-            .disabled(!workspace.available)
-        } else {
-            Text(workspace.remoteOperationsUnavailableMessage)
-                .font(.caption).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
-                .accessibilityIdentifier("remote-workflow-non-file-unavailable")
-        }
-    }
-
     @ViewBuilder private var terminal: some View {
         if workspace.tabs.currentTab != nil {
             TerminalPage(workspace: workspace, layout: layout, action: .constant(nil),
@@ -976,7 +1028,9 @@ struct RemoteWorkflowView: View {
                 }
             })
         } else {
-            ContentUnavailableView(L("请选择远程主机"), systemImage: "terminal")
+            ContentUnavailableView(L("请选择远程主机"), systemImage: "terminal",
+                                   description: workspace.available && workspace.remoteAllowsTerminal
+                                       ? Text(L("在主机列表中使用终端按钮。")) : nil)
         }
     }
 }
