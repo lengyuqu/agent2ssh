@@ -655,12 +655,25 @@ fn client_detected(candidate: &McpClientCandidate) -> bool {
 
 type ConfiguredEntry = (bool, Option<String>, Option<String>, Option<String>);
 
-fn configured_json(path: &Path) -> Result<ConfiguredEntry> {
-    if !path.exists() {
-        return Ok((false, None, None, None));
+fn read_mcp_json(path: &Path) -> Result<serde_json::Value> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    // Antigravity can create an empty placeholder. Only JSON whitespace is
+    // equivalent to an absent document; never replace a partial configuration.
+    if raw
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        return Ok(serde_json::json!({}));
     }
-    let raw = std::fs::read_to_string(path)?;
-    let value: serde_json::Value = serde_json::from_str(&raw)?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+fn configured_json(path: &Path) -> Result<ConfiguredEntry> {
+    let value = read_mcp_json(path)?;
     let agent = value
         .get("mcpServers")
         .and_then(|servers| servers.get("agent2ssh"));
@@ -730,12 +743,7 @@ fn backup_config(path: &Path) -> Result<Option<PathBuf>> {
 }
 
 fn configure_json(path: &Path, command: &str, source: &str, binding_key: &str) -> Result<()> {
-    let mut value = if path.exists() {
-        let raw = std::fs::read_to_string(path)?;
-        serde_json::from_str::<serde_json::Value>(&raw)?
-    } else {
-        serde_json::json!({})
-    };
+    let mut value = read_mcp_json(path)?;
     let root = value
         .as_object_mut()
         .ok_or_else(|| anyhow!("config root must be a JSON object"))?;
@@ -765,11 +773,7 @@ fn configure_json(path: &Path, command: &str, source: &str, binding_key: &str) -
 }
 
 fn uninstall_json(path: &Path) -> Result<bool> {
-    if !path.exists() {
-        return Ok(false);
-    }
-    let raw = std::fs::read_to_string(path)?;
-    let mut value: serde_json::Value = serde_json::from_str(&raw)?;
+    let mut value = read_mcp_json(path)?;
     let root = value
         .as_object_mut()
         .ok_or_else(|| anyhow!("config root must be a JSON object"))?;
@@ -1769,6 +1773,22 @@ mod tests {
         assert!(dir.join("user-notes.md").exists());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn inspecting_or_removing_an_unconfigured_json_client_does_not_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp_config.json");
+        assert!(!configured_json(&path).unwrap().0);
+        assert!(!uninstall_json(&path).unwrap());
+        assert!(!path.exists());
+
+        for original in ["", " \n\r\t"] {
+            std::fs::write(&path, original).unwrap();
+            assert!(!configured_json(&path).unwrap().0);
+            assert!(!uninstall_json(&path).unwrap());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
     }
 
     #[test]

@@ -800,6 +800,47 @@ fn pa12_config_templates_list_apply_undo_unknown_and_rollback() {
 
 #[cfg(unix)]
 #[test]
+fn pa06_mcp_antigravity_blank_config_round_trips_without_overwriting_invalid_json() {
+    let isolated = IsolatedDaemon::start("pa06-agy");
+    let daemon = &isolated.daemon;
+    let config = isolated.home.join(".gemini/config/mcp_config.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let route = "/integrations/mcp/agy";
+    let configure = || admin(daemon, "POST", route, Some(json!({"action": "configure"})));
+
+    for original in ["", " \r\n\t"] {
+        fs::write(&config, original).unwrap();
+        let (status, installed) = configure();
+        assert_eq!(status, 200, "{installed}");
+        assert_eq!(installed["configured"], true);
+        assert_eq!(installed["needs_rebind"], false);
+        let backup = Path::new(installed["backup_path"].as_str().unwrap());
+        assert_eq!(fs::read_to_string(backup).unwrap(), original);
+        let written = fs::read(&config).unwrap();
+        let value: Value = serde_json::from_slice(&written).unwrap();
+        assert_eq!(
+            value["mcpServers"]["agent2ssh"]["env"]["AGENT2SSH_SOURCE"],
+            "agy"
+        );
+        assert_eq!(configure().0, 200);
+        assert_eq!(fs::read(&config).unwrap(), written);
+        let removed = expect_ok(daemon, "DELETE", route, None);
+        assert_eq!(removed["configured"], false);
+        assert_eq!(fs::read_to_string(&config).unwrap(), original);
+        assert!(!backup.exists());
+    }
+
+    let truncated = r#"{"mcpServers":"#;
+    fs::write(&config, truncated).unwrap();
+    let (status, error) = configure();
+    assert_eq!(status, 400);
+    assert!(error.to_string().contains("EOF while parsing"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), truncated);
+    assert!(!config.with_extension("json.agent2ssh.bak").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn pa06_mcp_absent_origin_rebind_uninstall_and_recommended_command() {
     let mut isolated = IsolatedDaemon::start("pa06-absent");
     let daemon = &isolated.daemon;
