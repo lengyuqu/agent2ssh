@@ -35,9 +35,6 @@ struct RemoteEditorView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("remote-editor-view")
-        .onAppear {
-            DispatchQueue.main.async { model.focusText() }
-        }
     }
 
     // MARK: Header
@@ -68,6 +65,14 @@ struct RemoteEditorView: View {
                     .font(.caption2).foregroundStyle(statusColor)
                     .accessibilityIdentifier("editor-status-label")
                 Spacer(minLength: 8)
+                if model.loaded && !model.diffPresented {
+                    Button(L("在文件中查找"), systemImage: "magnifyingglass") {
+                        (model.textView as? RemoteEditorTextView)?.onFind?()
+                    }
+                    .labelStyle(.iconOnly)
+                    .help(L("在文件中查找  ⌘F"))
+                    .accessibilityIdentifier("editor-find")
+                }
                 if model.loaded && model.restoredRecord == nil {
                     Button(L("撤销"), systemImage: "arrow.uturn.backward") { model.undo() }
                         .labelStyle(.iconOnly).disabled(!model.canUndo)
@@ -100,7 +105,7 @@ struct RemoteEditorView: View {
                 }
                 Button(L("关闭编辑器"), systemImage: "xmark") { model.handleEscape() }
                     .labelStyle(.iconOnly)
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(model.loaded && !model.diffPresented ? nil : .cancelAction)
                     .help(L("关闭编辑器（有草稿先确认）  Esc"))
                     .accessibilityIdentifier("editor-close")
             }
@@ -359,8 +364,12 @@ struct RemoteEditorView: View {
 
     private var textBody: some View {
         RemoteEditorTextPane(model: model)
+            .id(model.id)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .layoutPriority(1)
+            .onAppear {
+                DispatchQueue.main.async { model.focusText() }
+            }
     }
 
     private var limitByteLabel: String {
@@ -379,6 +388,7 @@ struct RemoteEditorView: View {
                 Text(model.encoding.newline == "\r\n" ? L("换行 CRLF") : L("换行 LF"))
                     .foregroundStyle(.secondary)
                 Spacer()
+                RemoteEditorCursorLabel(model: model)
                 if model.isSaving { ProgressView().controlSize(.mini) }
             }
             .font(.caption2).foregroundStyle(.secondary)
@@ -454,6 +464,17 @@ struct RemoteEditorView: View {
     }
 }
 
+private struct RemoteEditorCursorLabel: View {
+    let model: RemoteDraftModel
+
+    var body: some View {
+        let position = model.editorPosition
+        Text(L("行 \(position.line)，列 \(position.column)"))
+            .monospacedDigit()
+            .accessibilityIdentifier("editor-cursor-position")
+    }
+}
+
 // MARK: - Native text editor
 
 struct RemoteEditorTextPane: NSViewRepresentable {
@@ -461,7 +482,7 @@ struct RemoteEditorTextPane: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> RemoteEditorDocumentView {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -477,7 +498,8 @@ struct RemoteEditorTextPane: NSViewRepresentable {
         textView.importsGraphics = false
         textView.allowsUndo = true
         textView.usesFontPanel = false
-        textView.usesFindBar = true
+        textView.usesFindBar = false
+        textView.usesFindPanel = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
@@ -509,24 +531,16 @@ struct RemoteEditorTextPane: NSViewRepresentable {
         textView.setAccessibilityRole(.textArea)
         scroll.documentView = textView
 
-        context.coordinator.textView = textView
-        context.coordinator.scrollView = scroll
-        context.coordinator.attach(textView: textView)
-        textView.delegate = context.coordinator
+        let document = RemoteEditorDocumentView(scroll: scroll, textView: textView)
+        context.coordinator.attach(document: document)
         context.coordinator.lastDocumentRevision = model.documentRevision
-        return scroll
+        return document
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let textView = scroll.documentView as? RemoteEditorTextView else { return }
-        context.coordinator.model = model
-        context.coordinator.textView = textView
-        model.textView = textView
+    func updateNSView(_ document: RemoteEditorDocumentView, context: Context) {
+        let scroll = document.scroll
+        let textView = document.textView
         textView.newline = model.encoding.newline
-        textView.onEscape = { [weak model] in model?.handleEscape() }
-        textView.transformInsertion = { [weak model] inserted in
-            model?.encoding.normalizeInsertedNewlines(inserted) ?? inserted
-        }
         textView.isEditable = model.isTextEditable
         applyFont(to: textView)
 
@@ -540,7 +554,7 @@ struct RemoteEditorTextPane: NSViewRepresentable {
             scroll.contentView.scroll(to: .zero)
             scroll.reflectScrolledClipView(scroll.contentView)
             model.refreshUndoState()
-        } else if !textView.string.utf8.elementsEqual(model.text.utf8) {
+        } else if !textView.hasMarkedText(), !textView.string.utf8.elementsEqual(model.text.utf8) {
             // Programmatic model update (e.g. test harness updateText) not yet
             // reflected in the text storage. Compare UTF-8 bytes, never `==`
             // (Swift `==` treats NFC/NFD as equal and would drop byte changes).
@@ -554,7 +568,7 @@ struct RemoteEditorTextPane: NSViewRepresentable {
         }
     }
 
-    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+    static func dismantleNSView(_ nsView: RemoteEditorDocumentView, coordinator: Coordinator) {
         coordinator.dismantle()
     }
 
@@ -566,18 +580,27 @@ struct RemoteEditorTextPane: NSViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var model: RemoteDraftModel
-        weak var textView: RemoteEditorTextView?
-        weak var scrollView: NSScrollView?
+    final class Coordinator: NSObject, NSTextViewDelegate, @preconcurrency NSTextStorageDelegate {
+        let model: RemoteDraftModel
+        weak var document: RemoteEditorDocumentView?
         var lastDocumentRevision: UInt64 = 0
         private var observations: [NSObjectProtocol] = []
+        private var cursorUpdatePending = false
 
         init(model: RemoteDraftModel) {
             self.model = model
         }
 
-        func attach(textView: RemoteEditorTextView) {
+        func attach(document: RemoteEditorDocumentView) {
+            self.document = document
+            let textView = document.textView
+            model.textView = textView
+            textView.delegate = self
+            textView.textStorage?.delegate = self
+            let length = textView.textStorage?.length ?? 0
+            let start = min(model.selectedRange.location, length)
+            textView.setSelectedRange(NSRange(location: start, length: min(model.selectedRange.length, length - start)))
+            scheduleCursorUpdate()
             textView.newline = model.encoding.newline
             textView.onEscape = { [weak self] in self?.model.handleEscape() }
             textView.transformInsertion = { [weak self] inserted in
@@ -607,12 +630,36 @@ struct RemoteEditorTextPane: NSViewRepresentable {
             guard let textView = notification.object as? NSTextView else { return }
             model.selectedRange = textView.selectedRange()
             model.refreshUndoState()
+            scheduleCursorUpdate()
+        }
+
+        func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions,
+                         range editedRange: NSRange, changeInLength delta: Int) {
+            guard editedMask.contains(.editedCharacters) else { return }
+            document?.charactersDidChange(in: textStorage, range: editedRange, changeInLength: delta)
+            scheduleCursorUpdate()
+        }
+
+        private func scheduleCursorUpdate() {
+            guard !cursorUpdatePending else { return }
+            cursorUpdatePending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.cursorUpdatePending = false
+                guard let document = self.document else { return }
+                self.model.updateEditorPosition(document.cursorPosition())
+            }
         }
 
         func dismantle() {
             for observation in observations { NotificationCenter.default.removeObserver(observation) }
             observations.removeAll()
-            textView?.delegate = nil
+            guard let document else { return }
+            document.dismantle()
+            document.textView.delegate = nil
+            document.textView.textStorage?.delegate = nil
+            if model.textView === document.textView { model.textView = nil }
+            self.document = nil
         }
     }
 }
@@ -621,6 +668,7 @@ struct RemoteEditorTextPane: NSViewRepresentable {
 final class RemoteEditorTextView: NSTextView {
     var newline: String = "\n"
     var onEscape: (() -> Void)?
+    var onFind: (() -> Void)?
     var transformInsertion: ((String) -> String)?
 
     override func keyDown(with event: NSEvent) {

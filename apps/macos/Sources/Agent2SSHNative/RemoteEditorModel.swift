@@ -127,6 +127,7 @@ final class RemoteDraftModel: Identifiable {
     var canUndo = false
     var canRedo = false
 
+    private(set) var editorPosition = RemoteEditorPosition(line: 1, column: 1)
     @ObservationIgnored var selectedRange = NSRange(location: 0, length: 0)
     @ObservationIgnored weak var textView: NSTextView?
 
@@ -473,6 +474,10 @@ final class RemoteDraftModel: Identifiable {
         isDirty = !newText.utf8.elementsEqual(baselineText.utf8)
         refreshUndoState()
         checkpoint()
+    }
+
+    func updateEditorPosition(_ position: RemoteEditorPosition) {
+        if editorPosition != position { editorPosition = position }
     }
 
     func refreshUndoState() {
