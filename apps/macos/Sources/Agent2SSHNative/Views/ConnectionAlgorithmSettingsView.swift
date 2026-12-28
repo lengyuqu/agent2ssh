@@ -52,24 +52,12 @@ struct ConnectionAlgorithmSettingsView: View {
                 ready
             }
         }
-.background(.background)
+        .background(.background)
         .task(id: workspace.instanceToken) {
             await store.loadAlgo()
         }
-        .confirmationDialog(
-            store.pendingConfirmation?.title ?? L("确认操作？"),
-            isPresented: Binding(
-                get: { store.pendingConfirmation?.action == .resetAlgo },
-                set: { if !$0 { store.cancelConfirmation() } }),
-            presenting: store.pendingConfirmation
-        ) { plan in
-            Button(plan.confirmTitle) { Task { await store.confirmPending() } }
-                .accessibilityIdentifier("algo-confirm-reset")
-            Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
-                .accessibilityIdentifier("algo-cancel-reset")
-        } message: { plan in
-            Text(workspace.settingsConfirmation(plan.message))
-        }
+        .ruleConfirmationSheet(.algorithms, workspace: workspace,
+                               confirmID: "algo-confirm-reset", cancelID: "algo-cancel-reset")
     }
 
     private func unavailable(_ text: String, identifier: String) -> some View {

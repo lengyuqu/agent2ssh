@@ -497,6 +497,10 @@ final class WebDavStore {
             actionError = L("尚未读取到 WebDAV 配置，请先刷新。")
             return
         }
+        guard config.configured else {
+            actionError = L("WebDAV 配置不完整，请先保存 URL 与远端路径。")
+            return
+        }
         do {
             let result = try await (requiresExpectedTarget
                 ? service.test(expected: DesktopWebDavTarget(config)) : service.test())

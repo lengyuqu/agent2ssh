@@ -22,6 +22,7 @@ final class RecordingStore {
     }
 
     @ObservationIgnored private var service: (any RecordingService)?
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
     private(set) var revision: UUID?
     @ObservationIgnored private(set) var epoch = UUID()
 
@@ -79,6 +80,8 @@ final class RecordingStore {
     }
 
     private func clearInstanceState() {
+        refreshTask?.cancel()
+        refreshTask = nil
         epoch = UUID()
         state = .unknown
         config = nil
@@ -98,15 +101,28 @@ final class RecordingStore {
     // MARK: Loading
 
     func loadIfNeeded() async {
-        guard bound, state == .unknown else { return }
+        guard bound, state == .unknown || refreshTask != nil else { return }
         await refresh()
     }
 
     func refresh() async {
-        await loadConfig()
-        if state == .ready {
+        // Workspace warm-up and the settings button may overlap. Both callers
+        // must wait for the list, even when the config is already available.
+        if let refreshTask {
+            await refreshTask.value
+            return
+        }
+        guard bound else { return }
+        let current = epoch
+        let task = Task {
+            guard epoch == current else { return }
+            defer { if epoch == current { refreshTask = nil } }
+            await loadConfig()
+            guard epoch == current, state == .ready else { return }
             await loadList(force: true)
         }
+        refreshTask = task
+        await task.value
     }
 
     func loadConfig() async {
@@ -120,7 +136,6 @@ final class RecordingStore {
             config = value
             state = .ready
             configError = nil
-            if !listLoaded { await loadList(force: false) }
         } catch {
             guard current == epoch else { return }
             let classified = P3SectionState.classify(error, subject: L("终端录制"))
@@ -210,9 +225,22 @@ final class RecordingStore {
     }
 
     @discardableResult
-    func confirmDelete() async -> Bool {
-        guard busy == nil, let plan = pendingDelete else { return false }
+    func submitDelete(_ plan: RecordingDeletePlan) -> Task<Bool, Never>? {
+        guard busy == nil, pendingDelete == plan, plan.epoch == epoch else { return nil }
         pendingDelete = nil
+        return Task {
+            guard busy == nil, pendingDelete == nil else { return false }
+            return await performDelete(plan)
+        }
+    }
+
+    @discardableResult
+    func confirmDelete() async -> Bool {
+        guard let plan = pendingDelete, let task = submitDelete(plan) else { return false }
+        return await task.value
+    }
+
+    private func performDelete(_ plan: RecordingDeletePlan) async -> Bool {
         guard plan.epoch == epoch else {
             actionError = L("daemon 实例已变化，旧确认已失效，未发送请求。请刷新后重新选择。")
             return false

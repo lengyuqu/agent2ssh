@@ -1838,15 +1838,27 @@ struct SettingsView: View {
                         .accessibilityIdentifier("connection-settings-keys")
                 }
             }
-            DisclosureGroup(isExpanded: $algorithmsExpanded) {
-                if algorithmsExpanded {
-                    ConnectionAlgorithmSettingsView(workspace: workspace)
-                }
+            // A flexible scroll view inside DisclosureGroup can make the
+            // entire settings split view overflow while expanding on macOS.
+            Button {
+                algorithmsExpanded.toggle()
             } label: {
-                Text(L("高级：SSH 算法"))
+                HStack(spacing: 6) {
+                    Image(systemName: algorithmsExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 12)
+                    Text(L("高级：SSH 算法"))
+                }
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityValue(algorithmsExpanded ? L("已展开") : L("已收起"))
             .accessibilityIdentifier("connection-settings-advanced")
             .settingsAnchor(.algorithms)
+            if algorithmsExpanded {
+                ConnectionAlgorithmSettingsView(workspace: workspace)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

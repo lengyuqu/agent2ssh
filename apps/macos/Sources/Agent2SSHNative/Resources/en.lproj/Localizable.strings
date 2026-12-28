@@ -1226,6 +1226,8 @@
 "已启动并连接到本地 daemon %@（PID %@）。" = "Started and connected to local daemon %@ (PID %@).";
 "已启用同步时不能清除同步加密口令；请先关闭启用开关并保存。" = "You can’t clear the sync encryption passphrase while sync is enabled. Turn off sync and save your changes first.";
 "已在默认浏览器打开：%@" = "Opened in the default browser: %@";
+"已展开" = "Expanded";
+"已收起" = "Collapsed";
 "已复制" = "Copied";
 "已复制 %@ 的 exec 命令（仅复制，未执行）：\n%@" = "Copied the exec command for %@ without running it:\n%@";
 "已复制命令，未执行。" = "Copied the command without running it.";

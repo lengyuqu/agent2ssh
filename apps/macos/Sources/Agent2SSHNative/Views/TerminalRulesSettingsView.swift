@@ -38,28 +38,8 @@ struct TerminalRulesSettingsView: View {
         .task(id: workspace.instanceToken) {
             await store.loadHighlightRules()
         }
-        .confirmationDialog(
-            store.pendingConfirmation?.title ?? L("确认操作？"),
-            isPresented: Binding(
-                get: {
-                    guard let action = store.pendingConfirmation?.action else { return false }
-                    switch action {
-                    case .deleteHighlight, .resetHighlight: return true
-                    default: return false
-                    }
-                },
-                set: { if !$0 { store.cancelConfirmation() } }),
-            presenting: store.pendingConfirmation
-        ) { plan in
-            Button(plan.confirmTitle, role: plan.isDestructive ? .destructive : nil) {
-                Task { await store.confirmPending() }
-            }
-            .accessibilityIdentifier("highlight-confirm")
-            Button(L("取消"), role: .cancel) { store.cancelConfirmation() }
-                .accessibilityIdentifier("highlight-cancel")
-        } message: { plan in
-            Text(workspace.settingsConfirmation(plan.message))
-        }
+        .ruleConfirmationSheet(.highlight, workspace: workspace,
+                               confirmID: "highlight-confirm", cancelID: "highlight-cancel")
     }
 
     private func unavailable(_ text: String, identifier: String) -> some View {

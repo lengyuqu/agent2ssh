@@ -898,6 +898,18 @@ struct M14WebDavPaletteTests {
         #expect(store.formDirty, "结果未知时保留草稿供用户核对")
     }
 
+    @Test func incompleteTargetDoesNotRecordAFailedConnectionAttempt() async {
+        for config in [davConfig(enabled: false, url: ""), davConfig(remotePath: "")] {
+            let service = FakeWebDavService(config: config)
+            let store = boundStore(service)
+            await store.loadConfig()
+            await store.testConnection()
+            #expect(service.calls == ["config"])
+            #expect(store.actionError == L("WebDAV 配置不完整，请先保存 URL 与远端路径。"))
+            #expect(store.busy == nil)
+        }
+    }
+
     @Test func testConnectionRefusedWhileDirty() async throws {
         let service = FakeWebDavService()
         let store = boundStore(service)

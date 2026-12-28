@@ -171,6 +171,17 @@ struct RulesConfirmation: Identifiable, Equatable, Sendable {
     let action: Action
     let epoch: UUID
 
+    enum Section { case algorithms, redact, highlight, webhook }
+
+    var section: Section {
+        switch action {
+        case .resetAlgo: .algorithms
+        case .deleteRedact, .resetRedact: .redact
+        case .deleteHighlight, .resetHighlight: .highlight
+        case .webhookTest: .webhook
+        }
+    }
+
     var title: String {
         switch action {
         case .resetAlgo: L("恢复默认算法偏好？")
@@ -997,12 +1008,15 @@ final class RulesStore {
         pendingConfirmation = nil
     }
 
-    // Claim the exact dialog synchronously. Its dismissal can clear the
-    // binding before the first turn of an async button task.
     @discardableResult
     func confirmWebhookTest(_ plan: RulesConfirmation) -> Task<Bool, Never>? {
-        guard case .webhookTest = plan.action, busy == nil,
-              pendingConfirmation?.id == plan.id, plan.epoch == epoch else { return nil }
+        confirmRuleChange(plan, in: .webhook)
+    }
+
+    // Match the exact operation before the sheet's dismissal can clear its binding.
+    @discardableResult
+    func confirmRuleChange(_ plan: RulesConfirmation, in section: RulesConfirmation.Section) -> Task<Bool, Never>? {
+        guard plan.section == section, busy == nil, pendingConfirmation == plan, plan.epoch == epoch else { return nil }
         pendingConfirmation = nil
         return Task {
             guard plan.epoch == epoch, pendingConfirmation == nil else { return false }
