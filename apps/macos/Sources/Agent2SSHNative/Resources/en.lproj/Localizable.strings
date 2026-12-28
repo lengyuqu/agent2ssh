@@ -5491,3 +5491,12 @@
 "更多终端操作" = "More Terminal Actions";
 "在主机列表中使用终端按钮。" = "Use the terminal button in the host list.";
 "打开 %@ 的终端" = "Open Terminal for %@";
+"关闭检查器" = "Close Inspector";
+"已派发" = "Dispatched";
+"当前服务不支持后台任务。" = "This service does not support background jobs.";
+"未派发" = "Undispatched";
+"查看全部任务" = "View All Jobs";
+"正在读取后台任务…" = "Loading background jobs…";
+"此任务已离开列表。" = "This job is no longer listed.";
+"耗时 %@ 毫秒" = "Duration %@ ms";
+"返回任务列表" = "Back to Jobs";
