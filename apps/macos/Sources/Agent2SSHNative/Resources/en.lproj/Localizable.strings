@@ -5313,3 +5313,14 @@
 "连接被拒绝" = "Connection refused";
 "展开导航与工具" = "Show navigation and tools";
 "收起导航与工具" = "Hide navigation and tools";
+"SSH 代理配置" = "SSH Proxy Configuration";
+"手动恢复时，请先保留当前配置，再用备份替换配置文件并重新加载客户端。" = "For a manual restore, keep a copy of the current configuration, replace it with the backup, and reload the client.";
+"搜索 MCP 客户端" = "Search MCP Clients";
+"搜索设置" = "Search Settings";
+"未检测到安装（%@）" = "No Installation Detected (%@)";
+"没有匹配的 MCP 客户端" = "No matching MCP clients";
+"没有匹配的设置" = "No matching settings";
+"清除设置搜索" = "Clear Settings Search";
+"系统通知" = "System Notifications";
+"配置路径与备份" = "Configuration Path and Backup";
+"高级：SSH 算法" = "Advanced: SSH Algorithms";
