@@ -27,6 +27,8 @@
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
+            <ScrollViewer Grid.RowSpan="2" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto"
+                          IsTabStop="False" AutomationProperties.Name="工作台导航">
             <StackPanel Spacing="4" Margin="0,8,0,0">
                 <Grid>
                     <Border x:Name="TerminalActiveBar" Width="3" Height="20" CornerRadius="2"
@@ -41,11 +43,19 @@
                         </StackPanel>
                     </Button>
                 </Grid>
+                <Button x:Name="IndependentFilesTab" Click="OpenIndependentFilesClick" Style="{StaticResource NavRailButtonStyle}"
+                        HorizontalAlignment="Center" AutomationProperties.Name="独立文件管理"
+                        AutomationProperties.AutomationId="IndependentFilesTab" ToolTipService.ToolTip="独立文件管理">
+                    <StackPanel Spacing="3">
+                        <FontIcon Glyph="&#xE8B7;" FontSize="16" HorizontalAlignment="Center"/>
+                        <TextBlock Text="文件" FontSize="10.5" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
                 <Grid>
                     <Border x:Name="ActivityActiveBar" Width="3" Height="20" CornerRadius="2"
                             Background="{StaticResource ActionBrush}" HorizontalAlignment="Left" VerticalAlignment="Center"
                             Margin="1,0,0,0" Visibility="Collapsed"/>
-                    <Button x:Name="ActivityTab" Click="ShowActivity" Style="{StaticResource NavRailButtonStyle}"
+                    <Button x:Name="ActivityTab" Click="ResumeActivity" Style="{StaticResource NavRailButtonStyle}"
                             HorizontalAlignment="Center"
                             AutomationProperties.Name="活动" ToolTipService.ToolTip="活动">
                         <StackPanel Spacing="3">
@@ -68,6 +78,22 @@
                         </StackPanel>
                     </Button>
                 </Grid>
+                <Button x:Name="AuditTab" Click="ShowWorkbenchAudit" Style="{StaticResource NavRailButtonStyle}"
+                        HorizontalAlignment="Center" AutomationProperties.Name="审计记录"
+                        AutomationProperties.AutomationId="AuditTab" ToolTipService.ToolTip="审计记录">
+                    <StackPanel Spacing="3">
+                        <FontIcon Glyph="&#xE9D5;" FontSize="16" HorizontalAlignment="Center"/>
+                        <TextBlock Text="审计" FontSize="10.5" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="CredentialsTab" Click="ShowWorkbenchCredentials" Style="{StaticResource NavRailButtonStyle}"
+                        HorizontalAlignment="Center" AutomationProperties.Name="凭据管理"
+                        AutomationProperties.AutomationId="CredentialsTab" ToolTipService.ToolTip="凭据管理">
+                    <StackPanel Spacing="3">
+                        <FontIcon Glyph="&#xE8D7;" FontSize="16" HorizontalAlignment="Center"/>
+                        <TextBlock Text="凭据" FontSize="10.5" HorizontalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
                 <Grid>
                     <Border x:Name="ManagementActiveBar" Width="3" Height="20" CornerRadius="2"
                             Background="{StaticResource ActionBrush}" HorizontalAlignment="Left" VerticalAlignment="Center"
@@ -96,12 +122,14 @@
                     </Button>
                 </Grid>
             </StackPanel>
-            <Button Grid.Row="2" Click="OpenLayoutFlyout" Style="{StaticResource NavRailButtonStyle}"
+            </ScrollViewer>
+            <Button Grid.Row="2" x:Name="SettingsTab" Click="OpenSettingsClick" Style="{StaticResource NavRailButtonStyle}"
                     HorizontalAlignment="Center" Margin="0,0,0,8"
-                    AutomationProperties.Name="布局" ToolTipService.ToolTip="布局与工具栏 · Ctrl+Shift+L">
+                    AutomationProperties.AutomationId="SettingsTab" AutomationProperties.Name="设置与规则"
+                    ToolTipService.ToolTip="设置与规则 · Ctrl+,">
                 <StackPanel Spacing="3">
-                    <FontIcon Glyph="&#xE7C4;" FontSize="16" HorizontalAlignment="Center"/>
-                    <TextBlock Text="布局" FontSize="10.5" HorizontalAlignment="Center"/>
+                    <FontIcon Glyph="&#xE713;" FontSize="16" HorizontalAlignment="Center"/>
+                    <TextBlock Text="设置" FontSize="10.5" HorizontalAlignment="Center"/>
                 </StackPanel>
             </Button>
         </Grid>
@@ -309,12 +337,17 @@
                     AutomationProperties.Name="页面与工具菜单" ToolTipService.ToolTip="页面与工具（含设置 Ctrl+,）">
                 <FontIcon Glyph="&#xE712;" FontSize="14"/>
                 <Button.Flyout>
-                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                    <MenuFlyout Placement="BottomEdgeAlignedRight" Opening="PageMenuOpening">
                         <MenuFlyoutItem x:Name="MenuTerminal" Text="终端" Click="ShowTerminal"
                                         AutomationProperties.AutomationId="MenuTerminal"
                                         KeyboardAcceleratorTextOverride="Ctrl+Tab"/>
-                        <MenuFlyoutItem x:Name="MenuActivity" Text="活动" Click="ShowActivity"
+                        <MenuFlyoutItem x:Name="MenuActivity" Text="活动" Click="ResumeActivity"
                                         AutomationProperties.AutomationId="MenuActivity"/>
+                        <MenuFlyoutItem Text="活动事件" Click="ShowActivity" AutomationProperties.AutomationId="MenuActivityEvents"/>
+                        <MenuFlyoutItem Text="独立文件管理…" Click="OpenIndependentFilesClick"
+                                        AutomationProperties.AutomationId="MenuIndependentFiles"/>
+                        <MenuFlyoutItem Text="审计记录" Click="ShowWorkbenchAudit" AutomationProperties.AutomationId="MenuAudit"/>
+                        <MenuFlyoutItem Text="凭据管理" Click="ShowWorkbenchCredentials" AutomationProperties.AutomationId="MenuCredentials"/>
                         <MenuFlyoutItem x:Name="MenuApprovals" Text="审批" Click="ShowApprovals"
                                         AutomationProperties.AutomationId="MenuApprovals"/>
                         <MenuFlyoutItem x:Name="MenuManagement" Text="管理" Click="ShowManagement"
@@ -332,26 +365,28 @@
                                         AutomationProperties.AutomationId="MenuPalette"
                                         KeyboardAcceleratorTextOverride="Ctrl+Shift+P"/>
                         <MenuFlyoutSeparator/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredPalette" Text="登记服务命令面板…" Click="OpenRegisteredPaletteClick"
-                                        AutomationProperties.AutomationId="MenuRegisteredPalette"/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredFiles" Text="登记服务文件…" Click="OpenRegisteredFilesClick"
-                                        AutomationProperties.AutomationId="MenuRegisteredFiles"/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredManagement" Text="登记服务管理…" Click="OpenRegisteredManagementClick"
-                                        AutomationProperties.AutomationId="MenuRegisteredManagement"/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredTeam" Text="登记服务团队配置…" Click="OpenRegisteredTeamClick"
-                                        AutomationProperties.AutomationId="MenuRegisteredTeam"/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredSync" Text="登记服务 SSH 同步与诊断…" Click="OpenRegisteredSyncClick"
-                                        AutomationProperties.AutomationId="MenuRegisteredSync"/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredCredentials" Text="登记服务凭据…" Click="OpenRegisteredCredentialsClick"
-                                        AutomationProperties.AutomationId="MenuRegisteredCredentials"/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredNotifications" Text="登记服务通知…" Click="OpenRegisteredNotificationsClick"
-                                        AutomationProperties.AutomationId="MenuRegisteredNotifications"/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredActivity" Text="登记服务活动…" Click="OpenRegisteredActivityClick"
-                                        AutomationProperties.AutomationId="MenuRegisteredActivity"/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredConnections" Text="登记服务连接…" Click="OpenRegisteredConnectionsClick"
-                                        AutomationProperties.AutomationId="MenuRegisteredConnections"/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredKeys" Text="登记服务密钥…" Click="OpenRegisteredKeysClick"
-                                        AutomationProperties.AutomationId="MenuRegisteredKeys"/>
+                        <MenuFlyoutSubItem Text="登记服务操作" AutomationProperties.AutomationId="MenuRegisteredActions">
+                            <MenuFlyoutItem x:Name="MenuRegisteredPalette" Text="命令面板…" Click="OpenRegisteredPaletteClick"
+                                            AutomationProperties.AutomationId="MenuRegisteredPalette"/>
+                            <MenuFlyoutItem x:Name="MenuRegisteredFiles" Text="文件…" Click="OpenRegisteredFilesClick"
+                                            AutomationProperties.AutomationId="MenuRegisteredFiles"/>
+                            <MenuFlyoutItem x:Name="MenuRegisteredManagement" Text="管理…" Click="OpenRegisteredManagementClick"
+                                            AutomationProperties.AutomationId="MenuRegisteredManagement"/>
+                            <MenuFlyoutItem x:Name="MenuRegisteredTeam" Text="团队配置…" Click="OpenRegisteredTeamClick"
+                                            AutomationProperties.AutomationId="MenuRegisteredTeam"/>
+                            <MenuFlyoutItem x:Name="MenuRegisteredSync" Text=" SSH 同步与诊断…" Click="OpenRegisteredSyncClick"
+                                            AutomationProperties.AutomationId="MenuRegisteredSync"/>
+                            <MenuFlyoutItem x:Name="MenuRegisteredCredentials" Text="凭据…" Click="OpenRegisteredCredentialsClick"
+                                            AutomationProperties.AutomationId="MenuRegisteredCredentials"/>
+                            <MenuFlyoutItem x:Name="MenuRegisteredNotifications" Text="通知…" Click="OpenRegisteredNotificationsClick"
+                                            AutomationProperties.AutomationId="MenuRegisteredNotifications"/>
+                            <MenuFlyoutItem x:Name="MenuRegisteredActivity" Text="活动…" Click="OpenRegisteredActivityClick"
+                                            AutomationProperties.AutomationId="MenuRegisteredActivity"/>
+                            <MenuFlyoutItem x:Name="MenuRegisteredConnections" Text="连接…" Click="OpenRegisteredConnectionsClick"
+                                            AutomationProperties.AutomationId="MenuRegisteredConnections"/>
+                            <MenuFlyoutItem x:Name="MenuRegisteredKeys" Text="密钥…" Click="OpenRegisteredKeysClick"
+                                            AutomationProperties.AutomationId="MenuRegisteredKeys"/>
+                        </MenuFlyoutSubItem>
                         <MenuFlyoutSeparator/>
                         <MenuFlyoutItem x:Name="MenuWebDavQuickSync" Text="WebDAV 立即同步…" Click="OpenWebDavQuickSyncClick"
                                         AutomationProperties.AutomationId="MenuWebDavQuickSync"/>
@@ -359,6 +394,8 @@
                                         AutomationProperties.AutomationId="MenuSettings"
                                         KeyboardAcceleratorTextOverride="Ctrl+,"/>
                         <MenuFlyoutSeparator/>
+                        <MenuFlyoutItem Text="新建终端…" Click="NewTerminalFromLayoutMenu"
+                                        AutomationProperties.AutomationId="MenuNewTerminal" KeyboardAcceleratorTextOverride="Ctrl+Shift+T"/>
                         <MenuFlyoutItem x:Name="MenuRenameTab" Text="重命名标签…" Click="RenameCurrentTab"
                                         AutomationProperties.AutomationId="MenuRenameTab"/>
                         <MenuFlyoutSeparator/>
@@ -376,6 +413,15 @@
                         <MenuFlyoutItem x:Name="MenuPaste" Text="粘贴" Click="Paste"
                                         AutomationProperties.AutomationId="MenuPaste"/>
                         <MenuFlyoutSeparator/>
+                        <MenuFlyoutItem Text="离线终端演示…" Click="OpenOfflineDemo" AutomationProperties.AutomationId="OpenOfflineDemo"/>
+                        <MenuFlyoutSubItem Text="终端显示与会话" AutomationProperties.AutomationId="MenuSessionTools">
+                            <MenuFlyoutItem Text="增大字号" Click="ZoomInFromMenu" AutomationProperties.AutomationId="MenuFontLarger"/>
+                            <MenuFlyoutItem Text="减小字号" Click="ZoomOutFromMenu" AutomationProperties.AutomationId="MenuFontSmaller"/>
+                            <MenuFlyoutItem Text="还原字号" Click="ZoomResetFromMenu" AutomationProperties.AutomationId="MenuFontReset"/>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem x:Name="MenuDisconnect" Text="断开当前终端…" Click="DisconnectPty"
+                                            AutomationProperties.AutomationId="MenuDisconnect"/>
+                        </MenuFlyoutSubItem>
                         <MenuFlyoutItem x:Name="MenuLayout" Text="布局与工具栏" Click="OpenLayoutFlyout"
                                         AutomationProperties.AutomationId="MenuLayout"
                                         KeyboardAcceleratorTextOverride="Ctrl+Shift+L"/>
@@ -412,7 +458,7 @@
                 </Button>
                 <Button x:Name="Disconnect" Visibility="Collapsed" Click="DisconnectPty"
                         Style="{StaticResource DangerButtonStyle}" MinHeight="28" Padding="8,3" FontSize="12" Content="断开"/>
-                <Button x:Name="SplitTerminal" Visibility="Collapsed" Style="{StaticResource GhostButtonStyle}" Padding="6,4"
+                <Button x:Name="SplitTerminal" Visibility="Collapsed" AutomationProperties.Name="分屏" AutomationProperties.AutomationId="SplitTerminal" Style="{StaticResource GhostButtonStyle}" Padding="6,4"
                         ToolTipService.ToolTip="向右或向下分屏">
                     <StackPanel Orientation="Horizontal" Spacing="5">
                         <FontIcon Glyph="&#xE8A7;" FontSize="13"/>

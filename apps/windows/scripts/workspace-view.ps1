@@ -1,4 +1,5 @@
 # Loaded by test-view.ps1 in the two-server OpenSSH workspace fixture.
+. "$PSScriptRoot/wux2-navigation-view.ps1"
 function Sidebar-Row([string]$alias) {
     $list = Get-Control HostList
     if (!$list) { return }
@@ -47,6 +48,7 @@ function Test-WorkspaceView {
     [IO.File]::WriteAllBytes((Join-Path $source $name), $payload)
     $hash = (Get-FileHash -LiteralPath (Join-Path $source $name)).Hash
 
+    Test-WuxWorkbenchNavigation
     Select-FixtureHost 0
     Set-FileField Search 'w3-two'
     Wait-Review { (Sidebar-Row 'w3-two') -and !(Sidebar-Row 'w3-one') } 'Sidebar filtering did not narrow the host list'

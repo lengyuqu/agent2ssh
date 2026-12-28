@@ -503,10 +503,7 @@ public sealed partial class MainWindow
             case "nav-management": ShowManagement(this, new RoutedEventArgs()); break;
             case "nav-key-references": OpenManagementSection(KeyPaneIndex); break;
             case "nav-proxy-references": OpenManagementSection(ProxyPaneIndex); break;
-            case "nav-audit":
-                ShowActivity(this, new RoutedEventArgs());
-                ReviewTabs.SelectedIndex = AuditPaneIndex;
-                break;
+            case "nav-audit": OpenActivityPage(AuditPaneIndex); break;
             case "nav-tunnels": ShowTunnels(this, new RoutedEventArgs()); break;
             case "nav-tunnel-batch": OpenTunnelBatchEditor(); break;
             case "nav-sessions": ShowSessions(SessionModeMain); break;

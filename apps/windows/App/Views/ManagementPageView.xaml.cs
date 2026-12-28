@@ -1,14 +1,55 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 namespace Agent2SSHNative.Views;
 
 public sealed partial class ManagementPageView : UserControl
 {
     private MainWindow? owner;
+    private FrameworkElement? pivotHeader;
 
-    public ManagementPageView() => InitializeComponent();
+    public ManagementPageView()
+    {
+        InitializeComponent();
+        ManagementTabs.Loaded += (_, _) =>
+        {
+            pivotHeader = FindHeader(ManagementTabs);
+            AdaptNavigation();
+        };
+        SizeChanged += (_, _) => AdaptNavigation();
+    }
+
+    // Hide only the header of the native Pivot. Its lazy items, editors and
+    // selection stay alive when the host or approval sidebar changes the width.
+    private void AdaptNavigation()
+    {
+        if (!ManagementTabs.IsLoaded || ActualWidth <= 0) return;
+        var header = pivotHeader ??= FindHeader(ManagementTabs);
+        bool compact = ActualWidth < 830;
+        bool toPicker = compact && ManagementTabs.FocusState != FocusState.Unfocused;
+        bool toTabs = !compact && ManagementSectionPicker.FocusState != FocusState.Unfocused;
+        ManagementShortcuts.Visibility = ActualWidth >= 550 ? Visibility.Visible : Visibility.Collapsed;
+        ManagementSectionPicker.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        if (header != null)
+            header.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        if (toPicker) ManagementSectionPicker.Focus(FocusState.Programmatic);
+        if (toTabs) ManagementTabs.Focus(FocusState.Programmatic);
+    }
+
+    private static FrameworkElement? FindHeader(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); ++i)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement { Name: "HeaderClipper" } header) return header;
+            if (child is not ItemsPresenter && FindHeader(child) is { } found) return found;
+        }
+        return null;
+    }
+
+    private void OpenOfflineDemo(object sender, RoutedEventArgs e) => owner?.OpenOfflineDemo(sender, e);
 
     internal void Bind(MainWindow main) => owner = main;
 

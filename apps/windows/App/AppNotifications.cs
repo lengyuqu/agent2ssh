@@ -268,8 +268,11 @@ public sealed partial class MainWindow
     {
         var target = attentionLocation;
         ResetAttention();
-        ShowActivity(sender, e);
         if (target is { } route && IsCurrentReview(route.Connection)) ShowApprovalEvents(route.Connection, route.Id);
-        else ActivityAttentionOnly.IsChecked = true;
+        else
+        {
+            ShowActivity(sender, e);
+            ActivityAttentionOnly.IsChecked = true;
+        }
     }
 }

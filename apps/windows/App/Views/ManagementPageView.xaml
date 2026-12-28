@@ -16,15 +16,13 @@
                     <TextBlock x:Name="ManagementStatus" x:FieldModifier="internal" Text="尚未连接本地 daemon" TextWrapping="Wrap"
                                MaxLines="2" TextTrimming="CharacterEllipsis"
                                VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-                    <!-- Narrow windows (and high DPI) can clip the horizontal Pivot header; this
-                         visible picker jumps to any of the ten sections while keeping every
-                         PivotItem and its accessible name unchanged. -->
-                    <ComboBox Grid.Column="1" x:Name="ManagementSectionPicker" x:FieldModifier="internal" MinWidth="120" MaxWidth="168"
-                              PlaceholderText="跳转分段" VerticalAlignment="Center"
+                    <!-- The picker and the native Pivot header are mutually exclusive. -->
+                    <ComboBox Grid.Column="1" x:Name="ManagementSectionPicker" x:FieldModifier="internal" Width="152"
+                              PlaceholderText="管理分区" VerticalAlignment="Center"
                               SelectionChanged="ManagementSectionPickerChanged"
                               AutomationProperties.AutomationId="ManagementSectionPicker"
                               AutomationProperties.Name="跳转管理分段"
-                              ToolTipService.ToolTip="分段条放不下时从这里跳转到任意管理分段">
+                              ToolTipService.ToolTip="选择管理分区">
                         <ComboBoxItem Content="凭据"/>
                         <ComboBoxItem Content="SSH 密钥"/>
                         <ComboBoxItem Content="主机分组"/>
@@ -36,8 +34,8 @@
                         <ComboBoxItem Content="帮助"/>
                         <ComboBoxItem Content="Agent 集成"/>
                     </ComboBox>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8">
-                        <Button Content="文件管理…" Click="OpenIndependentFilesClick"
+                    <StackPanel x:Name="ManagementShortcuts" Grid.Column="2" Orientation="Horizontal" Spacing="8">
+                        <Button Content="独立文件管理…" Click="OpenIndependentFilesClick"
                                 AutomationProperties.AutomationId="OpenIndependentFilesButton"
                                 ToolTipService.ToolTip="在独立窗口浏览本机与 SSH 文件，无需打开终端"/>
                         <Button x:Name="OpenSettingsButton" x:FieldModifier="internal" Content="设置与规则…" Click="OpenSettingsClick"
@@ -46,8 +44,7 @@
                     </StackPanel>
                     <Button Grid.Column="3" x:Name="ManagementRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshManagement"/>
                 </Grid>
-                <!-- Ten sections scroll inside the Pivot header when the content column is narrow;
-                     the visible picker above stays a direct path to tail and first sections. -->
+                <!-- Keep a single set of lazy PivotItem contents across width changes. -->
                 <Pivot Grid.Row="1" x:Name="ManagementTabs" x:FieldModifier="internal" Margin="12,0" SelectionChanged="ManagementTabChanged"
                        IsHeaderItemsCarouselEnabled="False">
                     <Pivot.HeaderTemplate>
@@ -373,6 +370,7 @@
                                         <TextBlock x:Name="HelpVersion" x:FieldModifier="internal" FontSize="16" FontWeight="SemiBold"
                                                    Foreground="{StaticResource Text1Brush}"
                                                    AutomationProperties.AutomationId="HelpVersion"/>
+                                        <Button Content="离线终端演示…" Click="OpenOfflineDemo" AutomationProperties.AutomationId="HelpOfflineDemo"/>
                                         <TextBlock Text="开始使用" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                         <TextBlock x:Name="HelpChecklist" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="12"
                                                    Foreground="{StaticResource Text2Brush}"

@@ -162,7 +162,7 @@
                                 <TextBlock x:Name="AuditExportStatus" x:FieldModifier="internal" TextWrapping="Wrap" AutomationProperties.AutomationId="AuditExportStatus"
                                            AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>
-                            <ScrollViewer Grid.Row="2">
+                            <ScrollViewer Grid.Row="2" x:Name="AuditResultsScroll" x:FieldModifier="internal" AutomationProperties.AutomationId="AuditResultsScroll">
                                 <StackPanel Spacing="8">
                             <Expander x:Name="AuditChartsExpander" x:FieldModifier="internal" Header="统计图表"
                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
@@ -597,7 +597,8 @@
                         </Grid>
                     </PivotItem>
                     <!-- Shared daemon-owned jobs: background exec tasks, managed transfers, playbook runs. -->
-                    <PivotItem x:Name="JobsPane" x:FieldModifier="internal" Header="任务" Loaded="JobsPaneLoaded">
+                    <PivotItem x:Name="JobsPane" x:FieldModifier="internal" Header="任务" Loaded="JobsPaneLoaded"
+                               AutomationProperties.AutomationId="JobsPane">
                         <Grid Margin="12,4,12,12" RowSpacing="8">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>

@@ -97,7 +97,7 @@ internal static class CommandPaletteModel
     internal static readonly PaletteEntry[] Static =
     [
         new("nav-terminal", "终端", "返回终端页与当前窗格", "页面", "terminal 终端 首页 返回"),
-        new("nav-activity", "活动", "活动事件页", "页面", "activity 活动 事件"),
+        new("nav-activity", "活动事件", "查看本机服务事件", "页面", "activity 活动 事件"),
         new("nav-overview", "活动概览", "主机、审批、异常与最近执行", "页面", "overview dashboard 活动概览 摘要"),
         new("nav-monitor", "服务监控", "查看本地和已登记服务的运行指标", "页面", "monitor metrics 服务监控 运行指标 daemon"),
         new("nav-trend", "指标趋势", "按时间范围与粒度查看服务趋势", "页面", "monitor metrics trend 指标趋势 时间序列"),

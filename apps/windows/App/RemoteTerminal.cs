@@ -25,6 +25,9 @@ public sealed partial class MainWindow
 
     private void Page(FrameworkElement page)
     {
+        if (ActivityPage.Visibility == Visibility.Visible && page != ActivityPage)
+            RememberActivityScroll();
+        if (page != ActivityPage) activityNavigation++;
         remotePage = page != TerminalPage;
         ActivityPage.Visibility = page == ActivityPage ? Visibility.Visible : Visibility.Collapsed;
         ManagementPage.Visibility = page == ManagementPage ? Visibility.Visible : Visibility.Collapsed;
@@ -38,9 +41,10 @@ public sealed partial class MainWindow
         if (remotePage)
         {
             CancelComposition();
-            if (page == ManagementPage) ManagementTab.Focus(FocusState.Programmatic);
-            else if (page == RegisteredHubPage) ServicesTab.Focus(FocusState.Programmatic);
-            else ActivityTab.Focus(FocusState.Programmatic);
+            var tab = page == ManagementPage ? (ManagementTabs.SelectedIndex == CredentialPaneIndex ? CredentialsTab : ManagementTab)
+                : page == RegisteredHubPage ? ServicesTab
+                : ReviewTabs.SelectedIndex == AuditPaneIndex ? AuditTab : ActivityTab;
+            if (!tab.Focus(FocusState.Programmatic)) LayoutButton.Focus(FocusState.Programmatic);
         }
         else
         {
@@ -74,9 +78,13 @@ public sealed partial class MainWindow
         }
 
         Paint(TerminalTab, TerminalActiveBar, onTerminal && !onApprovals);
-        Paint(ActivityTab, ActivityActiveBar, onActivity);
+        bool audit = onActivity && ReviewTabs.SelectedIndex == AuditPaneIndex;
+        bool credentials = onManagement && ManagementTabs.SelectedIndex == CredentialPaneIndex;
+        Paint(ActivityTab, ActivityActiveBar, onActivity && !audit);
+        Paint(AuditTab, null, audit);
+        Paint(CredentialsTab, null, credentials);
         Paint(ApprovalsTab, ApprovalsActiveBar, onApprovals);
-        Paint(ManagementTab, ManagementActiveBar, onManagement);
+        Paint(ManagementTab, ManagementActiveBar, onManagement && !credentials);
         if (ServicesTab != null) Paint(ServicesTab, ServicesActiveBar, onServices);
     }
 
@@ -86,16 +94,27 @@ public sealed partial class MainWindow
         _ = RegisteredHubViewHost.RefreshAsync();
     }
 
-    private void ShowActivity(object sender, RoutedEventArgs e)
+    private void ResumeActivity(object sender, RoutedEventArgs e) => OpenActivityPage(null);
+
+    // Notifications, topology and the explicit event search result target Events.
+    private void ShowActivity(object sender, RoutedEventArgs e) => OpenActivityPage(ActivityPaneIndex);
+
+    private void OpenActivityPage(int? destination)
     {
+        bool resuming = destination == null && ActivityPage.Visibility != Visibility.Visible;
+        int version = ++activityNavigation;
         PopulateActivityFilters();
         PopulateAuditFilters();
-        ReviewTabs.SelectedIndex = ActivityPaneIndex;
-        SelectOverview(false);
+        if (destination is int index)
+        {
+            if (index == ActivityPaneIndex) SelectOverview(false);
+            ReviewTabs.SelectedIndex = index;
+        }
         Page(ActivityPage);
         UpdateActivity();
-        if (review is { } connection) RenderEvents(connection);
+        if (review is { } connection && ReviewTabs.SelectedIndex == ActivityPaneIndex) RenderEvents(connection);
         OpenReview();
+        if (resuming) RestoreActivityScroll(version);
     }
 
     private void UpdateActivity()
@@ -205,6 +224,7 @@ public sealed partial class MainWindow
             {
                 Discover.Content = "刷新";
                 ReviewDiscover.Content = "重新发现";
+                if (RegisteredHubPage.Visibility == Visibility.Visible) RegisteredHubViewHost.RefreshSource();
                 UpdateHostEmpty();
                 PaintWorkspaceOnboarding();
                 UpdateOverview();

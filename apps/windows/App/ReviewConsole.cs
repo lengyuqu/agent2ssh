@@ -113,6 +113,8 @@ public sealed partial class MainWindow
         configRefreshTimer?.Stop();
         review?.Dispose();
         review = null;
+        activityScroll = null;
+        activityNavigation++;
         ResetOverview();
         ResetAttention();
         locatedApprovalId = pendingApprovalLocation = null;
@@ -836,6 +838,7 @@ public sealed partial class MainWindow
         // comparing against ReviewTabs would drop every selection change and no page would load.
         if (sender is not Pivot) return;
         UpdateOverview();
+        if (ActivityPage.Visibility == Visibility.Visible) UpdateNavHighlight();
         if (review is not { } connection) return;
         if (ReviewTabs.SelectedIndex == ActivityPaneIndex) RenderEvents(connection);
         if (ReviewTabs.SelectedIndex == AuditPaneIndex) _ = ReadAudit(connection);

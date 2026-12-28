@@ -60,6 +60,7 @@ public sealed partial class MainWindow
         // against ManagementTabs would drop every selection change and no page would load.
         if (sender is not Pivot) return;
         SyncManagementSectionPicker();
+        if (ManagementPage.Visibility == Visibility.Visible) UpdateNavHighlight();
         // Paint the newly selected page before the read returns, so its empty state and its
         // controls are readable immediately instead of after a round trip.
         if (ManagementTabs.SelectedIndex == SnippetPaneIndex) PaintSnippets();
