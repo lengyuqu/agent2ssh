@@ -4103,7 +4103,12 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: The expected plan changed or the credential store cannot store credentials; nothing was imported.
+          description: >-
+            A changed preview (import_plan_changed) or credential preflight failure
+            (credential_automatic_disabled, credential_key_unavailable,
+            credential_legacy_locked, credential_pair_mismatch) stops publication.
+            For credential_store_changed during a write, check the resulting
+            configuration and preview again before submitting another import.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

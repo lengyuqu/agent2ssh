@@ -1406,13 +1406,24 @@ internal static class FeatureTests
         Check(SnippetModel.RequiredMissing(withParam, new Dictionary<string, string>()) == "缺少必填参数：v", "required parameter missing");
         Check(SnippetModel.RequiredMissing(withParam, new Dictionary<string, string> { ["v"] = "ok" }) == null, "default satisfies required");
 
-        // Only a credential-store refusal gets the unlock hint; a changed plan is re-previewed.
+        // An old daemon's prose cannot establish that a master password is required.
         var locked = new DaemonApiException("credential store is locked", System.Net.HttpStatusCode.Conflict);
-        Check(NetcattyModel.IsCredentialConflict(locked), "credential conflict recognized");
+        Check(NetcattyModel.CredentialProblem(locked) is { } fallback && !fallback.Contains("解锁"), "legacy refusal is ambiguous");
+        foreach (var (code, reason) in new[] {
+            ("credential_automatic_disabled", "AGENT2SSH_AUTO_UNLOCK"),
+            ("credential_key_unavailable", "原密钥"),
+            ("credential_legacy_locked", "原主密码"),
+            ("credential_pair_mismatch", "同一份快照"),
+            ("credential_store_changed", "核对现有主机")
+        })
+        {
+            var refusal = new DaemonApiException("credential store", System.Net.HttpStatusCode.Conflict, code);
+            Check(NetcattyModel.CredentialProblem(refusal)?.Contains(reason) == true, code);
+        }
         var plan = new DaemonApiException("plan changed", System.Net.HttpStatusCode.Conflict, "import_plan_changed");
-        Check(NetcattyModel.IsPlanChanged(plan) && !NetcattyModel.IsCredentialConflict(plan), "plan change is not lock");
+        Check(NetcattyModel.IsPlanChanged(plan) && NetcattyModel.CredentialProblem(plan) == null, "plan change is not lock");
         var other = new DaemonApiException("unrelated", System.Net.HttpStatusCode.Conflict, "other");
-        Check(!NetcattyModel.IsCredentialConflict(other), "other 409 is not lock");
+        Check(NetcattyModel.CredentialProblem(other) == null, "other 409 is not lock");
 
         var apiDetails = System.Text.Json.JsonDocument.Parse("{\"host_suggestions\":{\"candidates\":[\"live-a\",\"live-b\"]}}").RootElement.Clone();
         var apiError = new DaemonApiException("unknown host", System.Net.HttpStatusCode.BadRequest, "host_not_found", apiDetails);

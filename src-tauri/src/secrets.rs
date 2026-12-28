@@ -880,18 +880,34 @@ fn auto_unlock_disabled() -> bool {
 /// Do not consume the lookup on an empty profile. Another client can create
 /// the store or recover its key while the daemon is already running.
 pub fn try_auto_unlock() -> bool {
+    try_auto_unlock_inner(false)
+}
+
+/// A user-requested import may immediately follow a restore. Recheck the
+/// current store before resolving the hosts used by the preview and commit.
+/// Never create a store on this path, and never retry a submitted write.
+pub(crate) fn refresh_for_import() {
+    STORE_SALT.invalidate();
+    if !has_current_key() && try_auto_unlock_inner(true) {
+        crate::store::refresh_resolved_credentials();
+    }
+}
+
+fn try_auto_unlock_inner(refresh: bool) -> bool {
     if backend_is_memory()
         || auto_unlock_disabled()
         || EXPLICIT_LOCK.load(std::sync::atomic::Ordering::Relaxed)
     {
         return false;
     }
-    if let Some(key) = cached_store_key() {
-        return cached_key_matches_store(&key);
+    // A cached key for an earlier store is not a failed lookup for the
+    // current one. A long-running daemon must behave like a fresh process.
+    if has_current_key() {
+        return true;
     }
     let mut miss = LAST_MISS.lock().unwrap_or_else(|e| e.into_inner());
-    if cached_store_key().is_some() {
-        return has_current_key();
+    if has_current_key() {
+        return true;
     }
     let Some(raw) = secrets_path()
         .ok()
@@ -902,9 +918,10 @@ pub fn try_auto_unlock() -> bool {
     let Ok(salt) = decode_store_salt(&raw) else {
         return false;
     };
-    if miss
-        .as_ref()
-        .is_some_and(|(last, at)| *last == salt && at.elapsed().as_secs() < 2)
+    if !refresh
+        && miss
+            .as_ref()
+            .is_some_and(|(last, at)| *last == salt && at.elapsed().as_secs() < 2)
     {
         return false;
     }
@@ -930,6 +947,18 @@ pub fn try_auto_unlock() -> bool {
         *miss = Some((salt, std::time::Instant::now()));
         return false;
     };
+    // The OS lookup can block. Do not install its result after another
+    // replacement, or carry a retained password across stores.
+    if EXPLICIT_LOCK.load(std::sync::atomic::Ordering::Relaxed)
+        || read_salt().ok().flatten().as_ref() != Some(&salt)
+    {
+        return false;
+    }
+    if cached_store_key().is_some_and(|old| old.salt != salt) {
+        *master_password_cell()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
     *miss = None;
     set_cached_key(Some(StoreKey {
         key,
@@ -1764,7 +1793,7 @@ pub(crate) fn can_store_credentials() -> bool {
                 || std::env::var("AGENT2SSH_MASTER_PASSWORD").is_ok_and(|p| !p.is_empty())))
 }
 
-fn prepare_store() -> Result<()> {
+pub(crate) fn prepare_store() -> Result<()> {
     if try_unlock_from_env() {
         return Ok(());
     }

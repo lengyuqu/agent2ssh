@@ -309,6 +309,20 @@ pub struct ImportReport {
 #[error("Netcatty import plan changed; preview the source and target again before applying")]
 pub struct ImportPlanChanged;
 
+/// Only these preflight failures guarantee that import publication has
+/// not started. Do not classify a failed commit by searching its prose.
+#[derive(Debug, thiserror::Error)]
+pub enum ImportCredentialError {
+    #[error("the credential store is locked because automatic storage is disabled")]
+    Disabled,
+    #[error("the automatic credential store key is unavailable; restore the original system or local key")]
+    KeyUnavailable,
+    #[error("the legacy credential store is locked; recover it with its original master password")]
+    LegacyLocked,
+    #[error("the credential store is behind hosts.json; restore the matching configuration and credential store")]
+    MismatchedPair,
+}
+
 fn digest<T: Serialize>(value: &T) -> Result<String> {
     let mut value = serde_json::to_value(value)?;
     value.sort_all_objects();
@@ -546,6 +560,9 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
         Some(store::lock_config_file(".snippets.lock")?)
     };
     let target = target_snapshot(&config_dir)?;
+    if !options.skip_credentials {
+        crate::secrets::refresh_for_import();
+    }
     let hosts_path = config_dir.join("hosts.json");
     let mut config = if hosts_path.exists() {
         // A preview binding hashes the file bytes. Read the same file rather
@@ -860,8 +877,25 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
     if options.dry_run {
         return Ok(report);
     }
-    if with_password + with_passphrase > 0 && !crate::secrets::can_store_credentials() {
-        return Err(anyhow!("the selected backup records carry credentials, but the credential store is locked; unlock it or use --skip-credentials to import everything except the passwords and passphrases"));
+    if config_changed && config.secrets_generation > crate::secrets::store_generation().unwrap_or(0)
+    {
+        return Err(ImportCredentialError::MismatchedPair.into());
+    }
+    if with_password + with_passphrase > 0 {
+        // The reviewed write is the first point at which an empty profile
+        // may create its automatic store. Do this before publishing SSH keys.
+        if !crate::secrets::can_store_credentials() {
+            let status = crate::secrets::store_status();
+            return Err(if !status.automatic {
+                ImportCredentialError::Disabled
+            } else if status.key_missing {
+                ImportCredentialError::KeyUnavailable
+            } else {
+                ImportCredentialError::LegacyLocked
+            }
+            .into());
+        }
+        crate::secrets::prepare_store()?;
     }
 
     for key in &key_plan {

@@ -71,35 +71,36 @@ fn api_thread_client() -> reqwest::blocking::Client {
         .expect("build test client")
 }
 
-fn start_daemon_encrypted_locked() -> TestDaemon {
+fn start_encrypted_daemon(locked: bool) -> TestDaemon {
     #[cfg(target_os = "macos")]
     let root = PathBuf::from("/tmp");
     #[cfg(not(target_os = "macos"))]
     let root = std::env::temp_dir();
     let dir = tempfile::Builder::new()
-        .prefix("a2s-p1-locked-")
+        .prefix("a2s-p1-encrypted-")
         .tempdir_in(root)
         .expect("create config dir")
         .keep();
     let token = format!("native-p1-locked-token-{}", std::process::id());
     fs::write(dir.join("daemon.token"), &token).expect("seed daemon token");
 
-    // Create a real encrypted store on disk, then start the daemon without the
-    // master password (and with OS auto-unlock disabled) so it is locked.
-    let init = Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
-        .env(CONFIG_DIR_ENV, &dir)
-        .env("AGENT2SSH_SECRETS_BACKEND", "encrypted")
-        .env("AGENT2SSH_AUTO_UNLOCK", "0")
-        .env_remove("AGENT2SSH_MASTER_PASSWORD")
-        .args(["secrets", "set-password", "--password", "fixture-master-pw"])
-        .output()
-        .expect("run agent2ssh secrets set-password");
-    assert!(
-        init.status.success(),
-        "could not initialize encrypted store: {}",
-        String::from_utf8_lossy(&init.stderr)
-    );
-    assert!(dir.join("secrets.enc").exists());
+    if locked {
+        // Create a legacy store only for the explicit opt-out case.
+        let init = Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
+            .env(CONFIG_DIR_ENV, &dir)
+            .env("AGENT2SSH_SECRETS_BACKEND", "encrypted")
+            .env("AGENT2SSH_AUTO_UNLOCK", "0")
+            .env_remove("AGENT2SSH_MASTER_PASSWORD")
+            .args(["secrets", "set-password", "--password", "fixture-master-pw"])
+            .output()
+            .expect("run agent2ssh secrets set-password");
+        assert!(
+            init.status.success(),
+            "could not initialize encrypted store: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        assert!(dir.join("secrets.enc").exists());
+    }
 
     let addr = free_loopback_addr();
     let stderr = fs::File::create(dir.join("daemon.stderr")).expect("create daemon stderr");
@@ -108,20 +109,22 @@ fn start_daemon_encrypted_locked() -> TestDaemon {
         .env("AGENT2SSH_DAEMON_ADDR", &addr)
         .env("AGENT2SSH_LOG", "warn")
         .env("AGENT2SSH_SECRETS_BACKEND", "encrypted")
-        .env("AGENT2SSH_AUTO_UNLOCK", "0")
+        .env("AGENT2SSH_AUTO_UNLOCK", if locked { "0" } else { "1" })
         .env_remove("AGENT2SSH_MASTER_PASSWORD")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(stderr))
         .spawn()
-        .expect("spawn locked agent2ssh-daemon");
+        .expect("spawn encrypted agent2ssh-daemon");
     let mut daemon = TestDaemon {
         child,
         dir,
         addr,
         token,
     };
-    daemon.wait_until_serving().expect("locked daemon /health");
+    daemon
+        .wait_until_serving()
+        .expect("encrypted daemon /health");
     daemon
 }
 
@@ -169,6 +172,95 @@ fn netcatty_host(label: &str, hostname: &str, user: &str, port: u16) -> Value {
         "tags": ["imported"],
         "protocol": "ssh"
     })
+}
+
+// Windows uses a per-profile OS-protected key. These fixtures never access a
+// real profile or a shared OS keyring.
+#[cfg(windows)]
+#[test]
+fn pa01_netcatty_passwords_refresh_a_live_daemon_after_restore() {
+    let daemon = start_encrypted_daemon(false);
+    let backup = daemon.dir.join("backup.json");
+    let import = |name: &str, expected: u16| {
+        let hosts: Vec<_> = (0..2)
+            .map(|i| {
+                json!({
+                    "id": format!("{name}-{i}"), "label": format!("{name}-{i}"),
+                    "hostname":"127.0.0.1", "username":"fixture", "password":"test-marker-only"
+                })
+            })
+            .collect();
+        fs::write(&backup, json!({"hosts":hosts}).to_string()).unwrap();
+        let before = snapshot_config(&daemon.dir);
+        let (status, plan) = api(
+            &daemon,
+            reqwest::Method::POST,
+            "/hosts/import-netcatty",
+            Some(json!({"path": backup, "dryRun": true, "incremental":true})),
+        );
+        assert_eq!(status, 200);
+        assert!(plan["planToken"].is_string());
+        assert!(snapshot_config(&daemon.dir) == before);
+        let (status, result) = api(
+            &daemon,
+            reqwest::Method::POST,
+            "/hosts/import-netcatty",
+            Some(json!({"path": backup, "incremental":true, "expectedPlan":plan["planToken"]})),
+        );
+        assert_eq!(status, expected, "unexpected import result for {name}");
+        if expected == 200 {
+            assert_eq!(result["passwordsSealed"], 2);
+            let disk = fs::read_to_string(daemon.dir.join("hosts.json")).unwrap();
+            assert!(!disk.contains("test-marker-only"));
+            assert!(disk.contains("$agent2ssh-secret$:"));
+        } else {
+            assert!(snapshot_config(&daemon.dir) == before);
+        }
+        result
+    };
+    import("fresh", 200);
+    import("existing", 200);
+    let restored = tempfile::tempdir().unwrap();
+    let seed = Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
+        .env(CONFIG_DIR_ENV, restored.path())
+        .env("AGENT2SSH_SECRETS_BACKEND", "encrypted")
+        .env_remove("AGENT2SSH_MASTER_PASSWORD")
+        .env_remove("AGENT2SSH_AUTO_UNLOCK")
+        .args([
+            "host",
+            "add",
+            "restored",
+            "--host",
+            "127.0.0.1",
+            "--password",
+            "synthetic-only",
+        ])
+        .output()
+        .unwrap();
+    assert!(seed.status.success());
+    for name in ["hosts.json", "secrets.enc"] {
+        fs::copy(restored.path().join(name), daemon.dir.join(name)).unwrap();
+    }
+    assert_eq!(import("missing", 409)["code"], "credential_key_unavailable");
+    // Restoring the original protected key must work immediately, despite a
+    // cached old key and a recent failed OS lookup. Never restart the daemon.
+    for entry in fs::read_dir(restored.path()).unwrap().flatten() {
+        let name = entry.file_name();
+        let file = name.to_string_lossy();
+        if file.starts_with("autounlock-") || file.ends_with(".key") {
+            fs::copy(entry.path(), daemon.dir.join(&name)).unwrap();
+        }
+    }
+    import("recovered", 200);
+    let path = daemon.dir.join("hosts.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(config["hosts"].as_array().unwrap().len(), 3);
+    config["secrets_generation"] = json!(99999);
+    fs::write(path, config.to_string()).unwrap();
+    assert_eq!(
+        import("mismatched", 409)["code"],
+        "credential_pair_mismatch"
+    );
 }
 
 #[test]
@@ -311,7 +403,7 @@ fn pa01_netcatty_import_dry_run_conflicts_and_locked_store() {
 
     // Locked credential store: a backup with passwords is rejected with 409
     // and zero writes; dry-run still plans it, and skipCredentials imports it.
-    let locked = start_daemon_encrypted_locked();
+    let locked = start_encrypted_daemon(true);
     let password_backup = locked.dir.join("netcatty-passwords.json");
     fs::write(
         &password_backup,
@@ -354,6 +446,7 @@ fn pa01_netcatty_import_dry_run_conflicts_and_locked_store() {
         "locked store must be rejected with 409: {error}"
     );
     let message = error["error"].as_str().unwrap_or_default().to_lowercase();
+    assert_eq!(error["code"], "credential_automatic_disabled");
     assert!(
         message.contains("credential store") && message.contains("locked"),
         "409 must explain the locked credential store: {message}"

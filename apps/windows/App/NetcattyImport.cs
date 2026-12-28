@@ -66,9 +66,15 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(locked, "NetcattyLocked");
         netcattyBusy = true;
         var credentials = await OpenVaultStatus(source, CancellationToken.None);
-        locked.Text = credentials is { Ready: false }
-            ? "凭据库不可用或已锁定。含密码的备份会被拒绝且不会写入；请先到「管理 → 凭据」解锁，或勾选不导入密码。"
-            : credentials == null ? "" : "导入的密码会在本机加密保存。";
+        locked.Text = credentials switch
+        {
+            { Ready: true, Automatic: true } => "确认导入时自动加密保存密码，无需设置主密码。",
+            { Ready: true } => "导入的密码会在本机加密保存。",
+            { Automatic: false } => "当前服务未启用自动存储。请在「管理 → 凭据」核对状态。",
+            { KeyMissing: true } => "暂时无法读取原凭据库的密钥。导入时将重新检查，原库会保留。",
+            { Initialized: true } => "已有凭据库暂不可用，导入时将重新检查。",
+            _ => ""
+        };
         NetcattyReport? previewReport = null;
         NetcattyOptions? previewOptions = null;
         NetcattyPreviewBinding? previewBinding = null;
@@ -99,10 +105,9 @@ public sealed partial class MainWindow
                     previewBinding = new NetcattyPreviewBinding(options, content.Digest, content.Bytes, source);
                     preview.Text = Describe(report);
                 }
-                catch (Exception error) when (NetcattyModel.IsCredentialConflict(error))
+                catch (Exception error) when (NetcattyModel.CredentialProblem(error) is { } problem)
                 {
-                    locked.Text = "凭据库不可用或已锁定：含密码的备份会被拒绝且零写入。请先到「管理 → 凭据」解锁，或勾选不导入密码后重新预览。";
-                    throw new IOException(locked.Text, error);
+                    throw new IOException(problem, error);
                 }
             }, CancellationToken.None);
             if (!previewed || closed || previewReport is not { } plan || previewOptions is not { } options ||
@@ -236,9 +241,9 @@ public sealed partial class MainWindow
                         finalReport = result;
                         HostManagementNotice.Text = result.Headline;
                     }
-                    catch (Exception error) when (NetcattyModel.IsCredentialConflict(error))
+                    catch (Exception error) when (NetcattyModel.CredentialProblem(error) is { } problem)
                     {
-                        throw new IOException("凭据库已锁定，无法保存密码；本次导入被拒绝且不会写入。请到「管理 → 凭据」解锁（或勾选不导入密码）后重新预览。", error);
+                        throw new IOException(problem, error);
                     }
                     catch (Exception error) when (NetcattyModel.IsPlanChanged(error))
                     {

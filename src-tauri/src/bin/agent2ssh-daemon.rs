@@ -2278,20 +2278,30 @@ struct NetcattyImportBody {
 }
 
 fn netcatty_import_error(error: anyhow::Error) -> CredentialError {
+    use agent2ssh::netcatty_import::ImportCredentialError;
+
     if error.is::<agent2ssh::netcatty_import::ImportPlanChanged>() {
         return (
             StatusCode::CONFLICT,
             Json(ErrorBody::coded("import_plan_changed", error)),
         );
     }
-    let detail = format!("{error:#}");
-    let lower = detail.to_ascii_lowercase();
-    let status = if lower.contains("credential store") {
-        StatusCode::CONFLICT
-    } else {
-        StatusCode::BAD_REQUEST
-    };
-    err(status, detail)
+    if let Some(problem) = error.downcast_ref::<ImportCredentialError>() {
+        let code = match problem {
+            ImportCredentialError::Disabled => "credential_automatic_disabled",
+            ImportCredentialError::KeyUnavailable => "credential_key_unavailable",
+            ImportCredentialError::LegacyLocked => "credential_legacy_locked",
+            ImportCredentialError::MismatchedPair => "credential_pair_mismatch",
+        };
+        return (StatusCode::CONFLICT, Json(ErrorBody::coded(code, problem)));
+    }
+    if error.is::<agent2ssh::secrets::UnlockConflict>() {
+        return (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded("credential_store_changed", error)),
+        );
+    }
+    err(StatusCode::BAD_REQUEST, format!("{error:#}"))
 }
 
 async fn import_netcatty(
