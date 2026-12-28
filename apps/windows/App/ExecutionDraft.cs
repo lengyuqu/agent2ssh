@@ -20,7 +20,7 @@ public sealed partial class ExecutionWindow
     private ExecutionDraftInput? observedInput;
     private int lastExecutionMode;
     private bool applyingDraft, changingDraft, previewShown;
-    private bool DraftTransitionBusy => running != null || confirmingSingleBackground || confirmingBatchScope ||
+    private bool DraftTransitionBusy => modeChangePending || running != null || confirmingSingleBackground || confirmingBatchScope ||
         changingDraft || choosingCapture || choosingStdin || loadingStdin;
 
     private string? SelectedEnvironment() => LocalTarget.SelectedItem switch

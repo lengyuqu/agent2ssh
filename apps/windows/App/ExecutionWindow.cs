@@ -426,15 +426,28 @@ public sealed partial class ExecutionWindow : Window
         else InvalidatePreview();
     }
 
+    private bool modeChangePending;
+
     private void ModeChanged(object sender, SelectionChangedEventArgs e)
     {
         // WinUI can report the selected PivotItem as OriginalSource. The mode index
         // distinguishes a real page transition from selection within that page.
-        if (!ready || applyingDraft || !ReferenceEquals(sender, ModeTabs) ||
-            displayedMode == ModeTabs.SelectedIndex) return;
+        if (!ready || applyingDraft || modeChangePending || !ReferenceEquals(sender, ModeTabs) ||
+            displayedMode == ModeTabs.SelectedIndex || observedPosition is not { } previous) return;
         pingSelectionGeneration++;
         pingNavigation?.Cancel();
-        _ = ChangeDraftFromControls(ReadDraftPosition());
+        // Never set SelectedIndex back during Pivot.SelectionChanged. WinUI is still
+        // updating its item containers and can terminate on a re-entrant selection.
+        modeChangePending = true;
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            modeChangePending = false;
+            if (closed || applyingDraft) return;
+            var current = ReadDraftPosition();
+            if (current.Mode == previous.Mode) return;
+            observedPosition = current with { Mode = previous.Mode };
+            _ = ChangeDraftFromControls(current);
+        })) modeChangePending = false;
     }
 
     /// <summary>Paints availability from the current draft and in-flight operation.</summary>
