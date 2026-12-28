@@ -72,11 +72,13 @@ final class FileBrowser {
     }
 
     func load(_ destination: String, back: Bool = false, reveal target: Data? = nil,
+              preservingDraftEdits: Bool = false, onFailure: (@MainActor (any Error) -> Void)? = nil,
               using read: @escaping @MainActor (String) async throws -> FileListing) {
         reading?.cancel()
         loading = true
         error = nil
         failure = nil
+        let submittedDraft = Data(draft.utf8)
         reading = Task { [weak self] in
             do {
                 let listing = try await read(destination)
@@ -89,7 +91,7 @@ final class FileBrowser {
                     selection.formIntersection(listing.entries.map(\.id))
                 }
                 path = listing.path
-                draft = listing.path
+                if !preservingDraftEdits || Data(draft.utf8) == submittedDraft { draft = listing.path }
                 entries = listing.entries
                 hasListing = true
                 if let target {
@@ -108,6 +110,7 @@ final class FileBrowser {
                 self.error = error.localizedDescription
                 self.failure = error as? DaemonError
                 loading = false
+                onFailure?(error)
             }
         }
     }
@@ -284,8 +287,22 @@ struct TransferTask: Identifiable, Sendable {
     }
 
     var label: String { direction == .local ? L("上传") : L("下载") }
-    /// "上传 server.ts → api-dev" — the shape the footer and the menu show.
-    var summary: String { "\(label) \(fileName) → \(host)" }
+    var sourceEndpoint: String { direction == .local ? L("此 Mac") : host }
+    var destinationEndpoint: String { direction == .local ? host : L("此 Mac") }
+    var endpointRoute: String { L("\(sourceEndpoint) → \(destinationEndpoint)") }
+    var summary: String { L("\(label) · \(fileName) · \(endpointRoute)") }
+
+    var destinationPath: String {
+        if directoryRemaining == nil, itemCount == 1, files.count == 1, let file = files.first {
+            return file.destination
+        }
+        return destination
+    }
+
+    var localDestinationURL: URL? {
+        guard direction == .remote, state == .finished, destinationPath.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: destinationPath)
+    }
     var isRunning: Bool { state == .running || state == .cancelling }
     var completedCount: Int { files.filter { $0.state == .done }.count }
     var resumableCount: Int { files.filter(\.canContinue).count }
@@ -1596,7 +1613,9 @@ enum LocalFiles {
 
     static func list(_ path: String) throws -> FileListing {
         let absolute = NSString(string: path).expandingTildeInPath
-        guard absolute.hasPrefix("/") else { throw DaemonError(message: L("请输入本机绝对路径。")) }
+        guard absolute.hasPrefix("/") else {
+            throw DaemonError(message: L("请输入本机绝对路径。"), code: "local_absolute_path_required")
+        }
         // Foundation can shorten /private/tmp to /tmp. Keep the physical path
         // used by F_GETPATH and the peer's canonical parent check through preview.
         guard let physical = Darwin.realpath(absolute, nil) else {

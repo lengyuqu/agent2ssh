@@ -4,6 +4,103 @@ import Testing
 
 @MainActor
 struct IndependentFilePaneTests {
+    @Test func aFailedPathKeepsTheLastListingReadOnlyUntilExplicitRecovery() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("fixture".utf8).write(to: root.appending(path: "读我 01.txt"))
+        let model = IndependentFilePaneModel(workspace: Workspace(), localPath: root.path)
+        model.synchronize()
+        try await independentFilesUntil { model.currentLocation != nil }
+        let previousLocation = try #require(model.currentLocation)
+        model.browser.selection = [Data("读我 01.txt".utf8)]
+        let beforeFailure = try #require(model.prepareChange(.delete))
+
+        let missing = root.appending(path: "目录 不存在").path
+        model.navigate(to: missing)
+        try await independentFilesUntil { model.directoryFailure != nil }
+        #expect(model.directoryFailure?.input == missing)
+        #expect(model.directoryFailure?.message == L("目录不存在"))
+        #expect(model.browser.draft == missing)
+        #expect(model.directory == root.path)
+        #expect(model.visibleEntries.map(\.name) == ["读我 01.txt"])
+        #expect(model.canReturnToListedDirectory)
+        #expect(model.currentLocation == nil)
+        #expect(model.selectedEntries.isEmpty)
+        #expect(model.prepareChange(.mkdir) == nil)
+        #expect(model.transferSource() == nil)
+
+        model.returnToListedDirectory()
+        try await independentFilesUntil { model.currentLocation != nil }
+        #expect(model.directoryFailure == nil)
+        #expect(model.directory == root.path && model.browser.draft == root.path)
+        #expect(model.currentLocation != previousLocation)
+        #expect(model.selectedEntries.map(\.name) == ["读我 01.txt"])
+        await model.perform(beforeFailure)
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "读我 01.txt").path))
+    }
+
+    @Test func permissionAndNetworkFailuresKeepTheirOwnReadableReasonsAndRawDetails() {
+        let input = "目录 不存在"
+        let missing = IndependentFilePaneModel.DirectoryFailure(input: input, error: DaemonError(
+            message: "failed to list /base/目录 不存在: SFTP status 2 (No such file)", status: 400, traceId: "trace-fixture"))
+        #expect(missing.input == input)
+        #expect(missing.message == L("目录不存在"))
+        #expect(!missing.message.contains("HTTP"))
+        #expect(missing.detail.contains("HTTP 400"))
+        #expect(missing.detail.contains("trace-fixture"))
+
+        let denied = IndependentFilePaneModel.DirectoryFailure(input: "/denied", error: DaemonError(
+            message: "server returned permission denied", status: 400, code: "sftp_permission_denied"))
+        #expect(denied.message == L("无权访问此目录"))
+        let disconnected = IndependentFilePaneModel.DirectoryFailure(input: "/slow", error: URLError(.networkConnectionLost))
+        #expect(disconnected.message == L("目录连接中断"))
+        let lost = IndependentFilePaneModel.DirectoryFailure(input: "/slow", error: DaemonError(
+            message: "channel closed", traceId: "trace-fixture", kind: .resultUnknown))
+        #expect(lost.message == L("目录连接中断"))
+        #expect(lost.detail.contains("channel closed"))
+        #expect(!lost.detail.contains(L("结果待确认")))
+    }
+
+    @Test func lateNavigationFailuresCannotReplaceANewerPathOrEndpoint() async throws {
+        let workspace = Workspace()
+        let host = Host(name: "alpha", host: "127.0.0.1")
+        workspace.seedForTest(hosts: [host], capabilities: ["sftp.metadata", "sftp.file_ops", "sftp.managed_exchange_tree"])
+        var held: CheckedContinuation<FileListing, any Error>?
+        let model = IndependentFilePaneModel(workspace: workspace, localPath: "/local") { _, endpoint, path, _ in
+            if path == "/slow" || endpoint.route != nil {
+                return try await withCheckedThrowingContinuation { held = $0 }
+            }
+            return FileListing(path: path, entries: [])
+        }
+        defer { held?.resume(throwing: CancellationError()) }
+        model.synchronize()
+        try await independentFilesUntil { model.currentLocation != nil }
+
+        model.navigate(to: "/slow")
+        try await independentFilesUntil { held != nil }
+        model.navigate(to: "/new")
+        model.browser.draft = "/next draft"
+        try await independentFilesUntil { model.directory == "/new" && !model.browser.loading }
+        held?.resume(throwing: DaemonError(message: "SFTP status 2 (No such file)"))
+        held = nil
+        await Task.yield()
+        #expect(model.directoryFailure == nil)
+        #expect(model.browser.draft == "/next draft")
+        #expect(model.currentLocation == nil)
+
+        model.select(.host(host.name))
+        try await independentFilesUntil { held != nil }
+        model.selectLocal()
+        try await independentFilesUntil { model.currentLocation != nil }
+        held?.resume(throwing: URLError(.networkConnectionLost))
+        held = nil
+        await Task.yield()
+        #expect(model.choice == .local)
+        #expect(model.directory == "/local" && model.browser.draft == "/local")
+        #expect(model.currentLocation != nil)
+        #expect(model.directoryFailure == nil)
+    }
+
     @Test func panesKeepSeparatePathsFiltersAndSelections() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
