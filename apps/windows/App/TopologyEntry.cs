@@ -101,7 +101,8 @@ public sealed partial class MainWindow
         if (action == TopologyAction.Prefill)
         {
             if (!binding.Routable) return "主机的跳板或代理配置无效。";
-            return ExecutionWindow.PrefillTopologyHost(source, hosts, proxies, alias);
+            return await ExecutionWindow.PrefillTopologyHost(source, hosts, proxies, alias)
+                ? $"已为执行窗口预填 {alias}" : "已保留当前执行草稿或任务。";
         }
         if (action == TopologyAction.Terminal)
         {

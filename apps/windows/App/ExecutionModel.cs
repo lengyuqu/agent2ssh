@@ -154,6 +154,18 @@ internal static class ExecutionModel
         return string.Join("\n", lines);
     }
 
+    internal static SharedHostRoute? ResolveEntryRoute(HostEntry requested, SharedHostRoute? bound,
+        HostEntry[] hosts, HostProxy[] proxies)
+    {
+        var mapped = SharedHostRoute.Create(requested.Name, hosts, proxies);
+        if (mapped == null || !SharedHostRoute.SameConnection(requested, mapped.Host) ||
+            mapped.Profiles.Any(profile => hosts.Count(host => host.Name == profile.Name) != 1) ||
+            mapped.Proxies.Any(proxy => proxies.Count(item => item.Id == proxy.Id) != 1) ||
+            bound != null && (bound.Host.Name != requested.Name || !bound.Matches(hosts, proxies)))
+            return null;
+        return bound ?? mapped;
+    }
+
     internal static string[] MatchingHosts(HostEntry[] hosts, string? group, string? tag) => hosts
         .Where(item => (group == null || item.Group == group) &&
             (tag == null || (item.Tags ?? []).Contains(tag, StringComparer.Ordinal)))
@@ -186,4 +198,72 @@ internal static class ExecutionModel
         if (tags.Length > 0) return new { tags, command, timeout_secs = timeoutSecs };
         return new { host, command, timeout_secs = timeoutSecs };
     }
+}
+
+internal enum ExecutionDraftChoice { Keep, StartNew, Carry }
+
+internal sealed record ExecutionDraftInput(string Command, string Stdin, bool FileInput, string StdinPath,
+    string Timeout, string OutputLimit, bool Force, bool HasPreview)
+{
+    internal bool HasDraft => Command.Length != 0 || Stdin.Length != 0 || FileInput || StdinPath.Length != 0 ||
+        Timeout.Length != 0 || OutputLimit.Length != 0 || Force || HasPreview;
+
+    internal bool RequiresChoice(bool samePosition, string? prefill) =>
+        HasDraft && (!samePosition || prefill != null && prefill != Command);
+
+    internal static string NextCommand(string current, string? prefill, ExecutionDraftChoice choice) =>
+        choice == ExecutionDraftChoice.Keep ? current :
+        prefill ?? (choice == ExecutionDraftChoice.StartNew ? "" : current);
+}
+
+
+internal enum ExecutionBatchChoice { Cancel, Visible, All }
+
+internal sealed record ExecutionBatchSelection(string[] All, string[] Visible)
+{
+    internal static ExecutionBatchSelection Create(IEnumerable<string> selected, IEnumerable<string> shown)
+    {
+        var all = selected.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        return new(all, all.Intersect(shown, StringComparer.Ordinal).ToArray());
+    }
+
+    internal bool SameAs(ExecutionBatchSelection other) => All.SequenceEqual(other.All, StringComparer.Ordinal) &&
+        Visible.SequenceEqual(other.Visible, StringComparer.Ordinal);
+}
+
+internal sealed class ExecutionBatchScope
+{
+    private readonly ExecutionBatchSelection selection;
+    internal ExecutionBatchChoice Choice { get; }
+    internal SharedHostRoute[] AllRoutes { get; }
+    internal string[] Targets { get; }
+    internal ExpectedExecRoute[] Routes { get; }
+    internal string Label => Choice == ExecutionBatchChoice.Visible ? "仅可见" : "全部已选";
+
+    private ExecutionBatchScope(ExecutionBatchSelection selection, SharedHostRoute[] routes, ExecutionBatchChoice choice)
+    {
+        this.selection = selection;
+        Choice = choice;
+        AllRoutes = routes;
+        Targets = choice == ExecutionBatchChoice.Visible ? selection.Visible : selection.All;
+        Routes = routes.Where(route => Targets.Contains(route.Host.Name, StringComparer.Ordinal))
+            .Select(route => route.Expectation).ToArray();
+    }
+
+    internal static ExecutionBatchScope? Create(ExecutionBatchSelection selection, SharedHostRoute[] routes,
+        ExecutionBatchChoice choice)
+    {
+        if (choice == ExecutionBatchChoice.Cancel || selection.All.Length == 0 ||
+            choice == ExecutionBatchChoice.Visible && selection.Visible.Length == 0 ||
+            !selection.All.SequenceEqual(routes.Select(route => route.Host.Name), StringComparer.Ordinal)) return null;
+        return new(selection, routes, choice);
+    }
+
+    internal bool IsCurrent(ExecutionBatchSelection selected, HostEntry[] hosts, HostProxy[] proxies) =>
+        selection.SameAs(selected) && AllRoutes.All(route => route.Matches(hosts, proxies));
+
+    internal ExecMultiRequest Request(string command, bool force, int? timeout) =>
+        new(Targets, command, force, timeout) { ExpectedRoutes = Routes };
+
+    internal object Preview(string command, int? timeout) => ExecutionModel.PreviewRequest(command, Targets, null, [], timeout);
 }

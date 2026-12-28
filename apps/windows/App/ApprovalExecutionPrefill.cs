@@ -87,7 +87,7 @@ public sealed partial class MainWindow
                 if (!destination.Route.Matches(latest.Hosts, latest.Proxies))
                     throw new InvalidOperationException("主机连接配置已变化，请重新核对审批目标。");
 
-                var window = current ?? ExecutionWindow.Show(source, latest.Hosts, null);
+                var window = current ?? ExecutionWindow.Show(source, latest.Hosts);
                 window.ApplyApprovalPrefill(latest.Route, latest.Hosts, latest.Proxies, command, keepStdin);
                 applied = true;
             }
@@ -128,22 +128,22 @@ public sealed partial class MainWindow
 public sealed partial class ExecutionWindow
 {
     internal sealed record ApprovalPrefillInput(int Revision, string? Target, string Command, string Stdin,
-        string StdinPath, bool FileInput, bool Force)
+        string StdinPath, bool FileInput, bool Force, bool Draft)
     {
         internal bool HasStdin => FileInput || Stdin.Length != 0 || StdinPath.Length != 0;
-        internal bool HasDraft => Command.Length != 0 || HasStdin || Force;
+        internal bool HasDraft => Draft;
     }
 
-    internal string? ApprovalPrefillRefusal(DaemonClient source)
+    internal string? ApprovalPrefillRefusal(DaemonClient source, bool allowPreview = false)
     {
         if (closed || client != source) return "执行工作台绑定的服务已变化。";
-        if (!ready || running != null || previewing || choosingCapture || choosingStdin || loadingStdin || confirmingSingleBackground)
+        if (!ready || DraftTransitionBusy || previewing && !allowPreview)
             return "执行工作台正在处理请求，已保留当前草稿和任务。";
         return null;
     }
 
     internal ApprovalPrefillInput ReadApprovalPrefillInput() => new(previewGeneration, CurrentStdinScope()?.Host,
-        CommandInput.Text, StdinBox.Text, stdinPathText, fileInput, ForceToggle.IsChecked == true);
+        CommandInput.Text, StdinBox.Text, stdinPathText, fileInput, ForceToggle.IsChecked == true, ReadDraftInput().HasDraft);
 
     internal bool CanKeepApprovalStdin(SharedHostRoute requested, HostEntry[] currentHosts, HostProxy[] currentProxies) =>
         CurrentStdinScope() == (false, requested.Host.Name) &&
@@ -152,24 +152,13 @@ public sealed partial class ExecutionWindow
     internal void ApplyApprovalPrefill(SharedHostRoute route, HostEntry[] currentHosts, HostProxy[] currentProxies,
         string command, bool keepStdin)
     {
-        if (!keepStdin)
+        var position = ReadDraftPosition() with { Mode = 0, Local = false, Host = route.Host.Name, Capture = null };
+        ApplyDraft(position, command, ExecutionDraftChoice.Carry, resetInput: !keepStdin, updateDirectory: () =>
         {
-            StdinBox.Text = "";
-            fileInput = false;
-            stdinScope = null;
-            ForgetStdinFile("");
-            SetStdinPath("");
-        }
-        ++proxyGeneration;
-        RefreshHosts(currentHosts, currentProxies);
-        routeProxiesLoaded = true;
-        captureSelection = null;
-        LocalMode.IsChecked = false;
-        ModeTabs.SelectedIndex = 0;
-        SingleTarget.SelectedItem = route.Host.Name;
-        ForceToggle.IsChecked = false;
-        CommandInput.Text = command;
-        InvalidatePreview();
+            ++proxyGeneration;
+            RefreshHosts(currentHosts, currentProxies);
+            ForceToggle.IsChecked = false;
+        });
         ResultStatus.Text = $"已预填 {route.Host.Name} 的执行草稿。";
         AutomationProperties.SetHelpText(ResultStatus, ResultStatus.Text);
         Activate();

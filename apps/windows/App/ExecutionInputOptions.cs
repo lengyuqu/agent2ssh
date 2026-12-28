@@ -49,14 +49,14 @@ public sealed partial class ExecutionWindow
     private void PaintExecutionInput(bool container)
     {
         var scope = CurrentStdinScope();
-        if (fileInput && stdinScope != scope)
+        if (ModeTabs.SelectedIndex != 2 && fileInput && stdinScope != scope)
         {
             ForgetStdinFile("执行目标已变化，请为当前目标重新选择文件，或清除标准输入。");
             SetStdinPath("");
             stdinScope = scope;
         }
 
-        bool editable = running == null && !choosingStdin && !choosingCapture;
+        bool editable = !DraftTransitionBusy;
         StdinBox.Visibility = fileInput ? Visibility.Collapsed : Visibility.Visible;
         StdinBox.IsEnabled = editable && !container;
         StdinUseFile.Visibility = fileInput ? Visibility.Collapsed : Visibility.Visible;
@@ -81,7 +81,7 @@ public sealed partial class ExecutionWindow
             note += " 请清除标准输入后运行。";
         SetInputLabel(StdinInputNotice, note);
 
-        OutputLimitBox.IsEnabled = OutputLimitUnitBox.IsEnabled = editable;
+        TimeoutBox.IsEnabled = OutputLimitBox.IsEnabled = OutputLimitUnitBox.IsEnabled = editable;
         SetInputLabel(OutputLimitNotice, GetOutputLimit(out _) ? outputUnitNotice : OutputLimitProblem());
     }
 
