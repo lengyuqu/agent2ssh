@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RemoteWorkflowPicker: View {
     let local: Workspace
+    var showFileButton: Bool = true
     var onPresentationChange: (Bool) -> Void = { _ in }
     @Environment(\.scenePhase) private var scenePhase
     @State private var presented = false
