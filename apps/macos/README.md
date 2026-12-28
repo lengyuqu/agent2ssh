@@ -201,6 +201,7 @@ app="$PWD/apps/macos/.build/Agent2SSH Native.app"
 codesign --verify --deep --strict "$app"
 apps/macos/scripts/smoke.py --app "$app"
 apps/macos/scripts/smoke.py --app "$app" --faults
+python3 -B apps/macos/scripts/m075-files-live.py --app "$app"  # 真实 SSH，覆盖前复核、过期拖放和双向字节比对
 python3 -B apps/macos/scripts/sftp-smoke.py --app "$app"  # Python 需已安装 websocket-client
 python3 -B apps/macos/scripts/m5-remote-workflow.py --app "$app" --swift-live  # Python 需已安装 websocket-client
 python3 -B apps/macos/scripts/m5-terminal-layout.py --app "$app"
