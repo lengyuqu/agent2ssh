@@ -50,6 +50,8 @@ public sealed partial class MainWindow
     private TerminalTabDrag? terminalTabDrag;
     private TerminalTabGroup? terminalTabDropTarget;
     private long terminalTabMoveVersion;
+    private long terminalTabActivationVersion;
+    private bool terminalTabWindowInactive;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct TabScreenPoint { internal int X, Y; }
@@ -117,7 +119,15 @@ public sealed partial class MainWindow
         TerminalPage.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => InvalidateTerminalTabMoves());
         Activated += (_, e) =>
         {
-            if (e.WindowActivationState == WindowActivationState.Deactivated) InvalidateTerminalTabMoves();
+            // WinUI can briefly deactivate the owner between MenuFlyout.Opening
+            // and Click. Retain the frozen menu targets, but always cancel a
+            // pointer drag and invalidate any verification already in flight.
+            terminalTabWindowInactive = e.WindowActivationState == WindowActivationState.Deactivated;
+            if (terminalTabWindowInactive)
+            {
+                terminalTabActivationVersion++;
+                CancelTerminalTabDrag();
+            }
         };
 
         void CancelIfCaptured(PointerRoutedEventArgs e)
@@ -220,7 +230,10 @@ public sealed partial class MainWindow
 
     private async Task VerifyAndMoveTerminalTab(TerminalTabIntent intent, TerminalTabGroup target)
     {
-        if (!CanMoveTerminalTab(intent, target)) return;
+        long activation = terminalTabActivationVersion;
+        bool Current() => !terminalTabWindowInactive && activation == terminalTabActivationVersion &&
+            CanMoveTerminalTab(intent, target);
+        if (!Current()) return;
         var source = intent.Source;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         try
@@ -232,10 +245,10 @@ public sealed partial class MainWindow
         }
         catch (Exception error)
         {
-            if (CanMoveTerminalTab(intent, target)) WarnTab(source.Active, RegisteredTerminalError(error));
+            if (Current()) WarnTab(source.Active, RegisteredTerminalError(error));
             return;
         }
-        if (!CanMoveTerminalTab(intent, target)) return;
+        if (!Current()) return;
         InvalidateTerminalTabMoves();
         MoveTerminalTab(source, target);
     }
