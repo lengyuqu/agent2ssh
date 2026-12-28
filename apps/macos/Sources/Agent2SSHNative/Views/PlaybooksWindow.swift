@@ -24,7 +24,7 @@ final class PlaybooksWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = workspace.remoteServiceName.map { L("Playbooks · \($0)") } ?? "Playbooks — Agent2SSH"
+        window.title = workspace.remoteServiceName.map { L("剧本 · \($0)") } ?? L("剧本 — Agent2SSH")
         window.minSize = NSSize(width: 900, height: 560)
         window.isReleasedWhenClosed = false
         window.center()
@@ -77,12 +77,12 @@ final class PlaybooksCoordinator {
     ///   target unset rather than aiming a playbook at the wrong machine.
     func launch(host: String? = nil) {
         guard let workspace else { return }
+        paletteTask?.cancel()
         if store == nil {
             let created = PlaybookStore()
             created.bind(workspace, revision: workspace.hostRevision, canWrite: workspace.canWritePlaybooks)
             store = created
             created.attachWorkRecovery(workspace.workRecovery)
-            Task { await created.reload() }
         } else if let store {
             store.bind(workspace, revision: workspace.hostRevision, canWrite: workspace.canWritePlaybooks)
         }
@@ -94,7 +94,10 @@ final class PlaybooksCoordinator {
                 store.runHost = nil
             }
             if store.documents.isEmpty, !store.loading {
-                Task { await store.reload() }
+                Task {
+                    guard store.documents.isEmpty, !store.loading else { return }
+                    await store.reload()
+                }
             }
         }
         showWindow()
@@ -232,7 +235,7 @@ struct PlaybooksWindow: View {
     private var titleBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "text.book.closed").foregroundStyle(.secondary)
-            Text(workspace.remoteServiceName.map { L("Playbooks · \($0)") } ?? L("Playbooks")).font(.headline)
+            Text(workspace.remoteServiceName.map { L("剧本 · \($0)") } ?? L("剧本")).font(.headline)
             Text(L("daemon 上的剧本；保存通过 JSON 接口，不直接写 playbooks.toml"))
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
@@ -316,7 +319,7 @@ struct PlaybooksWindow: View {
             Button(L("用我的草稿覆盖"), role: .destructive) { confirm(prompt) }
             Button(L("取消并保留草稿"), role: .cancel) { store.cancelPending() }
         case .run(let plan):
-            Button(L("运行（只发送一次）")) { confirm(prompt) }
+            Button(L("确认正式运行")) { confirm(prompt) }
                 .accessibilityIdentifier("playbook-run-confirm")
             Button(L("取消"), role: .cancel) { store.cancelPending() }
             Text(L("目标：\(plan.host)"))
@@ -527,6 +530,14 @@ private struct PlaybookDetailPane: View {
                     .font(.caption)
                     .foregroundStyle(store.hasUnsavedChanges ? .orange : .secondary)
                     .accessibilityIdentifier("playbook-dirty-state")
+                if let version = store.storedVersion {
+                    Text(L("已保存版本：\(String(version.prefix(12)))"))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .help(version)
+                        .accessibilityIdentifier("playbook-saved-version")
+                }
             }
             Spacer()
             Picker(L("编辑方式"), selection: Binding(get: { store.editorMode },
@@ -565,6 +576,8 @@ private struct PlaybookDetailPane: View {
             return store.yamlError != nil ? L("YAML 有语法错误，尚未应用") : L("YAML 有未应用的修改")
         }
         if store.hasUnsavedChanges { return L("有未保存的修改") }
+        guard let stored = store.storedCopyOfOpenPlaybook else { return L("尚未确认服务端版本") }
+        guard stored == store.draft?.original else { return L("服务端版本已变化，请重新选择此剧本。") }
         return store.hasYAMLSource ? L("展开后的剧本与服务端一致，YAML 原文仅在客户端保留") : L("与服务端一致")
     }
 
@@ -1050,7 +1063,7 @@ private struct PlaybookPreviewSection: View {
                 Button {
                     Task { await store.runDryRun() }
                 } label: {
-                    Label(L("预演（dry-run）"), systemImage: "doc.text.magnifyingglass")
+                    Label(L("预演命令"), systemImage: "doc.text.magnifyingglass")
                 }
                 .disabled(store.dryRunning || store.draft == nil || store.previewNeedsSave)
                 .help(store.previewGuardUnavailableReason
@@ -1205,7 +1218,7 @@ private struct PlaybookRunSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(L("运行")).font(.headline)
+                Text(L("正式运行")).font(.headline)
                 Text(L("目标只能是 SSH 主机；本机、本机环境、容器与终端都不是剧本的运行目标。"))
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
@@ -1213,7 +1226,7 @@ private struct PlaybookRunSection: View {
                 Button {
                     store.requestRun()
                 } label: {
-                    Label(store.running ? L("运行中…") : L("运行剧本…"), systemImage: "play.fill")
+                    Label(store.running ? L("运行中…") : L("正式运行…"), systemImage: "play.fill")
                         .frame(minWidth: 108)
                 }
                 .buttonStyle(.borderedProminent)
@@ -1274,6 +1287,14 @@ private struct PlaybookRunSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("playbook-run-error")
+            }
+
+            if workspace.supportsShared("playbooks.runs") {
+                Text(L("当前服务保留的正式运行也可在任务历史中查看。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("playbook-run-history-note")
             }
 
             if let result = store.runResult {

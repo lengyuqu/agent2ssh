@@ -49,7 +49,7 @@ enum SharedJobsSection: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .exec: L("后台执行")
         case .transfer: L("文件传输")
-        case .playbook: L("剧本运行")
+        case .playbook: L("剧本")
         }
     }
 }
@@ -104,29 +104,37 @@ struct BackgroundPlaybooksView: View {
     let workspace: Workspace
     var initialRun: UUID? = nil
     var paletteScope: RemotePaletteScope? = nil
-    @State private var rows: [BackgroundPlaybookSummary] = []
+    @State private var rows: [BackgroundPlaybookSummary]?
     @State private var selected: UUID?
     @State private var followInitial = true
     @State private var detail: BackgroundPlaybookRun?
     @State private var error: String?
 
+    private var canOpenEditor: Bool {
+        workspace.available && workspace.isPresentedService
+            && (workspace.remoteServiceName == nil || workspace.remoteOperationsSupported)
+            && paletteScope?.matches(workspace) != false
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L("剧本运行")).font(.headline)
-            if let error { Text(error).font(.caption).foregroundStyle(.orange) }
-            List(rows, selection: Binding(get: { selected }, set: {
-                followInitial = false
-                selected = $0
-                detail = nil
-            })) { row in
-                VStack(alignment: .leading) {
-                    Text(row.playbook).fontWeight(.medium)
-                    Text(row.host + " · " + (row.finished ? L("已结束") : L("运行中"))).font(.caption)
+            HStack {
+                Text(L("剧本运行历史")).font(.headline)
+                Spacer()
+                Button(L("管理剧本…"), systemImage: "text.book.closed") {
+                    guard canOpenEditor else { return }
+                    workspace.playbooks.launch()
                 }
-                .accessibilityIdentifier("playbook-run-row-\(row.id.uuidString.lowercased())")
-                .tag(row.id)
+                .disabled(!canOpenEditor)
+                .accessibilityIdentifier("playbook-run-history-editor")
             }
-            .accessibilityIdentifier("playbook-run-history")
+            Text(L("编辑器显示本次正式运行的结果。这里显示当前服务保留的运行记录，预演不会生成记录。"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("playbook-run-history-explanation")
+            if let error { Text(error).font(.caption).foregroundStyle(.orange) }
+            historyList
             if let detail {
                 Text(detail.runId.uuidString).font(.caption2.monospaced()).textSelection(.enabled)
                     .accessibilityIdentifier("playbook-run-history-id")
@@ -148,9 +156,10 @@ struct BackgroundPlaybooksView: View {
         .padding(12)
         .task(id: workspace.hostRevision) {
             let revision = workspace.hostRevision
-            rows = []
+            rows = nil
             selected = nil
             detail = nil
+            error = nil
             guard paletteScope?.matches(workspace) != false else {
                 error = L("导航来源已变化，请重新选择。")
                 return
@@ -177,6 +186,33 @@ struct BackgroundPlaybooksView: View {
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
+        }
+    }
+
+    @ViewBuilder private var historyList: some View {
+        if let rows {
+            if rows.isEmpty {
+                ContentUnavailableView(L("暂无剧本运行记录"), systemImage: "clock")
+                    .accessibilityIdentifier("playbook-run-history-empty")
+            } else {
+                List(rows, selection: Binding(get: { selected }, set: {
+                    followInitial = false
+                    selected = $0
+                    detail = nil
+                })) { row in
+                    VStack(alignment: .leading) {
+                        Text(row.playbook).fontWeight(.medium)
+                        Text(row.host + " · " + (row.finished ? L("已结束") : L("运行中"))).font(.caption)
+                    }
+                    .accessibilityIdentifier("playbook-run-row-\(row.id.uuidString.lowercased())")
+                    .tag(row.id)
+                }
+                .accessibilityIdentifier("playbook-run-history")
+            }
+        } else if error == nil && workspace.supportsShared("playbooks.runs") {
+            ProgressView(L("正在读取运行记录…"))
+                .controlSize(.small)
+                .accessibilityIdentifier("playbook-run-history-loading")
         }
     }
 }

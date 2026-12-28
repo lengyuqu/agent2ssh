@@ -103,6 +103,17 @@ final class PlaybookStore {
     /// The name the draft was loaded under. Differs from `draft.name` after a
     /// rename, which is how "save as" is detected.
     private(set) var loadedName: String?
+
+    /// The selected playbook in the most recent service response.
+    var storedCopyOfOpenPlaybook: PlaybookDocument? {
+        guard let loadedName else { return nil }
+        return documents.first { $0.name == loadedName }
+    }
+
+    var storedVersion: String? {
+        storedCopyOfOpenPlaybook?.contentVersion
+    }
+
     /// Form or YAML. Switching modes never drops what the other mode holds.
     var editorMode: PlaybookEditorMode = .form
     /// The YAML editor's text. Authoritative while `.yaml` is active.
@@ -188,7 +199,7 @@ final class PlaybookStore {
             case .regenerateYAML: L("替换当前 YAML 原文？")
             case .replaceFormFromYAML: L("用 YAML 替换当前表单？")
             case .conflict(let name, _): L("「\(name)」已被其他客户端修改")
-            case .run: L("确认运行这个剧本？")
+            case .run: L("确认在目标主机运行剧本？")
             }
         }
 
@@ -338,6 +349,9 @@ final class PlaybookStore {
             guard expected == generation, self.revision == revision else { return }
             documents = rows
             loading = false
+            if let original = draft?.original, storedCopyOfOpenPlaybook != original {
+                invalidatePreview(clearResult: false)
+            }
             // A draft whose playbook disappeared from the server is not
             // re-created here: the list is the fact, and the draft says so.
             if let loadedName, !rows.contains(where: { $0.name == loadedName }),
@@ -1104,9 +1118,7 @@ final class PlaybookStore {
             guard expected == generation, self.revision == revision else { return }
             // The daemon's answer is what is shown, and the list is re-read so
             // every other row is current too.
-            let rows = (try? await service.listPlaybooks()) ?? stored.map { row in
-                row.name == saved.name ? saved : row
-            }
+            let rows = await readback(afterSaving: saved, from: service)
             guard expected == generation, self.revision == revision else { return }
             documents = rows
             let normalized = rows.first { $0.name == saved.name } ?? saved
@@ -1137,6 +1149,19 @@ final class PlaybookStore {
                 noticeIsError = true
             }
         }
+    }
+
+    private func readback(afterSaving saved: PlaybookDocument, from service: any PlaybookService) async -> [PlaybookDocument] {
+        if let rows = try? await service.listPlaybooks() { return rows }
+        // A successful write response includes the stored definition. Keep it
+        // visible if the subsequent list request fails.
+        var rows = documents
+        if let index = rows.firstIndex(where: { $0.name == saved.name }) {
+            rows[index] = saved
+        } else {
+            rows.append(saved)
+        }
+        return rows
     }
 
     private func reconcileAfterLostReply() async {
@@ -1175,15 +1200,6 @@ final class PlaybookStore {
         }
         pendingTargetFingerprint = nil
         pending = .delete(name: name)
-    }
-
-    /// The draft's own saved copy, as the daemon last returned it.
-    ///
-    /// Used by the conflict check: a *different* stored document is a conflict,
-    /// the same one is not.
-    private var storedCopyOfOpenPlaybook: PlaybookDocument? {
-        guard let loadedName else { return nil }
-        return documents.first { $0.name == loadedName }
     }
 
     func confirmDelete() async {
@@ -1509,7 +1525,7 @@ final class PlaybookStore {
 
     /// The user accepted an overwrite of a playbook another client changed.
     private func forceSaveAfterConflict(expected target: PlaybookDocument) async {
-        guard !busy, !hasUnappliedYAMLChanges, let draft, let service, let revision else { return }
+        guard canWrite, !busy, !hasUnappliedYAMLChanges, let draft, let service, let revision else { return }
         let document = draft.document
         guard document.name == target.name else { return }
         let expected = generation
@@ -1517,7 +1533,7 @@ final class PlaybookStore {
         do {
             let saved = try await service.savePlaybook(document, expected: target)
             guard expected == generation, self.revision == revision else { return }
-            let rows = (try? await service.listPlaybooks()) ?? documents
+            let rows = await readback(afterSaving: saved, from: service)
             guard expected == generation else { return }
             documents = rows
             let normalized = rows.first { $0.name == saved.name } ?? saved
@@ -1666,6 +1682,15 @@ struct PlaybookRunPlan: Equatable, Identifiable, Sendable {
 }
 
 // MARK: - Fingerprints
+
+extension PlaybookDocument {
+    /// A reproducible identifier for the returned definition.
+    var contentVersion: String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode(raw)).map(RemoteTextEncoding.sha256Hex)
+    }
+}
 
 extension JSONValue {
     /// A stable text form, for "is this the same document" questions.
