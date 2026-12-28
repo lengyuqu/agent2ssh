@@ -50,7 +50,7 @@ function Test-WuxNewHostForm {
     Assert-View ((Wux-Visible OfflineDemoLabel) -and !(Wux-Visible WorkspaceAddHost)) 'Explicit demo shows a persistent offline label'
     Invoke-Button CloseOfflineDemo
     Wait-Review {
-        (Get-Control WorkspaceAddHost).Current.HasKeyboardFocus -and !(Wux-Visible OfflineDemoBanner)
+        (Get-Control WorkspaceAddHost).Current.HasKeyboardFocus -and !(Wux-Visible OfflineDemoLabel)
     } 'Leaving demo restores first use'
     Invoke-Button WorkspaceAddHost
     Wait-Control HostAliasInput

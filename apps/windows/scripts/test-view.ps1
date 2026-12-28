@@ -111,7 +111,7 @@ function Open-TestOfflineDemo {
     Invoke-Button PageMenu
     Invoke-Button OpenOfflineDemo
     Wait-Review {
-        (Get-Control OfflineDemoBanner) -and (Get-Label PreviewStatus) -like '*回读成功*'
+        (Get-Control OfflineDemoLabel) -and (Get-Label PreviewStatus) -like '*回读成功*'
     } 'Explicit offline demo and VT readback'
 }
 
@@ -260,8 +260,14 @@ function Fixture-Request([string]$route, [hashtable]$body) {
     Invoke-RestMethod @request
 }
 function Read-PtyId([string]$alias) {
-    if (Get-Control ActivityTab) { Invoke-Button ActivityTab }
-    else { Invoke-Button PageMenu; Invoke-Button MenuActivity }
+    # Wait for a newly attached terminal to finish placing its input control.
+    # Normal activity navigation may resume Audit or Jobs. Use the explicit
+    # Events destination to read the session in every layout.
+    Wait-Review { (Get-Control Input) -or (Get-Control SessionInfo) } "No terminal or activity view for $alias"
+    if (!(Get-Control SessionInfo)) {
+        Invoke-Button PageMenu
+        Invoke-Button MenuActivityEvents
+    }
     Wait-Review { (Get-Label SessionInfo) -like "$alias*已收到远端输出*PTY  *" } "$alias connected"
     $info = Get-Label SessionInfo
     if ($info -notmatch 'PTY  ([a-f0-9-]{36})') { throw "$alias did not report a terminal ID / $($info -replace "\n",' | ')" }

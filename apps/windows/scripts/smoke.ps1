@@ -28,7 +28,7 @@ function Start-OfflinePreview($Process) {
             $window = [System.Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
             $menu = Find-Control $window 'PageMenu'
             if ($menu -and (Find-Control $window 'WorkspaceWelcomeTitle')) {
-                if (Find-Control $window 'OfflineDemoBanner') { throw 'Offline demo was opened at startup' }
+                if (Find-Control $window 'OfflineDemoLabel') { throw 'Offline demo was opened at startup' }
                 $menu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
                 $item = $null
                 for ($i = 0; $i -lt 35 -and !$item; $i++) {
@@ -112,7 +112,7 @@ try {
         try {
             Start-OfflinePreview $app
             $window = Wait-Preview $app 1 -MissingLibrary:$missing
-            if (!(Find-Control $window 'OfflineDemoBanner')) { throw 'Offline preview badge unavailable' }
+            if (!(Find-Control $window 'OfflineDemoLabel')) { throw 'Offline preview badge unavailable' }
             if (!$missing) {
                 foreach ($file in 'ghostty-vt.dll','coreclr.dll','Microsoft.UI.Xaml.dll','Microsoft.Graphics.Canvas.dll') {
                     $module = $app.Modules | Where-Object ModuleName -EQ $file
