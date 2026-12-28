@@ -95,6 +95,29 @@ struct TerminalFileConflict: Sendable {
         let source: Snapshot
         let destination: Snapshot
 
+        enum SizeDifference: Equatable {
+            case same, sourceLarger(UInt64), destinationLarger(UInt64), unknown
+        }
+
+        enum ModificationOrder: Equatable {
+            case same, sourceNewer, destinationNewer, unknown
+        }
+
+        var contentsMatch: Bool { source.fingerprint == destination.fingerprint }
+
+        var sizeDifference: SizeDifference {
+            guard let from = source.entry.size, let to = destination.entry.size else { return .unknown }
+            if from == to { return .same }
+            return from > to ? .sourceLarger(from - to) : .destinationLarger(to - from)
+        }
+
+        var modificationOrder: ModificationOrder {
+            guard let from = source.entry.modifiedUnix, let to = destination.entry.modifiedUnix,
+                  from.isFinite, to.isFinite else { return .unknown }
+            if from == to { return .same }
+            return from > to ? .sourceNewer : .destinationNewer
+        }
+
         var condition: DirectoryCopyCondition {
             DirectoryCopyCondition(source: source.version, overwriteHash: destination.fingerprint,
                                    destination: destination.version)

@@ -621,10 +621,18 @@ import Testing
     #expect(source.contains("} else if let task = files.task {"))
     // Folding and cancelling are different controls, never the same gesture.
     let folded = try #require(source.range(of: "private func foldedQueueBar"))
-    let foldedBody = source[folded.lowerBound...].prefix(1_600)
-    #expect(foldedBody.contains("file-cancel-transfer-folded"))
-    #expect(foldedBody.contains("RegionFoldButton(region: .queue, shown: false)"))
-    #expect(!foldedBody.contains(".onTapGesture"), "折叠区不应把点击当成取消或收起")
+    let actions = try #require(source[folded.upperBound...].range(of: "private func foldedQueueActions"))
+    let end = try #require(source[actions.upperBound...].range(of: "private func locateTransfer"))
+    let foldedBody = source[folded.lowerBound..<actions.lowerBound]
+    let actionBody = source[actions.lowerBound..<end.lowerBound]
+    #expect(foldedBody.contains("foldedQueueActions(task)"))
+    #expect(foldedBody.contains("foldedQueueActions(task, includeFold: false)"))
+    #expect(actionBody.contains("file-cancel-transfer-folded"))
+    #expect(actionBody.contains("if files.task?.id == task.id { files.cancelTransfer() }"))
+    for body in [foldedBody, actionBody] {
+        #expect(body.contains("RegionFoldButton(region: .queue, shown: false) { layout.set(.queue, shown: true) }"))
+        #expect(!body.contains(".onTapGesture"), "折叠区不应把点击当成取消或收起")
+    }
 }
 
 /// The file list must render the three columns and never invent a timestamp the

@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// Per-pane, per-side sort choice. Each browser owns its own value, so local
 /// and remote lists sort independently and keep their choice across reloads,
@@ -106,13 +107,10 @@ enum FileEntrySort {
 }
 
 /// The frozen identity of an in-app drag between the two columns of one file
-/// panel. Everything the destination needs to reject a stale gesture travels
-/// with the drag: which pane and session it came from, which connection and
-/// directory were settled when it started, and which file identities were
-/// dragged. No path is ever re-derived from the current UI state.
+/// panel. The pane, attachment, paths and file names are captured at the
+/// source so the drop and confirmation can check them against live state.
 struct FileDragPayload: Codable, Sendable {
     static let version = 2
-    static let typeIdentifier = "public.data"
 
     let version: Int
     let paneID: UUID
@@ -145,6 +143,123 @@ struct FileDragPayload: Codable, Sendable {
 
     func encode() -> Data? {
         try? JSONEncoder().encode(self)
+    }
+}
+
+/// Each file pane owns a gesture. Dropping on the opposite column only
+/// stages a confirmation. No file data or paths travel via the pasteboard.
+@MainActor @Observable
+final class FilePaneDrop {
+    struct Scope: Equatable {
+        let paneID: UUID
+        let sessionID: UUID
+        let revision: UUID
+        let workspaceInstance: UUID
+        let daemonInstance: String?
+        let service: String?
+        let localDirectory: Data
+        let remoteDirectory: Data
+        let managed: Bool
+
+        func directory(_ side: FileSide) -> Data {
+            side == .local ? localDirectory : remoteDirectory
+        }
+    }
+
+    struct Gesture {
+        let id = UUID()
+        let scope: Scope
+        let payload: FileDragPayload
+        let entries: [FileEntry]
+
+        var target: FileSide { payload.side.other }
+
+        func matches(_ plan: FileTransferPlan) -> Bool {
+            plan.direction == payload.side &&
+                Data(plan.source.utf8) == scope.directory(payload.side) &&
+                Data(plan.destination.utf8) == scope.directory(target) &&
+                entries.count == plan.entries.count &&
+                zip(entries, plan.entries).allSatisfy { frozen, current in
+                    frozen.id == current.id && frozen.kind == current.kind &&
+                        FileVersionHint(frozen) == FileVersionHint(current)
+                }
+        }
+    }
+
+    private enum Phase {
+        case dragging(Gesture)
+        case confirming(Gesture)
+
+        var gesture: Gesture {
+            switch self {
+            case .dragging(let gesture), .confirming(let gesture): gesture
+            }
+        }
+    }
+
+    private var phase: Phase?
+    private(set) var hoveredSide: FileSide?
+
+    var confirmation: Gesture? {
+        if case .confirming(let gesture) = phase { return gesture }
+        return nil
+    }
+
+    func begin(_ payload: FileDragPayload, plan: FileTransferPlan, scope: Scope) -> Gesture? {
+        guard confirmation == nil else { return nil }
+        cancel()
+        let gesture = Gesture(scope: scope, payload: payload, entries: plan.entries)
+        guard payload.paneID == scope.paneID, payload.sessionID == scope.sessionID,
+              payload.revision == scope.revision, !plan.entries.isEmpty,
+              plan.entries.map(\.id) == payload.names.map({ Data($0.utf8) }),
+              Data(payload.directory.utf8) == scope.directory(payload.side),
+              Data(payload.destination.utf8) == scope.directory(gesture.target),
+              gesture.matches(plan) else { return nil }
+        phase = .dragging(gesture)
+        return gesture
+    }
+
+    func candidate(for side: FileSide, current: Scope?) -> Gesture? {
+        guard case .dragging(let gesture) = phase, gesture.target == side, gesture.scope == current else { return nil }
+        return gesture
+    }
+
+    func hover(_ side: FileSide, current: Scope?) {
+        guard candidate(for: side, current: current) != nil else { leave(side); return }
+        if hoveredSide != side { hoveredSide = side }
+    }
+
+    func leave(_ side: FileSide) {
+        if hoveredSide == side { hoveredSide = nil }
+    }
+
+    @discardableResult
+    func finish(_ id: UUID, to side: FileSide, current: Scope?) -> Gesture? {
+        guard case .dragging(let gesture) = phase, gesture.id == id else { return nil }
+        guard gesture.target == side, gesture.scope == current else { cancel(); return nil }
+        hoveredSide = nil
+        phase = .confirming(gesture)
+        return gesture
+    }
+
+    func consumeConfirmation(_ id: UUID, current: Scope?) -> Gesture? {
+        guard let gesture = confirmation, gesture.id == id else { return nil }
+        cancel()
+        return gesture.scope == current ? gesture : nil
+    }
+
+    /// Return whether the pointer had already dropped, so only a cancelled
+    /// confirmation needs a status message.
+    func invalidate(unless current: Scope?) -> Bool {
+        guard let phase, phase.gesture.scope != current else { return false }
+        cancel()
+        if case .dragging = phase { return false }
+        return true
+    }
+
+    func cancel() {
+        phase = nil
+        hoveredSide = nil
     }
 }
 

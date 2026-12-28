@@ -191,6 +191,25 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
             targetError = nil
             return true
         }
+        guard canChangeEndpoints(workspace) else { return false }
+        if let host { pane.selectHost(host) }
+        else { pane.selectLocal() }
+        targetError = nil
+        return true
+    }
+
+    @discardableResult
+    func swapEndpoints(left: IndependentFilePaneModel, right: IndependentFilePaneModel) -> Bool {
+        let workspace = left.workspace
+        guard left === self.left, right === self.right, workspace.fileBrowser === self else { return false }
+        if let issue = left.swapIssue(with: right) { return refuse(issue.message, workspace: workspace) }
+        guard canChangeEndpoints(workspace), left.swapEndpoints(with: right) else { return false }
+        paletteLocation = nil
+        targetError = nil
+        return true
+    }
+
+    private func canChangeEndpoints(_ workspace: Workspace) -> Bool {
         if transfer != nil || workspace.sharedFiles.hasBrowserBatchPreview ||
             workspace.managedFileBatches.runs.contains(where: { $0.running || $0.activeCount > 0 }) {
             return refuse(L("请先处理文件传输或传输预览，再切换文件端点。"), workspace: workspace)
@@ -204,9 +223,6 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
                 return refuse(L("请先保存或关闭当前文件草稿，再切换文件端点。"), workspace: workspace)
             }
         }
-        if let host { pane.selectHost(host) }
-        else { pane.selectLocal() }
-        targetError = nil
         return true
     }
 
@@ -455,7 +471,7 @@ private struct BrowserStreamSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("SFTP · " + transfer.host).font(.title3)
             if let plan = transfer.plan {
-                Text(plan.source + " → " + plan.destination).textSelection(.enabled)
+                TransferQueuePlanPaths(plan: plan, host: transfer.host, identifier: "browser-stream-paths")
             } else if files.connected {
                 TerminalDirectoryRecoveryView(files: files)
             }
@@ -465,21 +481,30 @@ private struct BrowserStreamSheet: View {
                                              cancel: { files.cancelDirectoryPreview(); owner.dismiss() })
             } else {
                 if let task = files.task {
-                    Text(task.stateLabel).accessibilityIdentifier("browser-stream-state")
+                    let queue = TransferQueuePresentation(task: task, directoryRun: files.directoryRun)
+                    TransferQueueHeading(queue: queue, stopping: files.stopping, identifier: "browser-stream-state")
+                    TransferQueueRows(queue: queue, identifier: "browser-stream")
+                        .id(task.id)
+                        .frame(maxHeight: 260, alignment: .topLeading)
                 }
                 if let status = files.status { Text(status).textSelection(.enabled) }
-                if let progress = files.progress {
-                    ProgressView(value: Double(progress.bytes), total: Double(max(1, progress.total ?? 0)))
-                } else if files.running || (transfer.problem == nil && !files.connected) {
-                    ProgressView().controlSize(.small)
+                if files.task == nil {
+                    if let progress = files.progress, let total = progress.total, total > 0 {
+                        ProgressView(value: Double(min(progress.bytes, total)), total: Double(total))
+                    } else if files.running || (transfer.problem == nil && !files.connected) {
+                        ProgressView().controlSize(.small)
+                    }
                 }
                 HStack {
                     if files.canContinueDirectory {
                         Button(L("核对并继续")) { files.continueDirectoryTransfer() }
+                            .accessibilityIdentifier("browser-stream-continue")
                     }
                     Spacer()
                     if files.transferring {
-                        Button(L("取消传输")) { files.cancelTransfer() }.disabled(files.stopping)
+                        Button(files.stopping ? L("正在取消…") : L("取消传输")) { files.cancelTransfer() }
+                            .disabled(files.stopping)
+                            .accessibilityIdentifier("browser-stream-cancel")
                     } else {
                         Button(L("关闭")) { owner.dismiss() }.accessibilityIdentifier("browser-stream-close")
                     }

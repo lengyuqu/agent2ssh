@@ -10,7 +10,9 @@ enum FileSide: String, CaseIterable, Codable, Sendable {
 
 @MainActor @Observable
 final class FileBrowser {
-    var path: String
+    enum Navigation: Equatable { case visit, back, forward, refresh }
+
+    private(set) var path: String
     var draft: String
     var selection = Set<Data>()
     struct Reveal: Equatable {
@@ -34,12 +36,14 @@ final class FileBrowser {
     /// every `visible` access is caught without a profiling harness.
     @ObservationIgnored var sortComputations = 0
     private(set) var history: [String] = []
+    private(set) var forwardHistory: [String] = []
     private(set) var loading = false
     private(set) var error: String?
     /// A structured reason for the current error, so the view can tell a policy
     /// refusal from an I/O failure instead of matching on message text.
     private(set) var failure: DaemonError?
     private(set) var hasListing = false
+    private var listingLocationChanged = false
     @ObservationIgnored private var reading: Task<Void, Never>?
 
     init(path: String) {
@@ -54,7 +58,24 @@ final class FileBrowser {
         }
     }
 
-    var settled: Bool { hasListing && !loading && draft.utf8.elementsEqual(path.utf8) }
+    var hasPathDraft: Bool { !draft.utf8.elementsEqual(path.utf8) }
+
+    var settled: Bool { hasListing && !loading && !listingLocationChanged && !hasPathDraft }
+
+    var loadedAbsolutePath: String? {
+        guard hasListing, path.utf8.first == 47 else { return nil }
+        return path
+    }
+
+    var directoryAncestors: [String] {
+        guard let path = loadedAbsolutePath, path != "/" else { return [] }
+        // A slash followed by a combining mark can be one Swift Character.
+        // Split at the POSIX separator byte and keep the exact path prefixes.
+        let bytes = path.utf8
+        return ["/"] + bytes.indices.dropFirst().compactMap { index in
+            bytes[index] == 47 ? String(decoding: bytes[..<index], as: UTF8.self) : nil
+        }
+    }
 
     var selected: [FileEntry] { visible.filter { selection.contains($0.id) } }
 
@@ -74,26 +95,62 @@ final class FileBrowser {
     func load(_ destination: String, back: Bool = false, reveal target: Data? = nil,
               preservingDraftEdits: Bool = false, onFailure: (@MainActor (any Error) -> Void)? = nil,
               using read: @escaping @MainActor (String) async throws -> FileListing) {
+        load(destination, navigation: back ? .back : .visit, reveal: target,
+             preservingDraftEdits: preservingDraftEdits, onFailure: onFailure, using: read)
+    }
+
+    func load(_ destination: String, navigation: Navigation, reveal target: Data? = nil,
+              preservingDraftEdits: Bool = true, onFailure: (@MainActor (any Error) -> Void)? = nil,
+              using read: @escaping @MainActor (String) async throws -> FileListing) {
+        switch navigation {
+        case .back:
+            guard history.last?.utf8.elementsEqual(destination.utf8) == true else { return }
+        case .forward:
+            guard forwardHistory.last?.utf8.elementsEqual(destination.utf8) == true else { return }
+        case .refresh:
+            guard !loading, destination.utf8.elementsEqual(path.utf8) else { return }
+        case .visit: break
+        }
         reading?.cancel()
         loading = true
         error = nil
         failure = nil
+        let replacesDraft = navigation != .refresh || (!hasListing && !hasPathDraft)
         let submittedDraft = Data(draft.utf8)
         reading = Task { [weak self] in
             do {
                 let listing = try await read(destination)
                 guard let self, !Task.isCancelled else { return }
-                if !listing.path.utf8.elementsEqual(path.utf8) {
-                    if back { _ = history.popLast() }
-                    else if hasListing { history.append(path) }
+                let changedDirectory = !listing.path.utf8.elementsEqual(path.utf8)
+                if (navigation == .back || navigation == .forward || (navigation == .refresh && hasListing)),
+                   !listing.path.utf8.elementsEqual(destination.utf8) {
+                    if navigation == .refresh { listingLocationChanged = true }
+                    throw DaemonError(message: L("目录位置已变化：\(destination)"))
+                }
+                if changedDirectory {
+                    switch navigation {
+                    case .visit:
+                        if hasListing { history.append(path) }
+                        forwardHistory.removeAll()
+                    case .back:
+                        history.removeLast()
+                        forwardHistory.append(path)
+                    case .forward:
+                        forwardHistory.removeLast()
+                        history.append(path)
+                    case .refresh: break // The first listing can canonicalize its seed path.
+                    }
                     selection.removeAll()
                 } else {
                     selection.formIntersection(listing.entries.map(\.id))
                 }
                 path = listing.path
-                if !preservingDraftEdits || Data(draft.utf8) == submittedDraft { draft = listing.path }
+                if replacesDraft && (!preservingDraftEdits || Data(draft.utf8) == submittedDraft) {
+                    draft = listing.path
+                }
                 entries = listing.entries
                 hasListing = true
+                listingLocationChanged = false
                 if let target {
                     if let entry = listing.entries.first(where: { $0.id == target }) {
                         filter = ""
@@ -105,13 +162,25 @@ final class FileBrowser {
                     }
                 }
                 loading = false
+                reading = nil
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 self.error = error.localizedDescription
                 self.failure = error as? DaemonError
                 loading = false
+                reading = nil
                 onFailure?(error)
             }
+        }
+    }
+
+    func returnToListedDirectory() {
+        guard hasListing, hasPathDraft else { return }
+        cancelRead()
+        draft = path
+        if !listingLocationChanged {
+            error = nil
+            failure = nil
         }
     }
 
@@ -351,7 +420,12 @@ final class TerminalFiles {
     private(set) var transferring = false
     private(set) var stopping = false
     private(set) var progress: FileProgress?
-    private(set) var status: String?
+    // An unrelated notice (for example, skipping an identical file) must
+    // remain visible even if the previous transfer still owns its queue.
+    private(set) var showsFileNotice = false
+    private(set) var status: String? {
+        didSet { showsFileNotice = false }
+    }
     private(set) var failed = false
     /// The transfer this pane is running or last ran. Kept after completion so
     /// the summary can explain what happened, not just disappear.
@@ -456,15 +530,48 @@ final class TerminalFiles {
     func browser(_ side: FileSide) -> FileBrowser { side == .local ? local : remote }
 
     func loadInitial() {
-        if !local.hasListing && !local.loading { navigate(.local, local.path) }
-        if connected && !remote.hasListing && !remote.loading { navigate(.remote, remote.path) }
+        if !local.hasListing { refresh(.local) }
+        if !remote.hasListing { refresh(.remote) }
     }
 
-    func navigate(_ side: FileSide, _ path: String, back: Bool = false, reveal: Data? = nil) {
+    func navigate(_ side: FileSide, _ path: String, reveal: Data? = nil) {
+        // Batch completions and editor saves also call this with the listed path.
+        if reveal == nil && browser(side).path.utf8.elementsEqual(path.utf8) {
+            refresh(side)
+        } else {
+            loadDirectory(side, path, navigation: .visit, reveal: reveal)
+        }
+    }
+
+    func submitPath(_ side: FileSide) {
+        loadDirectory(side, browser(side).draft, navigation: .visit)
+    }
+
+    func goBack(_ side: FileSide) {
+        guard let destination = browser(side).history.last else { return }
+        loadDirectory(side, destination, navigation: .back)
+    }
+
+    func goForward(_ side: FileSide) {
+        guard let destination = browser(side).forwardHistory.last else { return }
+        loadDirectory(side, destination, navigation: .forward)
+    }
+
+    func refresh(_ side: FileSide) {
+        loadDirectory(side, browser(side).path, navigation: .refresh)
+    }
+
+    private func loadDirectory(_ side: FileSide, _ path: String, navigation: FileBrowser.Navigation,
+                               reveal: Data? = nil) {
         guard side == .local || connected else { return }
+        let browser = browser(side)
+        if navigation != .refresh { browser.draft = path }
         let api = self.api
-        browser(side).load(path, back: back, reveal: reveal) { path in
-            try await Self.list(side, path, api)
+        browser.load(path, navigation: navigation, reveal: reveal) { path in
+            guard !path.isEmpty, !path.utf8.contains(0) else {
+                throw DaemonError(message: L("请输入有效的目录路径"), code: "invalid_directory_path")
+            }
+            return try await Self.list(side, path, api)
         }
     }
 
@@ -561,11 +668,13 @@ final class TerminalFiles {
     /// as "that row cannot be previewed".
     func note(_ message: String) {
         status = message
+        showsFileNotice = true
         failed = false
     }
 
     func report(_ error: any Error) {
         status = error.localizedDescription
+        showsFileNotice = !transferring
         // The file's own state was already decided where the failure happened;
         // only an attempt that never reached that point is classified here.
         if transferring {
@@ -595,7 +704,7 @@ final class TerminalFiles {
             }
         }
         // A cancel the user asked for is not a failure of the batch.
-        failed = task.map { $0.state == .failed || $0.state == .restartRequired } ?? true
+        failed = showsFileNotice || (task.map { $0.state == .failed || $0.state == .restartRequired } ?? true)
     }
 
     func showSavedTransfers() {
@@ -704,9 +813,20 @@ final class TerminalFiles {
         startTransfer(plan, host: host, using: api)
     }
 
+    func recheckFileConflict() {
+        guard let conflict = fileConflict, !conflict.checking, let api else { return }
+        compareFileConflict(conflict, using: api)
+    }
+
     func confirmFileConflict() {
         guard let conflict = fileConflict, !conflict.checking, conflict.comparison != nil, let api else { return }
-        compareFileConflict(conflict, using: api)
+        compareFileConflict(conflict, using: api, decision: .overwrite)
+    }
+
+    func skipIdenticalFileConflict() {
+        guard let conflict = fileConflict, !conflict.checking,
+              conflict.comparison?.contentsMatch == true, let api else { return }
+        compareFileConflict(conflict, using: api, decision: .skipIdentical)
     }
 
     func cancelFileConflict() {
@@ -722,9 +842,13 @@ final class TerminalFiles {
         navigate(target.side, target.directory, reveal: target.entry.id)
     }
 
-    private func compareFileConflict(_ conflict: TerminalFileConflict, using api: any TerminalFileTransport) {
+    private enum FileConflictDecision { case overwrite, skipIdentical }
+
+    private func compareFileConflict(_ conflict: TerminalFileConflict, using api: any TerminalFileTransport,
+                                     decision: FileConflictDecision? = nil) {
         var pending = conflict
         pending.checking = true
+        pending.comparison = nil
         pending.message = nil
         fileConflict = pending
         fileConflictWork = Task { [weak self] in
@@ -736,14 +860,18 @@ final class TerminalFiles {
                 try requireFileConflict(conflict, inCurrentDirectories: true)
                 pending.checking = false
                 pending.comparison = comparison
-                if let previous = conflict.comparison {
-                    if previous == comparison {
-                        fileConflictWork = nil
-                        fileConflict = nil
-                        startTransfer(conflict.plan, host: conflict.host, using: api, conflict: pending)
-                        return
-                    }
+                if let previous = conflict.comparison, previous != comparison {
                     pending.message = TerminalFileConflict.changed.message
+                } else if conflict.comparison != nil, let decision {
+                    fileConflictWork = nil
+                    fileConflict = nil
+                    switch decision {
+                    case .overwrite:
+                        startTransfer(conflict.plan, host: conflict.host, using: api, conflict: pending)
+                    case .skipIdentical:
+                        note(L("已跳过相同文件：\(conflict.source.entry.name)"))
+                    }
+                    return
                 }
             } catch {
                 guard fileConflict?.id == conflict.id, !Task.isCancelled else { return }
@@ -1450,11 +1578,11 @@ final class TerminalFiles {
             transferIDs.removeAll()
             running = false
             if backgroundTargetIsCurrent == nil {
-                navigate(.local, local.path)
+                refresh(.local)
                 // Refreshing immediately after stopping a rate wait would spend
                 // another request in the same full window.
                 if connected && (rateWaitDeadline.map { $0 <= .now } ?? true) {
-                    navigate(.remote, remote.path)
+                    refresh(.remote)
                 }
             }
             work = nil
