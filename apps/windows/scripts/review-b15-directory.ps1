@@ -486,6 +486,8 @@ function Desktop-Directory {
     Service $eastAlias
     Matches 0
     Check ((Exact-Target $east) -and (Read-Search) -ceq 'Staging stage-worker' -and (Text Filter) -like '*（4）*') 'East did not recover its own directory state.'
+    Check ((Enabled RestoreDirectory) -and !(Enabled ReturnOrigin) -and
+        (Text MatchCount) -like "*已临时显示*$hostAlias*") 'East lost its reveal or retained an obsolete cross-window action.'
     Click ClearFilters
     Matches 4
     Check (!(Enabled Reconnect) -and (Text Group-beta) -like '展开分组*East Staging*') 'Clear did not restore East group folding.'

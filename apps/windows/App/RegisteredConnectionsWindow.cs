@@ -128,6 +128,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         search.TextChanged += (_, _) =>
         {
             if (changingDirectory || directory is not { } state || Busy || loading) return;
+            if (state.Query == search.Text) return;
             state.Query = search.Text;
             DismissReveal();
             ShowRows();
@@ -410,7 +411,10 @@ internal sealed partial class RegisteredConnectionsWindow : Window
     private void SetAlias(string? value)
     {
         if (alias == value) return;
-        DismissReveal();
+        // A temporary reveal belongs to its service's directory. ApplySnapshot
+        // revalidates its binding and route before displaying it again. Only
+        // the cross-window return action belongs to the current navigation.
+        returnToOrigin = null;
         alias = value;
         directory = null;
         if (value != null)
