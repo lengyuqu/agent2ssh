@@ -246,7 +246,7 @@ struct MainWindow: View {
     /// The approval panel takes a grid column only when there is room for both
     /// it and a readable terminal.
     private var approvalDocked: Bool {
-        (layout.visible(.review) || overlays.autoOpened || navigationApprovals) && canDockApproval
+        (layout.visible(.review) || navigationApprovals) && canDockApproval
     }
 
     /// Too narrow to dock: the user's open approval preference becomes an
@@ -255,7 +255,7 @@ struct MainWindow: View {
     private var approvalOverlayShown: Bool {
         (windowPolicy.approvalOverlay(preference: layout.visible(.review), sidebarDocked: sidebarVisible)
             || overlays.approvalOverlayForced || (navigationApprovals && !canDockApproval))
-            && !overlays.overlayDismissed
+            && !overlays.overlayDismissed && !sidebarOverlayShown
     }
 
     // Each group is an opaque View so Swift can type-check the modifier
@@ -356,6 +356,9 @@ struct MainWindow: View {
             .onChange(of: layout.shown(.review)) { _, shown in
                 if shown { overlays.overlayDismissed = false }
             }
+            .onChange(of: windowPolicy.narrow) { _, narrow in
+                if !narrow { overlays.sidebarOverlayRequested = false }
+            }
             .onChange(of: canDockApproval) { _, allowed in
                 overlays.handleDockThresholdChange(canDockApproval: allowed)
             }
@@ -440,7 +443,12 @@ struct MainWindow: View {
         guard let request, source.isPresentedService, source.selected == request.alias else { return }
         if source === workspace {
             page = .terminal
-            if !request.openTerminal { revealSidebarForNavigation() }
+            if !request.openTerminal {
+                revealSidebarForNavigation()
+            } else {
+                navigationHosts = false
+                overlays.sidebarOverlayRequested = false
+            }
         }
         lifecycle?.showMainWindow()
         if request.openTerminal, let session = source.terminal {
@@ -478,13 +486,11 @@ struct MainWindow: View {
                 workspace.tabs.displayed = current == .terminal
                 if current == .terminal { workspace.terminal?.focus() }
             }
-            .onChange(of: layout.mode) { _, mode in
+            .onChange(of: layout.mode) { _, _ in
                 focusToolsOpen = false
                 overlays = ChromeOverlayState()
-                if mode == .focus {
-                    navigationHosts = false
-                    navigationApprovals = false
-                }
+                navigationHosts = false
+                navigationApprovals = false
             }
     }
 
@@ -715,6 +721,7 @@ struct MainWindow: View {
 
     private func pin(_ region: LayoutRegion) {
         if region == .side {
+            layout.set(.side, shown: true)
             peek.hide()
             revealSidebarForNavigation()
             return
@@ -1290,7 +1297,9 @@ struct MainWindow: View {
     private func closeInspector(restoreFocus: Bool) {
         navigationApprovals = false
         overlays.dismissApprovalOverlay()
-        if layout.shown(.review) { layout.set(.review, shown: false) }
+        if canDockApproval && layout.shown(.review) {
+            layout.set(.review, shown: false)
+        }
         guard restoreFocus, page == .terminal, let pane = workspace.terminal else { return }
         DispatchQueue.main.async {
             guard workspace.isPresentedService, workspace.tabs.displayed, workspace.terminal === pane,
@@ -1409,19 +1418,23 @@ struct MainWindow: View {
     }
 
     private func revealSidebarForNavigation() {
-        if windowPolicy.narrow { navigationApprovals = false }
+        if windowPolicy.narrow {
+            navigationApprovals = false
+        } else if !layout.visible(.side) {
+            navigationHosts = true
+        }
         overlays.revealSidebarForNavigation(layout: layout, narrow: windowPolicy.narrow)
     }
 
     private func toggleSidebar() {
         if navigationHosts {
             navigationHosts = false
-            return
+            overlays.sidebarOverlayRequested = false
+            if !layout.shown(.side) || windowPolicy.narrow { return }
         }
         if windowPolicy.narrow {
             if sidebarOverlayShown {
                 overlays.sidebarOverlayRequested = false
-                layout.set(.side, shown: false)
             } else {
                 revealSidebarForNavigation()
             }
@@ -1438,6 +1451,7 @@ struct MainWindow: View {
             return
         }
         inspectorSection = .approvals
+        navigationHosts = false
         overlays.toggleApprovals(layout: layout,
                                  canDockApproval: canDockApproval,
                                  approvalOverlayShown: approvalOverlayShown,
@@ -1453,6 +1467,8 @@ struct MainWindow: View {
     }
 
     private func open(_ host: String, _ newTab: Bool) {
+        navigationHosts = false
+        overlays.sidebarOverlayRequested = false
         page = .terminal
         workspace.tabs.displayed = true
         workspace.openTerminal(for: host, newTab: newTab)

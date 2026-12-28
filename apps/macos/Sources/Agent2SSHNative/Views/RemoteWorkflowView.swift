@@ -5,7 +5,6 @@ struct RemoteWorkflowPicker: View {
     var showFileButton: Bool = true
     var onPresentationChange: (Bool) -> Void = { _ in }
     var inHostSidebar = false
-    @Environment(\.scenePhase) private var scenePhase
     @State private var presented = false
 
     private var workflow: RemoteWorkflowStore { local.remoteWorkflow }
@@ -21,9 +20,6 @@ struct RemoteWorkflowPicker: View {
             } else {
                 Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
             }
-        }
-        .task(id: scenePhase) {
-            if scenePhase == .active { await workflow.refreshServiceAvailability() }
         }
         .onChange(of: workflow.hasRegisteredServices) { _, available in
             if !available { presented = false }

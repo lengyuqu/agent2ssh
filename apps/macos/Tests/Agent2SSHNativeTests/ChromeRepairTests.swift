@@ -212,7 +212,7 @@ import Testing
     let narrow = LayoutWindowPolicy(width: 950)
     #expect(narrow.sidebarOverlay(preference: true, requested: true, navigating: false))
     #expect(!narrow.sidebarOverlay(preference: true, requested: false, navigating: false))
-    #expect(!narrow.sidebarOverlay(preference: false, requested: true, navigating: false))
+    #expect(narrow.sidebarOverlay(preference: false, requested: true, navigating: false))
     #expect(narrow.sidebarOverlay(preference: false, requested: false, navigating: true))
     #expect(!LayoutWindowPolicy(width: 1440).sidebarOverlay(preference: true, requested: true, navigating: true))
     // The overlay is a container so the host rows inside keep their own ids.
@@ -654,57 +654,31 @@ func repairSource(_ relative: String) throws -> String {
 
 // MARK: - MAC-FIX-02 审批浮层 / 窄窗侧栏 / 边缘预览
 
-@MainActor @Test func macFix02NewApprovalNeverAutoOpensOverlayAt1190OrNarrow() {
-    var overlays = ChromeOverlayState()
-    let defaultPolicy = LayoutWindowPolicy(width: 1_190)
-    #expect(defaultPolicy.sidebarVisible(preference: true))
-    #expect(!defaultPolicy.canDockApproval(sidebarDocked: true))
-
-    overlays.handleNewApprovals(canDockApproval: false, approvalDocked: false)
-    #expect(!overlays.autoOpened, "1190 pt 侧栏打开时新审批严禁自动弹出浮层")
-    #expect(!overlays.approvalOverlayForced)
-
-    let widePolicy = LayoutWindowPolicy(width: 1_440)
-    #expect(widePolicy.canDockApproval(sidebarDocked: true))
-    overlays.handleNewApprovals(canDockApproval: true, approvalDocked: false)
-    #expect(overlays.autoOpened, "宽窗允许停靠时新审批可自动展开停靠栏")
+@MainActor @Test func newApprovalsOnlySignalUntilTheUserChoosesTheInspector() throws {
+    let source = try repairSource("Agent2SSHNative.swift")
+    #expect(!source.contains("overlays.handleNewApprovals("))
+    #expect(source.contains("approvalNotificationBanner"))
+    #expect(source.components(separatedBy: "WorkbenchInspector(workspace:").count == 2,
+            "停靠与覆盖须保留同一个检查器视图，避免销毁确认窗口")
 }
 
-@MainActor @Test func macFix02ToggleApprovalsReopensAfterDismissAndResetsOnThresholdCross() {
-    let layout = testLayoutPreferences()
-    var overlays = ChromeOverlayState()
-
-    // Open in narrow window.
-    overlays.toggleApprovals(layout: layout, canDockApproval: false,
-                             approvalOverlayShown: false, approvalDocked: false)
-    #expect(layout.shown(.review))
-    #expect(!overlays.overlayDismissed)
-
-    // Dismiss with × (overlayDismissed = true, preference stays true).
-    overlays.dismissApprovalOverlay()
-    #expect(overlays.overlayDismissed)
-    #expect(layout.shown(.review))
-
-    // Pressing toggle again when dismissed MUST clear overlayDismissed and reopen.
-    let shownBeforeReopen = layout.visible(.review) && !overlays.overlayDismissed
-    #expect(!shownBeforeReopen)
-    overlays.toggleApprovals(layout: layout, canDockApproval: false,
-                             approvalOverlayShown: shownBeforeReopen, approvalDocked: false)
-    #expect(!overlays.overlayDismissed, "关闭浮层后再点审批必须清除 overlayDismissed")
-    #expect(layout.shown(.review))
-
-    // Pressing toggle while visible closes it.
-    overlays.toggleApprovals(layout: layout, canDockApproval: false,
-                             approvalOverlayShown: true, approvalDocked: false)
-    #expect(!layout.shown(.review))
-
-    // Crossing the dock threshold clears overlayDismissed and autoOpened.
-    overlays.dismissApprovalOverlay()
-    overlays.handleDockThresholdChange(canDockApproval: true)
-    #expect(!overlays.overlayDismissed)
-    overlays.handleNewApprovals(canDockApproval: true, approvalDocked: false)
-    overlays.handleDockThresholdChange(canDockApproval: false)
-    #expect(!overlays.autoOpened)
+@MainActor @Test func macFix02TransientApprovalOverlayDoesNotOverwriteDockPreferences() {
+    for preference in [false, true] {
+        let layout = testLayoutPreferences()
+        layout.set(.review, shown: preference)
+        var overlays = ChromeOverlayState()
+        overlays.toggleApprovals(layout: layout, canDockApproval: false,
+                                 approvalOverlayShown: false, approvalDocked: false)
+        #expect(!overlays.overlayDismissed && overlays.approvalOverlayForced)
+        #expect(layout.shown(.review) == preference)
+        overlays.toggleApprovals(layout: layout, canDockApproval: false,
+                                 approvalOverlayShown: true, approvalDocked: false)
+        #expect(overlays.overlayDismissed && !overlays.approvalOverlayForced)
+        #expect(layout.shown(.review) == preference)
+        overlays.handleDockThresholdChange(canDockApproval: true)
+        #expect(!overlays.overlayDismissed && !overlays.approvalOverlayForced)
+        #expect(layout.shown(.review) == preference)
+    }
 }
 
 @MainActor @Test func macFix02NarrowSidebarAndApprovalOverlaysAreMutuallyExclusive() {
