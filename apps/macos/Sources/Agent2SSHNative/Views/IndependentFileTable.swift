@@ -13,6 +13,7 @@ struct IndependentFileTable: NSViewRepresentable {
     let entries: [FileEntry]
     let selection: Set<Data>
     let location: IndependentFilePaneModel.Location?
+    var copyTitle = L("复制到对栏")
 
     private var enabled: Bool {
         location != nil && model.currentLocation == location && !model.busy
@@ -21,8 +22,9 @@ struct IndependentFileTable: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = EntryScrollView()
         let table = EntryTableView()
+        let coordinator = context.coordinator
         table.headerView = nil
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
@@ -39,7 +41,22 @@ struct IndependentFileTable: NSViewRepresentable {
         table.activateSelection = { [weak coordinator = context.coordinator] row in
             coordinator?.activate(row: row) ?? false
         }
+        table.rowMenu = { [weak coordinator] row, selection in
+            coordinator?.rowMenu(row: row, selection: selection)
+        }
+        table.finishMouseDown = { [weak coordinator] in
+            coordinator?.finishMouseDown()
+        }
         table.registerForDraggedTypes([Coordinator.tokenType])
+        scroll.registerForDraggedTypes([Coordinator.tokenType])
+        scroll.validateDrop = { [weak coordinator, weak table] info in
+            guard let table else { return [] }
+            return coordinator?.validateDrop(info, in: table) ?? []
+        }
+        scroll.receiveDrop = { [weak coordinator, weak table] info in
+            guard let table else { return false }
+            return coordinator?.receiveDrop(info, in: table) ?? false
+        }
         table.setDraggingSourceOperationMask(.copy, forLocal: true)
         table.setDraggingSourceOperationMask([], forLocal: false)
         table.setAccessibilityIdentifier(id + "-list")
@@ -75,6 +92,8 @@ struct IndependentFileTable: NSViewRepresentable {
         var parent: IndependentFileTable
         var updating = false
         var loaded = false
+        private var dragToken: UUID?
+        private var dragging = false
 
         init(_ parent: IndependentFileTable) { self.parent = parent }
         func numberOfRows(in tableView: NSTableView) -> Int { parent.entries.count }
@@ -142,43 +161,162 @@ struct IndependentFileTable: NSViewRepresentable {
             return true
         }
 
+        private func entriesForAction(row: Int, selection: IndexSet) -> [FileEntry] {
+            let rows = selection.contains(row) ? selection : IndexSet(integer: row)
+            return rows.compactMap { parent.entries.indices.contains($0) ? parent.entries[$0] : nil }
+        }
+
+        func rowMenu(row: Int, selection: IndexSet) -> NSMenu? {
+            guard parent.enabled, parent.entries.indices.contains(row) else { return nil }
+            let entries = entriesForAction(row: row, selection: selection)
+            let source = parent.model, target = parent.other
+            let availability = IndependentFileTransferIntent.availability(from: source, to: target, entries: entries)
+            let intent = try? availability.get()
+            let details = switch availability {
+            case let .success(intent):
+                L("复制 \(intent.source.entries.count) 项") + " → " + target.endpointTitle + " · " + intent.destinationDirectory
+            case let .failure(issue):
+                issue.message
+            }
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            let item = NSMenuItem(title: parent.copyTitle, action: #selector(copyToOtherPane(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = intent
+            item.isEnabled = intent != nil
+            item.identifier = .init(parent.id + "-context-copy")
+            item.setAccessibilityIdentifier(parent.id + "-context-copy")
+            item.setAccessibilityHelp(details)
+            menu.addItem(item)
+            let destination = NSMenuItem(title: details, action: nil, keyEquivalent: "")
+            destination.isEnabled = false
+            destination.setAccessibilityIdentifier(parent.id + "-context-destination")
+            menu.addItem(destination)
+            return menu
+        }
+
+        @objc private func copyToOtherPane(_ sender: NSMenuItem) {
+            guard let intent = sender.representedObject as? IndependentFileTransferIntent else { return }
+            let source = parent.model, target = parent.other
+            Task { await source.previewTransfer(to: target, intent: intent) }
+        }
+
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-            guard parent.enabled, parent.entries.indices.contains(row),
-                  let token = parent.drag.start(entry: parent.entries[row], from: parent.model, to: parent.other)
-            else { return nil }
+            guard parent.enabled, parent.entries.indices.contains(row) else { return nil }
+            let gesture = (tableView as? EntryTableView)?.dragOrigin
+            let anchor = gesture?.row ?? row
+            let originalSelection = gesture?.selection ?? tableView.selectedRowIndexes
+            let rows = originalSelection.contains(anchor) ? originalSelection : IndexSet(integer: anchor)
+            guard rows.contains(row) else { return nil }
+            if dragToken == nil {
+                let entries = entriesForAction(row: anchor, selection: originalSelection)
+                dragToken = parent.drag.start(entries: entries, from: parent.model, to: parent.other)
+            }
+            guard let dragToken else { return nil }
             let item = NSPasteboardItem()
-            item.setString(token.uuidString, forType: Self.tokenType)
+            item.setString(dragToken.uuidString, forType: Self.tokenType)
             return item
+        }
+
+        func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                       willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
+            dragging = true
+            session.draggingFormation = .stack
+            if let original = (tableView as? EntryTableView)?.dragOrigin,
+               original.selection.count > 1, original.selection.contains(original.row),
+               tableView.selectedRowIndexes != original.selection {
+                tableView.selectRowIndexes(original.selection, byExtendingSelection: false)
+            }
+        }
+
+        func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession,
+                       endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+            dragging = false
+            finishMouseDown()
+        }
+
+        func finishMouseDown() {
+            guard !dragging, let dragToken else { return }
+            parent.drag.end(dragToken)
+            self.dragToken = nil
         }
 
         func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
                        proposedRow row: Int, proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
-            guard parent.enabled, let origin = info.draggingSource as? NSTableView, origin !== tableView,
-                  parent.drag.accepts(from: parent.other, to: parent.model) else { return [] }
-            tableView.setDropRow(-1, dropOperation: .on)
-            return .copy
+            let operation = validateDrop(info, in: tableView)
+            if operation == .copy { tableView.setDropRow(-1, dropOperation: .on) }
+            return operation
         }
 
         func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
                        row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
-            guard parent.enabled, let origin = info.draggingSource as? NSTableView, origin !== tableView else { return false }
-            let source = parent.other, target = parent.model
-            // The table may request one pasteboard writer per selected row.
-            // Only the latest token matches and represents the entire selection.
-            for item in info.draggingPasteboard.pasteboardItems ?? [] {
-                guard let raw = item.string(forType: Self.tokenType), let token = UUID(uuidString: raw),
-                      let intent = parent.drag.take(token, from: source, to: target) else { continue }
-                Task { await source.previewTransfer(to: target, intent: intent) }
-                return true
-            }
-            return false
+            receiveDrop(info, in: tableView)
         }
+
+        func validateDrop(_ info: NSDraggingInfo, in tableView: NSTableView) -> NSDragOperation {
+            guard parent.enabled, let origin = info.draggingSource as? NSTableView, origin !== tableView,
+                  let token = dropToken(info),
+                  let count = parent.drag.itemCount(token, from: parent.other, to: parent.model) else { return [] }
+            info.numberOfValidItemsForDrop = count
+            return .copy
+        }
+
+        func receiveDrop(_ info: NSDraggingInfo, in tableView: NSTableView) -> Bool {
+            guard parent.enabled, let origin = info.draggingSource as? NSTableView, origin !== tableView,
+                  let token = dropToken(info) else { return false }
+            let source = parent.other, target = parent.model
+            guard let intent = parent.drag.take(token, from: source, to: target) else { return false }
+            Task { await source.previewTransfer(to: target, intent: intent) }
+            return true
+        }
+
+        private func dropToken(_ info: NSDraggingInfo) -> UUID? {
+            guard let value = info.draggingPasteboard.string(forType: Self.tokenType) else { return nil }
+            return UUID(uuidString: value)
+        }
+    }
+}
+
+@MainActor
+private final class EntryScrollView: NSScrollView {
+    var validateDrop: ((NSDraggingInfo) -> NSDragOperation)?
+    var receiveDrop: ((NSDraggingInfo) -> Bool)?
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        validateDrop?(sender) ?? []
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        validateDrop?(sender) ?? []
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        receiveDrop?(sender) ?? false
     }
 }
 
 @MainActor
 private final class EntryTableView: NSTableView {
     var activateSelection: ((Int) -> Bool)?
+    var rowMenu: ((Int, IndexSet) -> NSMenu?)?
+    var finishMouseDown: (() -> Void)?
+    private(set) var dragOrigin: (row: Int, selection: IndexSet)?
+
+    override func mouseDown(with event: NSEvent) {
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        let modifiers = event.modifierFlags.intersection([.command, .shift])
+        if row >= 0, modifiers.isEmpty { dragOrigin = (row, selectedRowIndexes) }
+        defer {
+            dragOrigin = nil
+            finishMouseDown?()
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        return rowMenu?(row, selectedRowIndexes) ?? super.menu(for: event)
+    }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])

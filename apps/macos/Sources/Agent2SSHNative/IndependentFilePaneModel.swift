@@ -95,6 +95,20 @@ final class IndependentFilePaneModel {
         let navigation: UUID
     }
 
+    enum LocationIssue: Equatable {
+        case endpoint, loading, draft, failure(String), noListing
+
+        var message: String {
+            switch self {
+            case .endpoint: L("文件端点不可用")
+            case .loading: L("正在读取目录…")
+            case .draft: L("请提交路径或返回已加载目录")
+            case let .failure(message): message
+            case .noListing: L("尚未加载")
+            }
+        }
+    }
+
     struct PendingChange: Identifiable {
         enum Kind { case mkdir, rename, delete }
         let id = UUID()
@@ -188,8 +202,13 @@ final class IndependentFilePaneModel {
     private(set) var browser: FileBrowser
     private(set) var busy = false
     var typeFilter: TypeFilter = .all {
-        didSet { browser.selection.formIntersection(visibleEntries.map(\.id)) }
+        didSet {
+            guard oldValue != typeFilter else { return }
+            transferRevision = UUID()
+            browser.selection.formIntersection(visibleEntries.map(\.id))
+        }
     }
+    private(set) var transferRevision = UUID()
     private(set) var appendedFiles: [DirectoryTransferRoot] = []
     private(set) var appendedRevision = UUID()
     private(set) var error: String?
@@ -238,7 +257,31 @@ final class IndependentFilePaneModel {
         return choice == .local ? L("此 Mac") : L("主机已不可用")
     }
 
+    var endpointTitle: String {
+        if let route = endpoint?.route { return route.host.name + " · " + route.host.address }
+        if case let .host(alias) = choice { return alias + " · " + L("主机已不可用") }
+        return L("此 Mac")
+    }
+
     var directory: String { browser.path }
+
+    var listedLocation: Location? {
+        guard let applied, applied == binding, applied.available, browser.hasListing else { return nil }
+        return Location(binding: applied, directory: Data(directory.utf8), navigation: navigation)
+    }
+
+    var locationIssue: LocationIssue? {
+        let current = binding
+        guard current.available, endpoint != nil else { return .endpoint }
+        guard applied == current else { return .noListing }
+        if browser.loading { return .loading }
+        if let failure = directoryFailure { return .failure(failure.message) }
+        if browser.error != nil { return .failure(L("无法读取目录")) }
+        guard browser.hasListing else { return .noListing }
+        if !browser.draft.utf8.elementsEqual(directory.utf8) { return .draft }
+        return nil
+    }
+
     var visibleEntries: [FileEntry] { browser.visible.filter(typeFilter.includes) }
     var emptyListing: EmptyListing? {
         guard currentLocation != nil, visibleEntries.isEmpty else { return nil }
@@ -254,9 +297,35 @@ final class IndependentFilePaneModel {
         // Keep the visible selection; a row hidden by the old filter must not
         // become a target for a file operation as a side effect of clearing it.
         browser.selection.formIntersection(visibleEntries.map(\.id))
-        browser.filter = ""
-        browser.showHidden = true
+        setFilter("")
+        setShowHidden(true)
         typeFilter = .all
+    }
+
+    func setFilter(_ value: String) {
+        guard !browser.filter.utf8.elementsEqual(value.utf8) else { return }
+        transferRevision = UUID()
+        browser.filter = value
+        browser.selection.formIntersection(visibleEntries.map(\.id))
+    }
+
+    func setShowHidden(_ value: Bool) {
+        guard browser.showHidden != value else { return }
+        transferRevision = UUID()
+        browser.showHidden = value
+        browser.selection.formIntersection(visibleEntries.map(\.id))
+    }
+
+    func setSort(_ value: FileSort) {
+        guard browser.sort != value else { return }
+        transferRevision = UUID()
+        browser.sort = value
+    }
+
+    func setDraft(_ value: String) {
+        guard !browser.draft.utf8.elementsEqual(value.utf8) else { return }
+        transferRevision = UUID()
+        browser.draft = value
     }
 
     var selectedEntries: [FileEntry] {
@@ -267,8 +336,7 @@ final class IndependentFilePaneModel {
         return selected.count == 1 && selected.first?.kind == .regular ? selected.first : nil
     }
     var currentLocation: Location? {
-        guard browser.settled, browser.error == nil, directoryFailure == nil,
-              let applied, applied.available, applied == binding else { return nil }
+        guard locationIssue == nil, let applied else { return nil }
         return Location(binding: applied, directory: Data(directory.utf8), navigation: navigation)
     }
 
@@ -382,6 +450,75 @@ final class IndependentFilePaneModel {
         load(path)
     }
 
+    enum SwapIssue {
+        case busy
+        case left(LocationIssue)
+        case right(LocationIssue)
+
+        var message: String {
+            switch self {
+            case .busy: L("正在处理…")
+            case let .left(issue): L("左栏：\(issue.message)")
+            case let .right(issue): L("右栏：\(issue.message)")
+            }
+        }
+    }
+
+    func swapIssue(with other: IndependentFilePaneModel) -> SwapIssue? {
+        if busy || other.busy { return .busy }
+        if let issue = locationIssue { return .left(issue) }
+        if let issue = other.locationIssue { return .right(issue) }
+        return nil
+    }
+
+    @discardableResult
+    func swapEndpoints(with other: IndependentFilePaneModel) -> Bool {
+        guard self !== other, workspace === other.workspace, swapIssue(with: other) == nil else { return false }
+        let original = BrowsingState(self)
+        adopt(BrowsingState(other))
+        other.adopt(original)
+        return true
+    }
+
+    private struct BrowsingState {
+        let choice: EndpointChoice
+        let host: IndependentFileHostTarget?
+        let browser: FileBrowser
+        let typeFilter: TypeFilter
+        let appended: [DirectoryTransferRoot]
+        let error: String?
+        let receiptUnknown: Bool
+
+        @MainActor
+        init(_ pane: IndependentFilePaneModel) {
+            choice = pane.choice
+            host = pane.hostTarget
+            browser = pane.browser
+            typeFilter = pane.typeFilter
+            appended = pane.appendedFiles
+            error = pane.error
+            receiptUnknown = pane.receiptUnknown
+        }
+    }
+
+    private func adopt(_ state: BrowsingState) {
+        preview.close()
+        permissions.close()
+        workspace.fileBrowser.invalidateEditorLink(paneID: id)
+        choice = state.choice
+        hostTarget = state.host
+        browser = state.browser
+        typeFilter = state.typeFilter
+        appendedFiles = state.appended
+        appendedRevision = UUID()
+        error = state.error
+        receiptUnknown = state.receiptUnknown
+        applied = binding
+        navigation = UUID()
+        requestedPath = nil
+        transferRevision = UUID()
+    }
+
     func navigate(to path: String) {
         guard !busy, applied == binding else { return }
         let destination = if choice == .local || path.hasPrefix("/") || !browser.hasListing {
@@ -402,12 +539,17 @@ final class IndependentFilePaneModel {
     func back() {
         if canReturnToListedDirectory { returnToListedDirectory(); return }
         guard !busy, applied == binding, let previous = browser.history.last else { return }
-        load(previous, back: true)
+        load(previous, direction: .back)
+    }
+
+    func forward() {
+        guard !busy, applied == binding, let next = browser.forwardHistory.last else { return }
+        load(next, direction: .forward)
     }
 
     func returnToListedDirectory() {
         guard canReturnToListedDirectory else { return }
-        load(directory)
+        load(directory, direction: .refresh)
     }
 
     func up() {
@@ -419,10 +561,11 @@ final class IndependentFilePaneModel {
         guard !busy else { return }
         guard applied == binding else { synchronize(); return }
         receiptUnknown = false
-        load(directory)
+        load(directory, direction: .refresh)
     }
 
-    private func load(_ path: String, input: String? = nil, back: Bool = false, preservingError: Bool = false) {
+    private func load(_ path: String, input: String? = nil, direction: FileBrowser.Navigation = .visit,
+                      preservingError: Bool = false) {
         guard let target = applied, target == binding else { return }
         // An unavailable host is a selection problem, not a failed path
         // request. Preserve the specific reason even before the first listing.
@@ -443,7 +586,7 @@ final class IndependentFilePaneModel {
         let browser = browser
         browser.draft = input
         requestedPath = input
-        browser.load(path, back: back, preservingDraftEdits: true, onFailure: { [weak self] error in
+        browser.load(path, navigation: direction, preservingDraftEdits: true, onFailure: { [weak self] error in
             guard let self, applied == target, binding == target, navigation == request else { return }
             requestedPath = nil
             directoryFailure = DirectoryFailure(input: input, error: error)
@@ -629,7 +772,7 @@ final class IndependentFilePaneModel {
             let origin = currentLocation, target = other.currentLocation
             do {
                 try workspace.fileBrowser.preview(workspace: workspace, source: source,
-                    destination: destination, path: other.directory) { [weak self, weak other] in
+                    destination: destination, path: frozen.destinationDirectory) { [weak self, weak other] in
                         if self?.currentLocation == origin { self?.refresh() }
                         if other?.currentLocation == target { other?.refresh() }
                     }

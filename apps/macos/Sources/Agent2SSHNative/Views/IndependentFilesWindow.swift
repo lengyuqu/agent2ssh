@@ -191,6 +191,25 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
             targetError = nil
             return true
         }
+        guard canChangeEndpoints(workspace) else { return false }
+        if let host { pane.selectHost(host) }
+        else { pane.selectLocal() }
+        targetError = nil
+        return true
+    }
+
+    @discardableResult
+    func swapEndpoints(left: IndependentFilePaneModel, right: IndependentFilePaneModel) -> Bool {
+        let workspace = left.workspace
+        guard left === self.left, right === self.right, workspace.fileBrowser === self else { return false }
+        if let issue = left.swapIssue(with: right) { return refuse(issue.message, workspace: workspace) }
+        guard canChangeEndpoints(workspace), left.swapEndpoints(with: right) else { return false }
+        paletteLocation = nil
+        targetError = nil
+        return true
+    }
+
+    private func canChangeEndpoints(_ workspace: Workspace) -> Bool {
         if transfer != nil || workspace.sharedFiles.hasBrowserBatchPreview ||
             workspace.managedFileBatches.runs.contains(where: { $0.running || $0.activeCount > 0 }) {
             return refuse(L("请先处理文件传输或传输预览，再切换文件端点。"), workspace: workspace)
@@ -204,9 +223,6 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
                 return refuse(L("请先保存或关闭当前文件草稿，再切换文件端点。"), workspace: workspace)
             }
         }
-        if let host { pane.selectHost(host) }
-        else { pane.selectLocal() }
-        targetError = nil
         return true
     }
 
