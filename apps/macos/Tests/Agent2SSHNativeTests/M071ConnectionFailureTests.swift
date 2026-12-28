@@ -9,6 +9,7 @@ struct M071ConnectionFailureTests {
             ("failed to connect to 127.0.0.1:2222: 127.0.0.1:2222: Connection refused (os error 61)", .refused),
             ("failed to connect to 127.0.0.1:2222: os error 61", .refused),
             ("timed out after 5s", .timeout),
+            ("the SSH handshake did not finish within 4000 ms; the peer accepted the TCP connection but never completed the exchange", .timeout),
             ("SSH password authentication failed for 'fixture'", .authentication),
             ("the server rejected these credentials", .authentication),
             ("SSH host fingerprint changed for 127.0.0.1:2222: expected SHA256:old, got SHA256:new", .fingerprint),

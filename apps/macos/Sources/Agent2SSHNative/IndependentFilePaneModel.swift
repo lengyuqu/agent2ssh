@@ -336,7 +336,7 @@ final class IndependentFilePaneModel {
         preview.close()
         permissions.close()
         workspace.fileBrowser.invalidateEditorLink(paneID: id)
-        if let applied, applied.matchesEndpoint(current) {
+        if let applied, applied.matchesEndpoint(current), previous.hasListing {
             self.applied = current
             navigation = UUID()
             if !current.available, directoryFailure == nil {
@@ -401,6 +401,16 @@ final class IndependentFilePaneModel {
 
     private func load(_ path: String, input: String? = nil, back: Bool = false, preservingError: Bool = false) {
         guard let target = applied, target == binding else { return }
+        // An unavailable host is a selection problem, not a failed path
+        // request. Preserve the specific reason even before the first listing.
+        guard let endpoint else {
+            error = hostTarget?.unavailableMessage ?? IndependentFileAPI.unavailable.localizedDescription
+            return
+        }
+        guard target.available || browser.hasListing else {
+            error = IndependentFileAPI.unavailable.localizedDescription
+            return
+        }
         let input = input ?? path
         if !preservingError { error = nil }
         directoryFailure = nil
@@ -410,7 +420,6 @@ final class IndependentFilePaneModel {
         let browser = browser
         browser.draft = input
         requestedPath = input
-        let endpoint = endpoint
         browser.load(path, back: back, preservingDraftEdits: true, onFailure: { [weak self] error in
             guard let self, applied == target, binding == target, navigation == request else { return }
             requestedPath = nil
@@ -418,9 +427,6 @@ final class IndependentFilePaneModel {
         }) { [self] path in
             guard !input.isEmpty, !input.utf8.contains(0) else {
                 throw DaemonError(message: L("请输入有效的目录路径"), code: "invalid_directory_path")
-            }
-            guard let endpoint else {
-                throw DaemonError(message: hostTarget?.unavailableMessage ?? IndependentFileAPI.unavailable.localizedDescription)
             }
             guard target.available else {
                 if !workspace.available { throw URLError(.networkConnectionLost) }

@@ -23,6 +23,7 @@ struct SSHConnectionFailure: Equatable {
             return .fingerprint
         }
         if message.contains("timed out") || message.contains("connection timeout")
+            || message.contains("ssh handshake did not finish within")
             || message.range(of: #"\bos error (60|110|10060)\b"#, options: .regularExpression) != nil {
             return .timeout
         }
