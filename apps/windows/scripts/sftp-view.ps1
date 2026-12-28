@@ -64,6 +64,12 @@ function Wait-FilePane([string]$alias, [string]$seed) {
 
 function Set-LocalDirectory([string]$path) {
     Set-FileField FileLocalPath $path
+    # UIA SetValue returns before WinUI dispatches TextChanged. Wait for the browser
+    # draft before invoking Go, including when a transfer has just refreshed the listing.
+    Wait-Review {
+        $hint = (Get-Control FileLocalPath).Current.HelpText
+        $hint -ceq "目录尚待确认 · $path" -or $hint -ceq "当前目录 · $path"
+    } "Local directory draft was not applied: $path"
     Invoke-Button FileLocalGo
     Wait-Review { Test-ConfirmedFilePath FileLocalPath $path } "Local directory did not load: $path"
 }
