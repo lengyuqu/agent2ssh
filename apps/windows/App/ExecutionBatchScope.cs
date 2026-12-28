@@ -37,7 +37,17 @@ public sealed partial class ExecutionWindow
         AutomationProperties.SetName(BatchTargetList, BatchTargetList.Text);
         BatchTargetsExpander.Visibility = selection.All.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         BatchScopeButton.Visibility = hidden > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ClearHiddenTargets.Visibility = BatchScopeButton.Visibility;
+        ClearHiddenTargets.IsEnabled = editable;
         BatchScopeButton.IsEnabled = editable && selection.All.All(name => SelectedRoute(name) != null);
+    }
+
+    private void ClearHiddenBatchSelection(object sender, RoutedEventArgs e)
+    {
+        if (DraftTransitionBusy || ModeTabs.SelectedIndex != 1) return;
+        // Filtering already applied the visible selection to the list. Only the backing set changes.
+        batchSelection.IntersectWith(ReadBatchSelection().Visible);
+        InvalidateBatchScope();
     }
 
     private async void ChooseBatchScope(object sender, RoutedEventArgs e) => await GetBatchScope(reselect: true);

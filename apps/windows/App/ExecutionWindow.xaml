@@ -177,6 +177,9 @@
                                 </Expander>
                                 <Button x:Name="BatchScopeButton" Content="确认目标范围…" Click="ChooseBatchScope"
                                         VerticalAlignment="Top" AutomationProperties.AutomationId="ExecBatchScope"/>
+                                <Button x:Name="ClearHiddenTargets" Content="清除隐藏选择" Click="ClearHiddenBatchSelection"
+                                        VerticalAlignment="Top" Visibility="Collapsed"
+                                        AutomationProperties.AutomationId="ExecBatchClearHidden"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <Button x:Name="RunBatchButton" Content="运行批量" Click="RunBatch"
