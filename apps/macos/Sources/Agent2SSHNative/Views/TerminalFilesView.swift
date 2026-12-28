@@ -540,16 +540,27 @@ struct TerminalFilesView: View {
         let service = workspace.remoteServiceName ?? L("本机服务")
         let canReview = remoteEnabled && !files.running && !conflict.checking
         return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Label(L("覆盖目标文件？"), systemImage: "exclamationmark.triangle")
+                    .fontWeight(.semibold).fixedSize()
+                Text(L("服务：\(service) · SSH 主机：\(conflict.host)"))
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(L("服务：\(service) · SSH 主机：\(conflict.host)"))
+                    .accessibilityIdentifier("file-conflict-route")
+            }
+            HStack {
+                Text(L("方向：\(conflict.plan.label) · \(conflict.source.side.title) → \(conflict.destination.side.title)"))
+                    .fixedSize()
+                    .accessibilityIdentifier("file-conflict-direction")
+                Text(conflict.destination.path)
+                    .font(.system(.caption, design: .monospaced))
+                    .lineLimit(1).truncationMode(.middle).help(conflict.destination.path)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("file-conflict-destination-path")
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 5) {
-                    Label(L("覆盖目标文件？"), systemImage: "exclamationmark.triangle")
-                        .fontWeight(.semibold)
                     fileConflictResult(conflict)
-                    Text(L("服务：\(service) · SSH 主机：\(conflict.host)"))
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("file-conflict-route")
-                    Text(L("方向：\(conflict.plan.label) · \(conflict.source.side.title) → \(conflict.destination.side.title)"))
-                        .accessibilityIdentifier("file-conflict-direction")
                     ViewThatFits(in: .horizontal) {
                         HStack(alignment: .top, spacing: 12) {
                             fileConflictEndpoint(L("来源"), endpoint: conflict.source,
@@ -575,7 +586,7 @@ struct TerminalFilesView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.trailing, 8)
             }
-            .frame(minHeight: 34, maxHeight: 118)
+            .frame(minHeight: 26, maxHeight: 86)
             .layoutPriority(1)
             HStack(spacing: 8) {
                 ViewThatFits(in: .horizontal) {
@@ -612,13 +623,16 @@ struct TerminalFilesView: View {
                     .accessibilityIdentifier("file-conflict-message")
             }
             if let comparison = conflict.comparison {
-                Text(comparison.contentsMatch ? L("已核对：文件内容相同") : L("已核对：文件内容不同"))
-                    .fontWeight(.semibold)
-                    .accessibilityIdentifier("file-conflict-content")
-                Text(fileConflictSizeDifference(comparison.sizeDifference))
-                    .accessibilityIdentifier("file-conflict-size-difference")
-                Text(fileConflictModificationOrder(comparison.modificationOrder))
-                    .accessibilityIdentifier("file-conflict-time-order")
+                HStack(spacing: 10) {
+                    Text(comparison.contentsMatch ? L("已核对：文件内容相同") : L("已核对：文件内容不同"))
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("file-conflict-content")
+                    Text(fileConflictSizeDifference(comparison.sizeDifference))
+                        .accessibilityIdentifier("file-conflict-size-difference")
+                    Text(fileConflictModificationOrder(comparison.modificationOrder))
+                        .accessibilityIdentifier("file-conflict-time-order")
+                }
+                .accessibilityElement(children: .contain)
             } else {
                 Text(L("文件内容尚未核实"))
                     .accessibilityIdentifier("file-conflict-content")

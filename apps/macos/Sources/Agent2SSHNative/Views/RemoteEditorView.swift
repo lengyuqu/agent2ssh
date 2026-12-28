@@ -633,7 +633,7 @@ struct RemoteEditorTextPane: NSViewRepresentable {
             scheduleCursorUpdate()
         }
 
-        func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions,
+        func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                          range editedRange: NSRange, changeInLength delta: Int) {
             guard editedMask.contains(.editedCharacters) else { return }
             document?.charactersDidChange(in: textStorage, range: editedRange, changeInLength: delta)
