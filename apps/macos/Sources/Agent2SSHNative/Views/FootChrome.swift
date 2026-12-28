@@ -141,7 +141,7 @@ struct FootChrome: View {
                     Text(task.summary).font(.system(size: 10.5)).lineLimit(1).truncationMode(.middle)
                 }
                 .buttonStyle(.plain)
-                .help(L("\(task.summary)\n目标 \(task.destination)"))
+                .help(L("\(task.summary)\n目标 \(task.destinationPath)"))
             }
         }
         .foregroundStyle(.secondary)

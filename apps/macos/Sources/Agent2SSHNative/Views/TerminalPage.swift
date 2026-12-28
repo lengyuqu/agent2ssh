@@ -274,8 +274,9 @@ struct TerminalPage: View {
                 Text(task.summary).font(.caption).lineLimit(1).truncationMode(.middle)
             }
             .buttonStyle(.plain)
-            .help(L("\(task.summary)\n目标 \(task.destination)"))
+            .help(L("\(task.summary)\n目标 \(task.destinationPath)"))
             .accessibilityIdentifier("standalone-queue-target")
+            TerminalTransferDetailsButton(task: task, identifier: "standalone-queue-details")
             if task.isRunning {
                 if let bytes = progressFile?.bytes, let total = progressFile?.total, total > 0 {
                     ProgressView(value: Double(min(bytes, total)), total: Double(total))

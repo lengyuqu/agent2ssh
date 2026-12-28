@@ -129,6 +129,12 @@ private struct BackgroundFileQueue: View {
                 .id(preview.id)
             } else {
                 if let task = files.task {
+                    HStack {
+                        Text(task.summary).lineLimit(1).truncationMode(.middle)
+                            .accessibilityIdentifier("file-background-summary")
+                        Spacer(minLength: 4)
+                        TerminalTransferDetailsButton(task: task, identifier: "file-background-details")
+                    }
                     taskRows(task)
                 } else {
                     Spacer(minLength: 0)
