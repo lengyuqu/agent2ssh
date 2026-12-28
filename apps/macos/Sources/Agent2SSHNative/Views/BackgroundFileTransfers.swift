@@ -60,7 +60,7 @@ final class BackgroundFileTransfers {
         window.identifier = NSUserInterfaceItemIdentifier("file-background-queue-window")
         window.setAccessibilityIdentifier("file-background-queue-window")
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: 610, height: 380)
+        window.contentMinSize = NSSize(width: 440, height: 380)
         window.contentView = NSHostingView(rootView: BackgroundFileQueue(owner: self, workspace: workspace).nativeAppTheme())
         self.window = window
         window.center()
@@ -108,14 +108,13 @@ private struct BackgroundFileQueue: View {
                 Spacer()
                 if let plan = transfer.plan {
                     Text(plan.label + " · " + transfer.host)
+                        .lineLimit(1).truncationMode(.middle).help(transfer.host)
                         .accessibilityIdentifier("file-background-target")
                 }
                 Text(files.directoryConcurrency > 1 ? L("并行传输") : L("串行传输")).foregroundStyle(.secondary)
             }
             if let plan = transfer.plan {
-                Text(plan.source + " → " + plan.destination)
-                    .font(.callout.monospaced()).textSelection(.enabled)
-                    .accessibilityIdentifier("file-background-paths")
+                TransferQueuePlanPaths(plan: plan, host: transfer.host, identifier: "file-background-paths")
             }
             if let problem = transfer.problem {
                 Text(problem).foregroundStyle(.orange).textSelection(.enabled)
@@ -129,14 +128,20 @@ private struct BackgroundFileQueue: View {
                 .id(preview.id)
             } else {
                 if let task = files.task {
+                    let queue = TransferQueuePresentation(task: task, directoryRun: files.directoryRun)
                     HStack {
                         Text(task.summary).lineLimit(1).truncationMode(.middle)
                             .accessibilityIdentifier("file-background-summary")
                         Spacer(minLength: 4)
-                        TerminalTransferDetailsButton(task: task, identifier: "file-background-details")
+                        TerminalTransferDetailsButton(task: task, identifier: "file-background-details", queue: queue)
                     }
-                    taskRows(task)
+                    TransferQueueHeading(queue: queue, stopping: files.stopping, identifier: "file-background-state")
+                    TransferQueueRows(queue: queue, identifier: "file-background").id(task.id)
                 } else {
+                    if !owner.active {
+                        Text(L("暂无文件传输记录")).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("file-background-empty")
+                    }
                     Spacer(minLength: 0)
                 }
                 if let status = files.status {
@@ -160,59 +165,5 @@ private struct BackgroundFileQueue: View {
                 }
             }
         }
-    }
-
-    private func taskRows(_ task: TransferTask) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(task.stateLabel + " · " + L("已完成 \(task.completedCount)/\(task.files.count) 个文件"))
-                .font(.headline)
-                .accessibilityIdentifier("file-background-state")
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(Array(task.files.enumerated()), id: \.element.id) { index, file in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text(file.fileName).textSelection(.enabled)
-                                Spacer()
-                                Text(state(file)).foregroundStyle(.secondary)
-                            }
-                            if let total = file.total ?? file.knownSize, total > 0,
-                               let bytes = file.bytes {
-                                ProgressView(value: Double(min(bytes, total)), total: Double(total)) {
-                                    Text(Self.bytes(bytes) + " / " + Self.bytes(total))
-                                }
-                                .accessibilityIdentifier("file-background-progress-\(index)")
-                            }
-                            if let offset = file.resumedFrom, offset > 0 {
-                                Text(L("自 \(Self.bytes(offset)) 继续")).foregroundStyle(.secondary)
-                            }
-                            if let reason = file.reason { Text(reason).foregroundStyle(.orange).textSelection(.enabled) }
-                        }
-                        .font(.caption).padding(.vertical, 2)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("file-background-row-\(index)")
-                        Divider()
-                    }
-                }
-            }
-        }
-    }
-
-    private func state(_ file: TransferFile) -> String {
-        switch file.state {
-        case .waiting: L("等待执行")
-        case .transferring, .resuming: L("传输中")
-        case .cancelling: L("正在取消…")
-        case .cancelled: L("已取消")
-        case .failed: L("已失败")
-        case .resumable: L("可继续")
-        case .restartRequired: L("需重新开始")
-        case .unconfirmed: L("结果待确认")
-        case .done: L("已完成")
-        }
-    }
-
-    private static func bytes(_ value: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file)
     }
 }
