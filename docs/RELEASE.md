@@ -2,7 +2,7 @@
 
 CI 只构建 macOS arm64 和 Windows x86-64 两个原生客户端。GitHub Actions 保存构建产物，CNB 只检查文档。
 
-原生客户端从 0.7.0 起停止支持 Tauri，暂时保留源码。macOS 0.7.3 为日用更新，Windows 仍为 0.7.0，本次不发版。Intel Mac、Windows ARM 和独立命令行安装包均暂停构建。
+原生客户端从 0.7.0 起停止支持 Tauri，暂时保留源码。macOS 0.7.4 为日用更新，Windows 仍为 0.7.0，本次不发版。Intel Mac、Windows ARM 和独立命令行安装包均暂停构建。
 
 Linux 桌面端暂停构建和维护。如果用户认可 Linux 原生客户端方案，且社区有人愿意接手开发、测试与持续维护，项目会重新评估 Linux 桌面支持。此范围不影响 Linux 作为 SSH 目标主机。
 
@@ -10,7 +10,7 @@ Linux 桌面端暂停构建和维护。如果用户认可 Linux 原生客户端�
 
 | 组件 | 当前版本 | 版本来源 |
 | --- | --- | --- |
-| macOS 原生客户端 | 0.7.3 | [Info.plist](../apps/macos/Info.plist) 的 `CFBundleShortVersionString` |
+| macOS 原生客户端 | 0.7.4 | [Info.plist](../apps/macos/Info.plist) 的 `CFBundleShortVersionString` |
 | Windows 原生客户端 | 0.7.0 | [WinUI 项目](../apps/windows/App/Agent2SSHNative.csproj) 的 `Version` |
 | CLI、daemon、MCP server | 0.6.0 | [Cargo.toml](../src-tauri/Cargo.toml) 的 `package.version` |
 
