@@ -703,7 +703,7 @@ actor Daemon {
     func post<T: Decodable & Sendable>(
         _ type: T.Type, _ path: String, body: (any Encodable & Sendable)? = nil,
         revision: UUID? = nil, timeout: TimeInterval = 8,
-        bindLocalInstance: Bool = false
+        bindLocalInstance: Bool = false, traceId: UUID? = nil
     ) async throws -> T {
         let instance: String?
         if bindLocalInstance, remoteWorkflow == nil, credentials?.health.supports("remote.workflow") == true {
@@ -716,7 +716,7 @@ actor Daemon {
         }
         return try await mutateInternal(type, path, method: "POST", body: body, query: [],
                                         revision: revision, timeout: timeout, preserveHTTPError: false,
-                                        localWorkflowInstance: instance)
+                                        localWorkflowInstance: instance, traceId: traceId)
     }
 
     /// A POST whose body is already the exact JSON tree to send.
@@ -799,11 +799,12 @@ actor Daemon {
         _ type: T.Type, _ path: String, method: String, body: (any Encodable & Sendable)? = nil,
         query: [URLQueryItem] = [], revision: UUID? = nil, timeout: TimeInterval = 8,
         preserveHTTPError: Bool, approvalInstance: String? = nil,
-        localWorkflowInstance: String? = nil
+        localWorkflowInstance: String? = nil, traceId: UUID? = nil
     ) async throws -> T {
         let expected = revision ?? credentials?.health.revision
         try requireRevision(expected)
         var request = try authenticated(path)
+        if let traceId { request.setValue(traceId.uuidString, forHTTPHeaderField: "X-Agent2SSH-Trace-Id") }
         if !query.isEmpty {
             var components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
             components.queryItems = query

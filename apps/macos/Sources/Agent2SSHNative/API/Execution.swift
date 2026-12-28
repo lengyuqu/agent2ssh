@@ -230,7 +230,11 @@ struct PingResult: Decodable, Equatable, Sendable {
     let latencyMs: Int?
     let error: String?
 
-    init(host: String, reachable: Bool, latencyMs: Int?, error: String?) {
+    // Local correlation for the shared /ping request, never decoded from a host response.
+    var traceId: String? = nil
+
+    init(host: String, reachable: Bool, latencyMs: Int?, error: String?, traceId: String? = nil) {
+        self.traceId = traceId
         self.host = host
         self.reachable = reachable
         self.latencyMs = latencyMs

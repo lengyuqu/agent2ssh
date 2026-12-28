@@ -4215,8 +4215,12 @@ extension Workspace: ExecutionService {
                 throw DaemonError(message: L("远程主机路由不可用。请刷新服务并重新选择主机。"))
             }
         }
-        return try await daemon.post([PingResult].self, "/ping", body: request,
-                                     revision: revision, timeout: timeout, bindLocalInstance: request.expectedRoutes != nil)
+        let traceId = UUID()
+        var results = try await daemon.post([PingResult].self, "/ping", body: request,
+                                            revision: revision, timeout: timeout,
+                                            bindLocalInstance: request.expectedRoutes != nil, traceId: traceId)
+        for index in results.indices { results[index].traceId = traceId.uuidString }
+        return results
     }
 
     func previewExecution(_ request: ExecPreviewRequest) async throws -> ExecPreview {
