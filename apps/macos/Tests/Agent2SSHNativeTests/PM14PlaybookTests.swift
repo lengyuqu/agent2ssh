@@ -939,17 +939,19 @@ import Testing
         #expect(service.saveCalls.count == 1)
     }
 
-    @Test func refreshingAChangedVersionInvalidatesAnOpenRunConfirmation() async {
+    @Test func refreshingAChangedVersionInvalidatesAnOpenRunConfirmation() async throws {
         let service = FakeService()
-        let original = doc(#"{"name":"p","steps":["echo hi"]}"#)
-        let changed = doc(#"{"name":"p","steps":["echo changed"]}"#)
+        let original = doc(#"{"name":"p","description":"","steps":["echo hi"]}"#)
+        let changed = doc(#"{"name":"p","description":"","steps":["echo changed"]}"#)
         service.documents = [original]
         let store = await store(service)
         #expect(store.select(name: "p"))
+        try #require(store.draft?.isDirty == false)
         store.runHost = "server"
         await store.runDryRun()
+        try #require(store.previewIsCurrent)
         store.requestRun()
-        #expect(store.pending != nil)
+        try #require(store.pending != nil)
 
         service.documents = [changed]
         await store.reload()
