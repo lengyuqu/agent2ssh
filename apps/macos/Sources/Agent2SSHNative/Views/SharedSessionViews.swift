@@ -17,15 +17,24 @@ struct SessionOccupancyView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                if let error { Text(error).foregroundStyle(.orange).font(.caption) }
                 if let actionError { Text(actionError).foregroundStyle(.orange).font(.caption) }
-                if let report {
+                if !workspace.available {
+                    Text(L("不可用")).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("session-occupancy-unavailable")
+                } else if let error, reportRevision == workspace.hostRevision {
+                    Text(error).foregroundStyle(.orange).font(.caption)
+                        .accessibilityIdentifier("session-occupancy-unavailable")
+                } else if let report, reportRevision == workspace.hostRevision {
                     Text(L("当前占用 \(report.sessions.count) 个会话")).font(.headline)
                         .accessibilityIdentifier("session-occupancy-count")
+                    Text(L("占用按此服务登记的会话统计，包括交互终端和持久终端。"))
+                        .font(.caption).foregroundStyle(.secondary)
                     if !report.limits.enabled { Text(L("会话限额未启用")).font(.caption) }
                     ForEach(report.counts) { count in
                         HStack {
-                            Text(count.id)
+                            Text(count.title)
+                                .help(count.id)
+                                .accessibilityHint(Text(count.id))
                             Spacer()
                             Text(count.limit == 0 ? "\(count.count)" : "\(count.count) / \(count.limit)")
                                 .monospacedDigit()
@@ -40,7 +49,7 @@ struct SessionOccupancyView: View {
                             HStack {
                                 Text(row.host).fontWeight(.medium)
                                 Spacer()
-                                Text(row.pending ? L("等待建立") : (row.kind == "terminal" ? L("人工终端") : "Agent"))
+                                Text(row.pending ? L("等待建立") : SessionOccupancyLabels.kind(row.kind))
                                     .foregroundStyle(.secondary)
                                 if row.kind == "agent" && !row.pending {
                                     Button(L("关闭会话…")) {
@@ -49,11 +58,25 @@ struct SessionOccupancyView: View {
                                     .disabled(closingBusy || reportRevision != workspace.hostRevision || !workspace.available)
                                 }
                             }
-                            Text(row.source + " · " + row.kind + " · " + L("空闲 \(row.idleSecs) 秒"))
+                            Text(SessionOccupancyLabels.source(row.source) + " · " + L("空闲 \(row.idleSecs) 秒"))
                                 .font(.caption).foregroundStyle(.secondary)
-                            Text(row.id.uuidString).font(.caption2.monospaced())
+                                .accessibilityIdentifier("session-occupancy-source-\(row.id.uuidString)")
+                            DisclosureGroup(L("详情")) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    LabeledContent(L("来源")) {
+                                        Text(row.source).accessibilityIdentifier("session-occupancy-source-raw-\(row.id.uuidString)")
+                                    }
+                                    LabeledContent(L("类型"), value: row.kind)
+                                    Text(row.id.uuidString)
+                                }
+                                .font(.caption2.monospaced())
                                 .textSelection(.enabled).foregroundStyle(.secondary)
+                            }
+                            .font(.caption)
+                            .accessibilityIdentifier("session-occupancy-details-\(row.id.uuidString)")
                         }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("session-occupancy-row-\(row.id.uuidString)")
                         Divider()
                     }
                 } else {
@@ -84,6 +107,7 @@ struct SessionOccupancyView: View {
         .task(id: workspace.hostRevision) {
             let revision = workspace.hostRevision
             report = nil
+            error = nil
             closing = nil
             reportRevision = revision
             actionError = nil
@@ -134,59 +158,31 @@ extension Connection {
 
 struct ConnectionDiagnosticsView: View {
     let workspace: Workspace
-    @State private var rows: [Connection] = []
+    @State private var rows: [Connection]?
     @State private var snapshotRevision: UUID?
     @State private var error: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if let error { Text(error).font(.caption).foregroundStyle(.orange) }
-                if rows.isEmpty { Text(L("暂无连接记录")).font(.caption).foregroundStyle(.secondary) }
-                ForEach(rows, id: \.host) { row in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack {
-                            Text(row.host).fontWeight(.medium)
-                            Spacer()
-                            Text(row.diagnosticTitle)
-                                .foregroundStyle(row.healthy ? .green : .secondary)
-                            let automatic = row.automaticTransport != nil
-                            Button(automatic ? L("保持连接") : (row.connected ? L("重新连接") : L("连接"))) {
-                                guard snapshotRevision == workspace.hostRevision else { return }
-                                if automatic {
-                                    workspace.retain(row.host, connect: true)
-                                } else {
-                                    workspace.reconnectRetained(row.host)
-                                }
-                            }
-                            .accessibilityIdentifier("connection-action-\(row.host)")
-                            .disabled(row.reconnecting || !workspace.available || workspace.connectionRequests.contains(row.host) ||
-                                snapshotRevision != workspace.hostRevision)
-                        }
-                        if let channels = row.diagnosticChannels {
-                            Text(channels)
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        if let attempt = row.attempt {
-                            Text(L("阶段 \(attempt.phase) · 跳数 \(attempt.hop) · \(attempt.totalMs) ms"))
-                                .font(.caption)
-                            ForEach(Array(attempt.phases.enumerated()), id: \.offset) { _, phase in
-                                Text("\(phase.host) \(phase.address) · \(phase.phase) · \(phase.durationMs) ms")
-                                    .font(.caption2).foregroundStyle(.secondary)
-                                if let error = phase.error { Text(error).font(.caption).foregroundStyle(.orange) }
-                            }
-                            if let error = attempt.error { Text(error).font(.caption).foregroundStyle(.orange) }
-                        }
-                        if let error = row.lastError { Text(error).font(.caption).foregroundStyle(.orange) }
-                    }
-                    Divider()
+                if !workspace.available {
+                    Text(L("不可用")).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("session-connections-unavailable")
+                } else if let error, snapshotRevision == workspace.hostRevision {
+                    Text(error).font(.caption).foregroundStyle(.orange)
+                        .accessibilityIdentifier("session-connections-unavailable")
+                } else if let rows, snapshotRevision == workspace.hostRevision {
+                    connectionRows(rows)
+                } else {
+                    ProgressView().controlSize(.small)
                 }
             }.padding(12)
         }
         .accessibilityIdentifier("connection-diagnostics")
         .task(id: workspace.hostRevision) {
             let revision = workspace.hostRevision
-            rows = []
+            rows = nil
+            error = nil
             snapshotRevision = revision
             while !Task.isCancelled && workspace.hasSharedCapability("connections.reconnect") {
                 do {
@@ -201,6 +197,50 @@ struct ConnectionDiagnosticsView: View {
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
+        }
+    }
+
+    @ViewBuilder private func connectionRows(_ rows: [Connection]) -> some View {
+        if rows.isEmpty {
+            Text(L("暂无连接记录")).font(.caption).foregroundStyle(.secondary)
+        }
+        ForEach(rows, id: \.host) { row in
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(row.host).fontWeight(.medium)
+                    Spacer()
+                    Text(row.diagnosticTitle)
+                        .foregroundStyle(row.healthy ? .green : .secondary)
+                    let automatic = row.automaticTransport != nil
+                    Button(automatic ? L("保持连接") : (row.connected ? L("重新连接") : L("连接"))) {
+                        guard snapshotRevision == workspace.hostRevision else { return }
+                        if automatic {
+                            workspace.retain(row.host, connect: true)
+                        } else {
+                            workspace.reconnectRetained(row.host)
+                        }
+                    }
+                    .accessibilityIdentifier("connection-action-\(row.host)")
+                    .disabled(row.reconnecting || !workspace.available || workspace.connectionRequests.contains(row.host) ||
+                        snapshotRevision != workspace.hostRevision)
+                }
+                if let channels = row.diagnosticChannels {
+                    Text(channels)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let attempt = row.attempt {
+                    Text(L("阶段 \(attempt.phase) · 跳数 \(attempt.hop) · \(attempt.totalMs) ms"))
+                        .font(.caption)
+                    ForEach(Array(attempt.phases.enumerated()), id: \.offset) { _, phase in
+                        Text("\(phase.host) \(phase.address) · \(phase.phase) · \(phase.durationMs) ms")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        if let error = phase.error { Text(error).font(.caption).foregroundStyle(.orange) }
+                    }
+                    if let error = attempt.error { Text(error).font(.caption).foregroundStyle(.orange) }
+                }
+                if let error = row.lastError { Text(error).font(.caption).foregroundStyle(.orange) }
+            }
+            Divider()
         }
     }
 }
