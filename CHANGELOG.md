@@ -10,6 +10,8 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 
 ### Native desktop
 - The macOS native client now reports 0.7.2. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.
+- macOS 0.7.2 adds settings search, a first-connection workflow and field-level port feedback. The host list can reveal the active terminal without losing filters, and the service switcher stays hidden until a remote service is registered.
+- On macOS, the focus shortcut restores the previous layout. Terminal status follows language changes, close prompts support safe keyboard cancellation, and SFTP conflicts show both files before overwriting.
 - macOS checks the active SSH pane before execution, requires review of hidden or restored batch targets and protects unsaved host edits. Transfer summaries show both endpoints. Failed directory changes preserve the last successful listing and label its path.
 - macOS scopes approval feedback to the originating context, explains SSH connection failures and restores command palette, MCP and related navigation while respecting sheets and input method composition.
 - Windows now links the registered service overview and connection graph to the selected host, terminal, execution form, proxy and tunnels. Tab moves stay within their service workspace.

@@ -107,7 +107,7 @@ case "navigation":
             gone(expected)
         }
     }
-    tap("related-navigation-audit")
+    tap("page-audit")
     _ = wait("audit-columns-menu")
     tap("related-navigation-hosts")
     _ = wait("host-search")
