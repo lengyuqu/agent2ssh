@@ -85,6 +85,7 @@ struct LayoutPalette: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .help(mode.hint)
                 .accessibilityAddTraits(layout.mode == mode ? [.isSelected] : [])
                 .accessibilityIdentifier("layout-mode-\(mode.rawValue)")
             }
