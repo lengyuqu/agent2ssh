@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RemoteHostSidebar: View {
     let workspace: Workspace
+    let service: String
     @FocusState.Binding private var searching: Bool
     let openTerminalPage: () -> Void
     let onReveal: (Workspace.HostReveal) -> Void
@@ -17,6 +18,7 @@ struct RemoteHostSidebar: View {
     init(workspace: Workspace, service: String, searching: FocusState<Bool>.Binding,
          openTerminalPage: @escaping () -> Void, onReveal: @escaping (Workspace.HostReveal) -> Void) {
         self.workspace = workspace
+        self.service = service
         _searching = searching
         self.openTerminalPage = openTerminalPage
         self.onReveal = onReveal
@@ -46,6 +48,11 @@ struct RemoteHostSidebar: View {
         let results = directory
         let connectionState = workspace.remoteConnectionState
         VStack(alignment: .leading, spacing: 6) {
+            Label(L("远程服务 · \(service)"), systemImage: "server.rack")
+                .font(.callout)
+                .lineLimit(1).truncationMode(.middle).help(service)
+                .padding(.horizontal, 6).padding(.top, 6)
+                .accessibilityIdentifier("remote-workflow-host-service")
             toolbar(count: results.matches.count)
             if let summary = connectionState.summary {
                 Text(summary)
@@ -315,17 +322,11 @@ struct RemoteHostSidebar: View {
         return HStack(alignment: .top, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
                 Button {
-                    guard workspace.isPresentedService, workspace.hosts.contains(where: {
-                        $0.name == host.name && !$0.changesConnection(from: host)
-                    }) else { return }
-                    workspace.selected = host.name
-                    if workspace.remoteAllowsTerminal {
-                        openTerminalPage()
-                        workspace.openTerminal(for: host.name)
-                    }
+                    selectHost(host)
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(host.name).fontWeight(selected ? .semibold : .regular).lineLimit(1)
+                        Text(host.name).fontWeight(selected ? .semibold : .regular)
+                            .lineLimit(1).truncationMode(.middle)
                         Text(host.address).font(.caption).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.middle)
                     }
@@ -333,7 +334,7 @@ struct RemoteHostSidebar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(host.address)
+                .help(Text(verbatim: host.name + "\n" + host.address))
                 .disabled(!workspace.available)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("remote-workflow-host-\(host.name)")
@@ -354,18 +355,40 @@ struct RemoteHostSidebar: View {
                     }
                 }
             }
-            Button(L("打开文件管理"), systemImage: "folder") {
-                workspace.fileBrowser.open(workspace, target: filesTarget)
+            VStack(spacing: 6) {
+                if workspace.remoteAllowsTerminal {
+                    Button(L("打开终端"), systemImage: "terminal") {
+                        guard workspace.remoteAllowsTerminal, selectHost(host) else { return }
+                        openTerminalPage()
+                        workspace.openTerminal(for: host.name)
+                    }
+                    .disabled(!workspace.available)
+                    .help(L("打开 \(host.name) 的终端"))
+                    .accessibilityLabel(L("打开 \(host.name) 的终端"))
+                    .accessibilityIdentifier("remote-workflow-host-terminal-\(host.name)")
+                }
+                Button(L("打开文件管理"), systemImage: "folder") {
+                    workspace.fileBrowser.open(workspace, target: filesTarget)
+                }
+                .help(L("打开文件管理"))
+                .accessibilityIdentifier("remote-host-open-files-\(host.name)")
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
-            .help(L("打开文件管理"))
-            .accessibilityIdentifier("remote-host-open-files-\(host.name)")
         }
         .padding(4)
         .background(selected ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 5))
         .disabled(!workspace.isPresentedService)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("remote-workflow-host-row-\(host.name)")
+    }
+
+    @discardableResult
+    func selectHost(_ host: Host) -> Bool {
+        guard workspace.available, workspace.isPresentedService, workspace.hosts.contains(where: {
+            $0.name == host.name && !$0.changesConnection(from: host)
+        }) else { return false }
+        workspace.selected = host.name
+        return true
     }
 }
