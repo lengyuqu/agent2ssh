@@ -346,7 +346,7 @@ struct DaemonManagementTests {
         }
 
         func respond(_ arguments: [String], input: Data?) throws -> RemoteDaemonProcessResult {
-            let (result, gate) = try lock.withLock { () -> (RemoteDaemonProcessResult, RegistryReadGate?) in
+            let (reply, gate) = try lock.withLock { () -> (RemoteDaemonProcessResult, RegistryReadGate?) in
                 recorded.append(Call(arguments: arguments, input: input))
                 let gate = arguments.last == "list" ? pendingRegistryRead : nil
                 if gate != nil { pendingRegistryRead = nil }
@@ -374,7 +374,7 @@ struct DaemonManagementTests {
                 return (RemoteDaemonProcessResult(exitStatus: 0, stdout: Data(stdout.utf8), stderr: Data()), gate)
             }
             try gate?.pause()
-            return result
+            return reply
         }
     }
 }
