@@ -90,6 +90,10 @@ function Management-Submit([string]$case) {
     Invoke-Button PrimaryButton
     Wait-Review {
         if ($null -eq (Get-Control PrimaryButton)) { return $true }
+        # The dialog can display a detailed progress message during a slow write.
+        # Wait for the in-flight control to disappear before treating feedback as an error.
+        $waiting = Get-Control ManagementDialogStopWait
+        if ($waiting -and !$waiting.Current.IsOffscreen) { return $false }
         $message = Get-Label ManagementDialogMessage
         if ($message -and $message -ne '正在处理…') { throw "$case / $message" }
         return $false
