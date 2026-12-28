@@ -29,6 +29,20 @@ struct M076ReferenceTests {
         #expect(fields["request_id"] == nil)
     }
 
+    @Test func originalReferenceDoesNotTurnIntoAnAuditRecordOrSurviveAServiceChange() {
+        let workspace = Workspace()
+        workspace.seedForTest(capabilities: ["exec.tasks"])
+        let reference = AgentOperationReference.task(task, service: nil)
+        let scope = SharedTaskServiceScope(workspace)
+        let query = AuditPrefill(host: task.host, source: task.source, origin: reference, originScope: scope)
+        #expect(query.isCurrent(in: workspace))
+        #expect(query.origin?.kind == .task)
+        #expect(!AuditPrefill(host: "other", source: task.source, origin: reference,
+                              originScope: scope).isCurrent(in: workspace))
+        workspace.seedForTest(capabilities: ["exec.tasks"])
+        #expect(!query.isCurrent(in: workspace))
+    }
+
     @Test func onlyAnExactLiveScopeCanStageNavigation() {
         let first = Workspace()
         let other = Workspace()
