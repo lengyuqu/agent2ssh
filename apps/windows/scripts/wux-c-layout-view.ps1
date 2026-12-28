@@ -160,13 +160,13 @@ function Select-WuxIndependentEndpoint([string]$alias) {
     $combo = Get-Control IndependentFilesRightEndpoint
     $expand = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     $expand.Expand()
-    $condition = [System.Windows.Automation.AndCondition]::new(
+    $endpointMatch = [System.Windows.Automation.AndCondition]::new(
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $alias),
         [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty, $true))
     Wait-Review {
-        $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $endpointMatch)
     } "Independent endpoint $alias is missing"
-    $choice = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    $choice = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $endpointMatch)
     $choice.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     try { $expand.Collapse() } catch [InvalidOperationException] {}
 }
