@@ -171,7 +171,15 @@ function Invoke-Ui([string]$id) {
     else { $node.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() }
 }
 function Set-Value([string]$id, [string]$value) {
-    (Ui $id).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($value)
+    # A directory refresh may temporarily remove an edit control from the UIA tree.
+    $edit = @{}
+    Wait-Until {
+        $item = Ui $id
+        if (!$item -or !$item.Current.IsEnabled) { return $false }
+        $edit.pattern = $item.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        return !$edit.pattern.Current.IsReadOnly
+    } "Editable control $id did not become ready"
+    $edit.pattern.SetValue($value)
 }
 function Get-Value([string]$id) {
     (Ui $id).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
