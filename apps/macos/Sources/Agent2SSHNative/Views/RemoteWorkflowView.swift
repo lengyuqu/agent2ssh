@@ -3,6 +3,7 @@ import SwiftUI
 struct RemoteWorkflowPicker: View {
     let local: Workspace
     var onPresentationChange: (Bool) -> Void = { _ in }
+    @Environment(\.scenePhase) private var scenePhase
     @State private var presented = false
 
     private var workflow: RemoteWorkflowStore { local.remoteWorkflow }
@@ -12,17 +13,19 @@ struct RemoteWorkflowPicker: View {
             if let alias = workflow.active?.remoteServiceName {
                 Label(L("远程服务 · \(alias)"), systemImage: "server.rack")
                     .accessibilityIdentifier("remote-workflow-service")
-            } else {
+            } else if workflow.hasRegisteredServices {
                 Label(L("本地服务"), systemImage: "desktopcomputer")
                     .accessibilityIdentifier("remote-workflow-service")
             }
-            Button(L("切换服务…")) {
-                presented.toggle()
-                if presented { Task { await workflow.refreshRegistry() } }
-            }
-            .accessibilityIdentifier("remote-workflow-picker")
-            .popover(isPresented: $presented, arrowEdge: .bottom) {
-                serviceList
+            if workflow.hasRegisteredServices {
+                Button(L("切换服务…")) {
+                    presented.toggle()
+                    if presented { Task { await workflow.refreshRegistry() } }
+                }
+                .accessibilityIdentifier("remote-workflow-picker")
+                .popover(isPresented: $presented, arrowEdge: .bottom) {
+                    serviceList
+                }
             }
             if workflow.active != nil {
                 Button(L("返回本机")) {
@@ -55,6 +58,12 @@ struct RemoteWorkflowPicker: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(NativeAppColors.chrome)
+        .task(id: scenePhase) {
+            if scenePhase == .active { await workflow.refreshServiceAvailability() }
+        }
+        .onChange(of: workflow.hasRegisteredServices) { _, available in
+            if !available { presented = false }
+        }
         .onChange(of: presented) { _, open in onPresentationChange(open) }
     }
 

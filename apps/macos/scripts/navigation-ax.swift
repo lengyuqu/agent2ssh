@@ -204,7 +204,7 @@ func usePeer() {
 
 func bringMainForward() {
     let main = until("main window") {
-        (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first { byID("remote-workflow-picker", root: $0) != nil }
+        (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first { byID("open-independent-files", root: $0) != nil }
     }
     _ = AXUIElementPerformAction(main, kAXRaiseAction as CFString)
     settleUI()

@@ -5,6 +5,8 @@ import Observation
 final class RemoteWorkflowStore {
     private let management: DaemonManagementCLI?
     private(set) var registry: RemoteRegistrySnapshot?
+    private(set) var hasRegisteredServices = false
+    @ObservationIgnored private var availabilityRead: UUID?
     private(set) var active: Workspace?
     private var selectionError: String?
     private var connectionError: String?
@@ -21,13 +23,30 @@ final class RemoteWorkflowStore {
         active = workspace
     }
 
+    // A background check must not block local commands or change the registry
+    // revision used to bind an active remote workspace.
+    func refreshServiceAvailability() async {
+        let id = UUID()
+        availabilityRead = id
+        guard let management, let snapshot = try? await management.registry(),
+              !Task.isCancelled, availabilityRead == id else { return }
+        updateServiceAvailability(snapshot)
+    }
+
+    func updateServiceAvailability(_ snapshot: RemoteRegistrySnapshot) {
+        availabilityRead = nil
+        hasRegisteredServices = !snapshot.entries.isEmpty
+    }
+
     func refreshRegistry() async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         do {
             guard let management else { throw DaemonManagementIssue.missingHelper }
-            registry = try await management.registry()
+            let snapshot = try await management.registry()
+            registry = snapshot
+            updateServiceAvailability(snapshot)
             selectionError = nil
         } catch {
             selectionError = (error as? DaemonManagementIssue)?.message ?? error.localizedDescription

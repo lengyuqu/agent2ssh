@@ -55,7 +55,7 @@ struct RemoteDaemonPanelEntry: View {
             }
         }
         .sheet(isPresented: presentation(requested: request != nil), onDismiss: { store.cancelPreview() }) {
-            RemoteDaemonPanel(store: store, navigation: request)
+            RemoteDaemonPanel(store: store, workflow: workspace.remoteWorkflow, navigation: request)
         }
     }
 }
@@ -65,6 +65,7 @@ private struct RemoteDaemonPanel: View {
 
     @Environment(\.dismiss) private var dismiss
     @Bindable var store: RemoteDaemonPanelStore
+    let workflow: RemoteWorkflowStore
     let navigation: RemoteDaemonPanelNavigation.Request?
     @State private var registry = RemoteRegistryStore()
 
@@ -91,6 +92,10 @@ private struct RemoteDaemonPanel: View {
                         versionDetails.disabled(registry.busy).id(Section.version)
                         RemoteRegistryManagementView(registry: registry, onChange: { store.invalidateRegistry() })
                             .disabled(store.busy)
+                            .task { await registry.refresh() }
+                            .onChange(of: registry.snapshot) { _, snapshot in
+                                if let snapshot { workflow.updateServiceAvailability(snapshot) }
+                            }
                         if let service = store.service {
                             remoteDetails(service).disabled(registry.busy)
                             execution(service).disabled(registry.busy)

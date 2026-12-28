@@ -80,6 +80,41 @@ struct DaemonManagementTests {
         #expect(fixture.stub.actions.count == 1)
     }
 
+    @Test func servicePickerFollowsRegistrationWithoutChangingTheSelectionSnapshot() async throws {
+        let fixture = try Fixture()
+        let workflow = RemoteWorkflowStore(management: fixture.cli)
+        #expect(!workflow.hasRegisteredServices)
+        await workflow.refreshServiceAvailability()
+        #expect(workflow.hasRegisteredServices)
+        #expect(workflow.registry == nil)
+        #expect(!workflow.busy)
+
+        await workflow.refreshRegistry()
+        let original = try #require(workflow.registry)
+        let empty = RemoteRegistrySnapshot(revision: "r2", entries: [])
+        workflow.updateServiceAvailability(empty)
+        #expect(!workflow.hasRegisteredServices)
+        #expect(workflow.registry == original)
+        workflow.updateServiceAvailability(original)
+        #expect(workflow.hasRegisteredServices)
+        #expect(fixture.stub.actions.isEmpty)
+    }
+
+    @Test func emptyOrUnavailableRegistryDoesNotInterruptLocalUse() async throws {
+        let fixture = try Fixture()
+        fixture.stub.setRegistryEmpty()
+        let workflow = RemoteWorkflowStore(management: fixture.cli)
+        await workflow.refreshServiceAvailability()
+        #expect(!workflow.hasRegisteredServices)
+        #expect(workflow.error == nil)
+
+        let unavailable = RemoteWorkflowStore(management: nil)
+        await unavailable.refreshServiceAvailability()
+        #expect(!unavailable.hasRegisteredServices)
+        #expect(unavailable.error == nil)
+        #expect(!unavailable.busy)
+    }
+
     @Test func remoteWritesKeepCredentialOutOfArgumentsAndUseExpectedRevision() async throws {
         let fixture = try Fixture()
         let registry = RemoteRegistryStore(cli: fixture.cli)
@@ -165,6 +200,11 @@ struct DaemonManagementTests {
         private var recorded: [Call] = []
         private var result: String?
         private var fails = false
+        private var emptyRegistry = false
+
+        func setRegistryEmpty() {
+            lock.withLock { emptyRegistry = true }
+        }
 
         var actions: [Call] { lock.withLock { recorded.filter { ["restart", "stop", "apply"].contains($0.arguments.last ?? "") } } }
         var statusReads: Int { lock.withLock { recorded.filter { $0.arguments.last == "status" }.count } }
@@ -187,6 +227,8 @@ struct DaemonManagementTests {
                 let stdout: String
                 switch arguments.last {
                 case "status": stdout = status
+                case "list" where emptyRegistry:
+                    stdout = #"{"ok":true,"snapshot":{"revision":"r2","entries":[]}}"#
                 case "list":
                     stdout = #"{"ok":true,"snapshot":{"revision":"r1","entries":[{"alias":"example","origin":"https://example.invalid","credential":"environment"}]}}"#
                 case "restart", "stop":
