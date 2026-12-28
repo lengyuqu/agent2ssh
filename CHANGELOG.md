@@ -9,7 +9,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 ## [Unreleased]
 
 ### Native desktop
-- The macOS native client now reports 0.7.1. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.
+- The macOS native client now reports 0.7.2. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.
 - macOS checks the active SSH pane before execution, requires review of hidden or restored batch targets and protects unsaved host edits. Transfer summaries show both endpoints. Failed directory changes preserve the last successful listing and label its path.
 - macOS scopes approval feedback to the originating context, explains SSH connection failures and restores command palette, MCP and related navigation while respecting sheets and input method composition.
 - Windows now links the registered service overview and connection graph to the selected host, terminal, execution form, proxy and tunnels. Tab moves stay within their service workspace.
