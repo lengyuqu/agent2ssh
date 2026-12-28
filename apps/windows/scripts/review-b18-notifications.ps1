@@ -369,6 +369,9 @@ try {
         if ($SystemDelivery) { 'enabled' | Set-Content -LiteralPath (Join-Path $layout 'approval-notifications.txt') -Encoding utf8NoBOM }
         $app = Spawn $appPath @() $broker
         $main = Await { Windows | Where-Object { Find $_ PageMenu } | Select-Object -First 1 } 'WinUI main window did not appear.'
+        $null = Await {
+            (Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue) -match 'event stream client connected'
+        } 'WinUI did not connect to the isolated broker.'
         Open-Activity $main
         Select-Service $peerName
         Invoke-Control $activity RegisteredActivityNotifications

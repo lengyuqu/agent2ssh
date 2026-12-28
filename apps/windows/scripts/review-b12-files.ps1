@@ -34,8 +34,13 @@ function Open-HostFilesContext([string]$alias, [switch]$menuOnly) {
         [HostFilesMouse]::mouse_event(0x0010, 0, 0, 0, [UIntPtr]::Zero)
     } else {
         Select-Host $alias
-        (Host-Row $alias).SetFocus()
-        Wait-Until { (Host-Row $alias).Current.HasKeyboardFocus -and (Selected-Alias $alias) } 'No host row focus'
+        # Selection can rebuild the list. Resolve the live row on each attempt.
+        Wait-Until {
+            $row = Host-Row $alias
+            if (!$row -or !(Selected-Alias $alias)) { return $false }
+            if (!$row.Current.HasKeyboardFocus) { $row.SetFocus() }
+            $row.Current.HasKeyboardFocus -and (Selected-Alias $alias)
+        } 'No host row focus'
         Keys '+{F10}'
     }
     Wait-Until { (Visible SidebarContextFiles) -and (Label SidebarContextFiles) -ceq '查看文件' } 'Host file context item not shown'
