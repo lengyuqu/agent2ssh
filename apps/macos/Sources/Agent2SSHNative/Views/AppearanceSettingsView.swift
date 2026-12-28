@@ -24,16 +24,18 @@ struct AppearanceSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                header
-                languageSection
-                themeSection
-                terminalFontSection
-                terminalPaletteSection
-                footer
+        SettingsScrollReader {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    header
+                    languageSection
+                    themeSection
+                    terminalFontSection
+                    terminalPaletteSection
+                    footer
+                }
+                .padding(18)
             }
-            .padding(18)
         }
         .onAppear { fonts = TerminalFont.installed() }
         .background(.background)
@@ -151,7 +153,7 @@ struct AppearanceSettingsView: View {
     private var terminalFontSection: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                fontPicker
+                fontPicker.settingsAnchor(.terminalFont)
                 if let id = prefs.terminalFontID, !fonts.contains(where: { $0.id == id }) {
                     Text(L("所选字体不可用，已使用系统等宽字体。"))
                         .font(.caption).foregroundStyle(.secondary)
@@ -171,6 +173,7 @@ struct AppearanceSettingsView: View {
                         .labelsHidden()
                         .accessibilityIdentifier("appearance-font-size-stepper")
                 }
+                .settingsAnchor(.fontSize)
                 Text(L("字体与字号即时应用于终端和回放。网格变化时自动调整远端终端大小。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -197,6 +200,7 @@ struct AppearanceSettingsView: View {
                     .labelsHidden()
                     .accessibilityIdentifier("appearance-terminal-palette")
                 }
+                .settingsAnchor(.terminalPalette)
                 TerminalSample()
                     .frame(height: max(82, 3 * prefs.terminalMetrics().cellHeight + 16))
                     .clipShape(RoundedRectangle(cornerRadius: 6))

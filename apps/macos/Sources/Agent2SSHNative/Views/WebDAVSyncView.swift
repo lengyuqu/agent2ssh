@@ -72,30 +72,32 @@ struct WebDAVSyncView: View {
     }
 
     private var content: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if store.loading && store.config == nil {
-                    ProgressView().controlSize(.small).accessibilityIdentifier("webdav-loading")
+        SettingsScrollReader {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if store.loading && store.config == nil {
+                        ProgressView().controlSize(.small).accessibilityIdentifier("webdav-loading")
+                    }
+                    NoticeLineView(text: store.loadError, error: true, identifier: "webdav-load-error")
+                    if store.config == nil && !store.loading && store.loadError == nil {
+                        Text(L("尚未读取到 WebDAV 配置。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    form
+                    if store.hasLocalAutoBackup { autoBackup }
+                    actions
+                    NoticeLineView(text: store.actionNotice, error: false, identifier: "webdav-notice")
+                    NoticeLineView(text: store.actionError, error: true, identifier: "webdav-error")
+                    if let pull = store.lastPull {
+                        downloadCard(pull)
+                    }
+                    if let restore = store.lastRestore {
+                        restoreCard(restore)
+                    }
+                    statusSection
                 }
-                NoticeLineView(text: store.loadError, error: true, identifier: "webdav-load-error")
-                if store.config == nil && !store.loading && store.loadError == nil {
-                    Text(L("尚未读取到 WebDAV 配置。"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                form
-                if store.hasLocalAutoBackup { autoBackup }
-                actions
-                NoticeLineView(text: store.actionNotice, error: false, identifier: "webdav-notice")
-                NoticeLineView(text: store.actionError, error: true, identifier: "webdav-error")
-                if let pull = store.lastPull {
-                    downloadCard(pull)
-                }
-                if let restore = store.lastRestore {
-                    restoreCard(restore)
-                }
-                statusSection
+                .padding(14)
             }
-            .padding(14)
         }
     }
 
@@ -112,6 +114,7 @@ struct WebDAVSyncView: View {
                     .disabled(store.busy != nil)
                     .accessibilityIdentifier("webdav-url")
             }
+            .settingsAnchor(.webdav)
             LabeledContent(L("用户名")) {
                 TextField(L("可选"), text: Binding(
                     get: { store.draftUsername }, set: { store.setUsername($0) }))

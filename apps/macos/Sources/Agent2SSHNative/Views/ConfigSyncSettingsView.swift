@@ -11,11 +11,19 @@ import UniformTypeIdentifiers
 /// (404/403/offline) themselves instead of guessing from a version number.
 struct ConfigSyncSettingsView: View {
     let workspace: Workspace
-    @State private var section: Section
+    @State private var localSection: Section
+    private let selection: Binding<Section>?
 
-    init(workspace: Workspace, initialSection: Section = .snapshots) {
+    init(workspace: Workspace, initialSection: Section = .snapshots, selection: Binding<Section>? = nil) {
         self.workspace = workspace
-        _section = State(initialValue: initialSection)
+        self.selection = selection
+        _localSection = State(initialValue: initialSection)
+    }
+
+    private var sectionBinding: Binding<Section> { selection ?? $localSection }
+    private var section: Section {
+        get { sectionBinding.wrappedValue }
+        nonmutating set { sectionBinding.wrappedValue = newValue }
     }
 
     enum Section: String, CaseIterable, Identifiable {
@@ -41,7 +49,7 @@ struct ConfigSyncSettingsView: View {
                       ModuleNavigationInput.allowsNavigation() else { return }
                 section = destination == .config ? .snapshots : .sshSync
             }
-            Picker("", selection: $section) {
+            Picker("", selection: sectionBinding) {
                 ForEach(Section.allCases) { item in
                     Text(item.title).tag(item)
                 }

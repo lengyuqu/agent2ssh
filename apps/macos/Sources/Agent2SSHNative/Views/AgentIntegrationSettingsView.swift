@@ -1,6 +1,58 @@
 import AppKit
 import SwiftUI
 
+private enum AgentIntegrationSection: String, CaseIterable {
+    case mcp, cli, skills
+
+    var title: String {
+        switch self {
+        case .mcp: L("MCP 客户端")
+        case .cli: L("命令行工具")
+        case .skills: "Skills"
+        }
+    }
+}
+
+struct McpClientPresentation {
+    let visible: [McpClient]
+    let collapsed: [McpClient]
+    let isSearching: Bool
+
+    init(clients: [McpClient], query: String, uncertain: Set<String>) {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        isSearching = !words.isEmpty
+        let matching = clients.filter { client in
+            let name = "\(client.name) \(client.id)"
+            return words.allSatisfy {
+                name.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
+            }
+        }
+        func rank(_ client: McpClient) -> Int {
+            if uncertain.contains(client.id) { return 0 }
+            switch client.state {
+            case .needsRebind: return 0
+            case .configured: return 1
+            case .detectedNotConfigured: return 2
+            case .notDetected: return 3
+            }
+        }
+        let ordered = matching.sorted { lhs, rhs in
+            let (left, right) = (rank(lhs), rank(rhs))
+            if left != right { return left < right }
+            let names = lhs.name.localizedStandardCompare(rhs.name)
+            return names == .orderedSame ? lhs.id < rhs.id : names == .orderedAscending
+        }
+
+        if isSearching {
+            visible = ordered
+            collapsed = []
+        } else {
+            visible = ordered.filter { rank($0) < 3 }
+            collapsed = ordered.filter { rank($0) == 3 }
+        }
+    }
+}
+
 /// Settings → Agent 集成: MCP clients, the CLI on `PATH`, and Agent Skills.
 ///
 /// One page, three sections, three independent states. The page never hides a
@@ -12,6 +64,10 @@ import SwiftUI
 /// goes through the daemon; this view only names the target and confirms.
 struct AgentIntegrationSettingsView: View {
     let workspace: Workspace
+    @Environment(\.settingsLocation) private var location
+    @State private var section: AgentIntegrationSection = .mcp
+    @State private var clientQuery = ""
+    @State private var showUndetected = false
     @State private var confirm: IntegrationConfirmation?
     @State private var copied: String?
     @State private var copiedCommand: String?
@@ -19,23 +75,47 @@ struct AgentIntegrationSettingsView: View {
     private var store: AgentIntegrationStore { workspace.integrations }
 
     var body: some View {
-        Form {
-            if let notice = store.confirmationNotice {
-                Section {
-                    Label(notice, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("integration-invalidated-notice")
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ForEach(AgentIntegrationSection.allCases, id: \.self) { item in
+                    Button(item.title) { section = item }
+                        .tint(section == item ? .accentColor : nil)
+                        .accessibilityAddTraits(section == item ? .isSelected : [])
+                        .accessibilityIdentifier("integration-jump-\(item.rawValue)")
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            Form {
+                if let notice = store.confirmationNotice {
+                    Section {
+                        Label(notice, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("integration-invalidated-notice")
+                    }
+                }
+                switch section {
+                case .mcp:
+                    mcpSection
+                    Section { McpToolGroupsHelp() }
+                case .cli:
+                    cliSection
+                case .skills:
+                    skillsSection
                 }
             }
-            mcpSection
-            Section { McpToolGroupsHelp() }
-            cliSection
-            skillsSection
+            .formStyle(.grouped)
+            .id(section)
         }
-        .formStyle(.grouped)
         .padding(4)
+        .onChange(of: location, initial: true) { _, request in
+            if let request, let target = AgentIntegrationSection(rawValue: request.target.rawValue) {
+                section = target
+            }
+        }
         .task(id: store.instanceToken) {
             // A new daemon instance re-reads its own real state; a confirmation
             // from the previous instance is dismissed, never auto-resubmitted.
@@ -65,22 +145,44 @@ struct AgentIntegrationSettingsView: View {
     // MARK: - MCP
 
     private var mcpSection: some View {
-        Section {
+        let clients = McpClientPresentation(
+            clients: store.mcpClients, query: clientQuery, uncertain: Set(store.mcpUncertain.keys))
+        return Section {
             availabilityLine(store.mcpAvailability, "mcp")
-            if store.mcpLoading && store.mcpClients.isEmpty {
-                HStack(spacing: 6) { ProgressView().controlSize(.small); Text(L("正在读取客户端…")) }
-            }
-            ForEach(store.mcpClients) { client in
-                mcpRow(client)
-            }
-            if store.mcpClients.isEmpty, store.mcpAvailability.isReady, !store.mcpLoading {
-                Text(L("daemon 没有返回任何客户端。"))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
             if let error = store.mcpError {
                 Text(error).font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("mcp-error")
+            }
+            if !store.mcpClients.isEmpty {
+                TextField(L("搜索 MCP 客户端"), text: $clientQuery)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("mcp-search")
+            }
+            if store.mcpLoading && store.mcpClients.isEmpty {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text(L("正在读取客户端…")) }
+            }
+            ForEach(clients.visible) { client in
+                mcpRow(client)
+            }
+            if !clients.collapsed.isEmpty {
+                DisclosureGroup(isExpanded: $showUndetected) {
+                    ForEach(clients.collapsed) { client in
+                        mcpRow(client)
+                    }
+                } label: {
+                    Text(L("未检测到安装（\(clients.collapsed.count)）"))
+                }
+                .accessibilityIdentifier("mcp-undetected")
+            }
+            if clients.isSearching, !store.mcpClients.isEmpty, clients.visible.isEmpty {
+                Text(L("没有匹配的 MCP 客户端"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("mcp-search-empty")
+            }
+            if store.mcpClients.isEmpty, store.mcpAvailability.isReady, !store.mcpLoading {
+                Text(L("daemon 没有返回任何客户端。"))
+                    .font(.caption).foregroundStyle(.secondary)
             }
         } header: {
             HStack {
@@ -100,19 +202,21 @@ struct AgentIntegrationSettingsView: View {
 
     private func mcpRow(_ client: McpClient) -> some View {
         let busy = store.mcpBusy == client.id
+        let uncertain = store.mcpUncertain[client.id]
+        let needsAttention = client.state.isTrouble || uncertain != nil
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Image(systemName: client.state.isTrouble ? "exclamationmark.triangle.fill"
+                Image(systemName: needsAttention ? "exclamationmark.triangle.fill"
                       : (client.configured ? "checkmark.circle.fill" : "circle.dashed"))
-                    .foregroundStyle(client.state.isTrouble ? .orange
+                    .foregroundStyle(needsAttention ? .orange
                                      : (client.configured ? .green : .secondary))
                     .font(.caption)
                 Text(client.name).font(.callout.weight(.medium))
                 Text(client.state.title)
                     .font(.caption2)
-                    .foregroundStyle(client.state.isTrouble ? .orange : .secondary)
+                    .foregroundStyle(needsAttention ? .orange : .secondary)
                     .accessibilityIdentifier("mcp-state-\(client.id)")
-                if !client.detected {
+                if client.configured && !client.detected {
                     Text(L("未检测到安装")).font(.caption2).foregroundStyle(.tertiary)
                 }
                 Spacer(minLength: 4)
@@ -122,25 +226,7 @@ struct AgentIntegrationSettingsView: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
-            // The config path is the daemon's path, shown verbatim and selectable:
-            // it is the one fact a person needs before letting anything be written.
-            LabeledContent(L("配置")) {
-                Text(client.configPath)
-                    .font(.caption2.monospaced())
-                    .textSelection(.enabled)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-            }
-            if let backup = client.backupPath {
-                LabeledContent(L("备份")) {
-                    Text(backup).font(.caption2.monospaced()).textSelection(.enabled)
-                        .lineLimit(2).truncationMode(.middle)
-                }
-            } else {
-                Text(L("没有备份（配置在首次写入前不存在）。"))
-                    .font(.caption2).foregroundStyle(.tertiary)
-            }
-            if let uncertain = store.mcpUncertain[client.id] {
+            if let uncertain {
                 Text(uncertain).font(.caption2).foregroundStyle(.orange)
                     .accessibilityIdentifier("mcp-uncertain-\(client.id)")
             }
@@ -161,11 +247,11 @@ struct AgentIntegrationSettingsView: View {
                     }
                     .disabled(busy || store.mcpBusy != nil)
                     .accessibilityIdentifier("mcp-uninstall-\(client.id)")
-                } else {
+                } else if client.canConfigure {
                     Button(L("配置 MCP")) {
                         confirm = .mcp(.configure, client, store: store)
                     }
-                    .disabled(busy || store.mcpBusy != nil || !client.canConfigure)
+                    .disabled(store.mcpBusy != nil)
                     .accessibilityIdentifier("mcp-configure-\(client.id)")
                 }
                 Button {
@@ -178,6 +264,7 @@ struct AgentIntegrationSettingsView: View {
                 Spacer(minLength: 0)
             }
             .font(.caption)
+            mcpDetails(client)
             if copied == client.id, let command = copiedCommand {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L("已复制注册命令（使用本应用包内的 agent2ssh，无需先加入 PATH）。它不含绑定密钥，运行时由 daemon 完成绑定。"))
@@ -192,6 +279,37 @@ struct AgentIntegrationSettingsView: View {
             }
         }
         .padding(.vertical, 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("mcp-row-\(client.id)")
+    }
+
+    private func mcpDetails(_ client: McpClient) -> some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 5) {
+                LabeledContent(L("配置")) {
+                    Text(client.configPath)
+                        .font(.caption2.monospaced()).textSelection(.enabled)
+                        .accessibilityIdentifier("mcp-config-path-\(client.id)")
+                }
+                if let backup = client.backupPath {
+                    LabeledContent(L("备份")) {
+                        Text(backup).font(.caption2.monospaced()).textSelection(.enabled)
+                            .accessibilityIdentifier("mcp-backup-\(client.id)")
+                    }
+                    Text(L("手动恢复时，请先保留当前配置，再用备份替换配置文件并重新加载客户端。"))
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(L("没有备份（配置在首次写入前不存在）。"))
+                        .font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("mcp-no-backup-\(client.id)")
+                }
+            }
+            .padding(.vertical, 4)
+        } label: {
+            Text(L("配置路径与备份")).font(.caption)
+        }
+        .accessibilityIdentifier("mcp-details-\(client.id)")
     }
 
     /// Copy a registration command. Deliberately **not** a copy of the config file:

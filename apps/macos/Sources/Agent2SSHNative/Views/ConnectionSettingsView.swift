@@ -1,5 +1,14 @@
 import SwiftUI
 
+private struct ProxySettingsAnchor: ViewModifier {
+    let isProxy: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if isProxy { content.settingsAnchor(.proxies) }
+        else { content }
+    }
+}
+
 struct ConnectionSettingsView: View {
     let workspace: Workspace
     let isProxy: Bool
@@ -41,7 +50,7 @@ struct ConnectionSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(isProxy ? L("SSH 代理") : L("主机分组")).font(.headline)
+                Text(isProxy ? L("SSH 代理配置") : L("主机分组")).font(.headline)
                 Spacer()
                 Button(L("刷新"), systemImage: "arrow.clockwise") { Task { await reload() } }
                     .accessibilityIdentifier("\(identifier)-refresh")
@@ -53,6 +62,7 @@ struct ConnectionSettingsView: View {
                 .disabled(!loaded)
                 .accessibilityIdentifier("\(identifier)-new")
             }
+            .modifier(ProxySettingsAnchor(isProxy: isProxy))
             if let message { Text(message).font(.callout).accessibilityIdentifier("\(identifier)-message") }
             if busy { ProgressView().controlSize(.small) }
             if !busy && loaded && (isProxy ? proxies.isEmpty : groups.isEmpty) {

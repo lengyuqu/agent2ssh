@@ -1474,17 +1474,41 @@ struct SettingsView: View {
     var preferences: LifecyclePreferences = LifecyclePreferences()
     /// Presents the Netcatty sheet from the import section.
     @State private var netcattyOpen = false
+    @State private var search = ""
+    @State private var location: SettingsLocation?
+    @State private var configSection: ConfigSyncSettingsView.Section = .snapshots
+    @State private var algorithmsExpanded = false
+    @State private var approvalPreviewInput = ApprovalPolicyPreviewInput()
+    @FocusState private var searchFocused: Bool
+
+    private var searchResults: [SettingsSearchResult] {
+        let sections = SettingsGroup.allCases.flatMap(\.sections)
+            .filter { Self.isSectionAvailable($0, for: workspace) }
+        return SettingsSearchResult.matches(search, in: sections) { section in
+            [Self.meta(for: section, language: .zhHans).title, Self.meta(for: section, language: .en).title]
+        }
+    }
+
+    private func navigate(to section: SettingsSection, target: SettingsSearchTarget? = nil) {
+        guard Self.isSectionAvailable(section, for: workspace) else { return }
+        if target == .webdav { configSection = .webdav }
+        if target == .algorithms { algorithmsExpanded = true }
+        location = target.map { SettingsLocation(target: $0) }
+        workspace.settingsSection = section
+        search = ""
+        searchFocused = false
+    }
 
     private var selection: Binding<SettingsSection?> {
         Binding(get: { workspace.settingsSection },
-                set: { if let next = $0 { workspace.settingsSection = next } })
+                set: { if let next = $0, next != workspace.settingsSection { navigate(to: next) } })
     }
 
     static func isSectionAvailable(_ section: SettingsSection, for workspace: Workspace) -> Bool {
         switch section {
-        case .lifecycle, .appearance, .diagnostics, .maintenance, .snippets, .about:
+        case .lifecycle, .appearance, .diagnostics, .maintenance, .snippets, .about, .notifications:
             return true
-        case .configSync, .recordings, .connection, .security, .notifications, .terminalRules:
+        case .configSync, .recordings, .connection, .security, .terminalRules:
             return workspace.available
         case .review:
             return true
@@ -1503,32 +1527,84 @@ struct SettingsView: View {
         }
     }
 
-    static func meta(for section: SettingsSection) -> (title: String, icon: String) {
-        switch section {
-        case .lifecycle: (L("窗口与后台"), "macwindow")
-        case .appearance: (L("外观"), "paintpalette")
-        case .terminalRules: (L("终端"), "terminal")
-        case .notifications: (L("通知"), "bell.badge")
-        case .connection: (L("连接"), "lock.rotation")
-        case .security: (L("安全"), "shield.lefthalf.filled")
-        case .review: (L("审阅"), "checkmark.shield")
-        case .keys: (L("SSH 密钥"), "key")
-        case .groups: (L("主机分组"), "folder")
-        case .proxies: (L("代理"), "network")
-        case .trust: (L("SSH 信任"), "checkmark.shield")
-        case .snippets: (L("命令片段"), "text.append")
-        case .integrations: (L("Agent 集成"), "puzzlepiece.extension")
-        case .configSync: (L("同步与配置"), "arrow.triangle.2.circlepath")
-        case .recordings: (L("录制"), "record.circle")
-        case .netcatty: (L("导入"), "square.and.arrow.down.on.square")
-        case .diagnostics: (L("诊断"), "info.circle")
-        case .maintenance: (L("维护"), "wrench.and.screwdriver")
-        case .about: (L("关于与帮助"), "questionmark.circle")
+    static func meta(for section: SettingsSection, language: ResolvedLanguage? = nil) -> (title: String, icon: String) {
+        func label(_ value: LocalizedStringValue) -> String {
+            if let language { return Localization.shared.render(value, language: language) }
+            return L(value)
+        }
+        return switch section {
+        case .lifecycle: (label("窗口与后台"), "macwindow")
+        case .appearance: (label("外观"), "paintpalette")
+        case .terminalRules: (label("终端"), "terminal")
+        case .notifications: (label("通知"), "bell.badge")
+        case .connection: (label("连接"), "lock.rotation")
+        case .security: (label("安全"), "shield.lefthalf.filled")
+        case .review: (label("审阅"), "checkmark.shield")
+        case .keys: (label("SSH 密钥"), "key")
+        case .groups: (label("主机分组"), "folder")
+        case .proxies: (label("代理"), "network")
+        case .trust: (label("SSH 信任"), "checkmark.shield")
+        case .snippets: (label("命令片段"), "text.append")
+        case .integrations: (label("Agent 集成"), "puzzlepiece.extension")
+        case .configSync: (label("同步与配置"), "arrow.triangle.2.circlepath")
+        case .recordings: (label("录制"), "record.circle")
+        case .netcatty: (label("导入"), "square.and.arrow.down.on.square")
+        case .diagnostics: (label("诊断"), "info.circle")
+        case .maintenance: (label("维护"), "wrench.and.screwdriver")
+        case .about: (label("关于与帮助"), "questionmark.circle")
         }
     }
 
     var body: some View {
         NavigationSplitView {
+            VStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField(L("搜索设置"), text: $search)
+                        .textFieldStyle(.plain)
+                        .focused($searchFocused)
+                        .accessibilityIdentifier("settings-search")
+                        .onSubmit {
+                            if let first = searchResults.first {
+                                navigate(to: first.section, target: first.target)
+                            }
+                        }
+                    if !search.isEmpty {
+                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel(L("清除设置搜索"))
+                            .accessibilityIdentifier("settings-search-clear")
+                    }
+                }
+                .padding(7)
+                .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                .padding(.horizontal, 10)
+                .padding(.top, 8)
+                sidebarList
+            }
+            .nativeSidebarTheme()
+            .navigationSplitViewColumnWidth(min: 185, ideal: 205, max: 240)
+            .accessibilityIdentifier("settings-sidebar")
+        } detail: {
+            detailView(for: workspace.settingsSection)
+                .environment(\.settingsLocation,
+                              location?.target.section == workspace.settingsSection ? location : nil)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 780, height: 640)
+        .sheet(isPresented: $netcattyOpen) {
+            NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
+        }
+        .task(id: workspace.hostRevision) { validateSelection() }
+        .onChange(of: workspace.available) { _, _ in validateSelection() }
+        .onChange(of: workspace.hostCapabilities) { _, _ in validateSelection() }
+        .onChange(of: workspace.settingsSection) { _, section in
+            if location?.target.section != section { location = nil }
+        }
+    }
+
+    @ViewBuilder private var sidebarList: some View {
+        if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             List(selection: selection) {
                 ForEach(SettingsGroup.allCases) { group in
                     let items = group.sections.filter { Self.isSectionAvailable($0, for: workspace) }
@@ -1546,20 +1622,37 @@ struct SettingsView: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(NativeAppColors.palette == nil ? .automatic : .hidden)
-            .nativeSidebarTheme()
-            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 220)
-            .accessibilityIdentifier("settings-sidebar")
-        } detail: {
-            detailView(for: workspace.settingsSection)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            let results = searchResults
+            List {
+                if results.isEmpty {
+                    Text(L("没有匹配的设置"))
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings-search-empty")
+                }
+                ForEach(results) { result in
+                    let info = Self.meta(for: result.section)
+                    Button { navigate(to: result.section, target: result.target) } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(result.target?.title ?? info.title)
+                                if result.target != nil {
+                                    Text(info.title).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        } icon: {
+                            Image(systemName: info.icon)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings-search-result-\(result.id)")
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(NativeAppColors.palette == nil ? .automatic : .hidden)
         }
-        .frame(width: 780, height: 640)
-        .sheet(isPresented: $netcattyOpen) {
-            NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
-        }
-        .task(id: workspace.hostRevision) { validateSelection() }
-        .onChange(of: workspace.available) { _, _ in validateSelection() }
-        .onChange(of: workspace.hostCapabilities) { _, _ in validateSelection() }
     }
 
     @ViewBuilder private func detailView(for section: SettingsSection) -> some View {
@@ -1575,20 +1668,29 @@ struct SettingsView: View {
         case .snippets:
             SnippetsSettingsView(workspace: workspace)
         case .configSync:
-            ConfigSyncSettingsView(workspace: workspace)
+            ConfigSyncSettingsView(workspace: workspace, selection: $configSection)
         case .recordings:
             RecordingSettingsView(workspace: workspace)
                 .relatedNavigation(.recordings, workspace: workspace)
         case .connection:
-            ConnectionAlgorithmSettingsView(workspace: workspace)
+            connectionSettings
         case .security:
             SecuritySettingsView(workspace: workspace)
         case .notifications:
-            NotificationWebhookSettingsView(workspace: workspace)
+            NotificationWebhookSettingsView(workspace: workspace, includesSystemNotifications: true)
         case .terminalRules:
-            TerminalRulesSettingsView(workspace: workspace)
+            VStack(spacing: 0) {
+                HStack {
+                    settingLink(.terminalFont, identifier: "terminal-settings-font")
+                    settingLink(.terminalPalette, identifier: "terminal-settings-palette")
+                    Spacer()
+                }
+                .padding(12)
+                Divider()
+                TerminalRulesSettingsView(workspace: workspace)
+            }
         case .review:
-            ApprovalReviewSettingsView(workspace: workspace)
+            ApprovalReviewSettingsView(workspace: workspace, previewInput: approvalPreviewInput)
         case .integrations:
             AgentIntegrationSettingsView(workspace: workspace)
         case .keys:
@@ -1623,6 +1725,40 @@ struct SettingsView: View {
             }
             .padding(20)
         }
+    }
+
+    private var connectionSettings: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                if workspace.canWriteProxies {
+                    settingLink(.proxies, identifier: "connection-settings-proxies")
+                }
+                if Self.isSectionAvailable(.trust, for: workspace) {
+                    Button(Self.meta(for: .trust).title) { navigate(to: .trust) }
+                        .accessibilityIdentifier("connection-settings-trust")
+                }
+                if workspace.canManageKeys {
+                    Button(Self.meta(for: .keys).title) { navigate(to: .keys) }
+                        .accessibilityIdentifier("connection-settings-keys")
+                }
+            }
+            DisclosureGroup(isExpanded: $algorithmsExpanded) {
+                if algorithmsExpanded {
+                    ConnectionAlgorithmSettingsView(workspace: workspace)
+                }
+            } label: {
+                Text(L("高级：SSH 算法"))
+            }
+            .accessibilityIdentifier("connection-settings-advanced")
+            .settingsAnchor(.algorithms)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func settingLink(_ target: SettingsSearchTarget, identifier: String) -> some View {
+        Button(target.title) { navigate(to: target.section, target: target) }
+            .accessibilityIdentifier(identifier)
     }
 
     /// A requested section may not exist for the connected daemon (for example
