@@ -21,7 +21,7 @@ public sealed partial class MainWindow
     private DateTimeOffset nextRediscoverAt;
     private Inventory? inventory;
     private bool remotePage;
-    private bool AcceptInput => !remotePage && (remote == null || remote.Writable);
+    private bool AcceptInput => !remotePage && (remote?.Writable ?? (currentPane == null && offlineDemoOpen));
 
     private void Page(FrameworkElement page)
     {
@@ -100,7 +100,7 @@ public sealed partial class MainWindow
 
     private void UpdateActivity()
     {
-        SessionInfo.Text = remote == null ? "离线样例 · 未打开 SSH" :
+        SessionInfo.Text = remote == null ? (offlineDemoOpen ? "离线终端演示" : "未打开 SSH 终端") :
             $"{currentPane!.TargetLabel}   ·   {Phase(remote.State)}\nPTY  {remote.Id?.ToString() ?? "—"}\n" +
             $"接收  {remote.Received:N0} B   ·   {columns} × {rows}\n{currentPane?.Warning}";
         SessionHistory.Text = history.Count == 0 ? "暂无连接记录" : string.Join("\n", history.Reverse());
@@ -229,7 +229,12 @@ public sealed partial class MainWindow
         PaintWorkspaceOnboarding();
         var selected = HostList.SelectedItem as Item;
         bool current = selected != null && FindTerminalTab(selected.Host) != null;
-        OpenHost.Content = current ? "返回终端" : "打开终端";
+        OpenHost.Content = current ? "返回终端" : "连接";
+        var detail = HostSidebarViewHost;
+        detail.HostSelectionDetail.Visibility = !batchMode && selected != null ? Visibility.Visible : Visibility.Collapsed;
+        detail.HostSelectionAlias.Text = selected?.Host.Name ?? "";
+        detail.HostSelectionAddress.Text = selected?.Host.Address ?? "";
+        detail.HostEditSelected.IsEnabled = !managementBusy && Supports("hosts.write") && selected != null;
         // A collected batch disables the single-host actions so a click cannot open a host
         // the user is about to delete.
         OpenHost.IsEnabled = !batchMode && selected != null && (current || CanOpenNewTerminal());

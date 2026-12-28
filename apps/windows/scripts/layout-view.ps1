@@ -148,7 +148,10 @@ try {
     $scale = [LayoutProbe]::GetDpiForWindow($hw) / 96.0
     [void][LayoutProbe]::MoveWindow($hw, 40, 30, [int](1440*$scale), [int](940*$scale), $true)
     Wait-Ui 1000
+    Invoke-Button PageMenu
+    Invoke-Button OpenOfflineDemo
     for ($i=0; $i -lt 60 -and (Get-Label PreviewStatus) -notlike '*回读成功*'; $i++) { Wait-Ui 200 }
+    if ((Get-Label PreviewStatus) -notlike '*回读成功*') { throw 'Offline terminal demo did not initialize' }
 
     # 1. Standard: complete everyday chrome.
     Open-Layout

@@ -124,7 +124,7 @@ public sealed partial class MainWindow
         if (!layoutDirty && mountedGroup == group) return;
         mountedGroup = group;
         layoutDirty = false;
-        demoSurface.Visibility = group == null ? Visibility.Visible : Visibility.Collapsed;
+        demoSurface.Visibility = group == null && offlineDemoOpen ? Visibility.Visible : Visibility.Collapsed;
         foreach (var pane in Panes)
         {
             var view = pane.View;

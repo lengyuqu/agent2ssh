@@ -57,16 +57,17 @@ public sealed partial class MainWindow
             var set = ModePreferences;
             bool compact = mode == LayoutMode.Compact;
             bool terminal = !remotePage;
+            bool terminalTools = terminal && TerminalContentVisible;
 
             Show(LayoutRegion.Nav, true);
             Show(LayoutRegion.Foot, true);
             Show(LayoutRegion.Tabs, terminal);
-            Show(LayoutRegion.Tools, terminal);
+            Show(LayoutRegion.Tools, terminalTools);
             Show(LayoutRegion.Hosts, true);
             Show(LayoutRegion.FileBar, true);
             Show(LayoutRegion.Local, true);
             Show(LayoutRegion.Remote, true);
-            Show(LayoutRegion.Queue, terminal && set.Shows(LayoutRegion.Queue));
+            Show(LayoutRegion.Queue, terminalTools && set.Shows(LayoutRegion.Queue));
             Show(LayoutRegion.Gate, true);
             Show(LayoutRegion.Activity, true);
             Show(LayoutRegion.Audit, true);
@@ -82,7 +83,7 @@ public sealed partial class MainWindow
             if (TitleBrandText != null && TitleSlash != null)
                 TitleBrandText.Visibility = TitleSlash.Visibility = remotePage ? Visibility.Visible : Visibility.Collapsed;
             ClampTabStripWidth();
-            ToolsRow.Height = terminal ? new GridLength(compact ? 34 : 38) : new GridLength(0);
+            ToolsRow.Height = terminalTools ? new GridLength(compact ? 34 : 38) : new GridLength(0);
             ResidentRow.Height = new GridLength(0);
             QueueRow.Height = Shown(LayoutRegion.Queue) ? new GridLength(compact ? 32 : 34) : new GridLength(0);
             FootRow.Height = new GridLength(28);
@@ -100,7 +101,7 @@ public sealed partial class MainWindow
             ReviewSidebar.Visibility = review ? Visibility.Visible : Visibility.Collapsed;
             ReviewBackdrop.Visibility = overlay is { Region: LayoutRegion.Review, IsPeek: false }
                 ? Visibility.Visible : Visibility.Collapsed;
-            SidebarBackdrop.Visibility = overlay is { Region: LayoutRegion.Side, IsPeek: false }
+            SidebarBackdrop.Visibility = !ShowingFirstUse && overlay is { Region: LayoutRegion.Side, IsPeek: false }
                 ? Visibility.Visible : Visibility.Collapsed;
             Grid.SetColumn(ReviewSidebar, docked ? 1 : 0);
             Grid.SetColumnSpan(ReviewSidebar, docked ? 1 : 2);

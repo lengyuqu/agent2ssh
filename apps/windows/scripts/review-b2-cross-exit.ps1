@@ -335,7 +335,7 @@ try {
 
     $app = Start-NativeClient
     $main = $null
-    for ($i = 0; $i -lt 100 -and !$main; $i++) { Start-Sleep -Milliseconds 200; try { $m = Get-MainWindow $app; if ((Get-UiText $m 'PreviewStatus') -like '*回读成功*') { $main = $m } } catch {} }
+    for ($i = 0; $i -lt 100 -and !$main; $i++) { Start-Sleep -Milliseconds 200; try { $m = Get-MainWindow $app; if ((Get-UiText $m 'WorkspaceWelcomeTitle')) { $main = $m } } catch {} }
     Assert-True ($null -ne $main) 'WinUI main window did not become ready'
 
     # 1) Multiple SSH splits across two hosts (3 panes on b2-one, 1 pane on b2-two = 4 live PTYs).

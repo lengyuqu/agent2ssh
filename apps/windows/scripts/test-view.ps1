@@ -107,6 +107,14 @@ function Invoke-Toggle([string]$id) {
 }
 function Get-Events { (Get-Control Bytes).Current.HelpText }
 
+function Open-TestOfflineDemo {
+    Invoke-Button PageMenu
+    Invoke-Button OpenOfflineDemo
+    Wait-Review {
+        (Get-Control OfflineDemoBanner) -and (Get-Label PreviewStatus) -like '*回读成功*'
+    } 'Explicit offline demo and VT readback'
+}
+
 function Show-FixtureHosts {
     Activate-TestWindow
     if ((Get-Control HostsTab).Current.HelpText -ne '主机侧栏已展开') { Invoke-Button HostsTab }
@@ -471,7 +479,7 @@ function Test-Review {
             if ($relayWindow -eq [IntPtr]::Zero) { throw 'Fault-run window did not open' }
             $window = [System.Windows.Automation.AutomationElement]::FromHandle($relayWindow)
             [void][WindowProbe]::SetForegroundWindow($relayWindow)
-            Wait-Review { (Get-Label PreviewStatus) -like '*回读成功*' } 'Fault-run window ready'
+            Wait-Review { Get-Label WorkspaceWelcomeTitle } 'Fault-run window ready'
             Invoke-Button ApprovalsTab
             Wait-Review { (Get-Label ReviewConnectionStatus) -like '*事件流在线*' } 'Relay console discovery'
 
@@ -900,23 +908,20 @@ try {
         $hw=$app.MainWindowHandle
         if ($hw -ne 0){
             $window=[System.Windows.Automation.AutomationElement]::FromHandle($hw)
-            if(Get-Label PreviewStatus){break}
+            if (Get-Label WorkspaceWelcomeTitle) { break }
         }
     }
-    if (!$hw -or !(Get-Label PreviewStatus)) { throw 'Timed out waiting for WinUI' }
+    if (!$hw -or !(Get-Label WorkspaceWelcomeTitle)) { throw 'Timed out waiting for the WinUI workspace' }
     [void][WindowProbe]::SetForegroundWindow($hw)
     Wait-Ui 500
     if ([WindowProbe]::GetForegroundWindow() -ne $hw) {
         [void][WindowProbe]::ShowWindow($hw,6); Wait-Ui 180
         [void][WindowProbe]::ShowWindow($hw,9); Wait-Ui 180
-        (Get-Control Input).SetFocus()
         Wait-Ui 300
     }
 
     Activate-TestWindow
     Hold-Foreground
-    Assert-View ((Get-Label PreviewStatus) -like '*回读成功*') 'Startup'
-    Assert-Anchor
     if ($SftpFixture) { Test-SftpView; return }
     if ($TabsFixture) { Test-TerminalTabs; return }
     if ($SplitFixture) { Test-SplitView; return }
@@ -941,6 +946,8 @@ try {
     if ($LifecycleRound) { Test-Lifecycle; return }
     if ($ReviewFixture) { Test-Review; return }
     if ($RemoteFixture) { Test-RemoteView; return }
+    Open-TestOfflineDemo
+    Assert-Anchor
     if ($ChineseIme) { Test-ChineseInput }
     Send-Keys '{F6}'
     Assert-View ((Get-Label FocusLabel) -eq '点击终端输入') 'Leave terminal'

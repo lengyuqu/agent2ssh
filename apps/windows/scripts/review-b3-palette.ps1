@@ -353,7 +353,7 @@ default_tag_max_sessions = 16
         $app.MainWindowHandle -ne [IntPtr]::Zero
     } 'Candidate WinUI window did not open'
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    Wait-Until { (Ui-Text PreviewStatus) -like '*回读成功*' } 'Candidate WinUI did not initialize'
+    Wait-Until { (Ui-Text WorkspaceWelcomeTitle) } 'Candidate WinUI did not initialize'
     Open-Palette
     $initialPid = (Invoke-RestMethod "$daemonUrl/health" -NoProxy -TimeoutSec 3).pid
     Wait-Until { (Ui-Text Service) -match "\b$initialPid\b" } 'Candidate WinUI did not discover the fixture daemon' 30

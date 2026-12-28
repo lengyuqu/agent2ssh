@@ -390,7 +390,7 @@ try {
         $script:hwnd -ne [IntPtr]::Zero
     } 'No candidate application window'
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($script:hwnd)
-    Wait-For { (Label PreviewStatus) -like '*回读成功*' } 'WinUI did not initialize'
+    Wait-For { (Label WorkspaceWelcomeTitle) } 'WinUI did not initialize'
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
     Show-Foreground
     # Maximize completes asynchronously. Confirm the terminal is actually

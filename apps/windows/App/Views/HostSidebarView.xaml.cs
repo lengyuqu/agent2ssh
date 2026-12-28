@@ -1,3 +1,4 @@
+using System;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -22,6 +23,29 @@ public sealed partial class HostSidebarView : UserControl
     private void DoubleOpen(object sender, DoubleTappedRoutedEventArgs e) => owner?.DoubleOpen(sender, e);
     private void EditHost(object sender, RoutedEventArgs e) => owner?.EditHost(sender, e);
     private void FilterHosts(object sender, TextChangedEventArgs e) => owner?.FilterHosts(sender, e);
+    private static void RenderHostAlias(TextBlock label)
+    {
+        if (label.DataContext is not MainWindow.Item item) return;
+        var measure = new TextBlock
+        {
+            FontFamily = label.FontFamily,
+            FontSize = label.FontSize,
+            FontWeight = label.FontWeight,
+            Language = label.Language
+        };
+        label.Text = HostAliasDisplay.Fit(item.Name, label.ActualWidth, text =>
+        {
+            measure.Text = text;
+            measure.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            return measure.DesiredSize.Width;
+        });
+    }
+
+    private void HostAliasSizeChanged(object sender, SizeChangedEventArgs e) => RenderHostAlias((TextBlock)sender);
+
+    private void HostAliasDataChanged(FrameworkElement sender, DataContextChangedEventArgs args) =>
+        RenderHostAlias((TextBlock)sender);
+
     private void HostActionsOpening(object sender, object e) => owner?.HostActionsOpening(sender, e);
     private void HostRowChanged(ListViewBase sender, ContainerContentChangingEventArgs args) => owner?.HostRowChanged(sender, args);
     private void HostSearchKey(object sender, KeyRoutedEventArgs e) => owner?.HostSearchKey(sender, e);

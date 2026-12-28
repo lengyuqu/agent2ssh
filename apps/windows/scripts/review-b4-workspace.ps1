@@ -382,6 +382,7 @@ ttl_secs = 45
     Wait-For { Visible HostAliasInput } 'real host form'
     Set-Value HostAliasInput 'cancelled-b4-host'
     Dialog '取消'
+    Click ManagementDialogDiscardDraft
     Click WorkspaceImport
     Wait-For { Visible HostImportPath } 'real OpenSSH import form'
     Dialog '取消'
@@ -390,6 +391,21 @@ ttl_secs = 45
         ($_.path -eq '/hosts' -and $_.method -in 'POST','PUT','DELETE') -or $_.path -eq '/hosts/import'
     }).Count -eq 0) 'Cancelled onboarding sent a host mutation'
     Pass 'Host-list failure, loading, empty onboarding and cancellation' @{ hosts_sha256 = $hostsBefore }
+
+    $keyA = Join-Path $config 'client-a'
+    $keyB = Join-Path $config 'client-b'
+    $userA = Start-Sshd $containerA $portA a $keyA
+    $userB = Start-Sshd $containerB $portB b $keyB
+    $profiles = @(
+        @{ name = 'b4-alpha'; host = '127.0.0.1'; port = $portA; user = $userA; key_path = $keyA; group = 'default' },
+        @{ name = 'b4-beta'; host = '127.0.0.1'; port = $portB; user = $userB; key_path = $keyB; group = 'default' }
+    )
+    foreach ($hostEntry in $profiles) { Api hosts Put @{ intent = 'create'; host = $hostEntry } | Out-Null }
+    Wait-For { (Visible WorkspaceRetry) -or (Visible WorkspaceAddHost) } 'workspace is available'
+    Close-App
+    Open-App
+    Show-Hosts
+    Wait-For { (Host-Row 'b4-alpha') -and (Host-Row 'b4-beta') } 'fixture hosts appeared'
 
     $preOverlay = Sha $layoutFile
     Resize-Window 830
@@ -426,18 +442,6 @@ ttl_secs = 45
         before_sha256 = $preOverlay; after_sha256 = $postOverlay; last_mode = 'Focus'; focus_source = 'Compact'
     }
 
-    $keyA = Join-Path $config 'client-a'
-    $keyB = Join-Path $config 'client-b'
-    $userA = Start-Sshd $containerA $portA a $keyA
-    $userB = Start-Sshd $containerB $portB b $keyB
-    $profiles = @(
-        @{ name = 'b4-alpha'; host = '127.0.0.1'; port = $portA; user = $userA; key_path = $keyA; group = 'default' },
-        @{ name = 'b4-beta'; host = '127.0.0.1'; port = $portB; user = $userB; key_path = $keyB; group = 'default' }
-    )
-    foreach ($hostEntry in $profiles) { Api hosts Put @{ intent = 'create'; host = $hostEntry } | Out-Null }
-    Show-Hosts
-    Click Discover
-    Wait-For { (Host-Row 'b4-alpha') -and (Host-Row 'b4-beta') } 'fixture hosts appeared'
     Set-Value Search 'does-not-match-either-host'
     Wait-For { !(Host-Row 'b4-alpha') -and !(Host-Row 'b4-beta') } 'search-empty state'
     Assert-Workspace (!(Visible WorkspaceAddHost)) 'Filtered inventory exposed first-use actions'

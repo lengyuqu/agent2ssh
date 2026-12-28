@@ -265,6 +265,7 @@ public sealed partial class MainWindow
         HostCreate.IsEnabled = canWrite;
         PaintWorkspaceOnboarding();
         HostEdit.IsEnabled = canWrite && selected != null;
+        HostSidebarViewHost.HostEditSelected.IsEnabled = HostEdit.IsEnabled;
         HostDelete.IsEnabled = canWrite && selected != null && selected.Name is not ("." or ".." or "import");
         HostImport.IsEnabled = ready && Supports("hosts.import_path");
         // PW05: the Netcatty entry exists only when the daemon declares the capability, so an
@@ -372,7 +373,8 @@ public sealed partial class MainWindow
         CancelManagementReferenceLocation();
         var source = connection.Client;
         var ct = connection.Token;
-        var notice = ManagementPage.Visibility == Visibility.Visible ? ManagementStatus : HostManagementNotice;
+        var notice = ManagementPage.Visibility == Visibility.Visible ? ManagementStatus :
+            !remotePage && !TerminalContentVisible ? WorkspaceHostNotice : HostManagementNotice;
         notice.Text = "";
         UpdateManagementActions();
         try
@@ -404,7 +406,8 @@ public sealed partial class MainWindow
     }
 
     private async Task<bool> EditDialog(string title, string primary, FrameworkElement fields, Func<Task> apply,
-        CancellationToken ct, string? target = null, Func<bool>? validate = null, Func<bool>? isDirty = null)
+        CancellationToken ct, string? target = null, Func<bool>? validate = null, Func<bool>? isDirty = null,
+        Control? initialFocus = null)
     {
         // Two ContentDialogs on one XamlRoot crash the window inside combase (E_UNEXPECTED), so a
         // second request is refused rather than allowed to race the first. The flag is released
@@ -444,6 +447,8 @@ public sealed partial class MainWindow
             DefaultButton = ContentDialogButton.Close,
             Content = content
         };
+        if (initialFocus != null)
+            dialog.Opened += (_, _) => initialFocus.Focus(FocusState.Programmatic);
         // The confirmation window observes the current daemon connection even when a caller
         // passed CancellationToken.None: switching daemon/disconnecting cancels the attempt and
         // is reported differently from an operator choosing to stop waiting.

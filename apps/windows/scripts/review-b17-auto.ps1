@@ -176,7 +176,7 @@ function Wait-NoWrite([int]$puts, [int]$posts, [string]$stage) {
 }
 function Start-App {
     # Relay history survives an application / daemon restart. Wait for a new
-    # inventory read and terminal initialization from this process.
+    # inventory read and workspace initialization from this process.
     $previousReads = @((Relay stats).requests | Where-Object { $_.path -eq '/hosts' }).Count
     $script:app = Start-Fixture $appExe @() $relayAddress
     Await {
@@ -184,7 +184,7 @@ function Start-App {
         if ($app.HasExited) { throw "WinUI exited with code $($app.ExitCode)." }
         if ($app.MainWindowHandle -eq [IntPtr]::Zero) { return $false }
         $script:window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-        (Ui PageMenu) -and (Ui PreviewStatus).Current.Name -like '*回读成功*' -and
+        (Ui PageMenu) -and (Ui WorkspaceWelcomeTitle).Current.Name -and
             @((Relay stats).requests | Where-Object { $_.path -eq '/hosts' }).Count -gt $previousReads
     } 'WinUI did not connect to the isolated daemon.' 35
 }
@@ -214,9 +214,12 @@ function New-LocalHost([string]$alias) {
         Click SettingsClose
         Await { !(Visible SettingsOverlay) } 'Settings did not close.'
     }
-    if ((Label HostsTab) -cne '主机侧栏已展开') { Click HostsTab }
-    Await { (Label HostsTab) -ceq '主机侧栏已展开' } 'The local host sidebar did not open.'
-    Click HostCreate
+    if (Visible WorkspaceAddHost) { Click WorkspaceAddHost }
+    else {
+        if ((Label HostsTab) -cne '主机侧栏已展开') { Click HostsTab }
+        Await { (Label HostsTab) -ceq '主机侧栏已展开' } 'The local host sidebar did not open.'
+        Click HostCreate
+    }
     Await { Visible HostAliasInput } 'Local host editor did not open.'
     (Field HostAliasInput).SetValue($alias)
     (Field HostAddressInput).SetValue('127.0.0.2')

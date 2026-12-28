@@ -346,7 +346,7 @@ try {
         $app.MainWindowHandle -ne [IntPtr]::Zero
     } 'Candidate WinUI window did not open'
     $main = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    Wait-Until { (Name-Of $main PreviewStatus) -like '*回读成功*' } 'Candidate did not initialize'
+    Wait-Until { (Name-Of $main WorkspaceWelcomeTitle) } 'Candidate did not initialize'
     Open-Topology
     $firstWindow = $topology.Current.NativeWindowHandle
     Open-Topology

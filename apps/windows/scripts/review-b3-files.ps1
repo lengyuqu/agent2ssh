@@ -455,7 +455,7 @@ default_tag_max_sessions = 16
         $script:hwnd -ne [IntPtr]::Zero
     } 'No candidate window'
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($script:hwnd)
-    Wait-For { (Label PreviewStatus) -like '*回读成功*' } 'WinUI startup did not bind to isolated daemon'
+    Wait-For { (Label WorkspaceWelcomeTitle) } 'WinUI startup did not bind to isolated daemon'
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
     Show-Foreground
     Open-Host b3-files-a

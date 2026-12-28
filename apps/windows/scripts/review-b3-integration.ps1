@@ -80,7 +80,7 @@ ttl_secs=120
     $app=[Diagnostics.Process]::Start($info)
     Wait-Check {$app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero} 'window'
     $window=[System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    Wait-Check {(Find-B3Control PreviewStatus).Current.Name -like '*回读成功*'} 'VT start'
+    Wait-Check {(Find-B3Control WorkspaceWelcomeTitle).Current.Name} 'Workspace start'
     (Find-B3Control ApprovalsTab).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Wait-Check {(Find-B3Control ReviewConnectionStatus).Current.Name -like '*事件流在线*'} 'SSE'
     $jobs=@{}

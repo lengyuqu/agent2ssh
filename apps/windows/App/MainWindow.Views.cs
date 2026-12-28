@@ -517,7 +517,7 @@ public sealed partial class MainWindow
     private Button HostBatchDelete => HostSidebarViewHost.HostBatchDelete;
     private Button HostBatchHidden => HostSidebarViewHost.HostBatchHidden;
     private TextBlock HostBatchHiddenNames => HostSidebarViewHost.HostBatchHiddenNames;
-    private Grid HostSingleBar => HostSidebarViewHost.HostSingleBar;
+    private StackPanel HostSingleBar => HostSidebarViewHost.HostSingleBar;
     private Button OpenHost => HostSidebarViewHost.OpenHost;
     private Button OpenHostNewTab => HostSidebarViewHost.OpenHostNewTab;
     private Button OpenHostSplit => HostSidebarViewHost.OpenHostSplit;

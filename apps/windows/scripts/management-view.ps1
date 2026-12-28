@@ -124,14 +124,20 @@ function Native-ExecProof([string]$alias, [string]$marker) {
 }
 
 function Add-ManagementHost([string]$alias, [int]$port, [string]$user, [string]$key) {
-    Show-FixtureHosts
-    Wait-Review { (Get-Control HostCreate).Current.IsEnabled } 'Host creation unavailable'
-    Invoke-Button HostCreate
+    Open-ManagementNewHost
     Field HostAliasInput $alias
     Field HostAddressInput '127.0.0.1'
     Field HostUserInput $user
     Field HostPortInput "$port"
-    if ($key) { Field HostKeyPathInput $key }
+    foreach ($id in 'HostAddressInput','HostUserInput','HostPortInput','HostAuthenticationMethod') {
+        Assert-View (Wux-Visible $id) "First-screen host field $id"
+    }
+    Assert-View (!(Wux-Visible HostProxyInput) -and !(Wux-Visible HostTagsInput)) 'Advanced fields begin collapsed'
+    if ($key) {
+        Select-Index HostAuthenticationMethod 1
+        Assert-View (Wux-Visible HostKeyPathInput) 'Private key field is visible on the first screen'
+        Field HostKeyPathInput $key
+    }
     Management-Submit "Create $alias"
 }
 
@@ -143,8 +149,20 @@ function Test-ManagementView {
     $encrypted = Join-Path $dir 'encrypted-client'
     Test-WuxNewHostForm
     Add-ManagementHost 'w6-direct' $fixture.sshPort $fixture.sshUser $plain
+    Wait-Review { (Get-Label WorkspaceHostAlias) -eq 'w6-direct' } 'Saved first host selected in the workspace'
+    Assert-View (!(Wux-Visible Input) -and !(Get-Control TerminalSessionTab1)) 'Normal save did not open a terminal'
+    Invoke-Button WorkspaceEditHost
+    Assert-View ((Read-WuxHostField HostAliasInput) -eq 'w6-direct') 'Workspace edit returns to the saved profile'
+    Invoke-Button CloseButton
     Test-WuxEditHostForm 'w6-direct'
-    Native-ExecProof 'w6-direct' 'w6-first'
+    Invoke-Button TerminalTab
+    Invoke-Button WorkspaceConnectHost
+    Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'First explicit connection did not open the saved host'
+    Send-PtyLine 'echo w6-first > w6-first'
+    Assert-RemoteMarker 'w6-first' 'w6-first' 'w6-direct'
+    Invoke-Button Disconnect
+    Invoke-Button PrimaryButton
+    Wait-Review { (Get-Label Bytes) -like '已关闭*' } 'First terminal did not close'
     Write-Host 'PASS first host created from an empty directory and used through real OpenSSH PTY'
 
     Management-Pane '凭据'
@@ -187,6 +205,7 @@ function Test-ManagementView {
     Show-FixtureHosts
     Select-Row HostList 'w6-locked-key *'
     Invoke-HostAction HostEdit
+    Open-WuxHostExpander HostKeyOptions
     Select-Index HostPassphraseAction 1
     Password HostPassphrase 'fixture-key-pass'
     Management-Submit 'Save persistent passphrase'
@@ -225,6 +244,7 @@ Host w6-via
     Management-Submit 'Import an OpenSSH profile'
     Select-Row HostList 'w6-via *'
     Invoke-HostAction HostEdit
+    Open-WuxHostExpander HostAdvancedOptions
     Select-Index HostGroupInput 1
     Select-Index HostProxyInput 1
     Management-Submit 'Bind proxy and group'
@@ -247,6 +267,7 @@ Host w6-via
     Select-Row HostList 'w6-via *'
     Invoke-HostAction HostEdit
     # Explicitly remove the missing proxy in the host form before choosing the jump route.
+    Open-WuxHostExpander HostAdvancedOptions
     Select-Index HostProxyInput 0
     Select-Index HostJumpInput 1
     Management-Submit 'Select a jump host'
@@ -335,4 +356,7 @@ Host w6-via
         throw 'Managed key was not deleted'
     }
     Write-Host 'PASS trust preview/import and unreferenced key and host deletion'
+
+    Test-WuxPasswordHost $fixture.promptPort
+    Test-WuxLongHostAliases $fixture.sshPort $fixture.sshUser
 }

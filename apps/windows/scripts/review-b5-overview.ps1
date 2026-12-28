@@ -260,7 +260,7 @@ ttl_secs = 100
         $app.MainWindowHandle -ne [IntPtr]::Zero
     } 'Candidate did not open WinUI'
     $window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    Wait-Until { (Label PreviewStatus) -like '*回读成功*' } 'Candidate did not initialize'
+    Wait-Until { (Label WorkspaceWelcomeTitle) } 'Candidate did not initialize'
     Resize-App 1200 790
     Press-Ui ActivityTab
     Wait-Until { Visible ActivityFilter } 'Original event list is not visible by default'

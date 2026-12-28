@@ -20,7 +20,7 @@ public sealed partial class MainWindow : Window
     private Microsoft.Graphics.Canvas.UI.Xaml.CanvasControl Preview => activeSurface.Preview;
     private Canvas InputLayer => activeSurface.InputLayer;
     private Microsoft.UI.Xaml.Controls.Primitives.ScrollBar History => activeSurface.History;
-    private VtSession? terminal => currentPane?.Session.Vt ?? demoTerminal;
+    private VtSession? terminal => currentPane?.Session.Vt ?? (offlineDemoOpen ? demoTerminal : null);
     private VtFrame? frame;
     private int generation;
     private string version = "";
@@ -71,6 +71,7 @@ public sealed partial class MainWindow : Window
         TerminalLayoutHost.SizeChanged += (_, _) => LayoutPaneSurfaces();
         RenderPaneLayout();
         BindInput();
+        BindWorkspaceStartupFocus();
         Search.TextCompositionStarted += (_, _) => hostSearchComposing = true;
         Search.TextCompositionEnded += (_, _) => hostSearchComposing = false;
         Search.LostFocus += (_, _) => hostSearchComposing = false;
@@ -107,7 +108,7 @@ public sealed partial class MainWindow : Window
             Root.DispatcherQueue.TryEnqueue(() =>
             {
                 ApplyLayout();
-                Reset();
+                SyncTerminalControls();
                 if (finding == null && inventory == null) _ = DiscoverHosts();
             });
         };
@@ -115,6 +116,7 @@ public sealed partial class MainWindow : Window
         {
             active = e.WindowActivationState != WindowActivationState.Deactivated;
             if (!active) CancelComposition();
+            else TryFocusWorkspaceStartup();
             UpdateFocus();
         };
         Closed += (_, _) =>
@@ -173,7 +175,7 @@ public sealed partial class MainWindow : Window
 
     private void Reset()
     {
-        if (closed || remote != null) return;
+        if (closed || currentPane != null || !offlineDemoOpen) return;
         try
         {
             CancelComposition();

@@ -13,14 +13,42 @@ function Assert-WuxFieldError([string]$id, [string]$expected) {
     } "Visible and focused validation for $id"
 }
 
+function Wux-Visible([string]$id) {
+    $control = Get-Control $id
+    $control -and !$control.Current.IsOffscreen -and $control.Current.BoundingRectangle.Height -gt 0
+}
+
+function Open-WuxHostExpander([string]$id) {
+    Wait-Control $id
+    (Get-Control $id).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+}
+
+function Open-ManagementNewHost {
+    if (Wux-Visible WorkspaceAddHost) { Invoke-Button WorkspaceAddHost }
+    else {
+        Show-FixtureHosts
+        Invoke-Button HostCreate
+    }
+}
+
 function Test-WuxNewHostForm {
-    Show-FixtureHosts
-    Invoke-Button HostCreate
+    Wait-Review {
+        (Wux-Visible WorkspaceAddHost) -and (Wux-Visible WorkspaceImport) -and
+            (Get-Control WorkspaceAddHost).Current.HasKeyboardFocus
+    } 'First-use primary action has keyboard focus'
+    Assert-View (!(Wux-Visible Input) -and !(Wux-Visible HostCreate) -and !(Wux-Visible PreviewStatus)) 'First-use has one welcome surface'
+    Open-TestOfflineDemo
+    Assert-View ((Wux-Visible OfflineDemoLabel) -and !(Wux-Visible WorkspaceAddHost)) 'Explicit demo shows a persistent offline label'
+    Invoke-Button CloseOfflineDemo
+    Wait-Review {
+        (Get-Control WorkspaceAddHost).Current.HasKeyboardFocus -and !(Wux-Visible OfflineDemoBanner)
+    } 'Leaving demo restores first use'
+    Invoke-Button WorkspaceAddHost
     Wait-Control HostAliasInput
     Send-Keys '{ESC}'
     Wait-Review { $null -eq (Get-Control HostAliasInput) } 'An untouched host form did not close'
 
-    Invoke-Button HostCreate
+    Invoke-Button WorkspaceAddHost
     Field HostAliasInput 'wux-unsaved'
     Invoke-Button PrimaryButton
     Assert-WuxFieldError HostAddressInput '请输入主机地址'
@@ -33,6 +61,13 @@ function Test-WuxNewHostForm {
     }
 
     Field HostPortInput '22'
+    Select-Index HostAuthenticationMethod 1
+    Invoke-Button PrimaryButton
+    Assert-WuxFieldError HostKeyPathInput '请选择私钥文件'
+    Select-Index HostAuthenticationMethod 2
+    Invoke-Button PrimaryButton
+    Assert-WuxFieldError HostPassword '请输入SSH 密码'
+    Select-Index HostAuthenticationMethod 0
     Field HostAliasInput '.'
     Invoke-Button PrimaryButton
     Wait-Review {
@@ -49,7 +84,7 @@ function Test-WuxNewHostForm {
     Wait-Review { $null -eq (Get-Control HostAliasInput) } 'Explicit discard did not close the form'
     Assert-View (!(@(Read-ManagementFixture 'hosts') | Where-Object name -eq 'wux-unsaved')) 'No discarded host saved'
 
-    Invoke-Button HostCreate
+    Invoke-Button WorkspaceAddHost
     Wait-Control HostAliasInput
     Assert-View ((Read-WuxHostField HostAliasInput) -eq '') 'WUX-07 discarded values are absent from a new form'
     Invoke-Button CloseButton
@@ -71,4 +106,54 @@ function Test-WuxEditHostForm([string]$alias) {
     Invoke-Button CloseButton
     Wait-Review { $null -eq (Get-Control HostUserInput) } 'Restoring the initial value did not return the form to clean'
     Assert-View ((@(Read-ManagementFixture 'hosts') | Where-Object name -eq $alias).user -eq $original) 'Stored host was preserved'
+}
+
+
+function Test-WuxPasswordHost([int]$port) {
+    Invoke-Button TerminalTab
+    $tab = Get-Control TerminalOfflineTab
+    $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Review { Wux-Visible WorkspaceBrowseHosts } 'Return to workspace'
+    Open-ManagementNewHost
+    Field HostAddressInput '127.0.0.1'
+    Field HostUserInput 'fixture-password'
+    Field HostPortInput "$port"
+    Field HostAliasInput 'wux-password'
+    Select-Index HostAuthenticationMethod 2
+    Assert-View (Wux-Visible HostPassword) 'Password field is visible on the first screen'
+    Password HostPassword 'fixture-saved-pass'
+    Management-Submit 'Save the password profile'
+    Wait-Review { (Get-Label WorkspaceHostAlias) -eq 'wux-password' } 'Saved password profile selected'
+    Assert-View (!(Wux-Visible Input)) 'Saving a password profile did not focus terminal input'
+    Invoke-Button WorkspaceConnectHost
+    Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'Saved SSH password opened a real authenticated PTY'
+    $null = Read-PtyId 'wux-password'
+    Write-Host 'PASS explicit password connection using the saved first-screen credentials'
+}
+
+function Test-WuxLongHostAliases([int]$port, [string]$user) {
+    $prefix = 'production-europe-central-cluster-db-'
+    $suffixes = @('primary-01', 'replica-02')
+    foreach ($suffix in $suffixes) {
+        Add-ManagementHost "$prefix$suffix" $port $user ''
+    }
+    Show-FixtureHosts
+    Field Search $prefix
+    foreach ($suffix in $suffixes) {
+        $alias = "$prefix$suffix"
+        Select-Row HostList "$alias *"
+        Wait-Review {
+            (Get-Label HostSelectionAlias) -eq $alias -and
+                (Get-Label HostSelectionAddress) -eq ('{0}@127.0.0.1:{1}' -f $user, $port)
+        } "Full alias and address for $alias"
+        $condition = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'SidebarHostAlias')
+        $row = (Get-Control HostList).FindAll([System.Windows.Automation.TreeScope]::Children,
+            [System.Windows.Automation.Condition]::TrueCondition) |
+            Where-Object { $_.Current.Name -like "$alias *" } | Select-Object -First 1
+        $label = $row.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        Assert-View ($label.Current.Name -like "*$suffix" -and !$label.Current.IsOffscreen) "Visible differing alias suffix $suffix"
+    }
+    Field Search ''
+    Write-Host 'PASS distinct visible alias suffixes and full keyboard/UIA selection details at the same address'
 }

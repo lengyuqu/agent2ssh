@@ -161,7 +161,7 @@
                         <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#E6EDF5"/>
                         <SolidColorBrush x:Key="TabViewBorderBrush" Color="#1C2637"/>
                     </TabView.Resources>
-                    <TabViewItem x:Name="DemoTab" Header="离线样例" IsClosable="False"
+                    <TabViewItem x:Name="DemoTab" Header="工作区" IsClosable="False"
                                  AutomationProperties.AutomationId="TerminalOfflineTab"/>
                     <TabView.TabStripFooter>
                         <Button x:Name="NewTerminalButton" HorizontalAlignment="Left" VerticalAlignment="Center"
@@ -195,7 +195,7 @@
                                Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center" Visibility="Collapsed"/>
                     <TextBlock Grid.Column="1" x:Name="TitleSlash" Text="/" Foreground="{StaticResource Text3Brush}"
                                VerticalAlignment="Center" Visibility="Collapsed"/>
-                    <TextBlock Grid.Column="2" x:Name="TitleLabel" Text="离线终端" FontSize="11.5"
+                    <TextBlock Grid.Column="2" x:Name="TitleLabel" Text="工作区" FontSize="11.5"
                                Foreground="{StaticResource Text3Brush}"
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                 </Grid>
@@ -571,22 +571,36 @@
                                    Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"
                                    AutomationProperties.AutomationId="SinglePaneTitle"/>
                     </Border>
-                    <Canvas Grid.Row="1" x:Name="TerminalLayoutHost" Background="Transparent"/>
+                    <Grid Grid.Row="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <Grid x:Name="OfflineDemoBanner" Padding="12,6" ColumnSpacing="8" Background="{StaticResource SidebarBrush}"
+                              Visibility="Collapsed" AutomationProperties.AutomationId="OfflineDemoBanner">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="离线终端演示 · 输入仅在此窗口回显" TextWrapping="Wrap" VerticalAlignment="Center"
+                                       Foreground="{StaticResource Text1Brush}" FontWeight="SemiBold"
+                                       AutomationProperties.AutomationId="OfflineDemoLabel"/>
+                            <Button Grid.Column="1" Content="退出演示" Click="CloseOfflineDemo"
+                                    AutomationProperties.AutomationId="CloseOfflineDemo"/>
+                        </Grid>
+                        <Canvas Grid.Row="1" x:Name="TerminalLayoutHost" Background="Transparent" Visibility="Collapsed"/>
+                    </Grid>
                 </Grid>
                 <Border x:Name="WorkspaceWelcome" HorizontalAlignment="Center" VerticalAlignment="Center"
-                        Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource EdgeStrongBrush}" BorderThickness="1" CornerRadius="12"
-                        Padding="24" Margin="18" MaxWidth="480" Visibility="Collapsed"
+                        Padding="24" Margin="18" MinWidth="280" MaxWidth="480"
                         AutomationProperties.AutomationId="WorkspaceWelcome">
-                    <Border.Shadow>
-                        <ThemeShadow/>
-                    </Border.Shadow>
                     <StackPanel Spacing="12">
                         <TextBlock x:Name="WorkspaceWelcomeTitle" FontSize="20" FontWeight="SemiBold"
                                    Foreground="{StaticResource Text1Brush}"
                                    AutomationProperties.AutomationId="WorkspaceWelcomeTitle"/>
                         <TextBlock x:Name="WorkspaceWelcomeDetail" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
                                    IsTextSelectionEnabled="True" AutomationProperties.AutomationId="WorkspaceWelcomeDetail"/>
-                        <StackPanel x:Name="WorkspaceFirstUse" Orientation="Horizontal" Spacing="8"
+                        <StackPanel x:Name="WorkspaceFirstUse" Orientation="Horizontal" Spacing="8" Visibility="Collapsed"
                                     AutomationProperties.AutomationId="WorkspaceFirstUse">
                             <Button x:Name="WorkspaceAddHost" Content="新增主机…" Click="CreateHost"
                                     Style="{StaticResource PrimaryButtonStyle}"
@@ -594,8 +608,29 @@
                             <Button x:Name="WorkspaceImport" Content="导入 OpenSSH 配置…" Click="WorkspaceImportClick"
                                     AutomationProperties.AutomationId="WorkspaceImport"/>
                         </StackPanel>
-                        <Button x:Name="WorkspaceRetry" Content="重试" Click="DiscoverClick"
+                        <StackPanel x:Name="WorkspaceConfigured" Spacing="8" Visibility="Collapsed">
+                            <ScrollViewer MaxHeight="116" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Spacing="4">
+                                    <TextBlock x:Name="WorkspaceHostAlias" TextWrapping="Wrap" FontWeight="SemiBold"
+                                               IsTextSelectionEnabled="True" AutomationProperties.AutomationId="WorkspaceHostAlias"/>
+                                    <TextBlock x:Name="WorkspaceHostAddress" TextWrapping="Wrap" FontFamily="Cascadia Mono"
+                                               Foreground="{StaticResource Text2Brush}" IsTextSelectionEnabled="True"
+                                               AutomationProperties.AutomationId="WorkspaceHostAddress"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="WorkspaceConnectHost" Content="连接" Click="WorkspaceConnectClick"
+                                        Style="{StaticResource PrimaryButtonStyle}" AutomationProperties.AutomationId="WorkspaceConnectHost"/>
+                                <Button x:Name="WorkspaceEditHost" Content="编辑主机" Click="WorkspaceEditClick"
+                                        AutomationProperties.AutomationId="WorkspaceEditHost"/>
+                            </StackPanel>
+                            <Button x:Name="WorkspaceBrowseHosts" Content="浏览主机…" Click="WorkspaceBrowseClick"
+                                    AutomationProperties.AutomationId="WorkspaceBrowseHosts"/>
+                        </StackPanel>
+                        <Button x:Name="WorkspaceRetry" Content="重试" Click="DiscoverClick" Visibility="Collapsed"
                                 AutomationProperties.AutomationId="WorkspaceRetry"/>
+                        <TextBlock x:Name="WorkspaceHostNotice" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                   AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="WorkspaceHostNotice"/>
                     </StackPanel>
                 </Border>
                 <Grid x:Name="FilesPanel" Grid.Row="1" Height="280" Visibility="Collapsed">
@@ -675,7 +710,7 @@
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <Grid x:Name="FootStatus" ColumnSpacing="12">
+            <Grid x:Name="FootStatus" ColumnSpacing="12" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
