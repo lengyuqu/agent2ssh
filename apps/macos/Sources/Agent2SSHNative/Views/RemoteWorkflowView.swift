@@ -211,6 +211,7 @@ struct RemoteWorkflowView: View {
     @State private var paletteForm: RemotePaletteForm?
     @State private var paletteTerminalRequest: UUID?
     @State private var auditPrefill: AuditPrefill?
+    @State private var auditRelatedQuery = AuditRelatedQuery()
     @State private var binaryFiles = BinaryFileWindowCoordinator()
     @State private var orderedSFTP = OrderedSFTPBatchWindowCoordinator()
     @State private var navigatingHosts = false
@@ -757,6 +758,11 @@ struct RemoteWorkflowView: View {
     private var registeredInspector: some View {
         WorkbenchInspector(workspace: workspace, layout: layout, section: $inspectorSection,
                            openAudit: { host, source in
+                               guard canNavigatePalette, workspace.remoteOperationsSupported else { return }
+                               guard !sessionDraftActive else {
+                                   workspace.noteAction(L("请先处理当前会话草稿，再切换观测页面。"))
+                                   return
+                               }
                                auditPrefill = AuditPrefill(host: host, source: source)
                                showInspector = false
                                page = .audit
@@ -1086,7 +1092,8 @@ struct RemoteWorkflowView: View {
             TunnelsView(workspace: workspace, layout: layout)
         case .audit where workspace.remoteOperationsSupported:
             AuditView(workspace: workspace, layout: layout, prefill: auditPrefill,
-                      consumePrefill: { auditPrefill = nil })
+                      consumePrefill: { auditPrefill = nil },
+                      relatedQuery: $auditRelatedQuery)
         case .management where workspace.remoteManagementSupported:
             RemoteManagementView(workspace: workspace, location: managementLocation,
                                  openAudit: { openRemoteManagement(.audit) },

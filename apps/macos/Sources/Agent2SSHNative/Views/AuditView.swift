@@ -214,6 +214,15 @@ struct AuditView: View {
                         .accessibilityIdentifier("audit-related-exit")
                 }
                 if !relatedScopeExpired {
+                    if let origin = scope.origin {
+                        HStack(spacing: 5) {
+                            Text(origin.kind == .approval ? L("原审批请求") : L("原后台任务"))
+                            Text(origin.id).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle)
+                                .textSelection(.enabled).help(origin.id)
+                                .accessibilityIdentifier("audit-related-origin")
+                            AgentReferenceButton(reference: origin, identifier: "audit-related-copy-origin")
+                        }
+                    }
                     let source = scope.source.map { L("来源：\($0)") } ?? L("未限定来源")
                     Text(L("\(source) · 这些条件可能匹配多条记录。"))
                         .foregroundStyle(.secondary)
@@ -753,7 +762,7 @@ struct AuditView: View {
     @discardableResult
     private func applyPrefillIfNeeded() -> Bool {
         guard let prefill, relation.scope?.prefillID != prefill.id else { return false }
-        guard workspace.isPresentedService, !prefill.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard workspace.isPresentedService, prefill.isCurrent(in: workspace), !prefill.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             consumePrefill()
             relatedNotice = L("无法应用关联筛选。请返回原记录重新打开。")
             return true

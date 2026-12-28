@@ -44,6 +44,7 @@ struct AuditRelatedQuery {
 
     struct Scope {
         let prefillID: UUID
+        var origin: AgentOperationReference? = nil
         let binding: ServiceBinding
         let host: String
         let source: String?
@@ -82,7 +83,7 @@ struct AuditRelatedQuery {
             previous
         }
         let source = prefill.source.flatMap { $0.isEmpty ? nil : $0 }
-        let next = Scope(prefillID: prefill.id, binding: binding, host: prefill.host, source: source, previous: saved)
+        let next = Scope(prefillID: prefill.id, origin: prefill.origin, binding: binding, host: prefill.host, source: source, previous: saved)
         scope = next
         return next.pin(AuditQuery())
     }

@@ -5638,3 +5638,5 @@
 "这条终端输入记录未提供远端命令的执行结果。" = "The terminal input record has no remote command outcome.";
 "退出关联筛选" = "Exit Related View";
 "退出关联筛选并恢复查询" = "Exit Related View and Restore Query";
+"原审批请求" = "Original approval";
+"原后台任务" = "Original task";

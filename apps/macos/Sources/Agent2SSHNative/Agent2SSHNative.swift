@@ -188,6 +188,7 @@ struct MainWindow: View {
     @State private var windowWidth: CGFloat = 1190
     @State private var peek = PeekController()
     @State private var auditPrefill: AuditPrefill?
+    @State private var auditRelatedQuery = AuditRelatedQuery()
     @State private var approvalNotifications = ApprovalNotificationReview()
     @State private var registeredNotificationRoute: SystemNotifier.Route?
     /// The live sidebar width during a drag. `nil` means "use the stored
@@ -1246,6 +1247,7 @@ struct MainWindow: View {
                 case .audit: pagePanel(AuditView(workspace: workspace, layout: layout,
                                                  prefill: auditPrefill,
                                                  consumePrefill: { auditPrefill = nil },
+                                                 relatedQuery: $auditRelatedQuery,
                                                  goToTerminal: returnToTerminal))
                 case .credentials: pagePanel(CredentialsView(workspace: workspace, layout: layout))
                 }
@@ -1320,6 +1322,14 @@ struct MainWindow: View {
     }
 
     private func openAudit(_ host: String, _ source: String?) {
+        guard workspace.isPresentedService, workspace.available,
+              !commandPaletteOpen, !workspace.isCommandPaletteOpen else { return }
+        if let reason = mainNavigationBlocker(window: lifecycle?.mainWindow, source: workspace) {
+            workspace.noteNavigationBlock(reason)
+            return
+        }
+        overlays.dismissApprovalOverlay()
+        navigationApprovals = false
         auditPrefill = AuditPrefill(host: host, source: source)
         page = .audit
     }
