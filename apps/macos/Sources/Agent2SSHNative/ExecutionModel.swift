@@ -117,6 +117,7 @@ enum ExecutionPhase: Equatable, Sendable {
     case success
     case nonZeroExit(Int)
     case noExitCode
+    case notExecuted(String)
     case batchFinished(successful: Int, failed: Int, skipped: Int)
     case pingFinished(reachable: Int, total: Int)
     case timedOut(String)
@@ -138,10 +139,11 @@ enum ExecutionPhase: Equatable, Sendable {
         case .success: L("执行成功")
         case .nonZeroExit(let code): L("非零退出（\(code)）")
         case .noExitCode: L("已完成（无退出码）")
+        case .notExecuted: L("未执行")
         case .batchFinished(let successful, let failed, let skipped):
             failed == 0 && skipped == 0 && successful > 0
                 ? L("批量执行成功（\(successful) 台）")
-                : L("批量执行完成：成功 \(successful) · 失败 \(failed) · 跳过 \(skipped)")
+                : L("批量执行完成：成功 \(successful) · 未确认成功 \(failed) · 跳过 \(skipped)")
         case .pingFinished(let reachable, let total): L("检查完成：\(reachable)/\(total) 可达")
         case .timedOut: L("执行超时")
         case .rejected: L("已拒绝")
@@ -154,7 +156,7 @@ enum ExecutionPhase: Equatable, Sendable {
     var detail: String? {
         switch self {
         case .timedOut(let message), .rejected(let message), .serviceUnavailable(let message),
-             .failed(let message), .unknown(let message):
+             .failed(let message), .unknown(let message), .notExecuted(let message):
             message
         case .awaitingApproval:
             L("风险预览显示这条命令很可能需要人工决定，请求已提交。审批侧栏里同一主机上的待办请求可能属于本次执行，也可能属于其他客户端——本窗口无法从协议确认是哪一条，因此不会替你认定。请在审批侧栏按原请求核对后决定；批准只代表授权，实际结果以本窗口收到的响应为准。本窗口不会自动决定或重复提交。")
@@ -177,6 +179,12 @@ enum ExecutionPhase: Equatable, Sendable {
             L("请查看技术详情中的失败原因。")
         case .unknown:
             L("命令可能已在目标上执行。请先核对审计，应用不会自动重发。")
+        case .noExitCode:
+            L("请在原服务核对审计和目标状态，再决定是否另行提交。")
+        case .notExecuted:
+            L("确认未执行。请查看原因，修正后可手动提交。")
+        case .nonZeroExit:
+            L("请查看退出码和输出，确认目标状态后再决定下一步。")
         case .awaitingApproval:
             L("请核对审批请求的目标和命令。批准后仍需等待执行结果。")
         default:
@@ -186,7 +194,7 @@ enum ExecutionPhase: Equatable, Sendable {
 
     var isFailure: Bool {
         switch self {
-        case .timedOut, .rejected, .serviceUnavailable, .failed, .unknown, .nonZeroExit: true
+        case .timedOut, .rejected, .serviceUnavailable, .failed, .unknown, .nonZeroExit, .notExecuted: true
         default: false
         }
     }
@@ -229,6 +237,7 @@ struct SingleRun: Identifiable, Equatable {
     let target: SingleTarget
     let request: ExecutionRequest
     let startedAt: Date
+    let trace: ExecutionRunTrace
     var phase: ExecutionPhase
     var result: ExecResult?
     var error: String?
@@ -253,11 +262,12 @@ struct SingleRun: Identifiable, Equatable {
     var finishedAt: Date?
 
     init(id: UUID = UUID(), target: SingleTarget, request: ExecutionRequest, startedAt: Date,
-         phase: ExecutionPhase, predictedApproval: Bool) {
+         phase: ExecutionPhase, predictedApproval: Bool, trace: ExecutionRunTrace = .unbound) {
         self.id = id
         self.target = target
         self.request = request
         self.startedAt = startedAt
+        self.trace = trace
         self.phase = phase
         self.predictedApproval = predictedApproval
     }
@@ -268,14 +278,16 @@ struct BatchRun: Identifiable, Equatable {
     let targets: [String]
     let request: ExecMultiRequest
     let startedAt: Date
+    let trace: ExecutionRunTrace
     var phase: ExecutionPhase
     var response: ExecMultiBatchResult?
     var error: String?
+    var failureEvidence: ExecFailureEvidence?
     var predictedApproval: Bool
 
     var failureTechnicalDetails: String? {
         guard response == nil, phase.isFailure, let error = error ?? phase.detail else { return nil }
-        return ExecutionModel.failureTechnicalDetails(targets: targets, error: error)
+        return ExecutionModel.failureTechnicalDetails(targets: targets, error: error, evidence: failureEvidence)
     }
 
     /// Set only when the protocol can prove a card belongs to this run. No such
@@ -290,11 +302,12 @@ struct BatchRun: Identifiable, Equatable {
     var finishedAt: Date?
 
     init(id: UUID = UUID(), targets: [String], request: ExecMultiRequest, startedAt: Date,
-         phase: ExecutionPhase, predictedApproval: Bool) {
+         phase: ExecutionPhase, predictedApproval: Bool, trace: ExecutionRunTrace = .unbound) {
         self.id = id
         self.targets = targets
         self.request = request
         self.startedAt = startedAt
+        self.trace = trace
         self.phase = phase
         self.predictedApproval = predictedApproval
     }
@@ -499,7 +512,6 @@ final class ExecutionModel {
         changeIdText = ""
         sideEffectText = ""
         pendingPrefill = nil
-        singleRun = nil
         singleFormError = L("请重新选择目标")
         submittedSingleDraft = nil
         schedulePreview()
@@ -518,7 +530,6 @@ final class ExecutionModel {
         batchSizeText = draft.batchSize
         pauseBetweenBatchesText = draft.pause
         pendingPrefill = nil
-        batchRun = nil
         batchFormError = L("请重新选择目标")
         submittedBatchDraft = nil
         schedulePreview()
@@ -559,6 +570,27 @@ final class ExecutionModel {
     }
 
     // MARK: Presentation helpers
+
+    var executionBinding: ExecutionServiceBinding? {
+        (service as? Workspace).map { ExecutionServiceBinding($0) }
+    }
+
+    func executionRoute(_ host: String) -> RemoteEditorRoutePayload? {
+        (service as? Workspace)?.sharedHostRoute(host).map(RemoteEditorRoutePayload.init)
+    }
+
+    private func executionTrace(source: String?, sshHosts: [String]) -> ExecutionRunTrace {
+        var routes: [String: RemoteEditorRoutePayload] = [:]
+        for host in sshHosts { routes[host] = executionRoute(host) }
+        return ExecutionRunTrace(service: executionBinding, source: source, routes: routes)
+    }
+
+    private func canDispatch(_ trace: ExecutionRunTrace, sshHosts: [String]) -> Bool {
+        guard let workspace = service as? Workspace else { return true }
+        let inventory = Dictionary(grouping: workspace.hosts, by: \.name)
+        return workspace.isPresentedService && trace.service == executionBinding
+            && sshHosts.allSatisfy { inventory[$0]?.count == 1 && executionRoute($0) == trace.routes[$0] }
+    }
 
     var filteredHosts: [Host] {
         ExecutionHostFilter.filter(hosts: hosts, groups: groups, query: hostQuery,
@@ -617,7 +649,15 @@ final class ExecutionModel {
         return batchRun?.phase ?? .idle
     }
 
+    var executionServiceChange: String? {
+        if let workspace = service as? Workspace, !workspace.isPresentedService {
+            return L("请切回此执行窗口所属的服务。")
+        }
+        return nil
+    }
+
     var singleValidationError: String? {
+        if let executionServiceChange { return executionServiceChange }
         if singleTargetNeedsConfirmation { return L("请重新选择目标") }
         if !allowsLocalTarget && singleTarget.isLocal { return L("请选择远程主机") }
         if singleCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -627,7 +667,9 @@ final class ExecutionModel {
         case .unselected: return L("请重新选择目标")
         case .host(let name):
             if singleTarget.hostField == nil { return L("请选择远程主机") }
-            if !hosts.contains(where: { $0.name == name }) { return L("所选主机已不存在，请重新选择。") }
+            let matches = hosts.filter { $0.name == name }
+            if matches.isEmpty { return L("所选主机已不存在，请重新选择。") }
+            if matches.count > 1 { return L("所选主机别名重复，请核对服务的主机配置。") }
         case .local:
             if localEnvironments.environment(id: "local")?.available == false {
                 return L("当前无法启动此执行环境。")
@@ -652,10 +694,13 @@ final class ExecutionModel {
     }
 
     var batchValidationError: String? {
+        if let executionServiceChange { return executionServiceChange }
         if batchCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("请输入要执行的命令。")
         }
-        if selectedBatchTargets.isEmpty { return L("请至少选择一台主机。") }
+        let targets = selectedBatchTargets
+        if targets.isEmpty { return L("请至少选择一台主机。") }
+        if Set(targets).count != targets.count { return L("所选主机别名重复，请核对服务的主机配置。") }
         if batchTargetsNeedConfirmation { return L("请先确认批量目标。") }
         if let error = Self.validateTimeout(batchTimeoutText, label: L("超时时间")) { return error }
         for (text, label) in [(concurrencyText, L("并发数")), (maxFailuresText, L("最大失败数")),
@@ -671,6 +716,10 @@ final class ExecutionModel {
     var batchRows: [BatchResultRow] {
         guard let run = batchRun else { return [] }
         return ExecutionCompare.rows(targets: run.targets, response: run.response)
+    }
+
+    func batchRows(failedOnly: Bool) -> [BatchResultRow] {
+        failedOnly ? batchRows.filter(\.isFailure) : batchRows
     }
 
     var batchCommandSuccesses: Int { batchRows.filter(\.isSuccess).count }
@@ -735,7 +784,6 @@ final class ExecutionModel {
     func setSingleTarget(_ target: SingleTarget) {
         guard !(target.isLocal && !allowsLocalTarget),
               singleTarget != target || singleTargetNeedsConfirmation else { return }
-        if singleTarget != target, singleRun?.phase.isActive != true { singleRun = nil }
         singleTarget = target
         singleTargetNeedsConfirmation = false
         if sshOnly && target.isLocal { force = false }
@@ -1101,7 +1149,6 @@ final class ExecutionModel {
             if singleTarget != target {
                 singleTarget = target
                 previousSingleTarget = nil
-                if singleRun?.phase.isActive != true { singleRun = nil }
             }
             singleFormError = nil
         }
@@ -1481,9 +1528,10 @@ final class ExecutionModel {
         guard !singleBusy else { return false }
         guard let request = prepareSingleRequest() else { return false }
         let predicted = !request.force && singleRisk.requiresApproval
+        let trace = executionTrace(source: request.source, sshHosts: singleTarget.isLocal ? [] : [request.host])
         let run = SingleRun(target: singleTarget, request: request, startedAt: Date(),
                             phase: predicted ? .awaitingApproval : .running,
-                            predictedApproval: predicted)
+                            predictedApproval: predicted, trace: trace)
         singleRun = run
         submittedSingleDraft = singleWorkSnapshot
         workRecovery?.clear(.single)
@@ -1495,18 +1543,34 @@ final class ExecutionModel {
     }
 
     private func performSingle(id: UUID, request: ExecutionRequest) async {
+        guard !Task.isCancelled, let run = singleRun, run.id == id else { return }
+        guard canDispatch(run.trace, sshHosts: run.target.isLocal ? [] : [request.host]) else {
+            singleRun?.phase = .notExecuted(L("提交前服务或目标已变化，请重新核对。"))
+            singleRun?.finishedAt = Date()
+            return
+        }
         do {
             let result = try await service.executeSingle(
                 request, timeout: Self.singleRequestTimeout(request.timeoutSecs))
             guard !Task.isCancelled, singleRun?.id == id else { return }
+            guard run.trace.service == executionBinding, result.host == request.host else {
+                singleRun?.phase = .unknown(L("无法将返回结果归属到原服务和目标。"))
+                singleRun?.finishedAt = Date()
+                return
+            }
             singleRun?.result = result
             singleRun?.error = nil
             singleRun?.finishedAt = Date()
             singleRun?.phase = result.exitCode.map { $0 == 0 ? .success : .nonZeroExit($0) } ?? .noExitCode
         } catch {
             guard !Task.isCancelled, singleRun?.id == id else { return }
+            guard run.trace.service == executionBinding else {
+                singleRun?.phase = .unknown(L("等待结果时服务绑定发生变化。"))
+                singleRun?.finishedAt = Date()
+                return
+            }
             let refusal = request.containerTarget.flatMap { _ in ContainerCaptureTarget.refusalMessage(error) }
-            singleRun?.phase = refusal.map(ExecutionPhase.failed) ?? Self.classifyFailure(error)
+            singleRun?.phase = refusal.map(ExecutionPhase.notExecuted) ?? Self.classifyFailure(error)
             singleRun?.failureEvidence = (error as? DaemonError)?.executionFailure
             singleRun?.userFailureMessage = refusal
             singleRun?.error = Self.diagnosticText(error)
@@ -1525,9 +1589,10 @@ final class ExecutionModel {
         }
         batchFormError = nil
         let predicted = !request.force && batchRisk.requiresApproval
+        let trace = executionTrace(source: request.source, sshHosts: request.hosts)
         let run = BatchRun(targets: request.hosts, request: request, startedAt: Date(),
                            phase: predicted ? .awaitingApproval : .running,
-                           predictedApproval: predicted)
+                           predictedApproval: predicted, trace: trace)
         batchRun = run
         batchResultTab = paletteBatchAction == .compare ? .compare : .all
         batchActiveHost = request.hosts.first
@@ -1540,11 +1605,23 @@ final class ExecutionModel {
     }
 
     private func performBatch(id: UUID, request: ExecMultiRequest) async {
+        guard !Task.isCancelled, let run = batchRun, run.id == id else { return }
+        guard canDispatch(run.trace, sshHosts: run.targets) else {
+            batchRun?.phase = .notExecuted(L("提交前服务或目标已变化，请重新核对。"))
+            batchRun?.finishedAt = Date()
+            return
+        }
         do {
-            let response = try await service.executeBatch(
+            let received = try await service.executeBatch(
                 request, timeout: Self.batchRequestTimeout(request.timeoutSecs,
                                                            hostCount: request.hosts.count))
             guard !Task.isCancelled, batchRun?.id == id else { return }
+            guard run.trace.service == executionBinding else {
+                batchRun?.phase = .unknown(L("等待结果时服务绑定发生变化。"))
+                batchRun?.finishedAt = Date()
+                return
+            }
+            let response = ExecutionBatchEvidence.reconcile(received, targets: run.targets)
             batchRun?.response = response
             batchRun?.error = nil
             batchRun?.finishedAt = Date()
@@ -1557,8 +1634,13 @@ final class ExecutionModel {
                 skipped: response.skipped)
         } catch {
             guard !Task.isCancelled, batchRun?.id == id else { return }
-            let phase = Self.classifyFailure(error)
-            batchRun?.phase = phase
+            guard run.trace.service == executionBinding else {
+                batchRun?.phase = .unknown(L("等待结果时服务绑定发生变化。"))
+                batchRun?.finishedAt = Date()
+                return
+            }
+            batchRun?.phase = Self.classifyFailure(error)
+            batchRun?.failureEvidence = (error as? DaemonError)?.executionFailure
             batchRun?.error = Self.diagnosticText(error)
             batchRun?.finishedAt = Date()
         }
@@ -1843,6 +1925,9 @@ final class ExecutionModel {
     static func classifyFailure(_ error: Error) -> ExecutionPhase {
         if let validation = error as? ValidationError { return .failed(validation.message) }
         guard let daemon = error as? DaemonError else { return .failed(error.localizedDescription) }
+        if daemon.executionFailure?.dispatched == false {
+            return .notExecuted(daemon.localizedDescription)
+        }
         if daemon.executionFailure?.outcomeUnknown == true {
             return .unknown(daemon.localizedDescription)
         }
