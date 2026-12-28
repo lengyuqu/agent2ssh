@@ -152,7 +152,7 @@ struct ModuleNavigationRequest {
 
     func send() {
         if let blocker = ModuleNavigationInput.blocker() {
-            scope.workspace.noteAction(blocker.message)
+            scope.workspace.noteNavigationBlock(blocker.message)
             return
         }
         NotificationCenter.default.post(name: Self.notification, object: self)

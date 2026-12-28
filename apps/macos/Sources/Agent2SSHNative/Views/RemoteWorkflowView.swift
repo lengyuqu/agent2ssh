@@ -347,15 +347,15 @@ struct RemoteWorkflowView: View {
         let module = request.module
         guard workflow.active === workspace else { return }
         if let blocker = ModuleNavigationInput.blocker() {
-            workspace.noteAction(blocker.message)
+            workspace.noteNavigationBlock(blocker.message)
             return
         }
         guard !navigationBlocked, !workspace.isCommandPaletteOpen else {
-            workspace.noteAction(ModuleNavigationBlocker.popover.message)
+            workspace.noteNavigationBlock(ModuleNavigationBlocker.popover.message)
             return
         }
         guard workspace.pendingSnippet == nil else {
-            workspace.noteAction(ModuleNavigationBlocker.modal.message)
+            workspace.noteNavigationBlock(ModuleNavigationBlocker.modal.message)
             return
         }
         guard !workflow.busy else {

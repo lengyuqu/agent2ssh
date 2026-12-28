@@ -107,11 +107,11 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
             guard let self else { return }
             let source = workspace.remoteWorkflow.active ?? workspace
             guard !exit.busy else {
-                source.noteAction(ModuleNavigationBlocker.modal.message)
+                source.noteNavigationBlock(ModuleNavigationBlocker.modal.message)
                 return
             }
             guard let window = mainWindow, let presentCommandPalette else {
-                source.noteAction(ModuleNavigationBlocker.windowUnavailable.message)
+                source.noteNavigationBlock(ModuleNavigationBlocker.windowUnavailable.message)
                 return
             }
             presentCommandPalette(window)
@@ -462,7 +462,11 @@ struct MainWindow: View {
             content
                 .overlay(alignment: .topTrailing) { approvalNotificationBanner }
             FootChrome(workspace: workspace, layout: layout, retry: retry,
-                       openTerminal: returnToTerminal, locate: locate)
+                       openTerminal: returnToTerminal, locate: locate, page: page,
+                       revealApprovals: {
+                           overlays.revealApprovalsOverlayForNavigation(layout: layout,
+                               canDockApproval: canDockApproval, forceOverlay: false)
+                       })
         }
         .overlay(alignment: .topLeading) { peeks }
     }
@@ -506,11 +510,11 @@ struct MainWindow: View {
     private func navigateModule(_ request: ModuleNavigationRequest, revealMainWindow: Bool = false) {
         let module = request.module
         if let blocker = mainNavigationBlocker(window: lifecycle?.mainWindow, source: workspace) {
-            workspace.noteAction(blocker)
+            workspace.noteNavigationBlock(blocker)
             return
         }
         guard !commandPaletteOpen, !workspace.isCommandPaletteOpen else {
-            workspace.noteAction(ModuleNavigationBlocker.popover.message)
+            workspace.noteNavigationBlock(ModuleNavigationBlocker.popover.message)
             return
         }
         guard workspace.remoteWorkflow.active == nil, module.isAvailable(in: workspace) else {
@@ -521,6 +525,7 @@ struct MainWindow: View {
             workspace.noteAction(L("导航来源已变化，请重新选择。"))
             return
         }
+        workspace.clearNavigationBlock()
         navigationHosts = module == .hosts
         navigationApprovals = module == .approvals
         if revealMainWindow { lifecycle?.showMainWindow() }
@@ -751,16 +756,36 @@ struct MainWindow: View {
         guard !commandPaletteOpen else { return }
         let scope = workspace.remoteWorkflow.active.map { ModuleNavigationScope.current($0, onTerminal: $0.tabs.displayed) }
             ?? navigationScope
-        let window = requestedWindow ?? lifecycle?.mainWindow ?? NSApp.keyWindow
+        let window = requestedWindow ?? lifecycle?.mainWindow ?? NSApp.mainWindow ?? NSApp.keyWindow
         if let blocker = mainNavigationBlocker(window: window, source: scope.workspace) {
-            scope.workspace.noteAction(blocker)
+            scope.workspace.noteNavigationBlock(blocker)
             return
         }
-        if let window, !window.isKeyWindow { lifecycle?.showMainWindow() }
-        guard let window, window.isKeyWindow else {
-            scope.workspace.noteAction(ModuleNavigationBlocker.windowUnavailable.message)
+        guard let window else {
+            scope.workspace.noteNavigationBlock(ModuleNavigationBlocker.windowUnavailable.message)
             return
         }
+        if !window.isKeyWindow {
+            // Activation is asynchronous on the first click after launch. Recheck
+            // sheets, composition and the service before taking focus.
+            lifecycle?.showMainWindow()
+            Task { @MainActor [weak window] in
+                guard let window else { return }
+                for _ in 0..<15 {
+                    if window.isKeyWindow { break }
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                guard !commandPaletteOpen, scope.workspace === (workspace.remoteWorkflow.active ?? workspace),
+                      scope.workspace.isPresentedService else { return }
+                guard window.isVisible, window.isKeyWindow else {
+                    scope.workspace.noteNavigationBlock(ModuleNavigationBlocker.windowUnavailable.message)
+                    return
+                }
+                openCommandPalette(mcpDirectory: mcpDirectory, in: window)
+            }
+            return
+        }
+        scope.workspace.clearNavigationBlock()
         paletteNavigationScope = scope
         scope.workspace.isCommandPaletteOpen = true
         paletteFocusReturn = CommandPaletteFocusReturn(window: window)
@@ -776,7 +801,7 @@ struct MainWindow: View {
         guard commandPaletteOpen else { return }
         let source = paletteNavigationScope?.workspace
         if restoreFocus, let blocker = ModuleNavigationInput.blocker(destination: paletteFocusReturn?.window) {
-            source?.noteAction(blocker.message)
+            source?.noteNavigationBlock(blocker.message)
             return
         }
         commandPaletteOpen = false

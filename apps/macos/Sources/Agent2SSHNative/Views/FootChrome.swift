@@ -41,7 +41,7 @@ struct FootChrome: View {
                     .help(failure)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("action-error")
-            } else if let notice = workspace.actionNotice {
+            } else if let notice = workspace.navigationBlock ?? workspace.actionNotice {
                 Text(notice).lineLimit(1).accessibilityIdentifier("action-notice")
             }
             HStack(spacing: 10) {

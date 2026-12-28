@@ -512,6 +512,23 @@ final class Workspace {
     private(set) var refreshError: String?
     private(set) var actionError: String?
     private(set) var actionNotice: String?
+    private(set) var navigationBlock: String?
+    @ObservationIgnored private var navigationExpiry: Task<Void, Never>?
+
+    func noteNavigationBlock(_ message: String) {
+        navigationExpiry?.cancel()
+        navigationBlock = message
+        navigationExpiry = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            self?.navigationBlock = nil
+        }
+    }
+
+    func clearNavigationBlock() {
+        navigationExpiry?.cancel()
+        navigationBlock = nil
+    }
+
     private(set) var discovering = false
 
     @ObservationIgnored private var daemon: Daemon?

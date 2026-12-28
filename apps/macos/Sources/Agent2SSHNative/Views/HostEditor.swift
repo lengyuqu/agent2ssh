@@ -28,6 +28,7 @@ struct HostEditor: View {
     @State private var writeState = HostEditorWriteState.editable
     @State private var notice: String?
     @State private var confirmingDiscard = false
+    @State private var discardRequested = false
     @State private var current: Host?
     @State private var showConflict = false
     @State private var advanced = false
@@ -222,12 +223,25 @@ struct HostEditor: View {
         .frame(width: 615, height: 660)
         .interactiveDismissDisabled(confirmingDiscard || closeAction != .close)
         .background(HostEditorCloseHook(onClose: requestClose))
-        .alert(L("放弃主机草稿？"), isPresented: $confirmingDiscard) {
-            Button(L("继续编辑"), role: .cancel) {}
-                .keyboardShortcut(.defaultAction)
-                .accessibilityIdentifier("host-editor-continue")
-            Button(L("放弃"), role: .destructive) { dismiss() }
-                .accessibilityIdentifier("host-editor-discard")
+        .sheet(isPresented: $confirmingDiscard, onDismiss: {
+            if discardRequested { dismiss() }
+        }) {
+            VStack(alignment: .leading, spacing: 20) {
+                Text(L("放弃主机草稿？")).font(.headline)
+                HStack {
+                    Button(L("放弃"), role: .destructive) {
+                        discardRequested = true
+                        confirmingDiscard = false
+                    }
+                    .accessibilityIdentifier("host-editor-discard")
+                    Spacer()
+                    Button(L("继续编辑")) { confirmingDiscard = false }
+                        .keyboardShortcut(.defaultAction)
+                        .accessibilityIdentifier("host-editor-continue")
+                }
+            }
+            .padding(24).frame(width: 340)
+            .onExitCommand { confirmingDiscard = false }
         }
         .task {
             do { (groups, proxies) = try await workspace.hostChoices(revision: revision) }
