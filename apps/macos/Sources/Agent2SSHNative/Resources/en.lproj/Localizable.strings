@@ -5258,3 +5258,10 @@
 "该主机已有终端或正在连接，请重新选择。" = "This host has an active or connecting terminal. Select the action again.";
 "移除 OpenSSH 信任记录…" = "Remove OpenSSH Trust Record…";
 "已保留当前核对草稿。请先完成核对，或清空地址并将端口改回 22，再从主机菜单选择。" = "Your current draft was kept. Finish reviewing it, or clear the address and reset the port to 22 before choosing a host again.";
+"请先关闭当前弹出面板。" = "Close the current popover first.";
+"请先关闭当前菜单。" = "Close the current menu first.";
+"请先处理当前对话框。" = "Finish or dismiss the current dialog first.";
+"请先完成或取消输入法组词。" = "Finish or cancel the current text composition first.";
+"请先打开主窗口，再重试。" = "Open the main window and try again.";
+"请等服务切换完成。" = "Wait for the service switch to finish.";
+"请重新选择服务。" = "Select the service again.";
