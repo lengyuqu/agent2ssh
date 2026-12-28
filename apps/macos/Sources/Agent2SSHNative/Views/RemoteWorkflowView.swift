@@ -345,9 +345,31 @@ struct RemoteWorkflowView: View {
 
     private func navigateModule(_ request: ModuleNavigationRequest, revealMainWindow: Bool = false) {
         let module = request.module
-        guard workflow.active === workspace, !workflow.busy, !workflow.needsReselection,
-              !navigationBlocked, !workspace.isCommandPaletteOpen, workspace.pendingSnippet == nil,
-              ModuleNavigationInput.allowsNavigation(), module.isAvailable(in: workspace) else { return }
+        guard workflow.active === workspace else { return }
+        if let blocker = ModuleNavigationInput.blocker() {
+            workspace.noteAction(blocker.message)
+            return
+        }
+        guard !navigationBlocked, !workspace.isCommandPaletteOpen else {
+            workspace.noteAction(ModuleNavigationBlocker.popover.message)
+            return
+        }
+        guard workspace.pendingSnippet == nil else {
+            workspace.noteAction(ModuleNavigationBlocker.modal.message)
+            return
+        }
+        guard !workflow.busy else {
+            workspace.noteAction(L("请等服务切换完成。"))
+            return
+        }
+        guard !workflow.needsReselection else {
+            workspace.noteAction(L("请重新选择服务。"))
+            return
+        }
+        guard module.isAvailable(in: workspace) else {
+            workspace.noteAction(L("当前服务不提供此模块"))
+            return
+        }
         guard request.scope.matches(workspace, module: module) else {
             workspace.noteAction(L("导航来源已变化，请重新选择。"))
             return

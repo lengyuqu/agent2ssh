@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import Agent2SSHNative
 
@@ -61,16 +61,82 @@ struct M1205NavigationTests {
         #expect(ModuleNavigationScope(workspace).matches(workspace, module: .files))
     }
 
-    @Test func compositionAndEveryModalSurfaceSuppressNavigation() {
-        #expect(ModuleNavigationInput.allowsNavigation(hasModal: false, hasSheet: false,
-                                                      hasPopover: false, isComposing: false))
-        #expect(!ModuleNavigationInput.allowsNavigation(hasModal: true, hasSheet: false,
-                                                       hasPopover: false, isComposing: false))
-        #expect(!ModuleNavigationInput.allowsNavigation(hasModal: false, hasSheet: true,
-                                                       hasPopover: false, isComposing: false))
-        #expect(!ModuleNavigationInput.allowsNavigation(hasModal: false, hasSheet: false,
-                                                       hasPopover: true, isComposing: false))
-        #expect(!ModuleNavigationInput.allowsNavigation(hasModal: false, hasSheet: false,
-                                                       hasPopover: false, isComposing: true))
+    @Test func ordinaryVisibleChildDoesNotBlockEitherSide() {
+        let main = makeWindow()
+        let child = makeWindow()
+        defer { main.close(); child.close() }
+        main.testChildren = [child]
+        child.testParent = main
+        // Simulate a system child such as Window Sharing without ordering a
+        // test window onto the user's screen. The original guard blocked both.
+        #expect(main.childWindows?.contains(where: \.isVisible) == true)
+        #expect(child.parent === main)
+        #expect(ModuleNavigationInput.blocker(source: main) == nil)
+        #expect(ModuleNavigationInput.blocker(source: child, destination: main) == nil)
     }
+
+    @Test func actualModalMenuPopoverAndSheetsStillSuppressNavigation() {
+        let main = makeWindow()
+        let source = makeWindow()
+        let sheet = makeWindow()
+        defer { main.close(); source.close(); sheet.close() }
+        #expect(ModuleNavigationInput.blocker(source: nil) == .windowUnavailable)
+        #expect(ModuleNavigationInput.blocker(source: main, hasModal: true) == .modal)
+        #expect(ModuleNavigationInput.blocker(source: main, hasPopover: true) == .popover)
+        #expect(ModuleNavigationInput.blocker(source: main, hasMenu: true) == .menu)
+        main.testSheet = sheet
+        sheet.testSheetParent = main
+        #expect(ModuleNavigationInput.blocker(source: main) == .sheet)
+        #expect(ModuleNavigationInput.blocker(source: sheet) == .sheet)
+        #expect(ModuleNavigationInput.blocker(source: source, destination: main) == .sheet)
+    }
+
+    @Test func composingFieldEditorSuppressesNavigationAndPaletteFocusReturnsToItsControl() throws {
+        let window = makeWindow()
+        defer { window.close() }
+        let original = NSTextField(frame: NSRect(x: 0, y: 35, width: 180, height: 24))
+        let search = NSTextField(frame: NSRect(x: 0, y: 0, width: 180, height: 24))
+        window.contentView?.addSubview(original)
+        window.contentView?.addSubview(search)
+        original.selectText(nil)
+        let editor = try #require(original.currentEditor() as? NSTextView)
+        editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(ModuleNavigationInput.blocker(source: window) == .composition)
+        #expect(ModuleNavigationInput.blocker(source: nil, destination: window) == .composition)
+        #expect(window.firstResponder === editor)
+        editor.unmarkText()
+        #expect(ModuleNavigationInput.blocker(source: window) == nil)
+
+        let focus = CommandPaletteFocusReturn(window: window)
+        search.selectText(nil)
+        #expect(search.currentEditor() != nil)
+        #expect(focus.restore())
+        #expect(original.currentEditor() === window.firstResponder)
+        #expect(search.currentEditor() == nil)
+    }
+
+    private func makeWindow() -> NavigationTestWindow {
+        _ = NSApplication.shared
+        let window = NavigationTestWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 140),
+                                          styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+}
+
+@MainActor
+private final class NavigationTestWindow: NSWindow {
+    var testChildren: [NSWindow]?
+    weak var testParent: NSWindow?
+    weak var testSheet: NSWindow?
+    weak var testSheetParent: NSWindow?
+
+    override var isVisible: Bool { true }
+    override var childWindows: [NSWindow]? { testChildren }
+    override var parent: NSWindow? {
+        get { testParent }
+        set { testParent = newValue }
+    }
+    override var attachedSheet: NSWindow? { testSheet }
+    override var sheetParent: NSWindow? { testSheetParent }
 }

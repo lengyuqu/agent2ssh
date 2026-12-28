@@ -151,25 +151,122 @@ struct ModuleNavigationRequest {
     let scope: ModuleNavigationScope
 
     func send() {
-        guard ModuleNavigationInput.allowsNavigation() else { return }
+        if let blocker = ModuleNavigationInput.blocker() {
+            scope.workspace.noteAction(blocker.message)
+            return
+        }
         NotificationCenter.default.post(name: Self.notification, object: self)
+    }
+}
+
+enum ModuleNavigationBlocker: Equatable {
+    case windowUnavailable, modal, sheet, popover, menu, composition
+
+    var message: String {
+        switch self {
+        case .windowUnavailable: L("请先打开主窗口，再重试。")
+        case .modal, .sheet: L("请先处理当前对话框。")
+        case .popover: L("请先关闭当前弹出面板。")
+        case .menu: L("请先关闭当前菜单。")
+        case .composition: L("请先完成或取消输入法组词。")
+        }
     }
 }
 
 @MainActor
 enum ModuleNavigationInput {
-    static func allowsNavigation() -> Bool {
-        guard let window = NSApp.keyWindow else { return false }
-        return allowsNavigation(hasModal: NSApp.modalWindow != nil,
-                                hasSheet: window.attachedSheet != nil || window.sheetParent != nil,
-                                hasPopover: window.parent != nil ||
-                                    window.childWindows?.contains(where: \.isVisible) == true,
-                                isComposing: NativeKeyboardInput.hasMarkedText(window.firstResponder))
+    static func startObservingSurfaces() {
+        _ = ModuleNavigationSurfaces.shared
     }
 
-    nonisolated static func allowsNavigation(hasModal: Bool, hasSheet: Bool, hasPopover: Bool,
-                                             isComposing: Bool) -> Bool {
-        !hasModal && !hasSheet && !hasPopover && !isComposing
+    static func allowsNavigation() -> Bool {
+        blocker() == nil
+    }
+
+    static func blocker(destination: NSWindow? = nil) -> ModuleNavigationBlocker? {
+        let source = NSApplication.shared.keyWindow
+        let surfaces = ModuleNavigationSurfaces.shared
+        return blocker(source: source, destination: destination, hasModal: NSApp.modalWindow != nil,
+                       hasPopover: surfaces.hasPopover(in: source) || surfaces.hasPopover(in: destination),
+                       hasMenu: surfaces.hasMenu)
+    }
+
+    static func blocker(source: NSWindow?, destination: NSWindow? = nil, hasModal: Bool = false,
+                        hasPopover: Bool = false, hasMenu: Bool = false) -> ModuleNavigationBlocker? {
+        if hasModal { return .modal }
+        let windows = [source, destination].compactMap { $0 }
+        guard !windows.isEmpty else { return .windowUnavailable }
+        if windows.contains(where: { $0.attachedSheet != nil || $0.sheetParent != nil }) { return .sheet }
+        if hasMenu { return .menu }
+        if hasPopover { return .popover }
+        if windows.contains(where: { NativeKeyboardInput.hasMarkedText($0.firstResponder) }) { return .composition }
+        return nil
+    }
+
+    /// An explicit menu selection can be delivered by AppKit while its menu
+    /// still tracks. Process that selection after tracking, like a shortcut
+    /// performed with the menus closed.
+    static func afterMenuTracking(_ action: @escaping @MainActor () -> Void) {
+        if ModuleNavigationSurfaces.shared.hasMenu {
+            RunLoop.main.perform(inModes: [.default]) {
+                MainActor.assumeIsolated { action() }
+            }
+        } else {
+            action()
+        }
+    }
+}
+
+/// AppKit also attaches ordinary child windows for system UI such as Window
+/// Sharing. Track AppKit presentations themselves, scoped to their windows.
+@MainActor
+private final class ModuleNavigationSurfaces: NSObject {
+    static let shared = ModuleNavigationSurfaces()
+    private let menus = NSHashTable<NSMenu>.weakObjects()
+    private let popovers = NSMapTable<NSPopover, NSWindow>.weakToWeakObjects()
+
+    override init() {
+        super.init()
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(menuBegan(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+        center.addObserver(self, selector: #selector(menuEnded(_:)), name: NSMenu.didEndTrackingNotification, object: nil)
+        center.addObserver(self, selector: #selector(popoverWillOpen(_:)), name: NSPopover.willShowNotification, object: nil)
+        center.addObserver(self, selector: #selector(popoverOpened(_:)), name: NSPopover.didShowNotification, object: nil)
+        center.addObserver(self, selector: #selector(popoverClosed(_:)), name: NSPopover.didCloseNotification, object: nil)
+    }
+
+    var hasMenu: Bool { !menus.allObjects.isEmpty }
+
+    func hasPopover(in window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        let visible = popovers.keyEnumerator().allObjects.compactMap { $0 as? NSPopover }
+        return visible.contains { popover in
+            guard popover.isShown, !popover.isDetached else { return false }
+            return popover.contentViewController?.view.window === window || popovers.object(forKey: popover) === window
+        }
+    }
+
+    @objc private func menuBegan(_ notification: Notification) {
+        if let menu = notification.object as? NSMenu { menus.add(menu) }
+    }
+
+    @objc private func menuEnded(_ notification: Notification) {
+        if let menu = notification.object as? NSMenu { menus.remove(menu) }
+    }
+
+    @objc private func popoverWillOpen(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover, let host = NSApp.keyWindow else { return }
+        popovers.setObject(host, forKey: popover)
+    }
+
+    @objc private func popoverOpened(_ notification: Notification) {
+        guard let popover = notification.object as? NSPopover,
+              let window = popover.contentViewController?.view.window else { return }
+        popovers.setObject(window.parent ?? popovers.object(forKey: popover) ?? window, forKey: popover)
+    }
+
+    @objc private func popoverClosed(_ notification: Notification) {
+        if let popover = notification.object as? NSPopover { popovers.removeObject(forKey: popover) }
     }
 }
 

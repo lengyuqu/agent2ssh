@@ -173,7 +173,9 @@ struct ConsoleCommands: Commands {
         }
         CommandMenu(L("导航")) {
             ForEach(Array(NavigationModule.shortcuts.enumerated()), id: \.element) { index, module in
-                Button(module.title) { navigation?.open(module) }
+                Button(module.title) {
+                    ModuleNavigationInput.afterMenuTracking { navigation?.open(module) }
+                }
                     .keyboardShortcut(KeyEquivalent(Character(String(index + 1))),
                                       modifiers: [.control, .command])
                     .disabled(navigation?.available(module) != true)

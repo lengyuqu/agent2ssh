@@ -49,7 +49,7 @@ struct CommandPalette: View {
         ZStack(alignment: .top) {
             Color.black.opacity(0.18)
                 .ignoresSafeArea()
-                .onTapGesture { onClose() }
+                .onTapGesture { closeFromBackdrop() }
                 .accessibilityHidden(true)
             VStack(spacing: 0) {
                 searchField
@@ -78,7 +78,9 @@ struct CommandPalette: View {
         .onAppear {
             syncSelection()
             installKeyMonitor()
-            DispatchQueue.main.async { searchFocused = true }
+            DispatchQueue.main.async {
+                if ModuleNavigationInput.blocker(destination: paletteWindow) == nil { searchFocused = true }
+            }
         }
         .onDisappear { removeKeyMonitor() }
         .onChange(of: workspace.hostRevision) { _, revision in
@@ -281,8 +283,12 @@ struct CommandPalette: View {
         guard let key = PaletteEventRouter.paletteKey(forKeyCode: event.keyCode, modifiers: event.modifierFlags)
         else { return false }
         let composing = NativeKeyboardInput.hasMarkedText(event.window?.firstResponder)
+        if !composing, showMcpGroups || ModuleNavigationInput.blocker(destination: event.window) != nil {
+            return false
+        }
         if !composing, state.openedRevision != workspace.hostRevision {
             state.syncRevision(workspace.hostRevision)
+            notice = L("导航来源已变化，请重新选择。")
             return true
         }
         let results = commands
@@ -312,12 +318,29 @@ struct CommandPalette: View {
         }
     }
 
+    private func closeFromBackdrop() {
+        guard !showMcpGroups, ModuleNavigationInput.blocker(destination: paletteWindow) == nil else { return }
+        onClose()
+    }
+
     private func choose(_ command: PaletteCommand) {
-        guard workspace.isPresentedService, ModuleNavigationInput.allowsNavigation() else { return }
+        guard workspace.isPresentedService else {
+            notice = L("请重新选择服务。")
+            return
+        }
+        if let blocker = ModuleNavigationInput.blocker(destination: paletteWindow) {
+            notice = blocker.message
+            return
+        }
+        guard !showMcpGroups else {
+            notice = ModuleNavigationBlocker.popover.message
+            return
+        }
         guard state.openedRevision == workspace.hostRevision,
               commands.contains(command) else {
             state.syncRevision(workspace.hostRevision)
             syncSelection()
+            notice = L("导航来源已变化，请重新选择。")
             return
         }
         guard command.isEnabled else {
