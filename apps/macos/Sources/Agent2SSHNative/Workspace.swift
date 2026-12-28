@@ -419,8 +419,18 @@ final class Workspace {
     }
     private var openingConnections = Set<String>()
     var approvals: [Approval] { review.pending }
+    let approvalFeedback: ApprovalDecisionFeedback
+    @ObservationIgnored private var remoteApprovalFeedbackIssues: [String: ApprovalDecisionFeedback.IssueStore] = [:]
+
+    func approvalFeedbackContext(page: String, activity: TunnelSection? = nil) -> ApprovalFeedbackContext {
+        ApprovalFeedbackContext(page: page, activity: activity, selectedHost: selected,
+                                terminal: terminal?.id, workspaceInstance: instanceToken)
+    }
     private(set) var decisions = Set<String>()
-    private(set) var uncertainApprovals = Set<String>()
+    private var uncertainDecisionIDs = Set<String>()
+    var uncertainApprovals: Set<String> {
+        uncertainDecisionIDs.union(approvalFeedback.unconfirmedRequests(service: remoteServiceName, revision: hostRevision))
+    }
     private(set) var checkingApprovals = Set<String>()
     private(set) var connectionRequests = Set<String>()
     private(set) var gateChanging = false
@@ -522,9 +532,11 @@ final class Workspace {
 
     private enum Section: CaseIterable { case approvals, gate, hosts, connections, groups, proxies }
 
-    init(daemon: Daemon? = nil, broadcast: BroadcastModel = BroadcastModel()) {
+    init(daemon: Daemon? = nil, broadcast: BroadcastModel = BroadcastModel(),
+         approvalFeedback: ApprovalDecisionFeedback = ApprovalDecisionFeedback()) {
         self.daemon = daemon
         self.broadcast = broadcast
+        self.approvalFeedback = approvalFeedback
         execution.attach(self)
         remoteEditors.attach(self)
         playbooks.attach(self)
@@ -650,7 +662,11 @@ final class Workspace {
         }
         let (client, binding) = try await local.bindRemoteWorkflow(alias: alias, registry: registry,
                                                                    revision: revision)
-        let workspace = Workspace(daemon: client)
+        let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
+        let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
+        let issues = remoteApprovalFeedbackIssues[recoverySource] ?? ApprovalDecisionFeedback.IssueStore()
+        remoteApprovalFeedbackIssues[recoverySource] = issues
+        let workspace = Workspace(daemon: client, approvalFeedback: ApprovalDecisionFeedback(issueStore: issues))
         workspace.remoteEditors.inheritRecovery(remoteEditors.recovery)
         workspace.remoteServiceName = alias
         workspace.parentWorkflow = remoteWorkflow
@@ -666,8 +682,6 @@ final class Workspace {
         workspace.remoteConnectionProxySupported = hostCapabilities.contains("remote.workflow.management")
         workspace.remoteConnectionControlProxySupported = hostCapabilities.contains(RemoteConnectionAction.capability)
         try workspace.adoptRemote(binding)
-        let origin = remoteWorkflow.registry?.entries.first { $0.alias == alias }?.origin ?? registry
-        let recoverySource = [alias, origin, binding.health.configDir].joined(separator: "\u{0}")
         workspace.configureWorkRecovery(profile: workRecovery.profile, remoteKey: recoverySource)
         if let profile = workRecovery.profile {
             workspace.streamRecoveryScope = StreamRecoveryScope(
@@ -1486,15 +1500,17 @@ final class Workspace {
 
     private func invalidateInFlight() {
         quickTerminal.session?.close()
-        if !tasks.isEmpty {
-            actionError = L("服务连接已变化。正在处理的操作结果待确认，请刷新核对。")
-            recovery.capture(.writeOutcomeUnknown)
+        let message = L("服务连接已变化。正在处理的操作结果待确认，请刷新核对。")
+        if tasks.keys.contains(where: { !approvalFeedback.isSubmitting($0) }) {
+            actionError = message
         }
+        if !tasks.isEmpty { recovery.capture(.writeOutcomeUnknown) }
+        approvalFeedback.invalidate(message: message)
         generation = UUID()
         instanceToken = UUID()
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
-        uncertainApprovals.formUnion(decisions)
+        uncertainDecisionIDs.formUnion(decisions)
         decisions.removeAll()
         checkingApprovals.removeAll()
         connectionRequests.removeAll()
@@ -1538,7 +1554,7 @@ final class Workspace {
                 // id in a new daemon is a different request, so the dedup and
                 // route memory must not survive the restart.
                 notifier.resetDelivery()
-                uncertainApprovals.removeAll()
+                uncertainDecisionIDs.removeAll()
                 hosts.removeAll()
                 hostGroups.removeAll()
                 selected = nil
@@ -1873,8 +1889,10 @@ final class Workspace {
                         if !pendingRefresh.contains(section) {
                             review.replaceApprovals(result)
                             if remoteServiceName != nil { remoteOverviewApprovalsLoaded = true }
-                            uncertainApprovals.subtract(checkingApprovals)
-                            uncertainApprovals.formIntersection(Set(review.pending.map(\.id)))
+                            approvalFeedback.reconcile(service: remoteServiceName, revision: revision,
+                                                       rechecked: checkingApprovals, rows: result)
+                            uncertainDecisionIDs.subtract(checkingApprovals)
+                            uncertainDecisionIDs.formIntersection(Set(review.pending.map(\.id)))
                             checkingApprovals.removeAll()
                         }
                     case .gate:
@@ -2065,31 +2083,63 @@ final class Workspace {
     }
 
     @discardableResult
-    private func respond(to id: String, approve: Bool, confirmed: ApprovalNotificationPlan?) -> Bool {
+    private func respond(to id: String, approve: Bool, confirmed: ApprovalNotificationPlan?,
+                         presentation: UUID? = nil) -> Bool {
         guard available, let daemon, let revision, !uncertainApprovals.contains(id), !checkingApprovals.contains(id),
               confirmed == nil || confirmed?.revision == revision,
               let request = confirmed?.request ?? review.pending.first(where: { $0.id == id }),
               let expiresAt = request.expiresAt, expiresAt > .now,
               decisions.insert(id).inserted else { return false }
-        perform {
+        let origin = ApprovalDecisionFeedback.Origin(service: remoteServiceName, revision: revision, request: request)
+        let submission = approvalFeedback.begin(origin: origin, decision: approve ? .approve : .reject,
+                                                 presentation: presentation)
+        perform(approval: submission) {
             if let route = confirmed?.registeredNotification { try self.validateRegisteredNotification(route) }
             let result = try await daemon.submitApproval(id, approve: approve, revision: revision,
                                                         expectedInstance: confirmed?.daemonInstance)
             try Self.acknowledge(result)
         } finished: { error in
             self.decisions.remove(id)
-            if error == nil {
-                self.review.markDecided(id, status: approve ? "approved" : "rejected")
-                self.actionNotice = approve ? L("已提交批准决定，执行结果可在审计中查看。") : L("已提交拒绝决定。")
-            } else if (error as? DaemonError)?.kind == .resultUnknown {
-                self.uncertainApprovals.insert(id)
+            if let error {
+                if (error as? DaemonError)?.kind == .resultUnknown {
+                    self.uncertainDecisionIDs.insert(id)
+                    self.approvalFeedback.finish(submission, outcome: .unknown(error.localizedDescription))
+                } else {
+                    self.checkingApprovals.insert(id)
+                    self.approvalFeedback.finish(submission, outcome: .failed(error.localizedDescription))
+                }
             } else {
-                self.checkingApprovals.insert(id)
+                self.review.markDecided(id, status: approve ? "approved" : "rejected")
+                self.approvalFeedback.finish(submission, outcome: .accepted)
             }
             self.refresh([.approvals])
             if self.auditRequested { self.queryAudit(self.review.auditQuery) }
         }
         return true
+    }
+
+    func canLocateApprovalFeedback(_ entry: ApprovalDecisionFeedback.Entry) -> Bool {
+        let origin = entry.origin
+        return remoteServiceName == origin.service && revision == origin.revision &&
+            review.approvals.contains(where: origin.matches)
+    }
+
+    func locateApprovalFeedback(_ entry: ApprovalDecisionFeedback.Entry) {
+        guard canLocateApprovalFeedback(entry) else { return }
+        locateRequest = LocateRequest(target: .approval(entry.origin.requestID), revision: entry.origin.revision)
+    }
+
+    func canRecheckApprovalFeedback(_ entry: ApprovalDecisionFeedback.Entry) -> Bool {
+        let origin = entry.origin
+        guard case .unknown = entry.outcome, available, remoteServiceName == origin.service,
+              revision == origin.revision, !checkingApprovals.contains(origin.requestID),
+              !decisions.contains(origin.requestID) else { return false }
+        return review.approvals.first { $0.id == origin.requestID }.map(origin.matches) ?? true
+    }
+
+    func recheckApprovalFeedback(_ entry: ApprovalDecisionFeedback.Entry) {
+        guard canRecheckApprovalFeedback(entry) else { return }
+        recheckApproval(entry.origin.requestID)
     }
 
     var approvalRewriteSupported: Bool {
@@ -2171,7 +2221,7 @@ final class Workspace {
             noteAction(L("已提交批准决定，执行结果可在审计中查看。"))
         } catch let error as DaemonError where error.kind == .resultUnknown {
             if owns(plan) {
-                uncertainApprovals.insert(id)
+                uncertainDecisionIDs.insert(id)
                 recovery.capture(.writeOutcomeUnknown, status: error.status)
             }
             throw error
@@ -2304,6 +2354,7 @@ final class Workspace {
         guard confirmed.workspaceInstance == instanceToken, confirmed.serviceName == remoteServiceName else {
             throw DaemonError(message: L("审批所属服务已变化，请重新打开该请求。"))
         }
+        let presentation = approvalFeedback.presentation
         let fresh: Approval
         let instance: String
         if let route = confirmed.registeredNotification {
@@ -2315,7 +2366,8 @@ final class Workspace {
         try Task.checkCancellation()
         guard sourceIsOpen(), confirmed.workspaceInstance == instanceToken,
               confirmed.matches(fresh, revision: confirmed.revision, daemonInstance: instance),
-              respond(to: fresh.id, approve: confirmed.decision.approve, confirmed: confirmed) else {
+              respond(to: fresh.id, approve: confirmed.decision.approve, confirmed: confirmed,
+                      presentation: presentation) else {
             throw DaemonError(message: L("审批内容或状态已变化，请重新核对。"))
         }
     }
@@ -2424,7 +2476,7 @@ final class Workspace {
             // Checked again after the write's reply: an instance change during
             // the POST means this client cannot claim what the result means.
             guard revision == self.revision else {
-                uncertainApprovals.insert(id)
+                uncertainDecisionIDs.insert(id)
                 return .failure(ApprovalInstanceChanged(
                     L("daemon 实例在提交期间变化，拒绝结果待确认。")))
             }
@@ -2434,7 +2486,7 @@ final class Workspace {
             if auditRequested { queryAudit(review.auditQuery) }
             return .success(())
         } catch let error as DaemonError where error.kind == .resultUnknown {
-            uncertainApprovals.insert(id)
+            uncertainDecisionIDs.insert(id)
             return .failure(error)
         } catch {
             return .failure(error)
@@ -4068,12 +4120,15 @@ final class Workspace {
     }
 
     private func perform(
+        approval: ApprovalDecisionFeedback.Submission? = nil,
         _ operation: @escaping @MainActor () async throws -> Void,
         finished: @escaping @MainActor ((any Error)?) -> Void
     ) {
-        let id = UUID()
-        actionError = nil
-        actionNotice = nil
+        let id = approval?.id ?? UUID()
+        if approval == nil {
+            actionError = nil
+            actionNotice = nil
+        }
         tasks[id] = Task { [weak self, generation] in
             let failure: (any Error)?
             do {
@@ -4085,7 +4140,7 @@ final class Workspace {
             guard let self, generation == self.generation, !Task.isCancelled else { return }
             self.tasks.removeValue(forKey: id)
             if let failure {
-                self.actionError = failure.localizedDescription
+                if approval == nil { self.actionError = failure.localizedDescription }
                 if let error = failure as? DaemonError, error.kind == .resultUnknown {
                     self.recovery.capture(.writeOutcomeUnknown, status: error.status)
                 }

@@ -11,6 +11,13 @@ struct FootChrome: View {
     /// Jumps to the pane that started a transfer. Bound to the pane object, so
     /// a same-named new session can never be mistaken for the original.
     let locate: (TerminalSession) -> Void
+    let page: ConsolePage
+    let revealApprovals: () -> Void
+
+    private var approvalContext: ApprovalFeedbackContext {
+        workspace.approvalFeedbackContext(page: page.rawValue,
+                                          activity: page == .activity ? workspace.activitySection : nil)
+    }
 
     private var transfers: [(TerminalSession, TransferTask)] {
         workspace.tabs.sessions.compactMap { session in
@@ -21,6 +28,12 @@ struct FootChrome: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
+            if let entry = workspace.approvalFeedback.visible(in: approvalContext) {
+                ApprovalDecisionBanner(entry: entry) {
+                    revealApprovals()
+                    if entry.outcome == .accepted { workspace.locateApprovalFeedback(entry) }
+                }
+            }
             if let failure = workspace.actionError ?? workspace.refreshError {
                 Label(failure, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -69,6 +82,10 @@ struct FootChrome: View {
         // `daemon-status` and the transfer summary all read as `foot-chrome`.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("foot-chrome")
+        .onChange(of: approvalContext, initial: true) { _, context in
+            workspace.approvalFeedback.updateContext(context)
+        }
+        .onDisappear { workspace.approvalFeedback.leaveContext(approvalContext) }
     }
 
     @ViewBuilder private var target: some View {
