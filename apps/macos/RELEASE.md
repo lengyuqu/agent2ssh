@@ -104,7 +104,7 @@ python3 -B apps/macos/scripts/m8-06-live.py --app "$A2S_TEST_APP" --tool "$A2S_N
 | Docker | 已由测试人员启动的独立 Docker 引擎和临时容器 | 运行 INT 的 Docker 夹具。从容器页点「在终端中打开」，在 Terminal.app 内核对临时容器标记；同名重建后旧行被拒绝；关闭窗口不修改引擎设置。 |
 | Kubernetes | 独立的临时测试集群和测试 macOS 账号 | 用一次性 kubeconfig，仅包含该测试 context。GUI 与实际 Terminal.app 中的 `kubectl config current-context` 都应返回此 context，因为终端窗口不会继承所有 GUI 环境。创建非 default 的独立 namespace 和一个双容器 Pod，为两容器分别设置不同的 `A2S_PROBE_MARKER`。 |
 | 系统 Keychain | 独立 macOS 测试账号或专用测试 Keychain | 使用一次性密码 SSH 夹具核对第一次保存、进程重启及再次连接均无需手动解锁。按实际 Keychain 访问策略记录拒绝和失联结果，清理此次测试记录。 |
-| 系统通知 | 隔离的签名包和 macOS 测试账号，已准备回环 SSH 审批夹具 | 从「设置 → 诊断」通过 `settings-notifications-toggle` 请求通知权限。分别验证系统拒绝、允许、点击只定位、锁屏需要解锁、解锁后出现人工核对，以及取消、过期或 daemon 变化时没有执行。 |
+| 系统通知 | 隔离的签名包和 macOS 测试账号，已准备回环 SSH 审批夹具 | 从「设置 → 通知」通过 `settings-notifications-toggle` 请求通知权限。分别验证系统拒绝、允许、点击只定位、锁屏需要解锁、解锁后出现人工核对，以及取消、过期或 daemon 变化时没有执行。 |
 
 Kubernetes 在「活动 → 容器」选择 Kubernetes，确认显示 context、namespace、Pod 和具体容器。分别打开两个容器，在真实 Terminal.app 中执行 `printf '%s\n' "$A2S_PROBE_MARKER"`，核对命中各自的标记。刷新前将测试 Pod 同名重建，再尝试打开旧结果，应提示目标变化。试验结束由测试人员清理此次自行创建的 namespace 和测试账号中的一次性 kubeconfig。不要依赖现有系统默认 context。
 
