@@ -13,7 +13,6 @@ public sealed partial class ExecutionWindow
     private ContainerSelection? captureSelection;
     private bool choosingCapture;
     private string captureNotice = "";
-    private bool RemoteCaptureRunning => running != null && captureSelection?.Service != null;
 
     private void OpenLocalEnvironmentEditorClick(object sender, RoutedEventArgs e) =>
         MainWindow.Active?.OpenLocalEnvironmentEditor();
@@ -23,45 +22,31 @@ public sealed partial class ExecutionWindow
         if (!closed && source == client) _ = LoadLocalEnvironments();
     }
 
-    internal static string? PrefillContainer(DaemonClient source, HostEntry[] hosts, ContainerDiscoveryTarget target,
+    internal static async Task<string?> PrefillContainer(DaemonClient source, HostEntry[] hosts, ContainerDiscoveryTarget target,
         RemoteContainerService? service = null)
     {
-        if (Open is { } existing)
-        {
-            if (existing.running != null || existing.choosingCapture || existing.previewing)
-                return "执行窗口有进行中的操作，请完成后再选择容器。";
-            if (existing.client != source) existing.Close();
-        }
         if (ContainerModel.CaptureProblem(target) is { } error) return error;
         if (service is { CanExecute: false }) return "选定服务缺少绑定执行能力或权限。";
-        var window = Show(source, hosts, null);
-        window.SetCapture(new(target, service));
-        return null;
+        var window = Show(source, hosts);
+        if (window.ApprovalPrefillRefusal(source, allowPreview: true) is { } refusal) return refusal;
+        return await window.SetCapture(new(target, service)) ? null : "已保留当前执行草稿或任务。";
     }
 
-    private void SetCapture(ContainerSelection selection)
+    private async Task<bool> SetCapture(ContainerSelection selection)
     {
-        if (closed || running != null) return;
-        ModeTabs.SelectedIndex = 0;
-        LocalMode.IsChecked = true;
-        LocalTarget.SelectedItem = null;
-        captureSelection = selection;
-        captureNotice = "";
+        var requested = ReadDraftPosition() with { Mode = 0, Local = true, Environment = null, Capture = selection };
+        if (!await ChangeDraft(requested, notice: $"已选择 {selection.Description}。填写命令后可预览风险或确认运行。"))
+            return false;
         ClearCaptureOutput();
-        ResultStatus.Text = $"已选择 {selection.Description}。填写命令后可预览风险或确认运行。";
-        InvalidatePreview();
+        return true;
     }
 
-    private void ClearCaptureTargetClick(object sender, RoutedEventArgs e)
-    {
-        captureSelection = null;
-        captureNotice = "";
-        InvalidatePreview();
-    }
+    private async void ClearCaptureTargetClick(object sender, RoutedEventArgs e) =>
+        await ChangeDraft(ReadDraftPosition() with { Capture = null });
 
     private void PaintCaptureControls(bool local)
     {
-        bool idle = running == null && !choosingCapture;
+        bool idle = !DraftTransitionBusy;
         bool supported = client.Supports(ContainerModel.CaptureCapability);
         bool remote = local && captureSelection?.Service != null;
         ChooseCaptureTarget.IsEnabled = idle && !remote && supported && client.Supports(RemoteContainerService.Discovery);
@@ -70,7 +55,7 @@ public sealed partial class ExecutionWindow
         ClearCaptureTarget.IsEnabled = idle;
         LocalMode.Content = remote ? "服务容器执行" : "本机执行";
         AutomationProperties.SetName(LocalMode, (string)LocalMode.Content);
-        ForceToggle.IsEnabled = !remote;
+        ForceToggle.IsEnabled = idle && !remote;
         string text = local && captureSelection is { } selected
             ? selected.Description + (remote ? "\n在「活动 → 容器」中重新选择已登记服务的容器。" : "")
             : !supported ? "当前 daemon 无法核对容器身份，容器命令捕获不可用。" : captureNotice;
@@ -85,9 +70,10 @@ public sealed partial class ExecutionWindow
 
     private async void ChooseCaptureTargetClick(object sender, RoutedEventArgs e)
     {
-        if (closed || running != null || choosingCapture || captureSelection?.Service != null ||
+        if (closed || DraftTransitionBusy || captureSelection?.Service != null ||
             !client.Supports(ContainerModel.CaptureCapability)) return;
         choosingCapture = true;
+        ContainerSelection? selection = null;
         UpdateMode();
         try
         {
@@ -158,10 +144,11 @@ public sealed partial class ExecutionWindow
             done = true;
             dialogLifetime.Cancel();
             if (result == ContentDialogResult.Primary && targets.SelectedItem is ContainerDiscoveryTarget selected &&
-                ContainerModel.CaptureProblem(selected) == null) SetCapture(new(selected, null));
+                ContainerModel.CaptureProblem(selected) == null) selection = new(selected, null);
         }
         catch (Exception ex) { if (!closed) captureNotice = $"打开容器列表失败 · {SharedCoreModel.ErrorText(ex)}"; }
         finally { choosingCapture = false; if (!closed) UpdateMode(); }
+        if (selection != null) await SetCapture(selection);
     }
 
     private async Task<bool> ConfirmCapture(ContainerSelection selection, string command)

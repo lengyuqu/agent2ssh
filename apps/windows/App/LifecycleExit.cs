@@ -298,6 +298,11 @@ public sealed partial class MainWindow
         if (exiting || closed) return;
         args.Cancel = true;
         if (closeFlowRunning) return;
+        if (requestCloseHostDialog is { } closeHostDialog)
+        {
+            closeHostDialog();
+            return;
+        }
         if (ChildWriteBlocksExit()) return;
 
         closeFlowRunning = true;

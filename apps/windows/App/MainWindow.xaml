@@ -559,7 +559,20 @@
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <Canvas x:Name="TerminalLayoutHost" Background="Transparent"/>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border x:Name="SinglePaneHeader" Background="{StaticResource SidebarBrush}"
+                            BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
+                            Padding="12,5" Visibility="Collapsed">
+                        <TextBlock x:Name="PaneHeaderTarget" FontSize="11.5" FontFamily="Cascadia Mono"
+                                   Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"
+                                   AutomationProperties.AutomationId="SinglePaneTitle"/>
+                    </Border>
+                    <Canvas Grid.Row="1" x:Name="TerminalLayoutHost" Background="Transparent"/>
+                </Grid>
                 <Border x:Name="WorkspaceWelcome" HorizontalAlignment="Center" VerticalAlignment="Center"
                         Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource EdgeStrongBrush}" BorderThickness="1" CornerRadius="12"
                         Padding="24" Margin="18" MaxWidth="480" Visibility="Collapsed"
@@ -585,14 +598,6 @@
                                 AutomationProperties.AutomationId="WorkspaceRetry"/>
                     </StackPanel>
                 </Border>
-                <!-- headers: the split-pane title strip. Collapsing it leaves the active outline. -->
-                <Grid x:Name="PaneHeaderOverlay" VerticalAlignment="Top" HorizontalAlignment="Stretch"
-                      Height="28" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
-                      Visibility="Collapsed" IsHitTestVisible="False"
-                      AutomationProperties.Name="分屏标题栏">
-                    <TextBlock x:Name="PaneHeaderTarget" Margin="12,0" VerticalAlignment="Center" FontSize="11.5"
-                               FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
-                </Grid>
                 <Grid x:Name="FilesPanel" Grid.Row="1" Height="280" Visibility="Collapsed">
                     <views:TerminalFilesView x:Name="TerminalFilesViewHost"/>
                 </Grid>
@@ -667,23 +672,27 @@
               Background="{StaticResource Canvas0Brush}"
               BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="7">
-                <Ellipse x:Name="Lamp" Width="6" Height="6" Fill="{StaticResource ActionBrush}"/>
-                <TextBlock x:Name="FocusLabel" VerticalAlignment="Center" FontSize="11.5" Foreground="{StaticResource Text2Brush}"/>
-            </StackPanel>
-            <TextBlock Grid.Column="1" x:Name="CanvasInfo" FontSize="11.5" FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"
-                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Grid.Column="2" x:Name="Status" FontSize="11.5" MaxWidth="240" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Text3Brush}"
-                VerticalAlignment="Center" AutomationProperties.AutomationId="PreviewStatus"/>
-            <!-- PW09: Cover only the status text. The transfer queue must remain clickable during an alert. -->
-            <Border Grid.ColumnSpan="3" x:Name="AttentionBar" Visibility="Collapsed"
+            <Grid x:Name="FootStatus" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                    <Ellipse x:Name="Lamp" Width="6" Height="6" Fill="{StaticResource ActionBrush}"/>
+                    <TextBlock x:Name="FocusLabel" VerticalAlignment="Center" FontSize="11.5" Foreground="{StaticResource Text2Brush}"/>
+                </StackPanel>
+                <TextBlock Grid.Column="1" x:Name="CanvasInfo" FontSize="11.5" FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"
+                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Grid.Column="2" x:Name="Status" FontSize="11.5" MaxWidth="240" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Text3Brush}"
+                    VerticalAlignment="Center" AutomationProperties.AutomationId="PreviewStatus"/>
+            </Grid>
+            <Border x:Name="AttentionBar" Visibility="Collapsed"
                     Background="{StaticResource RiskMediumBgBrush}" BorderThickness="0,1,0,0" BorderBrush="{StaticResource RiskMediumBorderBrush}"
-                    Padding="8,0" Canvas.ZIndex="3" AutomationProperties.AutomationId="AttentionBar">
+                    Padding="8,0" AutomationProperties.AutomationId="AttentionBar" AutomationProperties.LiveSetting="Polite">
                 <Grid ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -708,12 +717,12 @@
                     <Button Grid.Column="3" x:Name="AttentionActivity" Content="活动" Click="OpenAttentionActivity"
                             MinHeight="26" Padding="8,2" AutomationProperties.AutomationId="AttentionActivityOpen"/>
                     <Button Grid.Column="4" x:Name="AttentionDismiss" Click="DismissAttention" MinHeight="26" Padding="6,2"
-                            AutomationProperties.Name="关闭提醒" ToolTipService.ToolTip="关闭提醒">
+                            AutomationProperties.AutomationId="AttentionDismiss" AutomationProperties.Name="关闭提醒" ToolTipService.ToolTip="关闭提醒">
                         <FontIcon Glyph="&#xE711;" FontSize="11"/>
                     </Button>
                 </Grid>
             </Border>
-            <Button Grid.Column="3" x:Name="WorkspaceTransfersButton" Content="传输队列"
+            <Button Grid.Column="1" x:Name="WorkspaceTransfersButton" Content="传输队列"
                     Visibility="Collapsed" Padding="8,2" VerticalAlignment="Center"
                     AutomationProperties.AutomationId="WorkspaceTransfersButton">
                 <Button.Flyout>

@@ -473,7 +473,7 @@ public sealed partial class MainWindow
         PaintContainers();
     }
 
-    internal void CaptureContainerClick(object sender, RoutedEventArgs e)
+    internal async void CaptureContainerClick(object sender, RoutedEventArgs e)
     {
         if (closed || containerBusy || containerStarting || client is not { } source ||
             ContainerList.SelectedItem is not ContainerDiscoveryTarget chosen) return;
@@ -483,7 +483,7 @@ public sealed partial class MainWindow
             if (service is not { CanExecute: true } || service.Alias != alias) return;
         }
         else if (!source.Supports(ContainerModel.CaptureCapability)) return;
-        if (ExecutionWindow.PrefillContainer(source, inventory?.Hosts ?? [], chosen, service) is { } issue)
+        if (await ExecutionWindow.PrefillContainer(source, inventory?.Hosts ?? [], chosen, service) is { } issue && !closed)
             ShowText(ContainerCaptureHint, issue);
     }
 }

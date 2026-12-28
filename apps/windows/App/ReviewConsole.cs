@@ -881,16 +881,24 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Opens the execution workbench prefilled with the audited host and command.</summary>
-    private void OpenAuditInExecution(AuditEntry entry)
+    private async void OpenAuditInExecution(AuditEntry entry)
     {
         if (client == null || inventory == null)
         {
             AuditStatus.Text = "执行需要先连接本地 daemon";
             return;
         }
-        ShowExecutionForHost(null);
-        if (ExecutionWindow.Open is { } window) window.PrefillAudit(entry.Host, entry.Command);
-        AuditStatus.Text = $"已在执行窗口填入 {entry.Host} 的命令";
+        var source = client;
+        var window = ExecutionWindow.Show(source, inventory.Hosts);
+        if (window.ApprovalPrefillRefusal(source, allowPreview: true) is { } refusal)
+        {
+            AuditStatus.Text = refusal;
+            return;
+        }
+
+        bool applied = await window.PrefillAudit(entry.Host, entry.Command);
+        if (!closed && source == client)
+            AuditStatus.Text = applied ? $"已在执行窗口填入 {entry.Host} 的命令" : "已保留当前执行草稿或任务。";
     }
 
     private Border Tile(UIElement content) => new()

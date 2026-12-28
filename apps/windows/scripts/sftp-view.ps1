@@ -1,4 +1,5 @@
 # Loaded by test-view.ps1 for the two-host real-SSH fixture.
+. "$PSScriptRoot/wux-c-layout-view.ps1"
 
 function Set-FileField([string]$id, [string]$text) {
     $node = Get-Control $id
@@ -63,8 +64,14 @@ function Wait-FilePane([string]$alias, [string]$seed) {
 
 function Set-LocalDirectory([string]$path) {
     Set-FileField FileLocalPath $path
+    # UIA SetValue returns before WinUI dispatches TextChanged. Wait for the browser
+    # draft before invoking Go, including when a transfer has just refreshed the listing.
+    Wait-Review {
+        $hint = (Get-Control FileLocalPath).Current.HelpText
+        $hint -ceq "目录尚待确认 · $path" -or $hint -ceq "当前目录 · $path"
+    } "Local directory draft was not applied: $path"
     Invoke-Button FileLocalGo
-    Wait-Review { (Get-Control FileLocalNew).Current.IsEnabled } "Local directory did not load: $path"
+    Wait-Review { Test-ConfirmedFilePath FileLocalPath $path } "Local directory did not load: $path"
 }
 
 function FilePathValue([string]$id) {
@@ -118,11 +125,14 @@ function Test-SftpView {
     Wait-FilePane 'w3-one' 'w8-server-a.txt'
     if ($null -eq (Find-FileEntry FileRemoteList 'w8 literal\name.txt')) { throw 'A POSIX filename was normalized as a Windows path' }
     $homeA = FilePathValue FileRemotePath
+    Set-WuxFileReviewEntries $source
     Set-LocalDirectory $source
+    Test-WuxTerminalFileLayout $source $homeA
+    Test-WuxUnconfirmedTarget $homeA
     Send-PtyLine 'mkdir w8-cwd; cd w8-cwd; printf "\033]7;file://localhost%s\007" "$PWD"'
     Wait-Review { (Get-Control FileTerminalDirectory).Current.IsEnabled } 'OSC 7 working directory was not recognized'
     Invoke-Button FileTerminalDirectory
-    Wait-Review { (FilePathValue FileRemotePath) -eq "$homeA/w8-cwd" -and (Get-Control FileRemoteNew).Current.IsEnabled } 'Terminal working directory did not open'
+    Wait-Review { Test-ConfirmedFilePath FileRemotePath "$homeA/w8-cwd" } 'Terminal working directory did not open'
     Invoke-Button FileRemoteUp
     Wait-FilePane 'w3-one' 'w8-server-a.txt'
 
@@ -141,6 +151,9 @@ function Test-SftpView {
     Select-FileEntry FileLocalList $name
     Invoke-Button FileUpload
     Wait-ActualCopy
+    # Edit the next path while the upload is live, without navigating yet.
+    Set-FileField FileLocalPath $downloads
+    Wait-Review { (Get-Control FileLocalPath).Current.HelpText -ceq "目录尚待确认 · $downloads" } 'Pending directory edit was not captured'
     Select-TerminalTab TerminalSessionTab2
     Wait-FilePane 'w3-two' 'w8-server-b.txt'
     if ((FilePathValue FileRemotePath) -ne $homeB -or (FilePathValue FileLocalPath) -ne $other -or
@@ -152,6 +165,9 @@ function Test-SftpView {
     Write-Host 'PASS upload continued on the original SSH terminal while browsing another host'
 
     Select-TerminalTab TerminalSessionTab1
+    Assert-View ((FilePathValue FileLocalPath) -ceq $downloads -and
+        (Get-Control FileLocalPath).Current.HelpText -ceq "目录尚待确认 · $downloads") 'Upload completion replaced or committed the pending path'
+    Set-WuxFileLocalEntries $downloads
     Set-LocalDirectory $downloads
     Select-FileEntry FileRemoteList $name
     $beforeDownload = Sftp-LoginCounts
@@ -169,20 +185,21 @@ function Test-SftpView {
     Select-TerminalTab TerminalSessionTab1
     if ((Read-PtyId 'w3-one') -ne $firstId) { throw 'The originating tab lost its PTY during SFTP' }
     Invoke-Button TerminalTab
+    Test-WuxTransferQueue $name
     Write-Host 'PASS download kept the original local directory; hashes matched and neither transfer added an SSH login'
 
-    Invoke-Button FileRemoteNew
+    Invoke-FileMoreAction FileRemoteNew
     Set-FileField SftpNewDirectoryName 'w8 directory'
     Submit-FileDialog
     Select-FileEntry FileRemoteList 'w8 directory'
-    Invoke-Button FileRemoteRename
+    Invoke-FileMoreAction FileRemoteRename
     Set-FileField SftpRenameName 'w8 renamed'
     Submit-FileDialog
     Wait-Review { $null -ne (Find-FileEntry FileRemoteList 'w8 renamed') } 'Remote rename not visible'
     [void](Check-RemoteSftp 'w3-one' "test -d 'w8 renamed'")
     Set-FileField FileRemotePath "$homeA/w8 renamed"
     Invoke-Button FileRemoteGo
-    Wait-Review { (Get-Control FileRemoteNew).Current.IsEnabled } 'Renamed directory did not open'
+    Wait-Review { Test-ConfirmedFilePath FileRemotePath "$homeA/w8 renamed" } 'Renamed directory did not open'
     Select-FixtureHost 0
     Invoke-Button OpenHostNewTab
     Wait-FilePane 'w3-one' 'w8-server-a.txt'
@@ -191,7 +208,7 @@ function Test-SftpView {
     if ((FilePathValue FileRemotePath) -ne "$homeA/w8 renamed") { throw 'Opening another same-host tab changed the saved directory' }
     Invoke-Button FileRemoteUp
     Select-FileEntry FileRemoteList $name
-    Invoke-Button FileRemoteDelete
+    Invoke-FileMoreAction FileRemoteDelete
     Submit-FileDialog
     Wait-Review { $null -eq (Find-FileEntry FileRemoteList $name) } 'Remote file still listed after deletion'
     [void](Check-RemoteSftp 'w3-one' "test ! -e '$name'")
@@ -223,6 +240,9 @@ function Test-SftpView {
     [void](Check-RemoteSftp 'w3-one' "test ! -e '$name'")
     Write-Host 'PASS recursive round-trip and cancelled upload did not publish a partial file'
 
+    Assert-View ((Check-RemoteSftp 'w3-one' "cat '$homeA/wux-01.txt'") -ceq 'remote 01') 'Conflict cancellation changed the remote file'
+    Test-WuxIndependentLayout $source $homeA
+    Invoke-Button TerminalTab
     [void]$app.CloseMainWindow()
     Wait-Ui 350
     Invoke-Button PrimaryButton

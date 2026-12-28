@@ -7,8 +7,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Windows.System;
 
 namespace Agent2SSHNative;
@@ -30,6 +32,9 @@ internal sealed partial class IndependentFilesPane
     private readonly TextBlock status;
     private readonly ListView rows;
     private readonly Button go, up, refresh, open, preview, mkdir, rename, delete, lookup;
+    private readonly Button quickOpen, quickRefresh;
+    private readonly Flyout actionFlyout = new();
+    private readonly Button more;
     private TerminalFileBrowser browser = new(WindowsTerminalFiles.Home(), false);
     private HostChoice active = new("本机", ManagedFileEndpoint.Local, null);
     private DaemonClient? listedClient;
@@ -44,6 +49,8 @@ internal sealed partial class IndependentFilesPane
     internal bool BusyForHostRedirect => activeChange || readingPreview;
     internal (long Navigation, long Draft) NavigationVersion => (navigation, draftVersion);
     internal long SelectionVersion { get; private set; }
+    internal string EndpointSummary =>
+        $"{active.DisplayLabel} · {browser.Path}" + (browser.Settled ? "" : "（路径待确认）");
     internal TerminalFileEntry[] Selected => rows.SelectedItems.OfType<ListViewItem>()
         .Select(item => item.Tag).OfType<TerminalFileEntry>().OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
     internal IndependentFileLocation? CurrentLocation => !window.ClosedWindow && browser.Settled &&
@@ -56,24 +63,36 @@ internal sealed partial class IndependentFilesPane
     {
         this.window = window;
         this.id = id;
-        Root = Id(new Grid { RowSpacing = 7 }, "");
+        Root = Id(new Grid { RowSpacing = 4 }, "");
         endpoint = Id(new ComboBox
         {
-            Header = "文件端点", DisplayMemberPath = nameof(HostChoice.DisplayLabel),
-            HorizontalAlignment = HorizontalAlignment.Stretch
+            DisplayMemberPath = nameof(HostChoice.DisplayLabel),
+            HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0
         }, "Endpoint");
+        AutomationProperties.SetName(endpoint, heading + "文件端点");
         address = Text("Address");
-        path = Id(new TextBox { Header = "目录路径", Text = browser.Path }, "Path");
-        search = Id(new TextBox { PlaceholderText = "筛选文件名", MinWidth = 148 }, "Search");
+        path = Id(new TextBox { Text = browser.Path, MinWidth = 0 }, "Path");
+        AutomationProperties.SetName(path, heading + "目录路径");
+        search = Id(new TextBox { PlaceholderText = "筛选文件名", MinWidth = 0 }, "Search");
+        AutomationProperties.SetName(search, heading + "筛选文件名");
         sort = Id(new ComboBox { ItemsSource = new[] { "名称 ↑", "名称 ↓", "大小 ↑", "大小 ↓", "修改时间 ↑", "修改时间 ↓" },
             SelectedIndex = 0 }, "Sort");
         status = Text("Status");
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+        {
+            status.Visibility = status.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            ToolTipService.SetToolTip(status, status.Text);
+        });
+        status.Visibility = Visibility.Collapsed;
         rows = Id(new ListView { SelectionMode = ListViewSelectionMode.Extended }, "Entries");
         AutomationProperties.SetName(rows, heading + "文件列表");
         go = Button("前往", "Go");
         up = Button("上级", "Up");
         refresh = Button("刷新", "Refresh");
         open = Button("打开", "Open");
+        quickOpen = Button("打开", "OpenInline");
+        quickRefresh = Button("刷新", "RefreshInline");
         preview = Button("预览", "Preview");
         editButton = Button("编辑", "Edit");
         mkdir = Button("新建目录", "Mkdir");
@@ -81,14 +100,15 @@ internal sealed partial class IndependentFilesPane
         delete = Button("删除", "Delete");
         lookup = Button("查询回执", "Lookup");
         lookup.Visibility = Visibility.Collapsed;
+        more = Button("更多…", "More");
+        AutomationProperties.SetName(more, heading + "更多文件操作");
+        address.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => ToolTipService.SetToolTip(address, address.Text));
 
-        Add(new TextBlock { Text = heading, FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        Add(endpoint);
-        Add(address);
+        Add(EndpointControls(heading));
         Add(FilePathControls());
-        Add(WrapControls(go, up, refresh, pickFiles));
         Add(FileFilterControls());
-        Add(WrapControls(open, preview, editButton, mkdir, rename, delete, lookup));
+        Add(ActionControls());
+        Root.SizeChanged += (_, e) => LayoutActions(e.NewSize.Width);
         Add(status);
         Add(rows, fills: true);
         endpoint.ItemsSource = new[] { active };
@@ -129,7 +149,8 @@ internal sealed partial class IndependentFilesPane
         };
         go.Click += async (_, _) => await Navigate(path.Text);
         up.Click += async (_, _) => await Load(WindowsTerminalFiles.Parent(active.Endpoint.IsRemote, browser.Path));
-        refresh.Click += async (_, _) => await Refresh();
+        refresh.Click += async (_, _) => { CloseActions(); await Refresh(); };
+        quickRefresh.Click += async (_, _) => await Refresh();
         search.TextChanged += (_, _) => ViewChanged();
         sort.SelectionChanged += (_, _) =>
         {
@@ -143,18 +164,95 @@ internal sealed partial class IndependentFilesPane
             SelectionVersion++;
             UpdateButtons();
         };
+        rows.KeyDown += async (_, args) =>
+        {
+            if (args.Key != VirtualKey.Enter) return;
+            if (open.IsEnabled)
+            {
+                args.Handled = true;
+                await OpenDirectory();
+            }
+            else if (preview.IsEnabled)
+            {
+                args.Handled = true;
+                await Preview();
+            }
+        };
         rows.DoubleTapped += async (_, _) =>
         {
             if (open.IsEnabled) await OpenDirectory();
             else if (preview.IsEnabled) await Preview();
         };
-        open.Click += async (_, _) => await OpenDirectory();
+        open.Click += async (_, _) => { CloseActions(); await OpenDirectory(); };
+        quickOpen.Click += async (_, _) => await OpenDirectory();
         preview.Click += async (_, _) => await Preview();
         editButton.Click += (_, _) => EditSelected();
-        mkdir.Click += async (_, _) => await Change(IndependentFileChange.Mkdir);
-        rename.Click += async (_, _) => await Change(IndependentFileChange.Rename);
-        delete.Click += async (_, _) => await Change(IndependentFileChange.Delete);
+        mkdir.Click += async (_, _) => { CloseActions(); await Change(IndependentFileChange.Mkdir); };
+        rename.Click += async (_, _) => { CloseActions(); await Change(IndependentFileChange.Rename); };
+        delete.Click += async (_, _) => { CloseActions(); await Change(IndependentFileChange.Delete); };
         lookup.Click += async (_, _) => await CheckReceipt();
+    }
+
+    private Grid EndpointControls(string heading)
+    {
+        var controls = new Grid { ColumnSpacing = 5 };
+        controls.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        controls.ColumnDefinitions.Add(new() { Width = new GridLength(3, GridUnitType.Star) });
+        controls.ColumnDefinitions.Add(new() { Width = new GridLength(2, GridUnitType.Star) });
+        controls.Children.Add(new TextBlock { Text = heading, VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetColumn(endpoint, 1);
+        controls.Children.Add(endpoint);
+        Grid.SetColumn(address, 2);
+        controls.Children.Add(address);
+        return controls;
+    }
+
+    private StackPanel ActionControls()
+    {
+        var extra = new StackPanel { Spacing = 4, MinWidth = 150 };
+        foreach (var item in new[] { open, refresh, chooseDirectory, pickFiles, mkdir, rename, delete })
+        {
+            item.HorizontalAlignment = HorizontalAlignment.Stretch;
+            extra.Children.Add(item);
+        }
+
+        actionFlyout.Placement = FlyoutPlacementMode.Top;
+        actionFlyout.Content = new ScrollViewer
+        {
+            Content = extra, MaxHeight = 320,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        more.Flyout = actionFlyout;
+
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        foreach (var item in new[] { quickOpen, quickRefresh, preview, editButton, lookup, more })
+            toolbar.Children.Add(item);
+        LayoutActions(0);
+        return toolbar;
+    }
+
+    private void LayoutActions(double width)
+    {
+        SetActionVisibility(quickOpen, open, width >= 340);
+        SetActionVisibility(quickRefresh, refresh, width >= 440);
+    }
+
+    private void SetActionVisibility(Button inline, Button overflow, bool inlineVisible)
+    {
+        if (!inlineVisible && inline.FocusState != FocusState.Unfocused)
+            more.Focus(FocusState.Programmatic);
+        if (inlineVisible && overflow.FocusState != FocusState.Unfocused)
+            CloseActions();
+        // Flyout content has a separate visual root. Both controls keep a permanent
+        // parent so crossing a width breakpoint only changes their visibility.
+        inline.Visibility = inlineVisible ? Visibility.Visible : Visibility.Collapsed;
+        overflow.Visibility = inlineVisible ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void CloseActions()
+    {
+        if (actionFlyout.IsOpen) actionFlyout.Hide();
     }
 
     internal Task Start()
@@ -352,9 +450,9 @@ internal sealed partial class IndependentFilesPane
         bool writable = settled && !HasWork && client != null && (!remote || client.SupportsIndependentSftpChanges);
         endpoint.IsEnabled = path.IsEnabled = search.IsEnabled = sort.IsEnabled = !activeChange;
         rows.IsEnabled = settled && !activeChange;
-        go.IsEnabled = refresh.IsEnabled = !activeChange;
+        go.IsEnabled = refresh.IsEnabled = quickRefresh.IsEnabled = !activeChange;
         up.IsEnabled = settled && !activeChange && WindowsTerminalFiles.Parent(remote, browser.Path) != browser.Path;
-        open.IsEnabled = settled && !activeChange && selected is [{ Directory: true }];
+        open.IsEnabled = quickOpen.IsEnabled = settled && !activeChange && selected is [{ Directory: true }];
         preview.IsEnabled = settled && !activeChange && !readingPreview && selected is [{ Regular: true }] &&
             (!remote || client?.Supports("sftp.content.bound_route") == true);
         mkdir.IsEnabled = writable && (!remote || client?.Supports("sftp.mkdir_exclusive") == true);
@@ -590,7 +688,10 @@ internal sealed partial class IndependentFilesPane
 
     private Button Button(string label, string suffix) => IndependentFilesWindow.Button(label, id + suffix);
 
-    private TextBlock Text(string suffix) => Id(new TextBlock { TextWrapping = TextWrapping.Wrap }, suffix);
+    private TextBlock Text(string suffix) => Id(new TextBlock
+    {
+        TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+    }, suffix);
 
     private void Add(FrameworkElement child, bool fills = false)
     {

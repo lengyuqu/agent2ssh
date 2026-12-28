@@ -1,4 +1,5 @@
 # Loaded by test-view.ps1 with a real window and test-pty.ps1's isolated daemon.
+. "$PSScriptRoot/wux-host-form-view.ps1"
 
 function Read-ManagementFixture([string]$route) {
     $token = (Get-Content -Raw -LiteralPath "$env:AGENT2SSH_CONFIG_DIR/daemon.token").Trim()
@@ -29,14 +30,21 @@ function RetainedHostVisible([string]$alias) {
 }
 
 function Password([string]$id, [string]$value) {
-    Wait-Control $id
-    $input = Get-Control $id
+    # Resolve the visible control in this dialog once. A previous round of an
+    # interactive challenge can still be leaving the automation tree.
+    $field = @{}
+    Wait-Review {
+        $field.Editor = Get-Control $id
+        $field.Editor -and $field.Editor.Current.IsEnabled -and !$field.Editor.Current.IsOffscreen
+    } "Password editor unavailable: $id"
+    $editor = $field.Editor
     $pattern = $null
-    if ($input.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
+    if ($editor.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
         try { $pattern.SetValue($value); return } catch {}
     }
     Activate-TestWindow
-    $input.SetFocus()
+    $editor.SetFocus()
+    if (!$editor.Current.HasKeyboardFocus) { throw "Password editor did not receive focus: $id" }
     Send-Keys "^a$value"
 }
 
@@ -89,6 +97,10 @@ function Management-Submit([string]$case) {
     Invoke-Button PrimaryButton
     Wait-Review {
         if ($null -eq (Get-Control PrimaryButton)) { return $true }
+        # The dialog can display a detailed progress message during a slow write.
+        # Wait for the in-flight control to disappear before treating feedback as an error.
+        $waiting = Get-Control ManagementDialogStopWait
+        if ($waiting -and !$waiting.Current.IsOffscreen) { return $false }
         $message = Get-Label ManagementDialogMessage
         if ($message -and $message -ne '正在处理…') { throw "$case / $message" }
         return $false
@@ -129,7 +141,9 @@ function Test-ManagementView {
     $fixture = Get-Content -Raw -LiteralPath "$dir/management-fixture.json" | ConvertFrom-Json
     $plain = Join-Path $dir 'client'
     $encrypted = Join-Path $dir 'encrypted-client'
+    Test-WuxNewHostForm
     Add-ManagementHost 'w6-direct' $fixture.sshPort $fixture.sshUser $plain
+    Test-WuxEditHostForm 'w6-direct'
     Native-ExecProof 'w6-direct' 'w6-first'
     Write-Host 'PASS first host created from an empty directory and used through real OpenSSH PTY'
 
@@ -225,11 +239,15 @@ Host w6-via
     Management-Pane '代理'
     Select-Row ProxyList 'w6-proxy*'
     Invoke-Button ProxyDelete
-    Management-Submit 'Delete proxy and clear host reference'
+    Management-Submit 'Delete proxy while keeping the unresolvable host reference'
+    $via = @(Read-ManagementFixture 'hosts') | Where-Object name -EQ 'w6-via'
+    if (!$via.proxy_id) { throw 'Deleting a proxy silently switched the host to a direct connection' }
 
     Show-FixtureHosts
     Select-Row HostList 'w6-via *'
     Invoke-HostAction HostEdit
+    # Explicitly remove the missing proxy in the host form before choosing the jump route.
+    Select-Index HostProxyInput 0
     Select-Index HostJumpInput 1
     Management-Submit 'Select a jump host'
     Native-ExecProof 'w6-via' 'w6-jump'

@@ -52,6 +52,7 @@ try
     TunnelBatchTests.Verify();
     WorkspaceTests.Verify();
     FeatureTests.Verify();
+    WuxAExecutionTests.Verify();
     LocalEnvironmentCaptureTests.Verify();
     RemoteEnvironmentTests.Verify();
     RemoteContainerTests.Verify();
@@ -59,6 +60,7 @@ try
     RegisteredSettingsTests.Verify();
     ApprovalRewriteTests.Verify();
     ApprovalInteractionTests.Verify();
+    WuxCFileLayoutTests.Verify();
     IndependentFilesTests.Verify();
     IndependentDragTests.Verify();
     IndependentEditorTests.Verify();

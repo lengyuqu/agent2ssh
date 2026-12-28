@@ -68,15 +68,15 @@ public sealed partial class MainWindow
         if (!open) FocusTerminal();
     }
 
-    private void SizeFilePanel()
+    internal void SizeFilePanel()
     {
         if (FilesPanel == null || FilesPanel.Visibility != Visibility.Visible) return;
         // The stored ratio is the user's intent; a short window only compresses the
         // rendered height and never writes the compressed value back.
         double available = TerminalPage.ActualHeight;
         if (available <= 0) return;
-        double wanted = available * ModePreferences.FileHeight;
-        FilesPanel.Height = Math.Clamp(wanted, 135, Math.Max(135, available - 120));
+        FilesPanel.Height = FilePanelLayout.TerminalPanelHeight(available, ModePreferences.FileHeight,
+            TerminalFilesViewHost.Expanded);
     }
 
     private void SyncFiles()
@@ -96,7 +96,11 @@ public sealed partial class MainWindow
         if (currentPane is not { IsLocal: true } tab || remotePage || !filesShown)
         {
             FilesPanel.Visibility = Visibility.Collapsed;
-            if (paintedFileTab != null) filePanelRevision++;
+            if (paintedFileTab != null)
+            {
+                filePanelRevision++;
+                TerminalFilesViewHost.ResetExpansion();
+            }
             paintedFileTab = null;
             CloseFilePreview(restoreFocus: false);
             CloseAdvancedSftp(false);
@@ -175,6 +179,7 @@ public sealed partial class MainWindow
         if (switched)
         {
             filePanelRevision++;
+            TerminalFilesViewHost.CloseFilePopups();
             CloseFilePreview(restoreFocus: false);
             CloseAdvancedSftp(false);
         }
@@ -219,6 +224,8 @@ public sealed partial class MainWindow
         int remoteCount = FileRemoteList.SelectedItems.Count;
         RemoteBrowserControls.IsHitTestVisible = connected;
         FileRemotePath.IsEnabled = FileRemoteUp.IsEnabled = FileRemoteGo.IsEnabled = connected;
+        AutomationProperties.SetHelpText(FileLocalPath, FilePathHelp(files.Local));
+        AutomationProperties.SetHelpText(FileRemotePath, FilePathHelp(files.Remote));
         FileLocalNew.IsEnabled = local;
         FileRemoteNew.IsEnabled = remote;
         FileLocalRename.IsEnabled = local && localCount == 1;
@@ -227,6 +234,8 @@ public sealed partial class MainWindow
         FileRemoteDelete.IsEnabled = remote && remoteCount > 0;
         FileUpload.IsEnabled = local && remote && localCount > 0;
         FileDownload.IsEnabled = local && remote && remoteCount > 0;
+        SetFileActionTarget(FileUpload, $"上传到 {tab.Host.Name} · {files.Remote.Path}");
+        SetFileActionTarget(FileDownload, $"下载到本机 · {files.Local.Path}");
         var localSelection = SelectedFiles(FileLocalList);
         var remoteSelection = SelectedFiles(FileRemoteList);
         bool mergeAvailable = local && remote && tab.Source.Supports("sftp.terminal.directory_copy");
@@ -234,6 +243,7 @@ public sealed partial class MainWindow
         FileMergeDownload.IsEnabled = mergeAvailable && remoteSelection.Any(entry => entry.Directory) && remoteSelection.All(entry => entry.Transferable);
         FileCancel.IsEnabled = files.Transfer is { Stop.IsCancellationRequested: false } ||
             files.MergePreparation is { IsCancellationRequested: false };
+        FileCancel.Visibility = FileCancel.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         var task = files.Task;
         bool bindingAlive = task != null && !files.Working && BindingAlive(tab, task);
         // Continue / restart / check are offered only for rows that can really take that
@@ -281,10 +291,21 @@ public sealed partial class MainWindow
                 !connected ? "等待 SSH 终端连接" :
                 files.Local.Reading != null || files.Remote.Reading != null ? "正在读取目录…" :
                 !parallelCapable && client != null ? "当前 daemon 未声明 sftp.managed_transfers（并行传输不可用）" : "");
+        FileStatus.Visibility = FileStatus.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         ToolTipService.SetToolTip(FileStatus, FileStatus.Text);
         PaintFileBatchStrip(tab);
         PaintFileQueue(tab);
         UpdateAdvancedSftp(tab);
+    }
+
+    private static string FilePathHelp(TerminalFileBrowser browser) => browser.Settled
+        ? $"当前目录 · {browser.Path}"
+        : $"目录尚待确认 · {browser.Draft}";
+
+    private static void SetFileActionTarget(Button button, string destination)
+    {
+        ToolTipService.SetToolTip(button, destination);
+        AutomationProperties.SetHelpText(button, destination);
     }
 
     /// <summary>Shows each row of the batch with its own state, progress/offset and reason.
@@ -297,13 +318,13 @@ public sealed partial class MainWindow
             FileTransferQueue.Children.Clear();
             paintedQueue = [];
             paintedQueueDetails = [];
-            FileQueueScroll.Visibility = Visibility.Collapsed;
+            TerminalFilesViewHost.PaintQueueCaption(null);
             return;
         }
-        var lines = new List<string>
-        {
-            $"{task.Action} · {task.StateLabel} · 原窗格 {task.PaneLabel} · {task.Binding.Host} · {task.Id:D}"
-        };
+        string target = task.Upload ? $"{task.Binding.Host} · {task.RemoteRoot}" : $"本机 · {task.LocalRoot}";
+        string summary = $"{task.Action} · {task.StateLabel} · {task.CompletedTopLevelCount}/{task.TopLevelCount}";
+        string heading = $"{summary} · 原窗格 {task.PaneLabel} · 目标 {target}";
+        var lines = new List<string> { heading };
         var details = new List<string>
         {
             $"kind=batch|batch_id={task.Id:D}|pane={task.PaneLabel}|host={task.Binding.Host}|" +
@@ -323,7 +344,7 @@ public sealed partial class MainWindow
                         ? $" · 自 {ForwardStatus.Bytes((long)offset)} 继续"
                         : "";
                     string reason = string.IsNullOrEmpty(file.Reason) ? "" : $" · {file.Reason}";
-                    lines.Add($"{file.StateLabel} · {file.Name}{progress}{resumed}{reason}");
+                    lines.Add($"{file.StateLabel} · {file.Name}{progress}{resumed}{reason} · 目标 {file.Destination}");
                     details.Add($"kind=file|transfer_id={file.Id:D}|operation={(file.Upload ? "upload" : "download")}|" +
                         $"state={file.State}|name={file.Name}|source={file.Source}|destination={file.Destination}|" +
                         $"replace={(file.Replace ? "true" : "false")}|resume={(file.ResumeCapable ? "true" : "false")}|" +
@@ -341,6 +362,7 @@ public sealed partial class MainWindow
                     break;
             }
         }
+        TerminalFilesViewHost.PaintQueueCaption(summary, heading);
         if (paintedQueue.SequenceEqual(lines) && paintedQueueDetails.SequenceEqual(details)) return;
         paintedQueue = lines.ToArray();
         paintedQueueDetails = details.ToArray();
@@ -353,20 +375,21 @@ public sealed partial class MainWindow
                 if (existing.Text != lines[index]) existing.Text = lines[index];
                 AutomationProperties.SetName(existing, lines[index]);
                 AutomationProperties.SetHelpText(existing, details[index]);
+                ToolTipService.SetToolTip(existing, lines[index]);
                 continue;
             }
             var line = new TextBlock
             {
                 Text = lines[index],
                 FontSize = 11,
-                TextTrimming = TextTrimming.CharacterEllipsis
+                TextWrapping = TextWrapping.Wrap
             };
             AutomationProperties.SetAutomationId(line, index == 0 ? "FileQueueSummary" : $"FileQueueItem{index}");
             AutomationProperties.SetName(line, lines[index]);
             AutomationProperties.SetHelpText(line, details[index]);
+            ToolTipService.SetToolTip(line, lines[index]);
             FileTransferQueue.Children.Add(line);
         }
-        FileQueueScroll.Visibility = Visibility.Visible;
     }
 
     private void UpdateTerminalDirectoryButton()
@@ -376,9 +399,11 @@ public sealed partial class MainWindow
                 WindowsTerminalFiles.ShellDirectory(tab.Session.Vt.WorkingDirectory()) != null;
     }
 
-    internal void FilePathChanged(object sender, TextChangedEventArgs e)
+    // TextChanged is queued. A listing completion may repaint the old draft before
+    // that event arrives. Capture the user's text synchronously, as in the independent browser.
+    internal void FilePathChanging(TextBox input)
     {
-        if (paintingFiles || currentPane is not { } tab || !FilesVisible(tab) || sender is not TextBox input) return;
+        if (paintingFiles || currentPane is not { } tab || !FilesVisible(tab)) return;
         tab.Files.Browser(Equals(input.Tag, "remote")).SetDraft(input.Text);
         UpdateFileActions(tab);
     }

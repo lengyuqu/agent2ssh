@@ -38,6 +38,10 @@ internal sealed class TerminalSurface : Grid, IDisposable
     internal readonly Button Select = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     internal readonly TextBlock SelectLabel = new() { TextTrimming = TextTrimming.CharacterEllipsis };
     internal readonly Button Close = new() { Content = "×" };
+    internal readonly Border ActiveOutline = new()
+    {
+        BorderThickness = new Thickness(1), IsHitTestVisible = false, Visibility = Visibility.Collapsed
+    };
     internal readonly Renderer Renderer = new();
     internal VtFrame? Frame;
 
@@ -67,6 +71,8 @@ internal sealed class TerminalSurface : Grid, IDisposable
         Children.Add(Gutter);
         Children.Add(History);
         Children.Add(Error);
+        SetRowSpan(ActiveOutline, 2);
+        Children.Add(ActiveOutline);
     }
 
     internal void ShowError(string? message)

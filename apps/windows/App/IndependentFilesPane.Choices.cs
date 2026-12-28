@@ -22,15 +22,17 @@ internal sealed partial class IndependentFilesPane
     {
         chooseDirectory = Button("选择目录…", "ChooseDirectory");
         pickFiles = Button("选择上传文件…", "PickFiles");
-        chooseDirectory.VerticalAlignment = VerticalAlignment.Bottom;
-        chooseDirectory.Click += async (_, _) => await ChooseDirectory();
-        pickFiles.Click += async (_, _) => await window.PickLocalFiles(this);
-        var controls = new Grid { ColumnSpacing = 7 };
+        chooseDirectory.Click += async (_, _) => { CloseActions(); await ChooseDirectory(); };
+        pickFiles.Click += async (_, _) => { CloseActions(); await window.PickLocalFiles(this); };
+        var controls = new Grid { ColumnSpacing = 4 };
+        controls.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         controls.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
         controls.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        controls.Children.Add(up);
+        Grid.SetColumn(path, 1);
         controls.Children.Add(path);
-        Grid.SetColumn(chooseDirectory, 1);
-        controls.Children.Add(chooseDirectory);
+        Grid.SetColumn(go, 2);
+        controls.Children.Add(go);
         return controls;
     }
 
@@ -54,54 +56,6 @@ internal sealed partial class IndependentFilesPane
         Grid.SetColumn(typeFilter, 2);
         controls.Children.Add(typeFilter);
         return controls;
-    }
-
-    private static Panel WrapControls(params FrameworkElement[] children)
-    {
-        var controls = new FileControlsRow();
-        foreach (var child in children)
-        {
-            child.Margin = new Thickness(0, 0, 7, 3);
-            controls.Children.Add(child);
-        }
-        return controls;
-    }
-
-    private sealed class FileControlsRow : Panel
-    {
-        protected override Size MeasureOverride(Size availableSize)
-        {
-            foreach (var child in Children)
-                child.Measure(new Size(availableSize.Width, double.PositiveInfinity));
-            return PlaceControls(availableSize.Width, arrange: false);
-        }
-
-        protected override Size ArrangeOverride(Size finalSize)
-        {
-            PlaceControls(finalSize.Width, arrange: true);
-            return finalSize;
-        }
-
-        private Size PlaceControls(double availableWidth, bool arrange)
-        {
-            double x = 0, y = 0, rowHeight = 0, width = 0;
-            foreach (var child in Children)
-            {
-                if (child.Visibility == Visibility.Collapsed) continue;
-                var desired = child.DesiredSize;
-                if (x > 0 && x + desired.Width > availableWidth)
-                {
-                    x = 0;
-                    y += rowHeight;
-                    rowHeight = 0;
-                }
-                if (arrange) child.Arrange(new Rect(x, y, desired.Width, desired.Height));
-                x += desired.Width;
-                width = Math.Max(width, x);
-                rowHeight = Math.Max(rowHeight, desired.Height);
-            }
-            return new Size(width, y + rowHeight);
-        }
     }
 
     private bool FileTypeMatches(TerminalFileEntry entry) =>
@@ -173,7 +127,7 @@ internal sealed partial class IndependentFilesPane
     }
 
     internal bool ContainsDropPoint(FrameworkElement relativeTo, Point position) =>
-        rows.IsEnabled && rows.ActualWidth > 0 && rows.ActualHeight > 0 &&
+        Root.Visibility == Visibility.Visible && rows.IsEnabled && rows.ActualWidth > 0 && rows.ActualHeight > 0 &&
         rows.TransformToVisual(relativeTo).TransformBounds(new Rect(0, 0, rows.ActualWidth, rows.ActualHeight))
             .Contains(position);
 

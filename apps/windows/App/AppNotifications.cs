@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.Windows.AppNotifications;
 using Microsoft.Windows.AppNotifications.Builder;
 
@@ -238,6 +239,8 @@ public sealed partial class MainWindow
         if (closed || AttentionBar == null) return;
         AttentionTitle.Text = title;
         AttentionDetail.Text = detail;
+        ToolTipService.SetToolTip(AttentionDetail, detail);
+        FootStatus.Visibility = Visibility.Collapsed;
         AttentionBar.Visibility = Visibility.Visible;
         AutomationProperties.SetName(AttentionBar, $"{title} · {detail}");
         AutomationProperties.SetHelpText(AttentionBar, detail);
@@ -246,7 +249,9 @@ public sealed partial class MainWindow
     private void ResetAttention()
     {
         attentionLocation = null;
-        if (AttentionBar != null) AttentionBar.Visibility = Visibility.Collapsed;
+        if (AttentionBar == null) return;
+        AttentionBar.Visibility = Visibility.Collapsed;
+        FootStatus.Visibility = Visibility.Visible;
     }
 
     private void DismissAttention(object sender, RoutedEventArgs e) => ResetAttention();

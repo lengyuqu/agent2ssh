@@ -62,7 +62,6 @@ public sealed partial class MainWindow
             Show(LayoutRegion.Foot, true);
             Show(LayoutRegion.Tabs, terminal);
             Show(LayoutRegion.Tools, terminal);
-            Show(LayoutRegion.Headers, terminal && set.Shows(LayoutRegion.Headers));
             Show(LayoutRegion.Hosts, true);
             Show(LayoutRegion.FileBar, true);
             Show(LayoutRegion.Local, true);
@@ -125,6 +124,7 @@ public sealed partial class MainWindow
             LayoutHostSidebar();
             SyncFiles();
             SizeFilePanel();
+            SyncPaneHeaders();
             LayoutPaneSurfaces();
             LayoutTerminal();
         }
@@ -352,8 +352,6 @@ public sealed partial class MainWindow
             if (Enum.TryParse<LayoutRegion>(toggle.Tag as string, out var region))
                 layoutSwitches[region] = toggle;
         }
-        RegisterRegion(LayoutRegion.Headers, PaneHeaderOverlay);
-
         BindGrip(LeftGrip, LayoutRegion.Side);
         BindGrip(RightGrip, LayoutRegion.Review);
         BindGrip(BottomGrip, LayoutRegion.Files);
