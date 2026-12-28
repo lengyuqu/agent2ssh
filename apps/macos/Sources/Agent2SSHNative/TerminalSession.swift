@@ -30,6 +30,14 @@ final class TerminalSession: Identifiable {
     func matches(_ host: Host) -> Bool {
         recoveryIntent == nil && !host.changesConnection(from: profile)
     }
+
+    func localTroubleshootingHost(in workspace: Workspace) -> Host? {
+        guard workspace.remoteServiceName == nil, workspace.isPresentedService,
+              workspace.available, workspace.hostsLoaded, workspace.tabs.containing(self) != nil,
+              let route = workspace.sharedHostRoute(host), matches(route.host),
+              recoveryRouteDigest == FileDraftRecord.routeSHA256(route) else { return nil }
+        return route.host
+    }
     let view: TerminalInputView
     let files: TerminalFiles
     private(set) var commandBlocks: [TerminalCommandBlockInfo] = []
@@ -187,6 +195,7 @@ final class TerminalSession: Identifiable {
         }
     }
     private(set) var error: String?
+    private(set) var connectionFailure: SSHConnectionFailure?
     private var phase = Phase.opening
     var isOpening: Bool { phase == .opening }
     var isClosed: Bool { phase == .closed }
@@ -198,6 +207,8 @@ final class TerminalSession: Identifiable {
 
     @ObservationIgnored private var network: URLSession?
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
+    @ObservationIgnored private var sshRequestTraceID: String?
+    @ObservationIgnored private var usesSSH = true
     @ObservationIgnored private var receiveTask: Task<Void, Never>?
     @ObservationIgnored private var sendTask: Task<Void, Never>?
     @ObservationIgnored private var recoveryProbe: (id: UUID, timeout: Task<Void, Never>)?
@@ -261,11 +272,13 @@ final class TerminalSession: Identifiable {
                expectedFileRoute: RemoteEditorRoutePayload? = nil, restoredRoute: RemoteEditorRoutePayload? = nil,
                streamRecoveryScope: StreamRecoveryScope? = nil, container: ContainerCaptureTarget? = nil) {
         boundRoute = restoredRoute
+        usesSSH = container == nil
         receiveTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute, container: container)
                 guard !Task.isCancelled else { return }
+                self.sshRequestTraceID = request.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id")
                 let network = Daemon.session(requestTimeout: 30)
                 let socket = network.webSocketTask(with: request)
                 self.network = network
@@ -297,6 +310,13 @@ final class TerminalSession: Identifiable {
                         self.error = self.phase == .opening
                             ? L("终端握手失败。\(error.localizedDescription)") : error.localizedDescription
                     }
+                }
+                if self.usesSSH, self.phase == .opening, self.connectionFailure == nil, let message = self.error {
+                    self.connectionFailure = SSHConnectionFailure(
+                        raw: handshake == nil ? (error as? DaemonError)?.message ?? error.localizedDescription : message,
+                        traceID: response?.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id")
+                            ?? (error as? DaemonError)?.traceId ?? self.sshRequestTraceID,
+                        serviceUnavailable: true)
                 }
                 self.close()
             }
@@ -336,6 +356,9 @@ final class TerminalSession: Identifiable {
             sizeChanged(cols: terminal.cols, rows: terminal.rows)
         case "error":
             error = control.error ?? L("终端错误")
+            if usesSSH, phase == .opening {
+                connectionFailure = SSHConnectionFailure(raw: control.error, traceID: sshRequestTraceID)
+            }
         case "shutdown":
             phase = .draining
             discardClipboardRequest()

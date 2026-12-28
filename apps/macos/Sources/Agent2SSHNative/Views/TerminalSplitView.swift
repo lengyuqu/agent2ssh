@@ -4,6 +4,7 @@ struct TerminalSplitView: View {
     let tab: TerminalTab
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
+    var onHostAction: ((HostAction) -> Void)? = nil
 
     var body: some View {
         GeometryReader { geometry in
@@ -12,7 +13,7 @@ struct TerminalSplitView: View {
                 ForEach(placement.panes) { item in
                     TerminalSplitPane(session: item.pane, active: tab.active === item.pane,
                                       grouped: tab.hasMultipleSlots, workspace: workspace,
-                                      layout: layout, tab: tab, slot: item.slot)
+                                      layout: layout, tab: tab, slot: item.slot, onHostAction: onHostAction)
                         .frame(width: item.frame.width, height: item.frame.height)
                         .clipped()
                         .position(x: item.frame.midX, y: item.frame.midY)
@@ -60,6 +61,7 @@ private struct TerminalSplitPane: View {
     @Bindable var layout: LayoutPreferences
     let tab: TerminalTab
     let slot: Int?
+    let onHostAction: ((HostAction) -> Void)?
     @State private var showStatus = false
     @State private var hovering = false
 
@@ -142,6 +144,17 @@ private struct TerminalSplitPane: View {
                 TerminalSlotMenu(tab: tab, slot: slot, workspace: workspace)
                     .background(.regularMaterial, in: Capsule())
                     .padding(.leading, 3).padding(.top, 3)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if grouped && !headerShown, let failure = session.connectionFailure {
+                Button(failure.title, systemImage: "exclamationmark.triangle.fill") {
+                    showStatus = true
+                }
+                .buttonStyle(.bordered).controlSize(.small)
+                .accessibilityIdentifier("status-pane-\(session.host)-\(session.number)")
+                .popover(isPresented: $showStatus) { status }
+                .padding(6)
             }
         }
         .overlay {
@@ -229,7 +242,7 @@ private struct TerminalSplitPane: View {
                     showStatus = true
                 }
                 .foregroundStyle(session.error == nil ? Color.secondary : .orange)
-                .help(session.error ?? session.status)
+                .help(session.connectionFailure?.title ?? session.error ?? session.status)
                 .accessibilityIdentifier("status-pane-\(session.host)-\(session.number)")
                 .popover(isPresented: $showStatus) { status }
             } else if session.hasNewOutput {
@@ -256,12 +269,30 @@ private struct TerminalSplitPane: View {
     private var status: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(session.title).font(.headline)
-            Text(workspace.restoredPaneNotice(session) ?? session.error ?? L("SSH 连接已结束，仍可查看输出。"))
-                .textSelection(.enabled)
-            if !session.isClosed {
+            if let failure = session.connectionFailure {
+                let identifier = "terminal-error-\(session.host)-\(session.number)"
+                SSHFailureSummary(failure: failure, identifier: identifier)
+                HStack(spacing: 6) {
+                    SSHFailureDetailsButton(failure: failure, identifier: identifier)
+                    if let onHostAction {
+                        TerminalSSHFailureActions(session: session, workspace: workspace, failure: failure,
+                                                  identifier: identifier, onHostAction: { action in
+                            showStatus = false
+                            onHostAction(action)
+                        })
+                    }
+                }
+                .controlSize(.small)
+            } else {
+                Text(workspace.restoredPaneNotice(session) ?? session.error ?? L("SSH 连接已结束，仍可查看输出。"))
+                    .textSelection(.enabled)
+            }
+            if !session.isClosed && session.connectionFailure == nil {
                 Text(L("请核对远端输入行。如需清除残留输入，可按 Control-C。"))
                     .font(.caption).foregroundStyle(.secondary)
-            } else if workspace.canReconnectRestoredPane(session) || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches)) {
+            }
+            if session.isClosed && (workspace.canReconnectRestoredPane(session)
+                                    || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches))) {
                 Button(L("重新连接")) {
                     showStatus = false
                     workspace.openTerminal(for: session.host, reopening: session)
