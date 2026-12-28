@@ -195,7 +195,10 @@ function Set-PtyText([string]$text) {
     # A closing modal dialog can drop the first SetFocus; retry with a freshly resolved editor
     # (SetCurrentPane replaces the IME host). Requires an unlocked input desktop (active window).
     Wait-Review {
-        if ((Get-Label FocusLabel) -eq '终端已聚焦') { return $true }
+        # The approval reminder replaces the visual status row. Verify focus on the
+        # actual input control even when the status text is unavailable.
+        $inputHost = Get-Control Input
+        if ($inputHost -and $inputHost.Current.HasKeyboardFocus) { return $true }
         Activate-TestWindow
         try { (Get-Control Input).SetFocus() } catch {}
         Wait-Ui 80
