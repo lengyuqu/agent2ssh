@@ -125,6 +125,7 @@ private struct IndependentFilePane: View {
     @State private var pending: IndependentFilePaneModel.PendingChange?
     @State private var name = ""
     @State private var directoryChoice: IndependentRemoteDirectoryPicker.Target?
+    @FocusState private var pathFocused: Bool
 
     private var browser: FileBrowser { model.browser }
 
@@ -133,10 +134,15 @@ private struct IndependentFilePane: View {
             VStack(alignment: .leading, spacing: 7) {
                 endpoints
                 navigation
+                if let failure = model.directoryFailure {
+                    IndependentDirectoryFailureView(failure: failure, listedDirectory: browser.hasListing ? model.directory : nil,
+                        canReturn: model.canReturnToListedDirectory, id: id,
+                        returnToDirectory: model.returnToListedDirectory, editPath: { pathFocused = true })
+                        .id(failure.id)
+                }
                 controls
                 if !model.appendedFiles.isEmpty { appendedFiles }
-                let problem = model.error ?? browser.failure?.policyExplanation ?? browser.error
-                if let problem {
+                if let problem = model.error {
                     Text(problem).font(.caption).foregroundStyle(.red)
                         .lineLimit(3).help(problem).textSelection(.enabled)
                         .accessibilityIdentifier(id + "-error")
@@ -220,7 +226,8 @@ private struct IndependentFilePane: View {
     private var navigation: some View {
         @Bindable var browser = browser
         return HStack(spacing: 8) {
-            icon(L("返回"), "chevron.left", "back", disabled: browser.history.isEmpty || model.busy, model.back)
+            icon(L("返回"), "chevron.left", "back",
+                 disabled: model.busy || (browser.history.isEmpty && !model.canReturnToListedDirectory), model.back)
             icon(L("返回上级目录"), "arrow.up", "up", disabled: !browser.hasListing || model.directory == "/" || model.busy,
                  model.up)
             icon(L("刷新"), "arrow.clockwise", "refresh", disabled: model.busy, model.refresh)
@@ -228,7 +235,13 @@ private struct IndependentFilePane: View {
                  disabled: model.busy || model.currentLocation == nil, chooseDirectory)
             TextField(L("目录路径"), text: $browser.draft)
                 .font(.system(.body, design: .monospaced))
+                .focused($pathFocused)
                 .onSubmit { model.navigate(to: browser.draft) }
+                .onKeyPress(.escape) {
+                    guard model.canReturnToListedDirectory else { return .ignored }
+                    model.returnToListedDirectory()
+                    return .handled
+                }
                 .disabled(model.busy)
                 .accessibilityIdentifier(id + "-path")
         }
@@ -418,5 +431,56 @@ private struct IndependentFilePane: View {
         .frame(width: 440)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id + "-confirm")
+    }
+}
+
+private struct IndependentDirectoryFailureView: View {
+    let failure: IndependentFilePaneModel.DirectoryFailure
+    let listedDirectory: String?
+    let canReturn: Bool
+    let id: String
+    let returnToDirectory: () -> Void
+    let editPath: () -> Void
+    @State private var showingDetails = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(failure.message, systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.red)
+                .accessibilityIdentifier(id + "-path-error")
+            let input = failure.input.isEmpty ? L("空") : failure.input
+            path(L("失败路径 \(input)"), value: input, suffix: "failed-path")
+            if let listedDirectory {
+                path(L("列表目录 \(listedDirectory)"), value: listedDirectory, suffix: "listed-directory")
+            }
+            HStack {
+                if canReturn {
+                    Button(L("返回原目录"), action: returnToDirectory)
+                        .accessibilityIdentifier(id + "-return-directory")
+                }
+                Button(L("修改路径"), action: editPath)
+                    .accessibilityIdentifier(id + "-edit-path")
+                Button(L("详情")) { showingDetails = true }
+                    .accessibilityIdentifier(id + "-error-details")
+                    .popover(isPresented: $showingDetails) {
+                        ScrollView {
+                            Text(failure.detail).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier(id + "-error-detail-text")
+                        }
+                        .frame(width: 360, height: 160)
+                        .padding(12)
+                    }
+            }
+            .controlSize(.small)
+        }
+        .font(.caption)
+    }
+
+    private func path(_ label: String, value: String, suffix: String) -> some View {
+        Text(label).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle)
+            .help(value).textSelection(.enabled)
+            .accessibilityIdentifier(id + "-" + suffix)
     }
 }

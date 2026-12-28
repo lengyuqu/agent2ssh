@@ -930,9 +930,10 @@ struct TerminalFilesView: View {
                 Text(task.summary).font(.caption).lineLimit(1).truncationMode(.middle)
             }
             .buttonStyle(.plain)
-            .help(L("\(task.summary)\n目标 \(task.destination)"))
+            .help(L("\(task.summary)\n目标 \(task.destinationPath)"))
             .accessibilityIdentifier("queue-target")
             progressOrState(task)
+            TerminalTransferDetailsButton(task: task, identifier: "queue-details")
             Spacer(minLength: 4)
             resumeControls(task)
             if files.transferring {
@@ -1069,7 +1070,7 @@ struct TerminalFilesView: View {
                 Text(task.summary).font(.caption).lineLimit(1).truncationMode(.middle)
             }
             .buttonStyle(.plain)
-            .help(L("\(task.summary)\n目标 \(task.destination)"))
+            .help(L("\(task.summary)\n目标 \(task.destinationPath)"))
             .accessibilityIdentifier("queue-target-folded")
             if task.isRunning, let file = task.progressFile,
                let bytes = file.bytes, let total = file.total, total > 0 {
@@ -1078,6 +1079,7 @@ struct TerminalFilesView: View {
             } else {
                 Text(task.stateLabel).font(.caption2).foregroundStyle(.secondary)
             }
+            TerminalTransferDetailsButton(task: task, identifier: "queue-details-folded")
             Spacer(minLength: 4)
             foldedResumeButton(task)
             if files.transferring {
@@ -1343,6 +1345,48 @@ struct TerminalFilesView: View {
 
     private static func bytes(_ value: UInt64) -> String {
         ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file)
+    }
+}
+
+struct TerminalTransferDetailsButton: View {
+    let task: TransferTask
+    let identifier: String
+    @State private var showingDetails = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button(L("详情"), systemImage: "info.circle") { showingDetails.toggle() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(L("\(task.summary)\n目标 \(task.destinationPath)"))
+                .accessibilityIdentifier(identifier)
+                .popover(isPresented: $showingDetails) { details }
+            if let url = task.localDestinationURL {
+                Button(L("在 Finder 中显示"), systemImage: "folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(L("在 Finder 中显示"))
+                .accessibilityIdentifier(identifier + "-finder")
+            }
+        }
+        .font(.caption)
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(task.fileName).font(.headline).textSelection(.enabled)
+                .accessibilityIdentifier(identifier + "-file")
+            Text(task.label + " · " + task.endpointRoute)
+                .accessibilityIdentifier(identifier + "-route")
+            Text(task.stateLabel).foregroundStyle(.secondary)
+            Text(L("目标")).font(.caption).foregroundStyle(.secondary)
+            Text(task.destinationPath).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                .accessibilityIdentifier(identifier + "-destination-path")
+        }
+        .frame(width: 350, alignment: .leading)
+        .padding(12)
     }
 }
 

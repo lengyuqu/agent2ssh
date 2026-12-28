@@ -87,6 +87,49 @@ private final class FakeDirTransport: TerminalFileTransport, @unchecked Sendable
     func cancel(_ id: UUID) async throws {}
 }
 
+@Test @MainActor func downloadRetryKeepsItsEndpointsAndPhysicalDestinationAcrossTabs() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let name = "读我 01.txt"
+    let bytes = Data("目录测试 01\n".utf8)
+    let target = root.appendingPathComponent(name)
+    let tabs = TerminalTabs()
+    let alpha = tabs.insert(Host(name: "alpha", host: "127.0.0.1", port: 24061))
+    let beta = tabs.insert(Host(name: "beta", host: "127.0.0.1", port: 24062))
+    let transport = FakeDirTransport()
+    transport.runHandler = { _ in throw DaemonError(message: "connection reset", status: 400) }
+    alpha.files.bind(transport)
+    alpha.files.transfer(FileTransferPlan(direction: .remote, source: "/srv", destination: root.path,
+        entries: [FileEntry(name: name, kind: .regular, size: UInt64(bytes.count), modifiedUnix: nil)],
+        replacing: []), host: alpha.host)
+    tabs.activate(beta)
+    await alpha.files.waitForWorkForTest()
+
+    let interrupted = try #require(alpha.files.task)
+    #expect(interrupted.state == .resumable)
+    #expect(interrupted.endpointRoute == "alpha → " + L("此 Mac"))
+    #expect(interrupted.destinationPath == target.path)
+    #expect(interrupted.localDestinationURL == nil)
+    #expect(beta.files.task == nil)
+
+    transport.runHandler = { request in
+        let path = try #require(request.localPath)
+        try bytes.write(to: URL(fileURLWithPath: path))
+        return FileResult(ok: true, bytes: UInt64(bytes.count), resumedFrom: nil)
+    }
+    alpha.files.continueResumable()
+    await alpha.files.waitForWorkForTest()
+    let completed = try #require(alpha.files.task)
+    #expect(completed.id == interrupted.id)
+    #expect(completed.summary == interrupted.summary)
+    #expect(completed.state == .finished)
+    #expect(completed.localDestinationURL?.path == target.path)
+    #expect(try Data(contentsOf: target) == bytes)
+    #expect(transport.uploads.map(\.path) == ["/srv/" + name, "/srv/" + name])
+    #expect(transport.uploads.allSatisfy { $0.operation == .download && $0.localPath == target.path })
+}
+
 @Test @MainActor func dualDirectoriesWithSameNamedChildUseDistinctTransferIDs() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let dirA = root.appendingPathComponent("dirA")

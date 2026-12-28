@@ -4,8 +4,11 @@ import Testing
 
 private func file(_ name: String, direction: FileSide = .local, state: TransferFile.State = .waiting,
                   resumeCapable: Bool = true, resumedFrom: UInt64? = nil) -> TransferFile {
-    TransferFile(id: UUID(), direction: direction,
-                 source: "/Users/me/\(name)", destination: "/srv/\(name)", fileName: name,
+    let local = "/Users/me/\(name)"
+    let remote = "/srv/\(name)"
+    return TransferFile(id: UUID(), direction: direction,
+                 source: direction == .local ? local : remote, destination: direction == .local ? remote : local,
+                 fileName: name,
                  resumeCapable: resumeCapable, replace: false,
                  revision: UUID(), terminal: UUID(), knownSize: 1_024, state: state,
                  resumedFrom: resumedFrom)
@@ -14,19 +17,37 @@ private func file(_ name: String, direction: FileSide = .local, state: TransferF
 @MainActor @Test func aTransferSummaryIsFrozenAtStartAndNamesItsOrigin() {
     let task = TransferTask(
         id: UUID(), direction: .local, host: "api-dev", fileName: "server.ts",
-        destination: "/srv/api", itemCount: 1, files: [file("server.ts", state: .transferring)]
+        destination: "/srv", itemCount: 1, files: [file("server.ts", state: .transferring)]
     )
-    // The wording the footer and the menu show: direction, file and target.
-    #expect(task.summary == "上传 server.ts → api-dev")
-    #expect(task.label == "上传")
+    let mac = L("此 Mac")
+    #expect(task.summary == L("上传") + " · server.ts · \(mac) → api-dev")
+    #expect(task.sourceEndpoint == mac)
+    #expect(task.destinationEndpoint == "api-dev")
+    #expect(task.destinationPath == "/srv/server.ts")
+    #expect(task.localDestinationURL == nil)
     #expect(task.isRunning)
     let download = TransferTask(
-        id: UUID(), direction: .remote, host: "worker-dev", fileName: "app.log",
-        destination: "/Users/me", itemCount: 1, files: [file("app.log", direction: .remote, state: .done)]
+        id: UUID(), direction: .remote, host: "worker-dev", fileName: "读我 01.txt",
+        destination: "/Users/me", itemCount: 1, files: [file("读我 01.txt", direction: .remote, state: .done)]
     )
-    #expect(download.summary == "下载 app.log → worker-dev")
+    #expect(download.summary == L("下载") + " · 读我 01.txt · worker-dev → \(mac)")
+    #expect(download.sourceEndpoint == "worker-dev")
+    #expect(download.destinationEndpoint == mac)
+    #expect(download.destinationPath == "/Users/me/读我 01.txt")
+    #expect(download.localDestinationURL?.path == download.destinationPath)
     #expect(!download.isRunning)
     #expect(download.state == .finished)
+}
+
+@MainActor @Test func finderTargetsCompletedDownloadsAndUsesTheDirectoryForBatches() {
+    var task = TransferTask(id: UUID(), direction: .remote, host: "alpha", fileName: "目录",
+                            destination: "/Users/me", itemCount: 1,
+                            files: [file("目录/a.txt", direction: .remote, state: .failed)], directoryRemaining: 1)
+    #expect(task.destinationPath == "/Users/me")
+    #expect(task.localDestinationURL == nil)
+    task.files[0].state = .done
+    task.directoryRemaining = 0
+    #expect(task.localDestinationURL?.path == "/Users/me")
 }
 
 /// The batch's own state is derived from its files, so the summary can never

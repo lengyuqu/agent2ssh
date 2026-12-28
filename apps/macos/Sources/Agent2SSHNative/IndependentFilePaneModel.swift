@@ -78,6 +78,11 @@ final class IndependentFilePaneModel {
         let serviceBinding: String?
         let route: RemoteEditorRoutePayload?
         let available: Bool
+
+        func matchesEndpoint(_ other: Self) -> Bool {
+            choice == other.choice && workspace == other.workspace && revision == other.revision
+                && service == other.service && serviceBinding == other.serviceBinding && route == other.route
+        }
     }
 
     struct Location: Equatable {
@@ -97,6 +102,80 @@ final class IndependentFilePaneModel {
         var initialName: String { kind == .rename ? entries.first?.name ?? "" : "" }
     }
 
+    struct DirectoryFailure {
+        let id = UUID()
+        let input: String
+        let message: String
+        let detail: String
+
+        init(input: String, error: any Error) {
+            self.input = input
+            message = Self.message(for: error)
+            // These directory requests only read. Keep the server evidence without
+            // the mutation client's generic advice about an unknown write outcome.
+            if var daemon = error as? DaemonError {
+                if daemon.kind == .resultUnknown { daemon.kind = .diagnostic }
+                detail = [daemon.policyExplanation, daemon.localizedDescription].compactMap { $0 }.joined(separator: "\n\n")
+            } else {
+                detail = error.localizedDescription
+            }
+        }
+
+        private static func message(for error: any Error) -> String {
+            switch (error as? POSIXError)?.code {
+            case .ENOENT: return L("目录不存在")
+            case .ENOTDIR: return L("此路径不是目录")
+            case .EACCES, .EPERM: return L("无权访问此目录")
+            default: break
+            }
+            switch (error as? CocoaError)?.code {
+            case .fileNoSuchFile, .fileReadNoSuchFile: return L("目录不存在")
+            case .fileReadNoPermission: return L("无权访问此目录")
+            default: break
+            }
+            switch (error as? URLError)?.code {
+            case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost,
+                 .notConnectedToInternet, .timedOut:
+                return L("目录连接中断")
+            default: break
+            }
+            guard let daemon = error as? DaemonError else { return L("无法读取目录") }
+            if daemon.isPolicyRefusal { return L("无权访问此目录") }
+            switch daemon.code {
+            case "sftp_not_found": return L("目录不存在")
+            case "sftp_not_directory": return L("此路径不是目录")
+            case "sftp_permission_denied": return L("无权访问此目录")
+            case "sftp_connection_lost", "ssh_connect_failed", "remote_unavailable", "timeout":
+                return L("目录连接中断")
+            case "invalid_directory_path": return L("请输入有效的目录路径")
+            case "local_absolute_path_required": return L("请输入本机绝对路径。")
+            default: break
+            }
+            let reason = daemon.message.lowercased()
+            // Older listing handlers wrap an SFTP status in a generic HTTP 400.
+            let status = reason.components(separatedBy: "sftp status ").dropFirst().last?
+                .prefix(while: \.isNumber)
+            switch status {
+            case "2": return L("目录不存在")
+            case "3": return L("无权访问此目录")
+            case "6", "7": return L("目录连接中断")
+            default: break
+            }
+            if reason.contains("not a directory") { return L("此路径不是目录") }
+            if daemon.status == 403 { return L("无权访问此目录") }
+            if reason.contains("connection lost") || reason.contains("connection was lost")
+                || reason.contains("connection closed") || reason.contains("connection reset")
+                || reason.contains("connection refused")
+                || reason.contains("channel closed") || reason.contains("network is unreachable")
+                || reason.contains("offline") || reason.contains("timed out") {
+                return L("目录连接中断")
+            }
+            return L("无法读取目录")
+        }
+    }
+
+    typealias DirectoryReader = @MainActor (Workspace, ManagedFileEndpoint, String, UUID?) async throws -> FileListing
+
     let id = UUID()
     let workspace: Workspace
     private let initialLocalPath: String
@@ -110,19 +189,24 @@ final class IndependentFilePaneModel {
     private(set) var appendedFiles: [DirectoryTransferRoot] = []
     private(set) var appendedRevision = UUID()
     private(set) var error: String?
+    private(set) var directoryFailure: DirectoryFailure?
     private(set) var receiptUnknown = false
     let preview = FilePreviewModel()
     let permissions = IndependentFilePermissions()
     private var applied: Binding?
     private var navigation = UUID()
+    private var requestedPath: String?
+    @ObservationIgnored private let readDirectory: DirectoryReader
 
     init(workspace: Workspace, localPath: String = FileManager.default.homeDirectoryForCurrentUser.path,
-         host: IndependentFileHostTarget? = nil) {
+         host: IndependentFileHostTarget? = nil,
+         readDirectory: @escaping DirectoryReader = IndependentFileAPI.list(workspace:endpoint:path:revision:)) {
         self.workspace = workspace
         initialLocalPath = localPath
         hostTarget = host
         choice = host.map { .host($0.alias) } ?? .local
         browser = FileBrowser(path: host == nil ? localPath : ".")
+        self.readDirectory = readDirectory
     }
 
     var options: [EndpointChoice] {
@@ -160,8 +244,14 @@ final class IndependentFilePaneModel {
         return selected.count == 1 && selected.first?.kind == .regular ? selected.first : nil
     }
     var currentLocation: Location? {
-        guard browser.settled, browser.error == nil, let applied, applied == binding else { return nil }
+        guard browser.settled, browser.error == nil, directoryFailure == nil,
+              let applied, applied.available, applied == binding else { return nil }
         return Location(binding: applied, directory: Data(directory.utf8), navigation: navigation)
+    }
+
+    var canReturnToListedDirectory: Bool {
+        !busy && browser.hasListing && applied == binding && (directoryFailure != nil
+            || !browser.draft.utf8.elementsEqual(directory.utf8))
     }
 
     var selectedDirectory: FileEntry? {
@@ -246,6 +336,16 @@ final class IndependentFilePaneModel {
         preview.close()
         permissions.close()
         workspace.fileBrowser.invalidateEditorLink(paneID: id)
+        if let applied, applied.matchesEndpoint(current) {
+            self.applied = current
+            navigation = UUID()
+            if !current.available, directoryFailure == nil {
+                directoryFailure = DirectoryFailure(input: requestedPath ?? previous.draft,
+                    error: URLError(.networkConnectionLost))
+            }
+            requestedPath = nil
+            return
+        }
         clearAppendedFiles()
         let path = choice == .local ? initialLocalPath : "."
         browser = FileBrowser(path: path)
@@ -254,18 +354,19 @@ final class IndependentFilePaneModel {
         browser.showHidden = previous.showHidden
         applied = current
         error = nil
+        directoryFailure = nil
         receiptUnknown = false
         load(path)
     }
 
     func navigate(to path: String) {
-        guard !busy, applied == binding, !path.isEmpty, !path.utf8.contains(0) else { return }
+        guard !busy, applied == binding else { return }
         let destination = if choice == .local || path.hasPrefix("/") || !browser.hasListing {
             path
         } else {
             FilePath.join(directory, path)
         }
-        load(destination)
+        load(destination, input: path)
     }
 
     func open(_ entry: FileEntry) {
@@ -276,8 +377,14 @@ final class IndependentFilePaneModel {
     }
 
     func back() {
+        if canReturnToListedDirectory { returnToListedDirectory(); return }
         guard !busy, applied == binding, let previous = browser.history.last else { return }
         load(previous, back: true)
+    }
+
+    func returnToListedDirectory() {
+        guard canReturnToListedDirectory else { return }
+        load(directory)
     }
 
     func up() {
@@ -292,23 +399,36 @@ final class IndependentFilePaneModel {
         load(directory)
     }
 
-    private func load(_ path: String, back: Bool = false, preservingError: Bool = false) {
+    private func load(_ path: String, input: String? = nil, back: Bool = false, preservingError: Bool = false) {
         guard let target = applied, target == binding else { return }
-        guard let endpoint else {
-            error = hostTarget?.unavailableMessage ?? IndependentFileAPI.unavailable.localizedDescription
-            return
-        }
-        guard target.available else {
-            error = IndependentFileAPI.unavailable.localizedDescription
-            return
-        }
+        let input = input ?? path
         if !preservingError { error = nil }
+        directoryFailure = nil
         navigation = UUID()
         preview.close()
-        browser.load(path, back: back) { [self] path in
-            let listing = try await IndependentFileAPI.list(workspace: workspace, endpoint: endpoint,
-                                                            path: path, revision: target.revision)
-            guard binding == target else { throw Self.stale }
+        let request = navigation
+        let browser = browser
+        browser.draft = input
+        requestedPath = input
+        let endpoint = endpoint
+        browser.load(path, back: back, preservingDraftEdits: true, onFailure: { [weak self] error in
+            guard let self, applied == target, binding == target, navigation == request else { return }
+            requestedPath = nil
+            directoryFailure = DirectoryFailure(input: input, error: error)
+        }) { [self] path in
+            guard !input.isEmpty, !input.utf8.contains(0) else {
+                throw DaemonError(message: L("请输入有效的目录路径"), code: "invalid_directory_path")
+            }
+            guard let endpoint else {
+                throw DaemonError(message: hostTarget?.unavailableMessage ?? IndependentFileAPI.unavailable.localizedDescription)
+            }
+            guard target.available else {
+                if !workspace.available { throw URLError(.networkConnectionLost) }
+                throw IndependentFileAPI.unavailable
+            }
+            let listing = try await readDirectory(workspace, endpoint, path, target.revision)
+            guard !Task.isCancelled, binding == target, applied == target, navigation == request else { throw Self.stale }
+            requestedPath = nil
             return listing
         }
     }
@@ -319,6 +439,7 @@ final class IndependentFilePaneModel {
         permissions.close()
         workspace.fileBrowser.invalidateEditorLink(paneID: id)
         applied = nil
+        requestedPath = nil
     }
 
     func openPreview() {
