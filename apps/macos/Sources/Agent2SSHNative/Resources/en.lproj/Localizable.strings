@@ -5572,3 +5572,5 @@
 "没有符合筛选条件的传输项" = "No transfer items match this filter";
 "筛选传输项" = "Filter Transfer Items";
 "需处理" = "Needs Attention";
+"复制操作标识" = "Copy Operation Reference";
+"复制服务、目标与标识，不含命令和输出" = "Copy service, target and IDs without command or output";
