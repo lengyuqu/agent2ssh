@@ -226,6 +226,7 @@ struct WindowCloseHook: NSViewRepresentable {
         init(lifecycle: AppLifecycle) { self.lifecycle = lifecycle }
 
         func windowShouldClose(_ window: NSWindow) -> Bool {
+            if HostEditorCloseHook.requestClose(in: window) { return false }
             if let event = NSApp.currentEvent, event.type == .keyDown,
                event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
                event.charactersIgnoringModifiers == "w",
