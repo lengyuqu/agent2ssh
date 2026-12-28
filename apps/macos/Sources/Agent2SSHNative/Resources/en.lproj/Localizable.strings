@@ -5401,3 +5401,5 @@
 "正在检查…" = "Checking…";
 "过去 24 小时 · 每台主机保留最近一次失败，最多 %@ 台。" = "Past 24 hours · Latest failure per host, up to %@ hosts.";
 "近期主动 SSH 连接失败" = "Recent SSH Connection Failures";
+"右栏" = "Right Pane";
+"左栏" = "Left Pane";
