@@ -22,8 +22,8 @@ internal sealed partial class IndependentFilesPane
     {
         chooseDirectory = Button("选择目录…", "ChooseDirectory");
         pickFiles = Button("选择上传文件…", "PickFiles");
-        chooseDirectory.Click += async (_, _) => { actionFlyout.Hide(); await ChooseDirectory(); };
-        pickFiles.Click += async (_, _) => { actionFlyout.Hide(); await window.PickLocalFiles(this); };
+        chooseDirectory.Click += async (_, _) => { CloseActions(); await ChooseDirectory(); };
+        pickFiles.Click += async (_, _) => { CloseActions(); await window.PickLocalFiles(this); };
         var controls = new Grid { ColumnSpacing = 4 };
         controls.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         controls.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
