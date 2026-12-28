@@ -43,8 +43,15 @@ function Open-ManagementNewHost {
 function Test-WuxNewHostForm {
     Wait-Review {
         (Wux-Visible WorkspaceAddHost) -and (Wux-Visible WorkspaceImport) -and
-            (Get-Control WorkspaceAddHost).Current.HasKeyboardFocus
-    } 'First-use primary action has keyboard focus'
+            (Get-Control WorkspaceAddHost).Current.IsEnabled
+    } 'First-use add and import controls are ready' 35
+    try {
+        Wait-Review { (Get-Control WorkspaceAddHost).Current.HasKeyboardFocus } 'First-use keyboard focus'
+    } catch {
+        $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+        $id = if ($focused.Current.ProcessId -eq $app.Id) { $focused.Current.AutomationId } else { 'outside test window' }
+        throw "First-use focus expected WorkspaceAddHost, actual $id"
+    }
     Assert-View (!(Wux-Visible Input) -and !(Wux-Visible HostCreate) -and !(Wux-Visible PreviewStatus)) 'First-use has one welcome surface'
     Open-TestOfflineDemo
     Assert-View ((Wux-Visible OfflineDemoLabel) -and !(Wux-Visible WorkspaceAddHost)) 'Explicit demo shows a persistent offline label'

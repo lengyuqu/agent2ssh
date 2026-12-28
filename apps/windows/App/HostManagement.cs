@@ -217,6 +217,11 @@ public sealed partial class MainWindow
         var fields = Form(addressField.View, userAndPort, aliasField.View, auth, hint, keyControls,
             passwordField.View, vault, routeOptions);
         fields.Spacing = 8;
+        // Size from the available workspace, not the current field text. Long
+        // paths scroll in the editor without moving the dialog or Browse column.
+        void SizeHostForm(object? sender, SizeChangedEventArgs? args) =>
+            fields.Width = Math.Clamp(Root.ActualWidth - 112, 250, 440);
+        SizeHostForm(null, null);
 
         void UpdateAuth()
         {
@@ -266,6 +271,7 @@ public sealed partial class MainWindow
         // closes: a second ContentDialog cannot open while the first is still up.
         HostEntry? conflicted = null;
         HostEntry? savedHost = null;
+        Root.SizeChanged += SizeHostForm;
         try
         {
             await EditDialog(original == null ? "新增 SSH 主机" : $"编辑 {original.Name}", "保存", fields, async () =>
@@ -318,6 +324,7 @@ public sealed partial class MainWindow
         }
         finally
         {
+            Root.SizeChanged -= SizeHostForm;
             password.Clear();
             passphrase.Clear();
             clearUnlock();

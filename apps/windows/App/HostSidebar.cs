@@ -407,7 +407,14 @@ public sealed partial class MainWindow
                 if (HostManagementNotice.Text == $"已保存 {locatedHost}")
                     HostManagementNotice.Text = "";
                 locatedHost = null;
-                DispatcherQueue.TryEnqueue(() => { if (!closed && locatedHost == null) RebuildList(); });
+                if (HostDirectoryView.IsFiltering(Search.Text, hostFilter) ||
+                    ModePreferences.CollapsedGroups.ContainsValue(true))
+                    DispatcherQueue.TryEnqueue(() => { if (!closed && locatedHost == null) RebuildList(); });
+                else
+                {
+                    HostFilterCount.Visibility = Visibility.Collapsed;
+                    HostFilterCount.Text = "";
+                }
             }
         }
         UpdateOpenHost();
