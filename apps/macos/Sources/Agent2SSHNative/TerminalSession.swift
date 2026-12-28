@@ -255,6 +255,7 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
     @ObservationIgnored private var sshRequestTraceID: String?
     @ObservationIgnored private var usesSSH = true
+    @ObservationIgnored private var onSSHOpenResult: ((RecentSSHFailures.Outcome) -> Void)?
     @ObservationIgnored private var receiveTask: Task<Void, Never>?
     @ObservationIgnored private var sendTask: Task<Void, Never>?
     @ObservationIgnored private var recoveryProbe: (id: UUID, timeout: Task<Void, Never>)?
@@ -315,9 +316,11 @@ final class TerminalSession: Identifiable {
 
     func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = [],
                expectedFileRoute: RemoteEditorRoutePayload? = nil, restoredRoute: RemoteEditorRoutePayload? = nil,
-               streamRecoveryScope: StreamRecoveryScope? = nil, container: ContainerCaptureTarget? = nil) {
+               streamRecoveryScope: StreamRecoveryScope? = nil, container: ContainerCaptureTarget? = nil,
+               onSSHOpenResult: ((RecentSSHFailures.Outcome) -> Void)? = nil) {
         boundRoute = restoredRoute
         usesSSH = container == nil
+        self.onSSHOpenResult = usesSSH ? onSSHOpenResult : nil
         receiveTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -381,9 +384,10 @@ final class TerminalSession: Identifiable {
             let recordingId: String?
             let fingerprintSha256: String?
         }
-        guard let control = try? Daemon.decode(Control.self, from: Data(json.utf8)) else { return }
+        guard phase != .closed, let control = try? Daemon.decode(Control.self, from: Data(json.utf8)) else { return }
         switch control.type {
         case "connected":
+            let wasOpening = phase == .opening
             phase = .attached
             updateCommands()
             terminalId = control.terminalId
@@ -400,10 +404,13 @@ final class TerminalSession: Identifiable {
             fingerprintSha256 = control.fingerprintSha256
             let terminal = view.terminalDimensions
             sizeChanged(cols: terminal.cols, rows: terminal.rows)
+            if wasOpening { reportSSHOpenResult(.connected) }
         case "error":
             issue = control.error.map(Issue.raw) ?? .localized("终端错误")
             if usesSSH, phase == .opening {
                 connectionFailure = SSHConnectionFailure(raw: control.error, traceID: sshRequestTraceID)
+                let failure = RecentSSHFailures.failure(raw: control.error, traceID: sshRequestTraceID)
+                reportSSHOpenResult(failure.map(RecentSSHFailures.Outcome.failed) ?? .ignored)
             }
         case "shutdown":
             phase = .draining
@@ -530,6 +537,7 @@ final class TerminalSession: Identifiable {
         guard phase != .closed else { return }
         visible = false
         phase = .closed
+        reportSSHOpenResult(.ignored)
         view.terminal.commandConnectionClosed()
         updateCommands()
         view.cancelPendingCopy()
@@ -547,6 +555,12 @@ final class TerminalSession: Identifiable {
         pending.removeAll()
         pendingBytes = 0
         nextSize = nil
+    }
+
+    private func reportSSHOpenResult(_ outcome: RecentSSHFailures.Outcome) {
+        let callback = onSSHOpenResult
+        onSSHOpenResult = nil
+        callback?(outcome)
     }
 
     @discardableResult
