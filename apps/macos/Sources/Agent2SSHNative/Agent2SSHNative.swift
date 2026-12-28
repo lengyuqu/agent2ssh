@@ -434,12 +434,23 @@ struct MainWindow: View {
         lifecycle?.showMainWindow()
         if request.openTerminal, let session = source.terminal {
             session.focus()
-            // The wizard can still own focus until its window finishes closing.
-            DispatchQueue.main.async {
-                guard source.isPresentedService, source.terminal === session,
-                      let window = session.view.window, window.isKeyWindow,
-                      window.firstResponder === window, window.attachedSheet == nil else { return }
-                session.focus()
+            // Closing the wizard can reset the main window's responder after
+            // the terminal view mounts. Wait for activation and the first layout
+            // to settle, without taking focus back from another field or pane.
+            Task { @MainActor [weak source, weak session] in
+                for _ in 0..<12 {
+                    do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+                    guard let source, let session, source.isPresentedService,
+                          source.hostReveal?.id == request.id, source.tabs.displayed,
+                          source.terminal === session, !session.isClosed,
+                          !source.isCommandPaletteOpen else { return }
+                    guard let window = session.view.window, window.isKeyWindow else { continue }
+                    guard window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
+                    let responder = window.firstResponder
+                    if responder === session.view { continue }
+                    guard responder == nil || responder === window || responder === window.contentView else { return }
+                    session.focus()
+                }
             }
         }
     }
