@@ -411,6 +411,7 @@ public sealed partial class MainWindow
         SyncTerminalControls();
         ApplyLayout();
         SyncFiles();
+        SyncGrips();
         if (!remotePage)
         {
             LayoutTerminal(force: true);
@@ -425,9 +426,11 @@ public sealed partial class MainWindow
     private void SyncTerminalControls()
     {
         bool offline = currentPane == null;
-        TitleLabel.Text = currentPane?.TargetLabel ?? (offlineDemoOpen ? "离线终端演示" : "工作区");
-        TerminalLayoutHost.Visibility = FootStatus.Visibility = TerminalContentVisible ? Visibility.Visible : Visibility.Collapsed;
+        TerminalLayoutHost.Visibility = TerminalContentVisible ? Visibility.Visible : Visibility.Collapsed;
+        FootStatus.Visibility = TerminalContentVisible && AttentionBar.Visibility != Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
         demoSurface.Visibility = OfflineDemoBanner.Visibility = offline && offlineDemoOpen ? Visibility.Visible : Visibility.Collapsed;
+        UpdateResidentTarget();
         BytesLabel.Text = offline ? "输入字节" : "SSH";
         Reload.Visibility = Alternate.Visibility = Events.Visibility = offline && offlineDemoOpen ? Visibility.Visible : Visibility.Collapsed;
         SplitTerminal.Visibility = Disconnect.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;

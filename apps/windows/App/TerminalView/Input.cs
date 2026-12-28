@@ -280,19 +280,25 @@ public sealed partial class MainWindow
                 return;
             }
         }
-        if (terminal == null || composing || !AcceptInput) return;
-        if (e.Key == VirtualKey.F6)
-        {
-            e.Handled = true;
-            if (focused) HostsTab.Focus(FocusState.Keyboard); else FocusTerminal();
-            return;
-        }
-        if (e.Key == VirtualKey.F11)
+        if (e.Key == VirtualKey.F11 && !LayoutInputBlocked)
         {
             e.Handled = true;
             Fullscreen(Full, new RoutedEventArgs());
             return;
         }
+        if (e.Key == VirtualKey.F6 && !LayoutInputBlocked)
+        {
+            e.Handled = true;
+            if (remotePage || terminal == null || !AcceptInput) LayoutButton.Focus(FocusState.Keyboard);
+            else if (focused)
+            {
+                var chrome = ResidentTarget.Visibility == Visibility.Visible ? ResidentTarget : LayoutButton;
+                chrome.Focus(FocusState.Keyboard);
+            }
+            else FocusTerminal();
+            return;
+        }
+        if (terminal == null || composing || !AcceptInput) return;
         if (!focused) return;
         if (ctrl && shift && e.Key is VirtualKey.C or VirtualKey.V)
         {

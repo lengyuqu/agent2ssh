@@ -27,12 +27,6 @@ internal static class LayoutRegionInfo
 {
     internal static readonly LayoutRegion[] All = Enum.GetValues<LayoutRegion>();
 
-    /// <summary>Only large panels/bars stay collapsible; toolbars, navigation, tabs and status stay visible.</summary>
-    internal static bool IsCollapsible(LayoutRegion region) => region is
-        LayoutRegion.Side or LayoutRegion.Headers or LayoutRegion.Files or LayoutRegion.Queue or LayoutRegion.Review;
-
-    internal static readonly LayoutRegion[] Collapsible = All.Where(IsCollapsible).ToArray();
-
     internal static string Title(LayoutRegion region) => region switch
     {
         LayoutRegion.Nav => "功能导航",
@@ -59,9 +53,8 @@ internal static class LayoutRegionInfo
     internal static LayoutRegion? Parent(LayoutRegion region) => region switch
     {
         LayoutRegion.Hosts => LayoutRegion.Side,
-        LayoutRegion.FileBar or LayoutRegion.Local or LayoutRegion.Remote or LayoutRegion.Queue => LayoutRegion.Files,
+        LayoutRegion.FileBar or LayoutRegion.Local or LayoutRegion.Remote => LayoutRegion.Files,
         LayoutRegion.Gate => LayoutRegion.Review,
-        LayoutRegion.Activity or LayoutRegion.Audit => LayoutRegion.Review,
         _ => null
     };
 }
@@ -76,23 +69,18 @@ internal sealed class LayoutModePreferences
 
     // System.Text.Json serializes public members only; these types stay internal to the app.
     public Dictionary<LayoutRegion, RegionState> Regions { get; set; } = new();
-    public double SidebarWidth { get; set; }
-    public double FileHeight { get; set; }
+    public double SidebarWidth { get; set; } = double.NaN;
+    public double FileHeight { get; set; } = double.NaN;
     public bool EdgePeek { get; set; } = true;
     public Dictionary<string, bool> CollapsedGroups { get; set; } = new(StringComparer.Ordinal);
 
     internal RegionState this[LayoutRegion region]
     {
-        get => Regions.TryGetValue(region, out var state)
-            ? (!LayoutRegionInfo.IsCollapsible(region) && state == RegionState.Off ? RegionState.On : state)
-            : (LayoutRegionInfo.IsCollapsible(region) ? RegionState.Off : RegionState.On);
-        set => Regions[region] = !LayoutRegionInfo.IsCollapsible(region) && value == RegionState.Off
-            ? RegionState.On
-            : value;
+        get => Regions.GetValueOrDefault(region);
+        set => Regions[region] = value;
     }
 
-    internal bool Shows(LayoutRegion region) =>
-        !LayoutRegionInfo.IsCollapsible(region) || this[region] != RegionState.Off;
+    internal bool Shows(LayoutRegion region) => this[region] != RegionState.Off;
     internal bool Condensed(LayoutRegion region) => this[region] == RegionState.Compact;
 
     internal static LayoutModePreferences Defaults(LayoutMode mode)
@@ -106,46 +94,32 @@ internal sealed class LayoutModePreferences
         return set;
     }
 
-    /// <summary>
-    /// Toolbars, navigation, tabs and status stay visible in every mode; only the five large
-    /// panels/bars (Side, Headers, Files, Queue, Review) collapse.
-    /// "简" is <see cref="RegionState.Compact"/>.
-    /// </summary>
-    internal static RegionState Default(LayoutMode mode, LayoutRegion region)
+    internal static RegionState Default(LayoutMode mode, LayoutRegion region) => mode switch
     {
-        if (!LayoutRegionInfo.IsCollapsible(region))
-        {
-            if (mode == LayoutMode.Compact && region is LayoutRegion.Tabs or LayoutRegion.Local or LayoutRegion.Remote)
-                return RegionState.Compact;
-            return RegionState.On;
-        }
-        if (mode == LayoutMode.Focus) return RegionState.Off;
-        if (mode == LayoutMode.Compact)
-        {
-            return region == LayoutRegion.Headers ? RegionState.Compact : RegionState.Off;
-        }
-        return region is LayoutRegion.Files or LayoutRegion.Review ? RegionState.Off : RegionState.On;
-    }
+        LayoutMode.Focus => RegionState.Off,
+        LayoutMode.Compact => region is LayoutRegion.Tabs or LayoutRegion.Headers or LayoutRegion.Local or LayoutRegion.Remote
+            ? RegionState.Compact
+            : RegionState.Off,
+        _ => region is LayoutRegion.Files or LayoutRegion.Review ? RegionState.Off : RegionState.On
+    };
 
-    internal void Clamp()
+    internal void Clamp(LayoutMode mode)
     {
-        SidebarWidth = double.IsFinite(SidebarWidth) ? Math.Clamp(SidebarWidth, MinimumSidebar, MaximumSidebar) : 250;
-        FileHeight = double.IsFinite(FileHeight) ? Math.Clamp(FileHeight, MinimumFileHeight, MaximumFileHeight) : .40;
+        SidebarWidth = double.IsFinite(SidebarWidth)
+            ? Math.Clamp(SidebarWidth, MinimumSidebar, MaximumSidebar)
+            : mode == LayoutMode.Compact ? 210 : 250;
+        FileHeight = double.IsFinite(FileHeight)
+            ? Math.Clamp(FileHeight, MinimumFileHeight, MaximumFileHeight)
+            : mode == LayoutMode.Compact ? .36 : .40;
         CollapsedGroups ??= new(StringComparer.Ordinal);
         foreach (var key in CollapsedGroups.Keys.ToArray())
             if (string.IsNullOrWhiteSpace(key)) CollapsedGroups.Remove(key);
         Regions ??= new();
-        foreach (var region in LayoutRegionInfo.All)
-            if (!Regions.ContainsKey(region)) Regions[region] = Default(LayoutMode.Standard, region);
         foreach (var region in Regions.Keys.ToArray())
             if (!Enum.IsDefined(region)) Regions.Remove(region);
-        foreach (var region in Regions.Keys.ToArray())
-        {
-            if (!Enum.IsDefined(Regions[region]))
-                Regions[region] = LayoutRegionInfo.IsCollapsible(region) ? RegionState.Off : RegionState.On;
-            else if (!LayoutRegionInfo.IsCollapsible(region) && Regions[region] == RegionState.Off)
-                Regions[region] = RegionState.On;
-        }
+        foreach (var region in LayoutRegionInfo.All)
+            if (!Regions.TryGetValue(region, out var state) || !Enum.IsDefined(state))
+                Regions[region] = Default(mode, region);
     }
 }
 
@@ -219,15 +193,14 @@ internal sealed class LayoutPreferences
     {
         if (!Enum.IsDefined(LastMode)) LastMode = LayoutMode.Standard;
         if (FocusSource is not (LayoutMode.Standard or LayoutMode.Compact)) FocusSource = LayoutMode.Standard;
-        if (LastMode == LayoutMode.Focus && FocusSource == LayoutMode.Focus) FocusSource = LayoutMode.Standard;
         Standard ??= LayoutModePreferences.Defaults(LayoutMode.Standard);
         Compact ??= LayoutModePreferences.Defaults(LayoutMode.Compact);
         Focus ??= LayoutModePreferences.Defaults(LayoutMode.Focus);
         HostDisplayFields ??= new();
         HostDisplayFields.RemoveWhere(field => !Enum.IsDefined(field));
-        Standard.Clamp();
-        Compact.Clamp();
-        Focus.Clamp();
+        Standard.Clamp(LayoutMode.Standard);
+        Compact.Clamp(LayoutMode.Compact);
+        Focus.Clamp(LayoutMode.Focus);
     }
 }
 
@@ -297,7 +270,7 @@ internal sealed class LayoutStore
             recovered.Notice = "布局文件来自更新的版本，已回到标准布局";
             return recovered;
         }
-        // Version 0 had no stored layout; every missing switch is filled from the Windows matrix.
+        // Keep stored choices, including Off. A missing entry uses the default of its own mode.
         preferences.Normalize();
         return preferences;
     }

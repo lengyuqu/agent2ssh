@@ -264,7 +264,8 @@ public sealed partial class MainWindow : Window
         bool enter = AppWindow.Presenter.Kind != AppWindowPresenterKind.FullScreen;
         AppWindow.SetPresenter(enter ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
         FullIcon.Glyph = enter ? "\uE73F" : "\uE740";
-        FocusTerminal();
+        UpdateTitlePresentation();
+        ClampTabStripWidth();
     }
 
     private void ShowFailure(Exception ex)

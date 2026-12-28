@@ -11,6 +11,7 @@ public sealed partial class TerminalFilesView : UserControl
     private MainWindow? owner;
 
     private bool singleBrowser, remoteBrowser = true;
+    private bool showFileToolbar = true;
 
     public TerminalFilesView()
     {
@@ -73,7 +74,11 @@ public sealed partial class TerminalFilesView : UserControl
         singleBrowser = narrow;
         // Move focus before the switch itself disappears.
         if (!narrow && FileBrowserSwitch.FocusState != FocusState.Unfocused)
-            (remoteBrowser ? FileRemotePath : FileLocalPath).Focus(FocusState.Programmatic);
+        {
+            var path = remoteBrowser ? FileRemotePath : FileLocalPath;
+            if (!path.Focus(FocusState.Programmatic))
+                (remoteBrowser ? FileRemoteList : FileLocalList).Focus(FocusState.Programmatic);
+        }
         ApplyBrowserLayout();
     }
 
@@ -90,6 +95,62 @@ public sealed partial class TerminalFilesView : UserControl
         Grid.SetColumnSpan(RemoteFileBrowser, singleBrowser ? 2 : 1);
         FileBrowserSwitch.Visibility = singleBrowser ? Visibility.Visible : Visibility.Collapsed;
         FileBrowserSwitch.Content = remoteBrowser ? "远端 · 切到本机" : "本机 · 切到远端";
+        UpdateFileHeaderLayout();
+    }
+
+    private void UpdateFileHeaderLayout()
+    {
+        FileHeaderRow.Visibility = showFileToolbar || singleBrowser ? Visibility.Visible : Visibility.Collapsed;
+        FileExpand.Visibility = SharedFilesButton.Visibility = FileMore.Visibility =
+            showFileToolbar ? Visibility.Visible : Visibility.Collapsed;
+        FileCollapsedTarget.Visibility = FileHeaderRow.Visibility == Visibility.Visible
+            ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    internal void ApplyLayoutPreferences(LayoutModePreferences preferences)
+    {
+        showFileToolbar = preferences.Shows(LayoutRegion.FileBar);
+        UpdateFileHeaderLayout();
+        LocalBrowserControls.Visibility = preferences.Shows(LayoutRegion.Local) ? Visibility.Visible : Visibility.Collapsed;
+        RemoteBrowserControls.Visibility = preferences.Shows(LayoutRegion.Remote) ? Visibility.Visible : Visibility.Collapsed;
+        LocalConfirmedPath.Visibility = preferences.Shows(LayoutRegion.Local) ? Visibility.Collapsed : Visibility.Visible;
+        RemoteConfirmedPath.Visibility = preferences.Shows(LayoutRegion.Remote) ? Visibility.Collapsed : Visibility.Visible;
+        SetPathDensity(FileLocalPath, preferences.Condensed(LayoutRegion.Local));
+        SetPathDensity(FileRemotePath, preferences.Condensed(LayoutRegion.Remote));
+        if (!showFileToolbar) FileMoreFlyout.Hide();
+    }
+
+    private static void SetPathDensity(TextBox path, bool compact)
+    {
+        if (compact)
+        {
+            path.MinHeight = 28;
+            path.Padding = new Thickness(6, 2, 6, 2);
+        }
+        else
+        {
+            path.ClearValue(MinHeightProperty);
+            path.ClearValue(PaddingProperty);
+        }
+    }
+
+    internal void PaintLayoutSummary(string target, TerminalFileBrowser local, TerminalFileBrowser remote)
+    {
+        if (FileCollapsedTarget.Text != target)
+        {
+            FileCollapsedTarget.Text = target;
+            ToolTipService.SetToolTip(FileCollapsedTarget, target);
+        }
+        PaintConfirmedPath(LocalConfirmedPath, "本机", local);
+        PaintConfirmedPath(RemoteConfirmedPath, "远端", remote);
+    }
+
+    private static void PaintConfirmedPath(TextBlock caption, string side, TerminalFileBrowser browser)
+    {
+        string path = $"{side} · {(browser.HasListing ? browser.Path : "尚未读取目录")}";
+        if (caption.Text == path) return;
+        caption.Text = path;
+        ToolTipService.SetToolTip(caption, path);
     }
 
     private void ExpandFilesPanel(object sender, RoutedEventArgs e)

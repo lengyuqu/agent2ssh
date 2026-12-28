@@ -129,6 +129,9 @@
                     MinWidth="0" TextChanging="FilePathChanging" AutomationProperties.Name="本机目录"/>
                 <Button x:Name="FileLocalGo" x:FieldModifier="internal" Grid.Column="2" Padding="6,3" FontSize="12" Content="前往" Tag="local" Click="FileGo"/>
             </Grid>
+            <TextBlock x:Name="LocalConfirmedPath" Text="本机 · 尚未读取目录" Visibility="Collapsed"
+                       FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"
+                       Margin="8,0,0,0" AutomationProperties.AutomationId="LocalConfirmedPath"/>
             <Grid Grid.Row="1" ColumnSpacing="4" Margin="8,0,11,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -190,6 +193,9 @@
                                             </Button.Flyout>
                                         </Button>
             </Grid>
+            <TextBlock x:Name="RemoteConfirmedPath" Text="远端 · 尚未读取目录" Visibility="Collapsed"
+                       FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"
+                       Margin="8,0,0,0" AutomationProperties.AutomationId="RemoteConfirmedPath"/>
             <Grid Grid.Row="1" ColumnSpacing="4" Margin="8,0,11,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -278,8 +284,17 @@
                         AutomationProperties.AutomationId="FileBatchDetail"/>
                 </Grid>
             </StackPanel>
-            <TextBlock Grid.Row="2" x:Name="FileStatus" x:FieldModifier="internal" TextTrimming="CharacterEllipsis"
-                Foreground="{StaticResource Text2Brush}" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+            <Grid Grid.Row="2" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="FileCollapsedTarget" MaxWidth="220" Visibility="Collapsed"
+                           FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.AutomationId="FileCollapsedTarget"/>
+                <TextBlock Grid.Column="1" x:Name="FileStatus" x:FieldModifier="internal" TextTrimming="CharacterEllipsis"
+                    Foreground="{StaticResource Text2Brush}" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+            </Grid>
         </Grid>
                     <Grid x:Name="AdvancedSftpOverlay" x:FieldModifier="internal" Grid.RowSpan="3" Grid.ColumnSpan="2" Visibility="Collapsed"
                           Background="{StaticResource Canvas0Brush}" AutomationProperties.AutomationId="AdvancedSftpOverlay"/>

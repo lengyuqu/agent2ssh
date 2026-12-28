@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace Agent2SSHNative;
 
@@ -51,10 +52,16 @@ public sealed partial class MainWindow
     {
         if (WorkspaceTransfersButton == null || closed) return;
         int active = WorkspaceTransferModel.ActiveCount(workspaceSerial.Values, managedBatches.Runs);
-        WorkspaceTransfersButton.Visibility = workspaceSerial.Count != 0 || managedBatches.Runs.Count != 0 ||
-            client?.Supports("sftp.managed_transfers") == true ? Visibility.Visible : Visibility.Collapsed;
+        bool available = workspaceSerial.Count != 0 || managedBatches.Runs.Count != 0 ||
+            client?.Supports("sftp.managed_transfers") == true;
+        bool queueShown = QueueStrip.Visibility == Visibility.Visible;
+        WorkspaceTransfersButton.Visibility = available && queueShown ? Visibility.Visible : Visibility.Collapsed;
+        ResidentTransfer.Visibility = available && !queueShown ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceTransfersButton.Content = active == 0 ? "传输队列" : $"传输队列 ({active})";
+        ResidentTransfer.Content = active == 0 ? "传输" : $"传输 {active}";
         AutomationProperties.SetHelpText(WorkspaceTransfersButton, $"运行中 {active} 个批次");
+        AutomationProperties.SetName(ResidentTransfer, $"打开传输队列，运行中 {active} 个批次");
+        ToolTipService.SetToolTip(ResidentTransfer, $"传输队列 · 运行中 {active} 个批次");
         if (!workspaceQueueOpen) return;
         WorkspaceDaemonJobs.Visibility = client?.Supports("sftp.managed_transfers") == true
             ? Visibility.Visible : Visibility.Collapsed;
@@ -91,6 +98,18 @@ public sealed partial class MainWindow
         }
         WorkspaceQueueEmpty.Visibility = workspaceSerial.Count == 0 && managedBatches.Runs.Count == 0
             ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OpenResidentTransfers(object sender, RoutedEventArgs e) => ShowWorkspaceTransfers();
+
+    private void ShowWorkspaceTransfers()
+    {
+        var anchor = WorkspaceTransfersButton.Visibility == Visibility.Visible ? WorkspaceTransfersButton : ResidentTransfer;
+        if (anchor.Visibility != Visibility.Visible) return;
+        WorkspaceTransferFlyout.ShowAt(anchor, new FlyoutShowOptions
+        {
+            Placement = anchor == ResidentTransfer ? FlyoutPlacementMode.BottomEdgeAlignedRight : FlyoutPlacementMode.TopEdgeAlignedRight
+        });
     }
 
     private WorkspaceTransferCard MakeWorkspaceTransferCard(Guid id, bool managed)

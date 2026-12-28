@@ -19,33 +19,31 @@ internal static class LayoutTests
             throw new InvalidDataException($"{name} expected=[{expected}] actual=[{actual}]");
     }
 
-    /// <summary>Default matrix: only Side, Headers, Files, Queue, Review collapse; toolbars/nav/tabs/status stay visible.</summary>
+    /// <summary>All seventeen switches have a default for every mode.</summary>
     private static void DefaultMatrix()
     {
         var standard = LayoutModePreferences.Defaults(LayoutMode.Standard);
         var compact = LayoutModePreferences.Defaults(LayoutMode.Compact);
         var focus = LayoutModePreferences.Defaults(LayoutMode.Focus);
 
-        Equal("five collapsible regions", 5, LayoutRegionInfo.Collapsible.Length);
-
+        Equal("seventeen switches", 17, LayoutRegionInfo.All.Length);
         foreach (var region in LayoutRegionInfo.All)
         {
-            if (!LayoutRegionInfo.IsCollapsible(region))
-            {
-                Equal($"standard {region}", RegionState.On, standard[region]);
-                Equal($"focus {region}", RegionState.On, focus[region]);
-                var expectedCompact = region is LayoutRegion.Tabs or LayoutRegion.Local or LayoutRegion.Remote
-                    ? RegionState.Compact
-                    : RegionState.On;
-                Equal($"compact {region}", expectedCompact, compact[region]);
-                continue;
-            }
             var expectedStandard = region is LayoutRegion.Files or LayoutRegion.Review ? RegionState.Off : RegionState.On;
-            var expectedCollapsibleCompact = region == LayoutRegion.Headers ? RegionState.Compact : RegionState.Off;
+            var expectedCompact = region is LayoutRegion.Tabs or LayoutRegion.Headers or LayoutRegion.Local or LayoutRegion.Remote
+                ? RegionState.Compact
+                : RegionState.Off;
             Equal($"standard {region}", expectedStandard, standard[region]);
-            Equal($"compact {region}", expectedCollapsibleCompact, compact[region]);
+            Equal($"compact {region}", expectedCompact, compact[region]);
             Equal($"focus {region}", RegionState.Off, focus[region]);
+
+            focus[region] = RegionState.On;
+            Check(focus.Shows(region), $"can expand {region}");
+            focus[region] = RegionState.Off;
+            Check(!focus.Shows(region), $"can collapse {region}");
         }
+        Check(WorkspaceLayout.TitleHeight(LayoutMode.Focus) < WorkspaceLayout.TitleHeight(LayoutMode.Compact),
+            "focus reclaims title space even with no open session");
 
         // Sizes follow the Windows table, not the shared one.
         Equal("standard sidebar", 250d, standard.SidebarWidth);
@@ -80,7 +78,7 @@ internal static class LayoutTests
         Equal("compact queue kept", RegionState.On, layout.Compact[LayoutRegion.Queue]);
         Equal("compact width kept", 288d, layout.Compact.SidebarWidth);
         Equal("focus headers untouched", RegionState.Off, layout.Focus[LayoutRegion.Headers]);
-        Equal("focus tabs always visible", RegionState.On, layout.Focus[LayoutRegion.Tabs]);
+        Equal("focus tabs untouched", RegionState.Off, layout.Focus[LayoutRegion.Tabs]);
 
         // Focus with no recorded source falls back to standard.
         var fresh = LayoutPreferences.Defaults();
@@ -106,21 +104,22 @@ internal static class LayoutTests
         Equal("focus survives", RegionState.On, layout.Focus[LayoutRegion.Files]);
     }
 
-    /// <summary>Parent and child switches are stored separately; non-collapsible toolbars cannot turn off.</summary>
+    /// <summary>Parent visibility leaves each child preference intact.</summary>
     private static void ParentChildIndependent()
     {
         var set = LayoutModePreferences.Defaults(LayoutMode.Standard);
         set[LayoutRegion.Files] = RegionState.Off;
-        // Non-collapsible child toolbars ignore Off so they stay ready once their parent reopens.
         set[LayoutRegion.Local] = RegionState.Off;
-        Equal("parent off", RegionState.Off, set[LayoutRegion.Files]);
-        Equal("non-collapsible child stays on", RegionState.On, set[LayoutRegion.Local]);
-        Check(set.Shows(LayoutRegion.Tabs) && set.Shows(LayoutRegion.Tools) && set.Shows(LayoutRegion.Nav), "always visible toolbars stay on");
+        Check(set.Shows(LayoutRegion.Remote), "remote toolbar has its separate choice");
+        Check(set.Shows(LayoutRegion.Queue), "workspace transfer queue is independent of panel");
         set[LayoutRegion.Files] = RegionState.On;
-        Equal("child still on", RegionState.On, set[LayoutRegion.Local]);
+        Equal("local toolbar stays off", RegionState.Off, set[LayoutRegion.Local]);
+        Equal("local toolbar parent", LayoutRegion.Files, LayoutRegionInfo.Parent(LayoutRegion.Local));
         Equal("hosts parent", LayoutRegion.Side, LayoutRegionInfo.Parent(LayoutRegion.Hosts));
         Equal("gate parent", LayoutRegion.Review, LayoutRegionInfo.Parent(LayoutRegion.Gate));
-        Equal("nav root", null, LayoutRegionInfo.Parent(LayoutRegion.Nav));
+        Equal("queue root", null, LayoutRegionInfo.Parent(LayoutRegion.Queue));
+        Equal("activity root", null, LayoutRegionInfo.Parent(LayoutRegion.Activity));
+        Equal("audit root", null, LayoutRegionInfo.Parent(LayoutRegion.Audit));
     }
 
     /// <summary>Sizes clamp, unknown ids are dropped and missing entries are filled.</summary>
@@ -129,12 +128,12 @@ internal static class LayoutTests
         var set = LayoutModePreferences.Defaults(LayoutMode.Standard);
         set.SidebarWidth = 5000;
         set.FileHeight = -3;
-        set.Clamp();
+        set.Clamp(LayoutMode.Standard);
         Equal("sidebar clamped high", LayoutModePreferences.MaximumSidebar, set.SidebarWidth);
         Equal("file height clamped low", LayoutModePreferences.MinimumFileHeight, set.FileHeight);
         set.SidebarWidth = 1;
         set.FileHeight = 9;
-        set.Clamp();
+        set.Clamp(LayoutMode.Standard);
         Equal("sidebar clamped low", LayoutModePreferences.MinimumSidebar, set.SidebarWidth);
         Equal("file height clamped high", LayoutModePreferences.MaximumFileHeight, set.FileHeight);
 
@@ -189,15 +188,36 @@ internal static class LayoutTests
         Equal("sparse entries", 17, sparse.Compact.Regions.Count);
         Equal("sparse width default", 210d, sparse.Compact.SidebarWidth);
 
-        // Out-of-range sizes are clamped and legacy Off non-collapsible toolbars normalize to On.
-        File.WriteAllText(store.Path, "{\"Version\":1,\"LastMode\":\"Standard\",\"Standard\":{\"SidebarWidth\":900,\"FileHeight\":0.01,\"Regions\":{\"Tabs\":\"Off\",\"Tools\":\"Off\",\"Nav\":\"Off\",\"Files\":\"Off\"}}}");
-        var clamped = store.Load();
-        Equal("clamped width", 320d, clamped.Standard.SidebarWidth);
-        Equal("clamped height", .26d, clamped.Standard.FileHeight);
-        Equal("legacy tabs normalized", RegionState.On, clamped.Standard[LayoutRegion.Tabs]);
-        Equal("legacy tools normalized", RegionState.On, clamped.Standard[LayoutRegion.Tools]);
-        Equal("legacy nav normalized", RegionState.On, clamped.Standard[LayoutRegion.Nav]);
-        Equal("collapsible files preserved", RegionState.Off, clamped.Standard[LayoutRegion.Files]);
+        // Old explicit choices survive, while entries missing from a partial mode use its own matrix.
+        File.WriteAllText(store.Path, """
+            {
+              "Version": 1, "LastMode": "Focus", "FocusSource": "Compact",
+              "Standard": { "SidebarWidth": 900, "FileHeight": 0.01,
+                "Regions": { "Tabs": "Off", "Tools": "Off", "Nav": "Off", "Queue": "On", "999": 1 } },
+              "Compact": { "Regions": { "Foot": "On", "Tabs": "Off", "Side": 99 } },
+              "Focus": { "Regions": { "Review": "On", "Tools": "Off" } }
+            }
+            """);
+        var legacy = store.Load();
+        Equal("clamped width", 320d, legacy.Standard.SidebarWidth);
+        Equal("clamped height", .26d, legacy.Standard.FileHeight);
+        Equal("legacy tabs preserved", RegionState.Off, legacy.Standard[LayoutRegion.Tabs]);
+        Equal("legacy tools preserved", RegionState.Off, legacy.Standard[LayoutRegion.Tools]);
+        Equal("legacy nav preserved", RegionState.Off, legacy.Standard[LayoutRegion.Nav]);
+        Equal("legacy queue preserved", RegionState.On, legacy.Standard[LayoutRegion.Queue]);
+        Equal("unknown region removed", 17, legacy.Standard.Regions.Count);
+        Equal("partial mode width", 210d, legacy.Compact.SidebarWidth);
+        Equal("partial mode height", .36d, legacy.Compact.FileHeight);
+        Equal("missing compact headers", RegionState.Compact, legacy.Compact[LayoutRegion.Headers]);
+        Equal("invalid compact side replaced from matrix", RegionState.Off, legacy.Compact[LayoutRegion.Side]);
+        Equal("missing focus nav", RegionState.Off, legacy.Focus[LayoutRegion.Nav]);
+        Equal("legacy focus review preserved", RegionState.On, legacy.Focus[LayoutRegion.Review]);
+        Equal("legacy focus tools preserved", RegionState.Off, legacy.Focus[LayoutRegion.Tools]);
+        Check(store.Save(legacy), "legacy choices save");
+        var upgraded = store.Load();
+        Equal("legacy tabs stay off on next start", RegionState.Off, upgraded.Standard[LayoutRegion.Tabs]);
+        Equal("legacy focus returns to compact", LayoutMode.Compact, upgraded.ExitFocus());
+        Equal("legacy compact foot restored after exit", RegionState.On, upgraded.Compact[LayoutRegion.Foot]);
 
         // An unwritable location keeps the in-memory layout and reports it.
         string blocked = Path.Combine(root, "blocked-" + Guid.NewGuid().ToString("N"));
@@ -245,6 +265,6 @@ internal static class LayoutTests
         {
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
         }
-        Console.WriteLine("PASS W00 layout defaults, mode round trip, scoped reset and storage recovery");
+        Console.WriteLine("PASS WUX-16 all seventeen layout regions, mode memory, scoped reset and legacy storage");
     }
 }

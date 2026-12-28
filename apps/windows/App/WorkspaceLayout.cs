@@ -12,9 +12,12 @@ internal enum WorkspaceHostState { Waiting, Loading, Failed, Empty, Configured }
 internal static class WorkspaceLayout
 {
     internal const double HostDockWidth = 940;
+    internal const double NavigationWidth = 60;
 
-    internal static bool ReviewNeedsOverlay(double rootWidth, double dockedSidebarWidth) =>
-        rootWidth - 64 - dockedSidebarWidth < 900;
+    internal static double TitleHeight(LayoutMode mode) => mode == LayoutMode.Focus ? 36 : 40;
+
+    internal static bool ReviewNeedsOverlay(double rootWidth, double navigationWidth, double dockedSidebarWidth) =>
+        rootWidth - navigationWidth - dockedSidebarWidth < 900;
 
     internal static bool Shows(WorkspaceOverlay overlay, LayoutRegion region, bool narrow, bool preferred) =>
         overlay.Region == region || (!narrow && preferred);

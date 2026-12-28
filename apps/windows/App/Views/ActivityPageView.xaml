@@ -141,10 +141,10 @@
                                     <ComboBox Grid.Column="3" x:Name="AuditResult" x:FieldModifier="internal" SelectionChanged="AuditResultChanged"
                                               AutomationProperties.AutomationId="AuditResult" AutomationProperties.Name="本地结果筛选"/>
                                 </Grid>
-                                <TextBlock x:Name="AuditStatus" x:FieldModifier="internal" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                           AutomationProperties.AutomationId="AuditStatus" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>
                             <StackPanel Grid.Row="1" Spacing="5">
+                                <TextBlock x:Name="AuditStatus" x:FieldModifier="internal" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="AuditStatus" AutomationProperties.LiveSetting="Polite"/>
                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                     <Button x:Name="AuditColumnsButton" x:FieldModifier="internal" Content="显示列" AutomationProperties.AutomationId="AuditColumns">
                                         <Button.Flyout><MenuFlyout/></Button.Flyout>

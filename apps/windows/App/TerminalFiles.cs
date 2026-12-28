@@ -87,12 +87,6 @@ public sealed partial class MainWindow
         FilesToggle.IsEnabled = !remotePage && currentPane is { } active && (active.IsLocal || active.CanReturn);
         FilesToggle.Content = currentPane is { IsLocal: false } ? "登记服务文件" :
             transfers == 0 ? "文件" : $"文件 ({transfers})";
-        // The transfer summary stays reachable after the panel or the strip collapses.
-        if (ResidentTransfer != null && mode == LayoutMode.Focus)
-        {
-            ResidentTransfer.Text = transfers == 0 ? "" : $"传输 {transfers}";
-            ResidentTransfer.Visibility = transfers == 0 ? Visibility.Collapsed : Visibility.Visible;
-        }
         if (currentPane is not { IsLocal: true } tab || remotePage || !filesShown)
         {
             FilesPanel.Visibility = Visibility.Collapsed;
@@ -189,6 +183,7 @@ public sealed partial class MainWindow
         {
             FileTarget.Text = $"文件 · {tab.Label} · {tab.Host.Address}";
             ToolTipService.SetToolTip(FileTarget, FileTarget.Text);
+            TerminalFilesViewHost.PaintLayoutSummary(FileTarget.Text, files.Local, files.Remote);
             FileFilter.Text = files.Filter;
             ShowHiddenFiles.IsChecked = files.ShowHidden;
             PaintBrowser(files, files.Local, FileLocalList, FileLocalPath, switched);

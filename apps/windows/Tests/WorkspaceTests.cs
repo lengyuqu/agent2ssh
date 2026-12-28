@@ -52,8 +52,10 @@ internal static class WorkspaceTests
                   layout.Shows(LayoutRegion.Side) == preferred,
                 $"Narrow and wide rendering preserve dock preference in {mode}");
         }
-        Check(WorkspaceLayout.ReviewNeedsOverlay(970, 250) && !WorkspaceLayout.ReviewNeedsOverlay(970, 0),
+        Check(WorkspaceLayout.ReviewNeedsOverlay(970, 60, 250) && !WorkspaceLayout.ReviewNeedsOverlay(970, 60, 0),
             "Review docking reserves room for a docked host sidebar");
+        Check(WorkspaceLayout.ReviewNeedsOverlay(940, 60, 0) && !WorkspaceLayout.ReviewNeedsOverlay(940, 0, 0),
+            "Review docking only reserves rail width when the rail is shown");
         Check(WorkspaceOverlay.Peek(LayoutRegion.Files).IsPeek, "Hover stores a temporary file preview");
     }
 
