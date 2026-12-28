@@ -21,6 +21,17 @@ internal static class RegisteredTerminalTests
         Check(terminal.IsBound && RegisteredTerminalTarget.Refusal(binding) == null, "full binding enables the terminal");
         Check(terminal.Matches(terminal with { Host = host with { Group = "new-group" },
             Route = new([host with { Tags = ["test"] }, jump], [proxy]) }), "display changes preserve the same PTY target");
+        var newer = terminal with { Binding = binding with
+        {
+            Local = local with { UptimeSecs = 25 },
+            Peer = remote with { UptimeSecs = 24 }
+        } };
+        Check(terminal.Matches(newer) && newer.Matches(terminal),
+            "a live PTY matches the same target in both earlier and later directory snapshots");
+        Check(!newer.Binding.SameTarget(binding), "a fresh chronological read still rejects regressed uptime");
+        Check(!terminal.Matches(terminal with { Binding = binding with { Local = local with { Pid = 3 } } }) &&
+              !terminal.Matches(terminal with { Binding = binding with { Peer = remote with { ConfigDir = "changed" } } }),
+            "process identity and configuration path must match");
         Check(!terminal.Matches(terminal with { Binding = binding with { Alias = "west" } }), "different registrations do not share a PTY");
         Check(!terminal.Matches(terminal with { Binding = binding with { Registry = registry with { Revision = new string('b', 64) } } }),
             "different registry revisions do not share a PTY");
