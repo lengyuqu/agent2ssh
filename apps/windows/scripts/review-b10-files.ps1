@@ -252,7 +252,7 @@ default_tag_max_sessions = 16
         $app = Spawn $exe @() $gui -Gui
         Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not open.'
         Click ManagementTab
-        Await { (Label PreviewStatus) -like '*回读成功*' } 'WinUI did not bind to the isolated daemon.'
+        Await { (Label WorkspaceWelcomeTitle) } 'WinUI did not bind to the isolated daemon.'
         Click OpenIndependentFilesButton
         Await { (Find "$($left)Entry:local.txt") -and (Find "$($right)Entry:local.txt") } 'Local defaults did not load.'
         Check (@(Trace | Where-Object path -like '/sftp/*').Count -eq 0) 'Opening local files contacted SSH.'

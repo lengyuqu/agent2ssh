@@ -475,7 +475,7 @@ default_tag_max_sessions = 16
         }
     }
     if ($hw -eq [IntPtr]::Zero -or !$window) { throw 'No WinUI window' }
-    Wait-Review { (Get-Label PreviewStatus) -like '*回读成功*' } 'WinUI startup' 25
+    Wait-Review { (Get-Label WorkspaceWelcomeTitle) } 'WinUI startup' 25
     Write-Host "PASS UI app launched pid=$($app.Id)"
 
     # ── Open host live-a terminal ───────────────────────────────────────────────

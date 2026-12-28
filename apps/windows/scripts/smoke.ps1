@@ -19,6 +19,32 @@ function Find-Control($Window, [string]$Id) {
     $Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
+function Start-OfflinePreview($Process) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($timer.Elapsed.TotalSeconds -lt 20) {
+        $Process.Refresh()
+        if ($Process.HasExited) { throw "Early exit: $($Process.ExitCode)" }
+        if ($Process.MainWindowHandle -ne [IntPtr]::Zero) {
+            $window = [System.Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+            $menu = Find-Control $window 'PageMenu'
+            if ($menu -and (Find-Control $window 'WorkspaceWelcomeTitle')) {
+                if (Find-Control $window 'OfflineDemoBanner') { throw 'Offline demo was opened at startup' }
+                $menu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $item = $null
+                for ($i = 0; $i -lt 35 -and !$item; $i++) {
+                    Start-Sleep -Milliseconds 100
+                    $item = Find-Control $window 'OpenOfflineDemo'
+                }
+                if (!$item) { throw 'Offline demo menu item unavailable' }
+                $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 120
+    }
+    throw 'Timed out waiting for the workspace'
+}
+
 function Wait-Preview($Process, [int]$Count, [switch]$MissingLibrary) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 20) {
@@ -48,6 +74,7 @@ function New-IsolatedProcess([string]$Name) {
     $info.UseShellExecute = $false
     $info.Environment['PATH'] = "$env:WINDIR\System32;$env:WINDIR"
     $info.Environment['AGENT2SSH_CONFIG_DIR'] = Join-Path $work 'profile'
+    $info.Environment['AGENT2SSH_LAYOUT_DIR'] = Join-Path $work 'layout'
     $info.Environment['AGENT2SSH_DAEMON_ADDR'] = "127.0.0.1:$fixtureDaemonPort"
     foreach ($key in @($info.Environment.Keys)) {
         if ($key -like 'DOTNET_*' -or $key -like 'NUGET_*') { [void]$info.Environment.Remove($key) }
@@ -83,7 +110,9 @@ try {
         }
         $app = [Diagnostics.Process]::Start((New-IsolatedProcess 'Agent2SSHNative.exe'))
         try {
+            Start-OfflinePreview $app
             $window = Wait-Preview $app 1 -MissingLibrary:$missing
+            if (!(Find-Control $window 'OfflineDemoBanner')) { throw 'Offline preview badge unavailable' }
             if (!$missing) {
                 foreach ($file in 'ghostty-vt.dll','coreclr.dll','Microsoft.UI.Xaml.dll','Microsoft.Graphics.Canvas.dll') {
                     $module = $app.Modules | Where-Object ModuleName -EQ $file

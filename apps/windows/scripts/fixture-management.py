@@ -22,7 +22,12 @@ class Interactive(paramiko.ServerInterface):
         self.shell = threading.Event()
 
     def get_allowed_auths(self, username):
-        return "keyboard-interactive"
+        return "password" if username == "fixture-password" else "keyboard-interactive"
+
+    def check_auth_password(self, username, password):
+        if username == "fixture-password" and password == "fixture-saved-pass":
+            return paramiko.AUTH_SUCCESSFUL
+        return paramiko.AUTH_FAILED
 
     def check_auth_interactive(self, username, submethods):
         if username != "fixture-2fa":

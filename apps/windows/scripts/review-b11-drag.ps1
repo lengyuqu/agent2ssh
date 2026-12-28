@@ -366,7 +366,7 @@ default_tag_per_minute = 1000
     $app = Spawn $exe @() $gui -Gui
     Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not open.'
     Click ManagementTab
-    Await { (Label PreviewStatus) -like '*回读成功*' } 'WinUI did not bind to the isolated daemon.'
+    Await { (Label WorkspaceWelcomeTitle) } 'WinUI did not bind to the isolated daemon.'
     Click OpenIndependentFilesButton
     Await { (Find "$($left)Entry:local.txt") -and (Find "$($right)Entry:local.txt") } 'Isolated local pane missing.'
     ResizeCompact

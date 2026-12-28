@@ -117,7 +117,7 @@ function Test-TerminalTabs {
     Invoke-Button TerminalTab
     Send-Keys '^{TAB}'
     if ((Read-PtyId 'w3-two') -ne $fourth) { throw 'Ctrl+Tab did not select the next tab' }
-    Select-TerminalTab DemoTab
+    Select-TerminalTab TerminalOfflineTab
     [void]$app.CloseMainWindow()
     Wait-Ui 350
     Invoke-Button PrimaryButton

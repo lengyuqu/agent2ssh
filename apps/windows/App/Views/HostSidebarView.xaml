@@ -4,8 +4,9 @@
     <UserControl.Resources>
             <DataTemplate x:Key="SidebarHostTemplate">
                 <StackPanel Spacing="2" Padding="2,4">
-                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="13"
-                               Foreground="{StaticResource Text1Brush}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource Text1Brush}"
+                               SizeChanged="HostAliasSizeChanged" DataContextChanged="HostAliasDataChanged"
+                               AutomationProperties.AutomationId="SidebarHostAlias"/>
                     <TextBlock Text="{Binding Detail}" FontFamily="Cascadia Mono" FontSize="11"
                                Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                     <TextBlock Text="{Binding Attributes}" Visibility="{Binding AttributeVisibility}" FontSize="10.5"
@@ -127,7 +128,13 @@
                            AutomationProperties.AutomationId="HostEmpty"/>
                 <ListView Grid.Row="1" x:Name="HostList" x:FieldModifier="internal" SelectionMode="Single" DoubleTapped="DoubleOpen"
                           SelectionChanged="ChooseHost" ItemTemplate="{StaticResource SidebarHostTemplate}"
-                          ContainerContentChanging="HostRowChanged" AutomationProperties.Name="本机 SSH 主机列表"/>
+                          ContainerContentChanging="HostRowChanged" AutomationProperties.Name="本机 SSH 主机列表">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                </ListView>
             </Grid>
             <!-- PW04: the batch bar replaces the single-host actions while multi-select is on,
                  so a batch delete is never one click away from an accidental single open. -->
@@ -161,27 +168,52 @@
                     </Button.Flyout>
                 </Button>
             </Grid>
-            <Grid Grid.Row="3" x:Name="HostSingleBar" x:FieldModifier="internal" ColumnSpacing="5">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <Button x:Name="OpenHost" x:FieldModifier="internal" Click="OpenSelected" Style="{StaticResource PrimaryButtonStyle}"
-                        HorizontalAlignment="Stretch" Content="打开终端" IsEnabled="False"/>
-                <Button Grid.Column="1" x:Name="OpenHostNewTab" x:FieldModifier="internal" Click="OpenSelectedInNewTab" Padding="9,5" Content="新标签" IsEnabled="False"/>
-                <Button Grid.Column="2" x:Name="OpenHostSplit" x:FieldModifier="internal" Content="分屏 ▾" Padding="9,5" IsEnabled="False"
-                        AutomationProperties.Name="在当前标签分屏">
-                        <Button.Flyout>
-                            <MenuFlyout>
-                                <MenuFlyoutItem Text="向右分屏" Tag="right" Click="SplitSelectedHost"
-                                                AutomationProperties.AutomationId="SplitSelectedRight"/>
-                                <MenuFlyoutItem Text="向下分屏" Tag="below" Click="SplitSelectedHost"
-                                                AutomationProperties.AutomationId="SplitSelectedBelow"/>
-                            </MenuFlyout>
-                        </Button.Flyout>
-                </Button>
-            </Grid>
+            <StackPanel Grid.Row="3" x:Name="HostSingleBar" x:FieldModifier="internal" Spacing="6">
+                <Grid x:Name="HostSelectionDetail" x:FieldModifier="internal" ColumnSpacing="4"
+                      Visibility="Collapsed" AutomationProperties.AutomationId="HostSelectionDetail">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="92">
+                        <StackPanel Spacing="2">
+                            <TextBlock x:Name="HostSelectionAlias" x:FieldModifier="internal" FontSize="13" FontWeight="SemiBold"
+                                       TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                       AutomationProperties.AutomationId="HostSelectionAlias"/>
+                            <TextBlock x:Name="HostSelectionAddress" x:FieldModifier="internal" FontSize="11" FontFamily="Cascadia Mono"
+                                       Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                       AutomationProperties.AutomationId="HostSelectionAddress"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <Button Grid.Column="1" x:Name="HostEditSelected" x:FieldModifier="internal" Click="EditHost"
+                            Style="{StaticResource GhostButtonStyle}" Padding="6,2" VerticalAlignment="Top"
+                            ToolTipService.ToolTip="编辑所选主机" AutomationProperties.Name="编辑所选主机"
+                            AutomationProperties.AutomationId="HostEditSelected">
+                        <FontIcon Glyph="&#xE70F;" FontSize="12"/>
+                    </Button>
+                </Grid>
+                <Grid ColumnSpacing="5">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="OpenHost" x:FieldModifier="internal" Click="OpenSelected" Style="{StaticResource PrimaryButtonStyle}"
+                            HorizontalAlignment="Stretch" Content="连接" IsEnabled="False" AutomationProperties.AutomationId="OpenHost"/>
+                    <Button Grid.Column="1" x:Name="OpenHostNewTab" x:FieldModifier="internal" Click="OpenSelectedInNewTab" Padding="9,5" Content="新标签" IsEnabled="False"/>
+                    <Button Grid.Column="2" x:Name="OpenHostSplit" x:FieldModifier="internal" Content="分屏 ▾" Padding="9,5" IsEnabled="False"
+                            AutomationProperties.Name="在当前标签分屏">
+                            <Button.Flyout>
+                                <MenuFlyout>
+                                    <MenuFlyoutItem Text="向右分屏" Tag="right" Click="SplitSelectedHost"
+                                                    AutomationProperties.AutomationId="SplitSelectedRight"/>
+                                    <MenuFlyoutItem Text="向下分屏" Tag="below" Click="SplitSelectedHost"
+                                                    AutomationProperties.AutomationId="SplitSelectedBelow"/>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                    </Button>
+                </Grid>
+            </StackPanel>
             <StackPanel Grid.Row="4" Spacing="3">
                 <TextBlock x:Name="HostManagementNotice" x:FieldModifier="internal" Foreground="{StaticResource Text1Brush}" FontSize="12" TextWrapping="Wrap"
                            AutomationProperties.LiveSetting="Polite"

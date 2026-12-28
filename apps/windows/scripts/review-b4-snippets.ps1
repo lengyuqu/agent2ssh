@@ -330,7 +330,7 @@ ttl_secs = 90
             $app.MainWindowHandle -ne [IntPtr]::Zero
         } 'Candidate WinUI window did not open'
         $main = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-        Await { (Ui-Text PreviewStatus) -like '*回读成功*' } 'Candidate WinUI did not initialize'
+        Await { (Ui-Text WorkspaceWelcomeTitle) } 'Candidate WinUI did not initialize'
         Await { (Ui-Text Service) -match "\b$($daemonHealth.pid)\b" } 'Candidate did not discover the fixture daemon' 30
         Open-Snippets
 

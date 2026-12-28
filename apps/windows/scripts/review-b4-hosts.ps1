@@ -222,7 +222,7 @@ function Start-App {
         $app.MainWindowHandle -ne [IntPtr]::Zero
     } 'Candidate WinUI window did not open'
     $script:window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    Wait-Until { (Label PreviewStatus) -like '*回读成功*' } 'Candidate UI did not initialize'
+    Wait-Until { (Label WorkspaceWelcomeTitle) } 'Candidate UI did not initialize'
     Resize-App 1200
 }
 function Ensure-Sidebar {

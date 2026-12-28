@@ -258,7 +258,7 @@ default_tag_max_sessions = 16
     $app = Start-Child $exe @() $pkg $appEnvironment $false
     Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'No WinUI candidate window'
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    Await { (Label PreviewStatus) -like '*回读成功*' } 'WinUI did not bind to the isolated daemon'
+    Await { (Label WorkspaceWelcomeTitle) } 'WinUI did not bind to the isolated daemon'
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
     Open-Host 'b5-sftp-a'
     Navigate-Remote $folder

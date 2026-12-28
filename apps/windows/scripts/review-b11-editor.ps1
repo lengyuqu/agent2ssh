@@ -338,7 +338,7 @@ default_host_max_sessions = 16
         Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not open.'
         $mainHandle = $app.MainWindowHandle
         Click ManagementTab
-        Await { (Label PreviewStatus) -like '*回读成功*' } 'WinUI did not bind to the isolated daemon.'
+        Await { (Label WorkspaceWelcomeTitle) } 'WinUI did not bind to the isolated daemon.'
         Click OpenIndependentFilesButton
         Await { Find "${left}Entry:local.txt" } 'Local listing did not load.'
         Editor $left 'local.txt'

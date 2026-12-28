@@ -11,7 +11,7 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    private sealed record Item(HostEntry Host, string Detail, string Attributes)
+    internal sealed record Item(HostEntry Host, string Detail, string Attributes)
     {
         public string Name => Host.Name;
         public string Label => $"{Host.Name}  {Detail}" + (Attributes.Length == 0 ? "" : $" · {Attributes}");
@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     }
 
     private bool SidebarOverlays => Root.ActualWidth < WorkspaceLayout.HostDockWidth;
-    private bool sidebarOpen => WorkspaceLayout.Shows(overlay, LayoutRegion.Side,
+    private bool sidebarOpen => !ShowingFirstUse && WorkspaceLayout.Shows(overlay, LayoutRegion.Side,
         SidebarOverlays, ModePreferences.Shows(LayoutRegion.Side));
 
     private void ToggleHostSidebar(object sender, RoutedEventArgs e) =>
@@ -28,6 +28,11 @@ public sealed partial class MainWindow
 
     private void SetHostSidebar(bool open, bool focusSearch = false)
     {
+        if (ShowingFirstUse)
+        {
+            FocusWorkspaceAction();
+            return;
+        }
         SetWorkspaceSidebar(LayoutRegion.Side, open);
         if (open)
         {
@@ -402,10 +407,13 @@ public sealed partial class MainWindow
         {
             args.ItemContainer.ContextFlyout = null;
             ToolTipService.SetToolTip(args.ItemContainer, null);
+            args.ItemContainer.ClearValue(AutomationProperties.NameProperty);
+            args.ItemContainer.ClearValue(AutomationProperties.HelpTextProperty);
             return;
         }
         if (args.Item is not Item item) return;
         AutomationProperties.SetName(args.ItemContainer, item.Label);
+        AutomationProperties.SetHelpText(args.ItemContainer, "来源 · 本机");
         ToolTipService.SetToolTip(args.ItemContainer, item.Label);
         var menu = new MenuFlyout();
         var open = new MenuFlyoutItem();
@@ -445,7 +453,7 @@ public sealed partial class MainWindow
         menu.Opening += (_, _) =>
         {
             bool existing = FindTerminalTab(item.Host) != null;
-            open.Text = existing ? "返回终端" : "打开终端";
+            open.Text = existing ? "返回终端" : "连接";
             open.IsEnabled = existing || CanOpenNewTerminal();
             newTab.IsEnabled = CanOpenNewTerminal();
             right.IsEnabled = below.IsEnabled = newTab.IsEnabled && currentPane is { IsLocal: true };

@@ -237,7 +237,8 @@ public sealed partial class MainWindow
         try { MountTerminalPane(source, profile, split, right, topologyRoute, topologyInstance); }
         catch (Exception ex)
         {
-            if (sidebarOpen) HostManagementNotice.Text = ex.Message;
+            if (!remotePage && !TerminalContentVisible) WorkspaceHostNotice.Text = ex.Message;
+            else if (sidebarOpen) HostManagementNotice.Text = ex.Message;
             else Bytes.Text = ex.Message;
         }
     }
@@ -248,6 +249,7 @@ public sealed partial class MainWindow
         VtSession? vt = null;
         try
         {
+            if (version.Length == 0) (version, _) = Ghostty.Inspect();
             vt = new VtSession(columns, rows);
             var px = Math.Max(1u, cellWidthPx);
             var py = Math.Max(1u, cellHeightPx);
@@ -407,6 +409,7 @@ public sealed partial class MainWindow
         if (tab != null) UpdateTabHeader(tab);
         ReplaceTerminalInput();
         SyncTerminalControls();
+        ApplyLayout();
         SyncFiles();
         if (!remotePage)
         {
@@ -422,9 +425,11 @@ public sealed partial class MainWindow
     private void SyncTerminalControls()
     {
         bool offline = currentPane == null;
-        TitleLabel.Text = currentPane?.TargetLabel ?? "离线终端";
+        TitleLabel.Text = currentPane?.TargetLabel ?? (offlineDemoOpen ? "离线终端演示" : "工作区");
+        TerminalLayoutHost.Visibility = FootStatus.Visibility = TerminalContentVisible ? Visibility.Visible : Visibility.Collapsed;
+        demoSurface.Visibility = OfflineDemoBanner.Visibility = offline && offlineDemoOpen ? Visibility.Visible : Visibility.Collapsed;
         BytesLabel.Text = offline ? "输入字节" : "SSH";
-        Reload.Visibility = Alternate.Visibility = Events.Visibility = offline ? Visibility.Visible : Visibility.Collapsed;
+        Reload.Visibility = Alternate.Visibility = Events.Visibility = offline && offlineDemoOpen ? Visibility.Visible : Visibility.Collapsed;
         SplitTerminal.Visibility = Disconnect.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;
         if (!offline) Disconnect.Content = remote!.State switch
         {
@@ -511,6 +516,8 @@ public sealed partial class MainWindow
             if (tab.PreviousState != state)
             {
                 tab.PreviousState = state;
+                if (tab.IsLocal && tab.Source == client && state is (PtyState.Connected or PtyState.Streaming))
+                    RememberRecentHost(tab.Source, tab.Host);
                 if (state == PtyState.Closed)
                 {
                     tab.Files.Remote.Reading?.Cancel();
