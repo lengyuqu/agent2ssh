@@ -93,8 +93,10 @@ private struct RemoteDaemonPanel: View {
                         RemoteRegistryManagementView(registry: registry, onChange: { store.invalidateRegistry() })
                             .disabled(store.busy)
                             .task { await registry.refresh() }
-                            .onChange(of: registry.snapshot) { _, snapshot in
-                                if let snapshot { workflow.updateServiceAvailability(snapshot) }
+                            .task(id: registry.snapshot?.revision) {
+                                if registry.snapshot != nil {
+                                    await workflow.refreshServiceAvailability(afterConfigurationChange: true)
+                                }
                             }
                         if let service = store.service {
                             remoteDetails(service).disabled(registry.busy)

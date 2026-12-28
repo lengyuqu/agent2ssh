@@ -89,7 +89,16 @@ struct HostEditor: View {
             && (!switchingTarget || confirmed)
     }
 
+    private var portError: String? {
+        switch draft.portValue {
+        case .empty, .valid: nil
+        case .invalidCharacters: L("端口只能包含数字（0–9）。请输入 1–65535。")
+        case .outOfRange: L("端口需在 1–65535 之间。")
+        }
+    }
+
     var body: some View {
+        let portGuidance = portError ?? L("留空使用默认端口 22，或输入 1–65535。")
         VStack(alignment: .leading, spacing: 0) {
             Text(draft.original == nil ? L("新增主机") : L("编辑主机")).font(.title2.bold())
                 .padding([.top, .horizontal], 18)
@@ -101,7 +110,14 @@ struct HostEditor: View {
                     TextField(L("别名"), text: $draft.profile.name).accessibilityIdentifier("editor-name")
                     TextField(L("地址"), text: $draft.profile.host).accessibilityIdentifier("editor-address")
                     TextField(L("用户名"), text: optional(\.user)).accessibilityIdentifier("editor-user")
-                    TextField(L("端口（默认 22）"), text: $draft.port).accessibilityIdentifier("editor-port")
+                    TextField(L("端口（默认 22）"), text: $draft.port)
+                        .help(portGuidance)
+                        .accessibilityHint(portGuidance)
+                        .accessibilityIdentifier("editor-port")
+                    if let portError {
+                        Text(portError).font(.caption).foregroundStyle(.red)
+                            .accessibilityIdentifier("editor-port-error")
+                    }
                     HStack {
                         TextField(workspace.remoteServiceName == nil ? L("私钥路径") : L("远程服务上的私钥路径"),
                                   text: optional(\.keyPath)).accessibilityIdentifier("editor-key")
@@ -219,6 +235,8 @@ struct HostEditor: View {
                     .accessibilityIdentifier("editor-cancel")
                 Button(L("保存")) { save() }.keyboardShortcut(.defaultAction)
                     .disabled(!canSave)
+                    .help(portError ?? "")
+                    .accessibilityHint(portError ?? "")
                     .accessibilityIdentifier("editor-save")
             }.padding(18)
         }
