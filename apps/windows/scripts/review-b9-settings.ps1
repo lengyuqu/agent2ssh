@@ -242,21 +242,14 @@ function Set-Label([string]$value) {
 function App-Windows {
     [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, (Property pid $app.Id))
 }
+. "$PSScriptRoot/review-settings-navigation.ps1"
 function Open-Desktop {
     $script:app = Spawn $exe @() $local -relay
     Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start.'
     $script:main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    Invoke-Element (Ready $main ManagementTab)
-    # Initial discovery replaces the review connection and closes overlays. Wait for the
-    # management page to report the fixture PID before opening its settings overlay.
-    $managementReady = Property name "daemon $($local.health.pid)"
-    Await { $null -ne (Find $main $managementReady) } 'Management did not finish loading the fixture daemon.'
-    Await { $node = Ui $main OpenSettingsButton; $node -and !$node.Current.IsOffscreen } 'The settings entry is unavailable.'
-    Invoke-Element (Ready $main OpenSettingsButton)
-    Await {
-        $overlay = Ui $main SettingsOverlay
-        $overlay -and !$overlay.Current.IsOffscreen -and $overlay.Current.BoundingRectangle.Width -gt 100
-    } 'The settings overlay did not become visible.'
+    Await { Test-ReviewSettingsFixtureReady $main } 'WinUI did not finish loading the fixture daemon.'
+    Open-ReviewSettingsPage $main "远程服务" services
+    Await { $node = Ui $main DiagnosticsVersion; $node -and $node.Current.Name -like "*PID $($local.health.pid)" } 'Diagnostics did not report the fixture daemon.'
     $settings = @{}
     Await {
         $overlay = Ui $main SettingsOverlay

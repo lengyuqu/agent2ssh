@@ -337,9 +337,8 @@ default_host_max_sessions = 16
         $app = Spawn $exe @() $gui -Gui
         Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not open.'
         $mainHandle = $app.MainWindowHandle
-        Click ManagementTab
         Await { (Label WorkspaceWelcomeTitle) } 'WinUI did not bind to the isolated daemon.'
-        Click OpenIndependentFilesButton
+        Click IndependentFilesTab
         Await { Find "${left}Entry:local.txt" } 'Local listing did not load.'
         Editor $left 'local.txt'
         Edit $edited

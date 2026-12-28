@@ -326,11 +326,9 @@ token = "$($peer.token)"
         $app.MainWindowHandle -ne [IntPtr]::Zero
     } 'Candidate did not open WinUI'
     $main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    Invoke-Ui $main ManagementTab
-    Wait-Until { $null -ne (Ui $main ManagementTabs) } 'Missing management tabs'
-    $diagnostics = (Ui $main ManagementTabs).FindAll([Windows.Automation.TreeScope]::Children,
-        [Windows.Automation.Condition]::TrueCondition) | Where-Object { $_.Current.Name -like '*诊断*' } | Select-Object -First 1
-    $diagnostics.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    . "$PSScriptRoot/review-settings-navigation.ps1"
+    Wait-Until { Test-ReviewSettingsFixtureReady $main } 'WinUI did not finish loading the fixture daemon.'
+    Open-ReviewSettingsPage $main "诊断" Page_diagnostics
     Invoke-Ui $main DiagnosticsServiceMonitor
     $found = @{ window = $null }
     Wait-Until {

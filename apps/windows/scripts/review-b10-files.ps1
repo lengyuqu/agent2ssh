@@ -251,9 +251,8 @@ default_tag_max_sessions = 16
         $gui = $isolated.Clone(); $gui.AGENT2SSH_DAEMON_ADDR = "127.0.0.1:$proxy"
         $app = Spawn $exe @() $gui -Gui
         Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not open.'
-        Click ManagementTab
         Await { (Label WorkspaceWelcomeTitle) } 'WinUI did not bind to the isolated daemon.'
-        Click OpenIndependentFilesButton
+        Click IndependentFilesTab
         Await { (Find "$($left)Entry:local.txt") -and (Find "$($right)Entry:local.txt") } 'Local defaults did not load.'
         Check (@(Trace | Where-Object path -like '/sftp/*').Count -eq 0) 'Opening local files contacted SSH.'
         Await { (Find IndependentFilesRefreshHosts).Current.IsEnabled } 'Host inventory did not settle.'

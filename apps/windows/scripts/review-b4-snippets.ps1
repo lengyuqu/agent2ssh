@@ -243,10 +243,9 @@ function Select-ListRow([string]$id, [string]$name) {
         return $false
     } "No row $name in $id"
 }
+. "$PSScriptRoot/review-settings-navigation.ps1"
 function Open-Snippets {
-    Click ManagementTab
-    $list = Ui 'SnippetList'
-    if (!$list -or $list.Current.IsOffscreen) { Select-Combo ManagementSectionPicker '命令片段' }
+    Open-ReviewSettingsPage $main "命令片段" Page_snippets
     Await { Enabled SnippetCreate } 'Snippet management not ready'
 }
 function Open-Run {
@@ -420,7 +419,7 @@ ttl_secs = 90
         Close-Run $run '放弃草稿'
         Verify-Stage stale-definition 1 0 @()
         $null = Api '/snippets' POST $saved
-        Click ManagementRefresh
+        Click SettingsRefresh
         Pass 'Definition read-back invalidated the stale preview before dispatch'
 
         $null = Relay reset
@@ -431,6 +430,7 @@ ttl_secs = 90
         $approval = Api '/approvals' | Where-Object { $_.status -eq 'pending' -and $_.command -like '*B4_DENY*' }
         Click SnippetRunClose $run
         Await { (Ui-Text SnippetRunStatus $run) -like '*仍在途*' } 'In-flight result protection missing'
+        Close-ReviewSettings $main
         Click ApprovalsTab
         Click "Reject-$($approval.id)"
         Await { (Api '/approvals' | Where-Object id -eq $approval.id).status -eq 'rejected' } 'The UI did not reject the intended approval'
@@ -473,6 +473,7 @@ ttl_secs = 90
         Pass 'Response dropped after execution; reopening preserved the notice and nothing replayed'
 
         $null = Relay reset
+        Close-ReviewSettings $main
         if ((Ui-Text HostsTab) -ne '主机侧栏已展开') { Click HostsTab }
         Select-ListRow HostList $hostA
         Click OpenHost
