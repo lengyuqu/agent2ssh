@@ -79,7 +79,8 @@ public sealed partial class MainWindow
             TitleBrandText.Visibility = TitleSlash.Visibility = remotePage ? Visibility.Visible : Visibility.Collapsed;
             TitleLeft.Visibility = mode == LayoutMode.Focus && !nav ? Visibility.Collapsed : Visibility.Visible;
             ResidentTarget.Visibility = terminal && !tabsShown ? Visibility.Visible : Visibility.Collapsed;
-            TitleLabel.Visibility = ResidentTarget.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+            TitleLabel.Visibility = remotePage || (tabsShown && TerminalContentVisible)
+                ? Visibility.Visible : Visibility.Collapsed;
             ToolsRow.Height = new GridLength(tools ? compact ? 34 : 38 : 0);
             QueueRow.Height = new GridLength(queue ? compact ? 32 : 34 : 0);
             FootRow.Height = new GridLength(foot ? 28 : 0);

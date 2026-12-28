@@ -397,7 +397,19 @@ public sealed partial class MainWindow
             }
             finally { rebuildingHosts = false; }
         }
-        if (!batchMode) browsedHost = (HostList.SelectedItem as Item)?.Host.Name;
+        if (!batchMode)
+        {
+            browsedHost = (HostList.SelectedItem as Item)?.Host.Name;
+            // A result located by Save or the palette is temporary. Do not leave
+            // its name above a different selection or write back filter changes.
+            if (locatedHost != null && browsedHost != null && locatedHost != browsedHost)
+            {
+                if (HostManagementNotice.Text == $"已保存 {locatedHost}")
+                    HostManagementNotice.Text = "";
+                locatedHost = null;
+                DispatcherQueue.TryEnqueue(() => { if (!closed && locatedHost == null) RebuildList(); });
+            }
+        }
         UpdateOpenHost();
     }
 

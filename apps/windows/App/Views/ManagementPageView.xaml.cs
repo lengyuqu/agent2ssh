@@ -33,7 +33,13 @@ public sealed partial class ManagementPageView : UserControl
         ManagementShortcuts.Visibility = ActualWidth >= 550 ? Visibility.Visible : Visibility.Collapsed;
         ManagementSectionPicker.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
         if (header != null)
+        {
             header.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            // The previous/next buttons also participate in measuring this row.
+            if (VisualTreeHelper.GetParent(header) is Grid { Name: "PivotLayoutElement" } grid &&
+                grid.RowDefinitions.Count > 0)
+                grid.RowDefinitions[0].Height = compact ? new GridLength(0) : GridLength.Auto;
+        }
         if (toPicker) ManagementSectionPicker.Focus(FocusState.Programmatic);
         if (toTabs) ManagementTabs.Focus(FocusState.Programmatic);
     }
