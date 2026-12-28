@@ -526,6 +526,12 @@ final class LayoutPreferences {
         save()
     }
 
+    /// The focus shortcut enters the mode or restores the profile it came from.
+    func toggleFocus() {
+        if mode == .focus { leaveFocus() }
+        else { select(.focus) }
+    }
+
     /// Leaves focus for the mode the user came from. A cold start that never
     /// recorded a source falls back to standard.
     func leaveFocus() {

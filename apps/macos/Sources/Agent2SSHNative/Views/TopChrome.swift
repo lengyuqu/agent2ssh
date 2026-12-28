@@ -42,62 +42,145 @@ struct TopChrome: View {
     let toggleApprovals: () -> Void
     let leaveFocus: () -> Void
     var openMcpOperations: () -> Void = {}
+    var relatedNavigation: RelatedNavigation?
+    var focusToolsOpen = false
+    var toggleFocusTools: () -> Void = {}
     @State private var gatePopoverOpen = false
 
     private var mode: LayoutMode { layout.mode }
-    private var density: LayoutDensity { mode.density }
+    private var showsTools: Bool { mode != .focus || focusToolsOpen }
 
     var body: some View {
-        HStack(spacing: 10) {
-            // Space for the system window buttons, which float over the strip.
-            Color.clear.frame(width: 70)
-            Button(action: toggleSidebar) {
-                Image(systemName: "sidebar.left").frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .help(layout.shown(.side) ? L("收起主机侧栏  ⌥⌘S") : L("显示主机侧栏  ⌥⌘S"))
-            .accessibilityLabel(layout.shown(.side) ? L("收起主机侧栏") : L("显示主机侧栏"))
-            .accessibilityIdentifier("toggle-hosts")
-
-            Text("Agent2SSH")
-                .font(.system(size: density == .compact ? 13 : 14, weight: .semibold))
-                .lineLimit(1)
-            pages
-
-            Spacer(minLength: 6)
-            if workspace.gate?.paused == true { pausedBadge }
-            // The full posture is a standing risk, so its badge lives in the same
-            // strip as the paused-gate badge: this row is mounted in every layout
-            // mode and every fold state, which is the only way "you are in full"
-            // can be true of a window whose sidebar and footer are both folded.
-            if workspace.approvalMode.showsFullWarning { fullModeBadge }
-            Button(action: openMcpOperations) {
-                HStack(spacing: 4) {
-                    Image(systemName: "puzzlepiece.extension")
-                    if density != .compact { Text(L("MCP 工具")) }
+        Group {
+            if mode == .standard {
+                ViewThatFits(in: .horizontal) {
+                    strip(showLabels: true)
+                    strip(showLabels: false)
                 }
-                .font(.system(size: 12))
-                .fixedSize()
+            } else {
+                strip(showLabels: false)
             }
-            .buttonStyle(.plain)
-            .help(L("浏览 MCP 操作目录"))
-            .accessibilityLabel(L("浏览 MCP 操作目录"))
-            .accessibilityIdentifier("mcp-operations-open")
-            approvalsButton
-            modeButton
-            if mode == .focus { exitFocusButton }
-            settingsButton
         }
-        .padding(.horizontal, 10)
         .frame(height: stripHeight)
         .background(NativeAppColors.chrome)
         .overlay(alignment: .bottom) { Divider() }
-        // Declared as a container so the strip's own id stays on the group:
-        // applied to a plain stack, the identifier propagates to every child and
-        // overwrites theirs, which is how `fold-nav` and the page buttons lost
-        // their ids in the live accessibility tree.
+        .popover(isPresented: $paletteOpen, arrowEdge: .bottom) {
+            LayoutPalette(layout: layout)
+        }
+        // Keep the strip's identifier separate from the child controls.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("top-chrome")
+    }
+
+    private func strip(showLabels: Bool) -> some View {
+        HStack(spacing: 10) {
+            // The traffic lights float over this strip in the hidden title bar.
+            Color.clear.frame(width: 70)
+            if showsTools {
+                sidebarButton
+                pages(showLabels: showLabels)
+                relatedNavigation
+            } else {
+                focusTarget
+            }
+            Spacer(minLength: 6)
+            if workspace.gate?.paused == true { pausedBadge(showLabel: showLabels) }
+            if workspace.approvalMode.showsFullWarning { fullModeBadge(showLabel: showLabels) }
+            approvalsButton
+            if showsTools {
+                filesButton
+                mcpButton(showLabel: showLabels)
+                modeButton(showLabel: showLabels)
+                settingsButton
+            }
+            if mode == .focus {
+                focusToolsButton
+                exitFocusButton
+            }
+        }
+        .padding(.horizontal, 10)
+    }
+
+    private var sidebarButton: some View {
+        Button(action: toggleSidebar) {
+            Image(systemName: "sidebar.left").frame(width: 24, height: 24)
+        }
+        .buttonStyle(.plain)
+        .help(layout.shown(.side) ? L("收起主机侧栏  ⌥⌘S") : L("显示主机侧栏  ⌥⌘S"))
+        .accessibilityLabel(layout.shown(.side) ? L("收起主机侧栏") : L("显示主机侧栏"))
+        .accessibilityIdentifier("toggle-hosts")
+    }
+
+    private var focusTarget: some View {
+        HStack(spacing: 6) {
+            Image(systemName: page.icon)
+                .accessibilityHidden(true)
+            if page == .terminal, let session = workspace.terminal {
+                Text(session.title)
+                    .fontWeight(.semibold)
+                    .truncationMode(.middle)
+                    .help(session.address)
+                    .accessibilityIdentifier("terminal-host")
+                Text(session.status)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("terminal-status")
+                if session.recordingId != nil && !session.isClosed {
+                    Image(systemName: "record.circle")
+                        .foregroundStyle(.red)
+                        .help(L("录制中"))
+                        .accessibilityLabel(L("录制中"))
+                }
+            } else {
+                Text(page.title).fontWeight(.semibold)
+                Text(workspace.available ? L("本地服务已连接") : workspace.status)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("daemon-status")
+            }
+        }
+        .font(.system(size: 12))
+        .lineLimit(1)
+    }
+
+    private var filesButton: some View {
+        Button {
+            let selected = workspace.remoteWorkflow.active ?? workspace
+            selected.fileBrowser.open(selected)
+        } label: {
+            Image(systemName: "folder").frame(width: 24, height: 24)
+        }
+        .buttonStyle(.plain)
+        .disabled(workspace.remoteWorkflow.busy || workspace.remoteWorkflow.needsReselection)
+        .help(L("文件管理"))
+        .accessibilityLabel(L("文件管理"))
+        .accessibilityIdentifier("open-independent-files")
+    }
+
+    private func mcpButton(showLabel: Bool) -> some View {
+        Button(action: openMcpOperations) {
+            HStack(spacing: 4) {
+                Image(systemName: "puzzlepiece.extension")
+                if showLabel { Text(L("MCP 工具")) }
+            }
+            .font(.system(size: 12))
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .help(L("浏览 MCP 操作目录"))
+        .accessibilityLabel(L("浏览 MCP 操作目录"))
+        .accessibilityIdentifier("mcp-operations-open")
+    }
+
+    private var focusToolsButton: some View {
+        let title = focusToolsOpen ? L("收起导航与工具") : L("展开导航与工具")
+        return Button(action: toggleFocusTools) {
+            Image(systemName: focusToolsOpen ? "ellipsis.circle.fill" : "ellipsis.circle")
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("focus-toggle-tools")
     }
 
     private var stripHeight: CGFloat {
@@ -108,7 +191,7 @@ struct TopChrome: View {
         }
     }
 
-    private var pages: some View {
+    private func pages(showLabels: Bool) -> some View {
         HStack(spacing: 2) {
             ForEach(ConsolePage.allCases) { destination in
                 let active = page == destination
@@ -119,7 +202,7 @@ struct TopChrome: View {
                     HStack(spacing: 5) {
                         Image(systemName: destination.icon)
                             .font(.system(size: 12, weight: .medium))
-                        if density != .compact {
+                        if showLabels {
                             Text(destination.title).font(.system(size: 13))
                         }
                         if destination == .credentials, credentialsWaiting > 0 {
@@ -127,8 +210,8 @@ struct TopChrome: View {
                                 .font(.caption2.monospacedDigit())
                         }
                     }
-                    .padding(.horizontal, density == .compact ? 8 : 10)
-                    .frame(height: density == .compact ? 26 : 28)
+                    .padding(.horizontal, showLabels ? 10 : 8)
+                    .frame(height: showLabels ? 28 : 26)
                     .foregroundStyle(active ? Color.primary : Color.secondary)
                     .background(active ? NativeAppColors.selected(fallback: .primary.opacity(0.09)) : .clear,
                                 in: RoundedRectangle(cornerRadius: 6))
@@ -145,13 +228,13 @@ struct TopChrome: View {
 
     /// Shown only while execution is paused. Opens the shared confirmation
     /// popover so a single click never resumes execution without confirmation.
-    private var pausedBadge: some View {
+    private func pausedBadge(showLabel: Bool) -> some View {
         Button {
             gatePopoverOpen.toggle()
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "pause.fill").font(.system(size: 10))
-                if density != .compact {
+                if showLabel {
                     Text(L("执行已暂停 · 恢复")).font(.system(size: 11))
                 }
             }
@@ -175,11 +258,11 @@ struct TopChrome: View {
     /// Clicking it does **not** switch back on its own — that would be a silent
     /// mode change from a badge. It asks the panel to open, where leaving `full`
     /// is one visible, confirmable action.
-    private var fullModeBadge: some View {
+    private func fullModeBadge(showLabel: Bool) -> some View {
         Button(action: toggleApprovals) {
             HStack(spacing: 4) {
                 Image(systemName: "exclamationmark.shield.fill").font(.system(size: 10))
-                if density != .compact {
+                if showLabel {
                     Text(L("审批：完全放行")).font(.system(size: 11, weight: .medium))
                 }
             }
@@ -218,11 +301,11 @@ struct TopChrome: View {
         .accessibilityIdentifier("toggle-approvals")
     }
 
-    private var modeButton: some View {
+    private func modeButton(showLabel: Bool) -> some View {
         Button { paletteOpen.toggle() } label: {
             HStack(spacing: 4) {
                 Image(systemName: "rectangle.3.group").font(.system(size: 11))
-                if density != .compact {
+                if showLabel {
                     Text(mode.title).font(.system(size: 12))
                 }
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
@@ -235,9 +318,6 @@ struct TopChrome: View {
         .help(L("布局与工具栏  ⌥⌘L"))
         .accessibilityLabel(L("布局与工具栏，当前\(mode.title)"))
         .accessibilityIdentifier("layout-button")
-        .popover(isPresented: $paletteOpen, arrowEdge: .bottom) {
-            LayoutPalette(layout: layout)
-        }
     }
 
     private var exitFocusButton: some View {

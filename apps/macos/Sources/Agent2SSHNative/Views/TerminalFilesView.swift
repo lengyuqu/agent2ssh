@@ -130,11 +130,8 @@ struct TerminalFilesView: View {
     var body: some View {
         VStack(spacing: 0) {
             fileBar
-            if !hasPrompt {
-                let scope = ModuleNavigationScope(workspace, pane: session)
-                RelatedNavigation(source: .files, workspace: workspace, identifier: "terminal-files-related-navigation") {
-                    ModuleNavigationRequest(module: $0, scope: scope).send()
-                }
+            if !hasPrompt, workspace.remoteServiceName != nil {
+                scopeNavigation(inline: false)
             }
             Divider()
             // The columns are budgeted from the *file area's* width, not each
@@ -347,6 +344,14 @@ struct TerminalFilesView: View {
 
     private var hasPrompt: Bool { naming != nil || deleting != nil || replacing != nil || restarting != nil }
 
+    private func scopeNavigation(inline: Bool) -> some View {
+        let scope = ModuleNavigationScope(workspace, pane: session)
+        return RelatedNavigation(source: .files, workspace: workspace,
+                                 identifier: "terminal-files-related-navigation", inline: inline) {
+            ModuleNavigationRequest(module: $0, scope: scope).send()
+        }
+    }
+
     /// The full file bar: the read-only binding header plus the panel actions.
     private var fileBar: some View {
         HStack(spacing: 8) {
@@ -355,7 +360,10 @@ struct TerminalFilesView: View {
             Label(L("跟随当前窗格"), systemImage: "link")
                 .font(.caption).foregroundStyle(.tertiary).labelStyle(.titleAndIcon)
                 .help(L("文件面板始终跟随当前活动终端的 SSH 连接"))
-            Spacer()
+            Spacer(minLength: 4)
+            if !hasPrompt, workspace.remoteServiceName == nil {
+                scopeNavigation(inline: true)
+            }
             if files.hasRecovery {
                 Button(L("恢复文件传输"), systemImage: "arrow.clockwise") { files.showSavedTransfers() }
                     .disabled(!remoteEnabled || files.running)

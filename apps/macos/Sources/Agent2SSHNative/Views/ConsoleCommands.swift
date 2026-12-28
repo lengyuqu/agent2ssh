@@ -13,7 +13,7 @@ struct ConsoleActions {
     let paneCount: Int
     let count: Int
     let setMode: (LayoutMode) -> Void
-    let leaveFocus: () -> Void
+    let toggleFocus: () -> Void
     let togglePalette: () -> Void
     let mode: LayoutMode
     /// Tunnels and snippets are reachable from the system menu bar, which is
@@ -162,14 +162,15 @@ struct ConsoleCommands: Commands {
             Button(L("布局与工具栏…")) { actions?.togglePalette() }
                 .keyboardShortcut("l", modifiers: [.command, .option])
             Divider()
-            ForEach(LayoutMode.allCases) { mode in
+            ForEach(LayoutMode.allCases.filter { $0 != .focus }) { mode in
                 Button("\(mode.title)") { actions?.setMode(mode) }
                     .keyboardShortcut(KeyEquivalent(Character(String((LayoutMode.allCases.firstIndex(of: mode) ?? 0) + 1))),
                                       modifiers: [.command, .option])
             }
-            Divider()
-            Button(L("退出专注")) { actions?.leaveFocus() }
-                .disabled(actions?.mode != .focus)
+            Button(actions?.mode == .focus ? L("退出专注") : LayoutMode.focus.title) { actions?.toggleFocus() }
+                .keyboardShortcut("3", modifiers: [.command, .option])
+                .disabled(actions == nil)
+                .accessibilityIdentifier("menu-toggle-focus")
         }
         CommandMenu(L("导航")) {
             ForEach(Array(NavigationModule.shortcuts.enumerated()), id: \.element) { index, module in
