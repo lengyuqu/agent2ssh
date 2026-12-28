@@ -25,9 +25,13 @@ public sealed partial class HostSidebarView : UserControl
     private void DoubleOpen(object sender, DoubleTappedRoutedEventArgs e) => owner?.DoubleOpen(sender, e);
     private void EditHost(object sender, RoutedEventArgs e) => owner?.EditHost(sender, e);
     private void FilterHosts(object sender, TextChangedEventArgs e) => owner?.FilterHosts(sender, e);
-    private static void RenderHostAlias(TextBlock label)
+    private static void RenderHostAlias(Grid row)
     {
-        if (label.DataContext is not MainWindow.Item item) return;
+        if (row.DataContext is not MainWindow.Item item || row.Children.Count == 0 ||
+            row.Children[0] is not TextBlock label) return;
+        // The label's own width can shrink after assigning trimmed text. Measure
+        // against the stretched row so a fitting name stays whole and grows back.
+        double width = row.ActualWidth - row.Padding.Left - row.Padding.Right;
         var measure = new TextBlock
         {
             FontFamily = label.FontFamily,
@@ -35,7 +39,7 @@ public sealed partial class HostSidebarView : UserControl
             FontWeight = label.FontWeight,
             Language = label.Language
         };
-        label.Text = HostAliasDisplay.Fit(item.Name, label.ActualWidth, text =>
+        label.Text = HostAliasDisplay.Fit(item.Name, width, text =>
         {
             measure.Text = text;
             measure.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -43,10 +47,10 @@ public sealed partial class HostSidebarView : UserControl
         });
     }
 
-    private void HostAliasSizeChanged(object sender, SizeChangedEventArgs e) => RenderHostAlias((TextBlock)sender);
+    private void HostAliasRowSizeChanged(object sender, SizeChangedEventArgs e) => RenderHostAlias((Grid)sender);
 
-    private void HostAliasDataChanged(FrameworkElement sender, DataContextChangedEventArgs args) =>
-        RenderHostAlias((TextBlock)sender);
+    private void HostAliasRowDataChanged(FrameworkElement sender, DataContextChangedEventArgs args) =>
+        RenderHostAlias((Grid)sender);
 
     private void HostActionsOpening(object sender, object e) => owner?.HostActionsOpening(sender, e);
     private void HostRowChanged(ListViewBase sender, ContainerContentChangingEventArgs args) => owner?.HostRowChanged(sender, args);

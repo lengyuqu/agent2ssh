@@ -739,9 +739,12 @@ public sealed partial class MainWindow
         return field;
     }
 
-    private (StackPanel Container, TextBox Input) PathField(string id, string header, string? value = null)
+    private (Grid Container, TextBox Input) PathField(string id, string header, string? value = null)
     {
         var field = Field(id, header, value);
+        field.TextWrapping = TextWrapping.NoWrap;
+        ScrollViewer.SetHorizontalScrollMode(field, ScrollMode.Enabled);
+        ScrollViewer.SetHorizontalScrollBarVisibility(field, ScrollBarVisibility.Hidden);
         var browse = new Button { Content = "浏览…", VerticalAlignment = VerticalAlignment.Bottom };
         AutomationProperties.SetAutomationId(browse, id + "Browse");
         browse.Click += async (_, _) =>
@@ -754,9 +757,11 @@ public sealed partial class MainWindow
             }
             catch (Exception ex) { field.PlaceholderText = ex.Message; }
         };
-        var container = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        field.MinWidth = 260;
+        var container = new Grid { ColumnSpacing = 8 };
+        container.ColumnDefinitions.Add(new ColumnDefinition());
+        container.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         container.Children.Add(field);
+        Grid.SetColumn(browse, 1);
         container.Children.Add(browse);
         return (container, field);
     }
