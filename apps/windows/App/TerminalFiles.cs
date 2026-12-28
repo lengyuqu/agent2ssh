@@ -399,9 +399,11 @@ public sealed partial class MainWindow
                 WindowsTerminalFiles.ShellDirectory(tab.Session.Vt.WorkingDirectory()) != null;
     }
 
-    internal void FilePathChanged(object sender, TextChangedEventArgs e)
+    // TextChanged is queued. A listing completion may repaint the old draft before
+    // that event arrives. Capture the user's text synchronously, as in the independent browser.
+    internal void FilePathChanging(TextBox input)
     {
-        if (paintingFiles || currentPane is not { } tab || !FilesVisible(tab) || sender is not TextBox input) return;
+        if (paintingFiles || currentPane is not { } tab || !FilesVisible(tab)) return;
         tab.Files.Browser(Equals(input.Tag, "remote")).SetDraft(input.Text);
         UpdateFileActions(tab);
     }

@@ -151,6 +151,9 @@ function Test-SftpView {
     Select-FileEntry FileLocalList $name
     Invoke-Button FileUpload
     Wait-ActualCopy
+    # Edit the next path while the upload is live, without navigating yet.
+    Set-FileField FileLocalPath $downloads
+    Wait-Review { (Get-Control FileLocalPath).Current.HelpText -ceq "目录尚待确认 · $downloads" } 'Pending directory edit was not captured'
     Select-TerminalTab TerminalSessionTab2
     Wait-FilePane 'w3-two' 'w8-server-b.txt'
     if ((FilePathValue FileRemotePath) -ne $homeB -or (FilePathValue FileLocalPath) -ne $other -or
@@ -162,6 +165,8 @@ function Test-SftpView {
     Write-Host 'PASS upload continued on the original SSH terminal while browsing another host'
 
     Select-TerminalTab TerminalSessionTab1
+    Assert-View ((FilePathValue FileLocalPath) -ceq $downloads -and
+        (Get-Control FileLocalPath).Current.HelpText -ceq "目录尚待确认 · $downloads") 'Upload completion replaced or committed the pending path'
     Set-WuxFileLocalEntries $downloads
     Set-LocalDirectory $downloads
     Select-FileEntry FileRemoteList $name

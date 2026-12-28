@@ -126,7 +126,7 @@
                 </Grid.ColumnDefinitions>
                 <Button x:Name="FileLocalUp" x:FieldModifier="internal" Padding="6,3" FontSize="12" Content="↑" Tag="local" Click="FileUp" AutomationProperties.Name="本机上一级"/>
                 <TextBox x:Name="FileLocalPath" x:FieldModifier="internal" Grid.Column="1" Tag="local" KeyDown="FilePathKey"
-                    MinWidth="0" TextChanged="FilePathChanged" AutomationProperties.Name="本机目录"/>
+                    MinWidth="0" TextChanging="FilePathChanging" AutomationProperties.Name="本机目录"/>
                 <Button x:Name="FileLocalGo" x:FieldModifier="internal" Grid.Column="2" Padding="6,3" FontSize="12" Content="前往" Tag="local" Click="FileGo"/>
             </Grid>
             <Grid Grid.Row="1" ColumnSpacing="4" Margin="8,0,11,0">
@@ -170,7 +170,7 @@
                 </Grid.ColumnDefinitions>
                 <Button x:Name="FileRemoteUp" x:FieldModifier="internal" Padding="6,3" FontSize="12" Content="↑" Tag="remote" Click="FileUp" AutomationProperties.Name="远端上一级"/>
                 <TextBox x:Name="FileRemotePath" x:FieldModifier="internal" Grid.Column="1" Tag="remote" KeyDown="FilePathKey"
-                    MinWidth="0" TextChanged="FilePathChanged" AutomationProperties.Name="远端目录"/>
+                    MinWidth="0" TextChanging="FilePathChanging" AutomationProperties.Name="远端目录"/>
                 <Button x:Name="FileRemoteGo" x:FieldModifier="internal" Grid.Column="2" Padding="6,3" FontSize="12" Content="前往" Tag="remote" Click="FileGo"/>
                 <Button x:Name="FileTerminalDirectory" x:FieldModifier="internal" Grid.Column="3" Content="⌂" Padding="6,3" FontSize="13"
                     AutomationProperties.Name="终端目录" ToolTipService.ToolTip="打开终端当前目录" Click="OpenTerminalDirectory"/>

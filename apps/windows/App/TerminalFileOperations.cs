@@ -260,8 +260,9 @@ public sealed partial class MainWindow
             files.Working = false;
             if (!files.Closed)
             {
-                _ = ReadFiles(tab, files.Local, files.Local.Path);
-                if (FileApi(tab) != null && job.RefreshAfter <= DateTime.UtcNow)
+                // A completion must not replace an edit or cancel newer navigation.
+                if (files.Local.Settled) _ = ReadFiles(tab, files.Local, files.Local.Path);
+                if (files.Remote.Settled && FileApi(tab) != null && job.RefreshAfter <= DateTime.UtcNow)
                     _ = ReadFiles(tab, files.Remote, files.Remote.Path);
             }
             SyncFiles();

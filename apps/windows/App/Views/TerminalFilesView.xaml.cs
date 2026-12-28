@@ -136,7 +136,7 @@ public sealed partial class TerminalFilesView : UserControl
     private void FileFilterChanged(object sender, RoutedEventArgs e) => owner?.FileFilterChanged(sender, e);
     private void FileGo(object sender, RoutedEventArgs e) => owner?.FileGo(sender, e);
     private void FileParallelModeChanged(object sender, RoutedEventArgs e) => owner?.FileParallelModeChanged(sender, e);
-    private void FilePathChanged(object sender, TextChangedEventArgs e) => owner?.FilePathChanged(sender, e);
+    private void FilePathChanging(TextBox sender, TextBoxTextChangingEventArgs e) => owner?.FilePathChanging(sender);
     private void FilePathKey(object sender, KeyRoutedEventArgs e) => owner?.FilePathKey(sender, e);
     private void FileRowMenuOpening(object sender, object e) => owner?.FileRowMenuOpening(sender, e);
     private void FileRowPointerPressed(object sender, PointerRoutedEventArgs e) => owner?.FileRowPointerPressed(sender, e);

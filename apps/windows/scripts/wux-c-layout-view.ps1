@@ -169,6 +169,13 @@ function Select-WuxIndependentEndpoint([string]$alias) {
     $choice = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $endpointMatch)
     $choice.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     try { $expand.Collapse() } catch [InvalidOperationException] {}
+    # The popup temporarily replaces the window's automation subtree. Wait for the
+    # right-hand browser to finish switching away from its local endpoint.
+    Wait-Review {
+        (Wux-Visible IndependentFilesRightPath) -and
+            (Get-Label IndependentFilesRightAddress) -like '*127.0.0.1*' -and
+            (Get-Label IndependentFilesRightStatus) -like '共 * 项'
+    } "Remote browser was not ready after selecting $alias"
 }
 
 function Test-WuxIndependentLayout([string]$local, [string]$remote) {
