@@ -23,6 +23,7 @@ internal sealed record SkillIntegration(
     internal bool Installed => InstalledVersion != null;
 
     /// <summary>Not detected / installed / can update — the state the row has to show.</summary>
+    public string StateLabel => State;
     internal string State => !Detected ? "未检测到" : !Installed ? "未安装" : Updatable ? "可更新" : "已是最新";
 
     internal string Version => InstalledVersion is { } installed

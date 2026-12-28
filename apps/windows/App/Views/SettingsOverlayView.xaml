@@ -7,25 +7,29 @@
               AutomationProperties.AutomationId="SettingsOverlay" AutomationProperties.Name="设置">
             <Border Background="{StaticResource Canvas1Brush}" BorderBrush="{StaticResource EdgeStrongBrush}"
                     BorderThickness="1" CornerRadius="10"
-                    MaxWidth="1060" MaxHeight="830" Margin="10" VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+                    MaxWidth="1060" MaxHeight="860" Margin="10,38,10,10" VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <Grid Padding="20,12,20,12" ColumnSpacing="10" Background="{StaticResource SidebarBrush}"
+                    <Grid Padding="18,10,14,10" ColumnSpacing="10" Background="{StaticResource SidebarBrush}"
                           BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" CornerRadius="10,10,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="2">
+                        <Grid ColumnSpacing="14" VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
                             <TextBlock x:Name="Heading" x:FieldModifier="internal" AutomationProperties.AutomationId="SettingsTitle" Text="设置" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                            <TextBlock x:Name="SettingsStatus" x:FieldModifier="internal" Text="" MaxLines="2" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Text2Brush}"
+                            <TextBlock Grid.Column="1" VerticalAlignment="Center" x:Name="SettingsStatus" x:FieldModifier="internal" Text="" MaxLines="2" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Text2Brush}"
                                        TextWrapping="Wrap" AutomationProperties.AutomationId="SettingsStatus"
                                        AutomationProperties.LiveSetting="Polite"/>
-                        </StackPanel>
+                        </Grid>
                         <Button Grid.Column="1" x:Name="ToolsRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshManagement"
                                 Visibility="Collapsed" AutomationProperties.AutomationId="SettingsRefresh"/>
                         <Button Grid.Column="2" x:Name="SettingsClose" x:FieldModifier="internal" Content="关闭" Click="CloseSettingsClick"

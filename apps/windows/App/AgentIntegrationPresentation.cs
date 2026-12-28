@@ -6,6 +6,9 @@ namespace Agent2SSHNative;
 
 internal sealed record AgentMcpRow(McpIntegration Client)
 {
+    public string DisplayName => Client.Name;
+    public string StateLabel => Status(Client) + (!Client.Detected && Client.Configured ? " · 未检测到安装" : "");
+
     internal static string Status(McpIntegration client)
     {
         if (client.NeedsRebind) return "已配置，需重新绑定";
@@ -14,7 +17,7 @@ internal sealed record AgentMcpRow(McpIntegration Client)
     }
 
     public override string ToString() =>
-        $"{Client.Name} · {Status(Client)}{(!Client.Detected && Client.Configured ? " · 未检测到安装" : "")}";
+        $"{DisplayName} · {StateLabel}";
 }
 
 internal sealed record McpClientPresentation(AgentMcpRow[] Rows, int UndetectedCount, bool IsSearching)

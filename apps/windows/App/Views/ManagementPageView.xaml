@@ -1,7 +1,14 @@
 <UserControl x:Class="Agent2SSHNative.Views.ManagementPageView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid x:Name="Sections" x:FieldModifier="internal">
+    <UserControl.Resources>
+        <Style x:Key="IntegrationRow" TargetType="ListViewItem">
+            <Setter Property="MinHeight" Value="34"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid>
                     <Grid x:Name="KeysPane" x:FieldModifier="internal" Visibility="Collapsed">
                         <Grid Margin="12,4,12,12" RowSpacing="8">
                             <Grid.RowDefinitions>
@@ -211,28 +218,22 @@
                                 <RowDefinition Height="*"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <Grid ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="DiagnosticsVersion" x:FieldModifier="internal" Text="诊断信息读取中" FontWeight="SemiBold" VerticalAlignment="Center"
+                            <StackPanel Spacing="6">
+                                <TextBlock TextWrapping="Wrap" x:Name="DiagnosticsVersion" x:FieldModifier="internal" Text="诊断信息读取中" FontWeight="SemiBold" VerticalAlignment="Center"
                                            AutomationProperties.AutomationId="DiagnosticsVersion"/>
-                                <Button Grid.Column="1" x:Name="DiagnosticsRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshDiagnostics"
+                                <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="100" ItemHeight="36">
+                                <Button x:Name="DiagnosticsRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshDiagnostics"
                                         AutomationProperties.AutomationId="DiagnosticsRefresh"/>
-                                <Button Grid.Column="2" x:Name="DiagnosticsExport" x:FieldModifier="internal" Content="导出日志…" Click="ExportDiagnostics"
+                                <Button x:Name="DiagnosticsExport" x:FieldModifier="internal" Content="导出日志…" Click="ExportDiagnostics"
                                         AutomationProperties.AutomationId="DiagnosticsExport"/>
-                                <Button Grid.Column="3" x:Name="DiagnosticsClear" x:FieldModifier="internal" Content="清空日志…" Click="ClearDiagnostics"
+                                <Button x:Name="DiagnosticsClear" x:FieldModifier="internal" Content="清空日志…" Click="ClearDiagnostics"
                                         AutomationProperties.AutomationId="DiagnosticsClear"/>
-                                <Button Grid.Column="4" x:Name="DiagnosticsConsole" x:FieldModifier="internal" Content="Web 控制台" Click="OpenConsole"
+                                <Button x:Name="DiagnosticsConsole" x:FieldModifier="internal" Content="Web 控制台" Click="OpenConsole"
                                         AutomationProperties.AutomationId="DiagnosticsConsole"/>
-                                <Button Grid.Column="5" x:Name="DiagnosticsRediscover" x:FieldModifier="internal" Content="重新发现"
+                                <Button x:Name="DiagnosticsRediscover" x:FieldModifier="internal" Content="重新发现"
                                         Click="RediscoverDiagnostics" AutomationProperties.AutomationId="DiagnosticsRediscover"/>
-                            </Grid>
+                                </VariableSizedWrapGrid>
+                            </StackPanel>
                             <StackPanel Grid.Row="1" Spacing="2">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <Button x:Name="RegisteredSettings" x:FieldModifier="internal" Content="登记服务设置…" Click="OpenRegisteredSettingsClick"
@@ -358,7 +359,7 @@
                                             <Button Grid.Column="1" x:Name="AgentMcpRefresh" x:FieldModifier="internal" Content="刷新" Tag="mcp" Click="AgentRefreshClick"
                                                     IsEnabled="False" AutomationProperties.AutomationId="AgentMcpRefresh" AutomationProperties.Name="刷新 MCP 客户端"/>
                                         </Grid>
-                                        <TextBlock Text="把 agent2ssh 注册进本机 AI 客户端。写入前会备份，重复配置不会重复写入。"
+                                        <TextBlock Text="选择客户端，查看配置状态或将 Agent2SSH 添加为 MCP 服务。"
                                                    FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
                                         <TextBox x:Name="AgentMcpSearch" x:FieldModifier="internal" PlaceholderText="搜索客户端名称或 ID"
                                                  TextChanged="AgentMcpSearchChanged" AutomationProperties.AutomationId="AgentMcpSearch"
@@ -370,13 +371,27 @@
                                         </ToggleButton>
                                         <TextBlock x:Name="AgentMcpEmpty" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}"
                                                    TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="AgentMcpEmpty"/>
-                                        <ListView x:Name="AgentMcpList" x:FieldModifier="internal" SelectionMode="Single" MinHeight="40" MaxHeight="320"
+                                        <ListView x:Name="AgentMcpList" x:FieldModifier="internal" SelectionMode="Single" ItemContainerStyle="{StaticResource IntegrationRow}" MinHeight="36" MaxHeight="204"
                                                   ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                   SelectionChanged="AgentMcpSelectionChanged"
                                                   AutomationProperties.AutomationId="AgentMcpList"
-                                                  AutomationProperties.Name="MCP 客户端列表"/>
+                                                  AutomationProperties.Name="MCP 客户端列表">
+                                            <ListView.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid ColumnSpacing="10" AutomationProperties.Name="{Binding}">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding StateLabel}" FontSize="12" VerticalAlignment="Center"
+                                                                   Foreground="{StaticResource Text2Brush}"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListView.ItemTemplate>
+                                        </ListView>
                                         <TextBlock x:Name="AgentMcpTarget" x:FieldModifier="internal" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                        <VariableSizedWrapGrid Orientation="Horizontal">
+                                        <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="112" ItemHeight="38">
                                             <Button x:Name="AgentMcpInstall" x:FieldModifier="internal" Content="配置 MCP…" Style="{StaticResource PrimaryButtonStyle}" Click="InstallMcp"
                                                     IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpInstall"/>
                                             <Button x:Name="AgentMcpRebind" x:FieldModifier="internal" Content="重新绑定…" Click="RebindMcp"
@@ -420,13 +435,27 @@
                                             <Button Grid.Column="1" x:Name="AgentSkillRefresh" x:FieldModifier="internal" Content="刷新" Tag="skills" Click="AgentRefreshClick"
                                                     IsEnabled="False" AutomationProperties.AutomationId="AgentSkillRefresh" AutomationProperties.Name="刷新 Skills"/>
                                         </Grid>
-                                        <TextBlock Text="安装 agent2ssh skill 到各 harness。安装包含 SKILL.md 与全部 references。"
+                                        <TextBlock Text="选择已安装的 Agent，为它安装或更新 Agent2SSH 的内置 Skill。"
                                                    FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
-                                        <ListView x:Name="AgentSkillList" x:FieldModifier="internal" SelectionMode="Single" MinHeight="40" MaxHeight="320"
+                                        <ListView x:Name="AgentSkillList" x:FieldModifier="internal" SelectionMode="Single" ItemContainerStyle="{StaticResource IntegrationRow}" MinHeight="36" MaxHeight="240"
                                                   ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                   SelectionChanged="AgentSkillSelectionChanged"
                                                   AutomationProperties.AutomationId="AgentSkillList"
-                                                  AutomationProperties.Name="Agent Skill harness 列表"/>
+                                                  AutomationProperties.Name="支持 Skills 的 Agent">
+                                            <ListView.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid ColumnSpacing="10" AutomationProperties.Name="{Binding}">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Grid.Column="1" Text="{Binding StateLabel}" FontSize="12" VerticalAlignment="Center"
+                                                                   Foreground="{StaticResource Text2Brush}"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListView.ItemTemplate>
+                                        </ListView>
                                         <TextBlock x:Name="AgentSkillTarget" x:FieldModifier="internal" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                         <VariableSizedWrapGrid Orientation="Horizontal">
                                             <Button x:Name="AgentSkillInstall" x:FieldModifier="internal" Content="安装 / 更新" Style="{StaticResource PrimaryButtonStyle}" Click="InstallSkill"

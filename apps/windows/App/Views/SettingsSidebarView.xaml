@@ -42,7 +42,7 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
         <Grid Margin="2,0">
-            <TextBox x:Name="SearchBox" PlaceholderText="搜索设置" MinWidth="0" Padding="29,5,5,5"
+            <TextBox x:Name="SearchBox" PlaceholderText="搜索设置，如 MCP" MinWidth="0" Padding="29,5,5,5"
                      TextChanged="SearchChanged" PreviewKeyDown="SearchPreviewKeyDown"
                      AutomationProperties.AutomationId="SettingsSearch"
                      AutomationProperties.Name="搜索设置"/>
@@ -59,11 +59,23 @@
                   ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                   AutomationProperties.AutomationId="SettingsCategories"
                   AutomationProperties.Name="设置分类">
+            <ListView.ItemsPanel>
+                <ItemsPanelTemplate>
+                    <ItemsStackPanel AreStickyGroupHeadersEnabled="False"/>
+                </ItemsPanelTemplate>
+            </ListView.ItemsPanel>
             <ListView.GroupStyle>
                 <GroupStyle>
+                    <GroupStyle.HeaderContainerStyle>
+                        <Style TargetType="ListViewHeaderItem">
+                            <Setter Property="MinHeight" Value="27"/>
+                            <Setter Property="Padding" Value="0"/>
+                            <Setter Property="Margin" Value="0,4,0,0"/>
+                        </Style>
+                    </GroupStyle.HeaderContainerStyle>
                     <GroupStyle.HeaderTemplate>
                         <DataTemplate>
-                            <TextBlock Text="{Binding Title}" Margin="8,12,2,4" FontSize="12" FontWeight="SemiBold"
+                            <TextBlock Text="{Binding Title}" Margin="8,2,2,0" FontSize="12" FontWeight="SemiBold"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"
                                        AutomationProperties.HeadingLevel="Level2"/>
                         </DataTemplate>

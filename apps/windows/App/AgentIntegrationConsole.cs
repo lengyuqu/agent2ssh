@@ -71,7 +71,11 @@ public sealed partial class MainWindow
             ManagementPageViewHost.AgentSectionScroll.ChangeView(null, 0, null, true);
     }
 
-    internal void AgentSectionClick(string target) => SelectAgentSection(target);
+    internal void AgentSectionClick(string target)
+    {
+        SelectAgentSection(target);
+        if (settingsOpen && settingsTool == AgentPane) settingsCategory = agentSection;
+    }
     internal void AgentPaneLoaded(object sender, RoutedEventArgs e) => PaintAgentIntegration();
     internal void AgentMcpSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintAgentIntegration();
     internal void AgentSkillSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintAgentIntegration();

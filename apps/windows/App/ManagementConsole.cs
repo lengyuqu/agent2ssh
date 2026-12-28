@@ -80,6 +80,7 @@ public sealed partial class MainWindow
         if (review is not { } connection || connection.Client != source || closed) return;
         int request = ++managementRead;
         var page = ActiveManagementPane;
+        directoryOnly |= page == null;
         var ct = connection.Token;
         BeginManagementReferences(directoryOnly ? null : page);
         var status = ManagementStatus;
@@ -99,7 +100,7 @@ public sealed partial class MainWindow
             if (directoryOnly) return;
             await LoadManagementTab(connection, request, page, ct);
             if (IsCurrentReview(connection) && request == managementRead)
-                status.Text = $"daemon {source.Pid}";
+                status.Text = page == AgentPane ? "连接本机 AI 客户端和命令行工具" : $"daemon {source.Pid}";
         }
         catch (Exception) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (IdentityFailure(ex)) { RediscoverReview(connection); }
