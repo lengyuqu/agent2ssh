@@ -70,6 +70,10 @@ final class IndependentFilePaneModel {
         }
     }
 
+    enum EmptyListing: Equatable {
+        case directory, filtered
+    }
+
     struct Binding: Equatable {
         let choice: EndpointChoice
         let workspace: UUID
@@ -236,6 +240,25 @@ final class IndependentFilePaneModel {
 
     var directory: String { browser.path }
     var visibleEntries: [FileEntry] { browser.visible.filter(typeFilter.includes) }
+    var emptyListing: EmptyListing? {
+        guard currentLocation != nil, visibleEntries.isEmpty else { return nil }
+        return browser.entries.isEmpty ? .directory : .filtered
+    }
+
+    var canClearFilters: Bool {
+        !browser.filter.isEmpty || typeFilter != .all
+            || (!browser.showHidden && browser.entries.contains(where: { $0.name.hasPrefix(".") }))
+    }
+
+    func clearFilters() {
+        // Keep the visible selection; a row hidden by the old filter must not
+        // become a target for a file operation as a side effect of clearing it.
+        browser.selection.formIntersection(visibleEntries.map(\.id))
+        browser.filter = ""
+        browser.showHidden = true
+        typeFilter = .all
+    }
+
     var selectedEntries: [FileEntry] {
         currentLocation == nil ? [] : visibleEntries.filter { browser.selection.contains($0.id) }
     }
