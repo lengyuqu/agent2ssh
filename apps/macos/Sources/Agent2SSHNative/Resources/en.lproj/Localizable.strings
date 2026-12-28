@@ -5647,3 +5647,8 @@
 "所选任务已失效，请重新选择。" = "The selected task is no longer current. Select it again.";
 "无法读取后台任务。" = "Could not load background jobs.";
 "查看相关审计" = "View Related Audit";
+"地址 %@" = "Address: %@";
+"已定位筛选范围外的请求 %@" = "Located request %@ outside the active filters";
+"已定位请求 %@" = "Located request %@";
+"搜索请求 ID 或关键词" = "Search by request ID or keyword";
+"来源服务 %@" = "Service: %@";
