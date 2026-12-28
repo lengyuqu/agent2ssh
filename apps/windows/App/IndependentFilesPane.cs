@@ -32,8 +32,7 @@ internal sealed partial class IndependentFilesPane
     private readonly TextBlock status;
     private readonly ListView rows;
     private readonly Button go, up, refresh, open, preview, mkdir, rename, delete, lookup;
-    private readonly StackPanel quickActions = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
-    private readonly StackPanel extraActions = new() { Spacing = 4, MinWidth = 150 };
+    private readonly Button quickOpen, quickRefresh;
     private readonly Flyout actionFlyout = new();
     private readonly Button more;
     private TerminalFileBrowser browser = new(WindowsTerminalFiles.Home(), false);
@@ -92,6 +91,8 @@ internal sealed partial class IndependentFilesPane
         up = Button("上级", "Up");
         refresh = Button("刷新", "Refresh");
         open = Button("打开", "Open");
+        quickOpen = Button("打开", "OpenInline");
+        quickRefresh = Button("刷新", "RefreshInline");
         preview = Button("预览", "Preview");
         editButton = Button("编辑", "Edit");
         mkdir = Button("新建目录", "Mkdir");
@@ -148,7 +149,8 @@ internal sealed partial class IndependentFilesPane
         };
         go.Click += async (_, _) => await Navigate(path.Text);
         up.Click += async (_, _) => await Load(WindowsTerminalFiles.Parent(active.Endpoint.IsRemote, browser.Path));
-        refresh.Click += async (_, _) => { actionFlyout.Hide(); await Refresh(); };
+        refresh.Click += async (_, _) => { CloseActions(); await Refresh(); };
+        quickRefresh.Click += async (_, _) => await Refresh();
         search.TextChanged += (_, _) => ViewChanged();
         sort.SelectionChanged += (_, _) =>
         {
@@ -181,12 +183,13 @@ internal sealed partial class IndependentFilesPane
             if (open.IsEnabled) await OpenDirectory();
             else if (preview.IsEnabled) await Preview();
         };
-        open.Click += async (_, _) => { actionFlyout.Hide(); await OpenDirectory(); };
+        open.Click += async (_, _) => { CloseActions(); await OpenDirectory(); };
+        quickOpen.Click += async (_, _) => await OpenDirectory();
         preview.Click += async (_, _) => await Preview();
         editButton.Click += (_, _) => EditSelected();
-        mkdir.Click += async (_, _) => { actionFlyout.Hide(); await Change(IndependentFileChange.Mkdir); };
-        rename.Click += async (_, _) => { actionFlyout.Hide(); await Change(IndependentFileChange.Rename); };
-        delete.Click += async (_, _) => { actionFlyout.Hide(); await Change(IndependentFileChange.Delete); };
+        mkdir.Click += async (_, _) => { CloseActions(); await Change(IndependentFileChange.Mkdir); };
+        rename.Click += async (_, _) => { CloseActions(); await Change(IndependentFileChange.Rename); };
+        delete.Click += async (_, _) => { CloseActions(); await Change(IndependentFileChange.Delete); };
         lookup.Click += async (_, _) => await CheckReceipt();
     }
 
@@ -206,44 +209,50 @@ internal sealed partial class IndependentFilesPane
 
     private StackPanel ActionControls()
     {
+        var extra = new StackPanel { Spacing = 4, MinWidth = 150 };
+        foreach (var item in new[] { open, refresh, chooseDirectory, pickFiles, mkdir, rename, delete })
+        {
+            item.HorizontalAlignment = HorizontalAlignment.Stretch;
+            extra.Children.Add(item);
+        }
+
         actionFlyout.Placement = FlyoutPlacementMode.Top;
         actionFlyout.Content = new ScrollViewer
         {
-            Content = extraActions, MaxHeight = 320,
+            Content = extra, MaxHeight = 320,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         more.Flyout = actionFlyout;
-        foreach (var item in new[] { open, refresh, chooseDirectory, pickFiles, mkdir, rename, delete })
-        {
-            if (item != open && item != refresh)
-            {
-                item.HorizontalAlignment = HorizontalAlignment.Stretch;
-                extraActions.Children.Add(item);
-            }
-        }
-        foreach (var item in new[] { preview, editButton, lookup, more }) quickActions.Children.Add(item);
+
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        foreach (var item in new[] { quickOpen, quickRefresh, preview, editButton, lookup, more })
+            toolbar.Children.Add(item);
         LayoutActions(0);
-        return quickActions;
+        return toolbar;
     }
 
     private void LayoutActions(double width)
     {
-        if (width <= 0 && Root.Visibility == Visibility.Collapsed) return;
-        MoveAction(open, width >= 340, 0);
-        MoveAction(refresh, width >= 440, 1);
+        SetActionVisibility(quickOpen, open, width >= 340);
+        SetActionVisibility(quickRefresh, refresh, width >= 440);
     }
 
-    private void MoveAction(Button action, bool inline, int index)
+    private void SetActionVisibility(Button inline, Button overflow, bool inlineVisible)
     {
-        var destination = inline ? quickActions : extraActions;
-        if (ReferenceEquals(action.Parent, destination)) return;
-        bool restoreFocus = action.FocusState != FocusState.Unfocused;
-        actionFlyout.Hide();
-        (action.Parent as Panel)?.Children.Remove(action);
-        action.HorizontalAlignment = inline ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
-        destination.Children.Insert(Math.Min(index, destination.Children.Count), action);
-        if (restoreFocus) (inline ? action : more).Focus(FocusState.Programmatic);
+        if (!inlineVisible && inline.FocusState != FocusState.Unfocused)
+            more.Focus(FocusState.Programmatic);
+        if (inlineVisible && overflow.FocusState != FocusState.Unfocused)
+            CloseActions();
+        // Flyout content has a separate visual root. Both controls keep a permanent
+        // parent so crossing a width breakpoint only changes their visibility.
+        inline.Visibility = inlineVisible ? Visibility.Visible : Visibility.Collapsed;
+        overflow.Visibility = inlineVisible ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void CloseActions()
+    {
+        if (actionFlyout.IsOpen) actionFlyout.Hide();
     }
 
     internal Task Start()
@@ -441,9 +450,9 @@ internal sealed partial class IndependentFilesPane
         bool writable = settled && !HasWork && client != null && (!remote || client.SupportsIndependentSftpChanges);
         endpoint.IsEnabled = path.IsEnabled = search.IsEnabled = sort.IsEnabled = !activeChange;
         rows.IsEnabled = settled && !activeChange;
-        go.IsEnabled = refresh.IsEnabled = !activeChange;
+        go.IsEnabled = refresh.IsEnabled = quickRefresh.IsEnabled = !activeChange;
         up.IsEnabled = settled && !activeChange && WindowsTerminalFiles.Parent(remote, browser.Path) != browser.Path;
-        open.IsEnabled = settled && !activeChange && selected is [{ Directory: true }];
+        open.IsEnabled = quickOpen.IsEnabled = settled && !activeChange && selected is [{ Directory: true }];
         preview.IsEnabled = settled && !activeChange && !readingPreview && selected is [{ Regular: true }] &&
             (!remote || client?.Supports("sftp.content.bound_route") == true);
         mkdir.IsEnabled = writable && (!remote || client?.Supports("sftp.mkdir_exclusive") == true);
