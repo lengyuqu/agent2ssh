@@ -9,7 +9,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 ## [Unreleased]
 
 ### Native desktop
-- The macOS native client now reports 0.7.4. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.
+- The macOS native client now reports 0.7.5. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.
 - macOS 0.7.4 groups primary navigation in a left rail, moves service selection into the host list and combines terminal tabs with the title toolbar. A shared inspector shows approvals and read-only task details. The status bar links to transfers, tasks and layout controls. New layouts start with the file and review panels collapsed.
 - macOS 0.7.3 simplifies the two file panes and explains session counts. The overview lists recent SSH connection failures separately. Playbook history links to the editor, execution screens put technical details behind a disclosure, and quit prompts itemize what can be restored.
 - macOS 0.7.2 adds settings search, a first-connection workflow and field-level port feedback. The host list can reveal the active terminal without losing filters, and the service switcher stays hidden until a remote service is registered.
