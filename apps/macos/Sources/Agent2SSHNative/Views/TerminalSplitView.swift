@@ -69,7 +69,7 @@ private struct TerminalSplitPane: View {
     /// Hovering a folded pane never expands the header row (which would resize
     /// the PTY); it reveals a lightweight floating capsule overlay instead.
     private var headerShown: Bool {
-        grouped && layout.headerShown(for: session.id)
+        grouped && layout.mode != .focus && layout.headerShown(for: session.id)
     }
 
     var body: some View {
@@ -114,7 +114,7 @@ private struct TerminalSplitPane: View {
         .overlay(alignment: .topTrailing) {
             // A folded header keeps a lightweight floating capsule in the
             // corner so hovering never changes TerminalPane height or PTY size.
-            if grouped && !headerShown {
+            if grouped && !headerShown && layout.mode != .focus {
                 HStack(spacing: 4) {
                     RegionFoldButton(region: .headers, shown: false) {
                         layout.setPaneHeader(session.id, shown: true)
@@ -140,18 +140,20 @@ private struct TerminalSplitPane: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if let slot, !headerShown {
+            if let slot, !headerShown, layout.mode != .focus {
                 TerminalSlotMenu(tab: tab, slot: slot, workspace: workspace)
                     .background(.regularMaterial, in: Capsule())
                     .padding(.leading, 3).padding(.top, 3)
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if grouped && !headerShown, let failure = session.connectionFailure {
-                Button(failure.title, systemImage: "exclamationmark.triangle.fill") {
+            if grouped && !headerShown && session.recoveryIntent == nil && (session.isClosed || session.error != nil) {
+                Button(session.connectionFailure?.title ?? (session.error == nil ? session.status : L("终端状态")),
+                       systemImage: session.error == nil ? "bolt.slash" : "exclamationmark.triangle.fill") {
                     showStatus = true
                 }
                 .buttonStyle(.bordered).controlSize(.small)
+                .help(session.connectionFailure?.title ?? session.error ?? session.status)
                 .accessibilityIdentifier("status-pane-\(session.host)-\(session.number)")
                 .popover(isPresented: $showStatus) { status }
                 .padding(6)
@@ -202,7 +204,7 @@ private struct TerminalSplitPane: View {
                     Image(systemName: active ? "circle.inset.filled" : "circle")
                         .font(.system(size: 10))
                         .foregroundStyle(active ? Color.accentColor : .secondary)
-                    Text(session.title)
+                    Text(session.sessionDetail)
                         .font(.system(size: 12, weight: active ? .semibold : .regular))
                         .lineLimit(1).truncationMode(.middle)
                     // The real connection target, so two panes of the same
@@ -224,7 +226,8 @@ private struct TerminalSplitPane: View {
                 }
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel(active ? L("\(session.title)，活动分屏") : L("聚焦 \(session.title)"))
+            .accessibilityLabel(active ? L("\(session.sessionDetail)，活动分屏") : L("聚焦 \(session.sessionDetail)"))
+            .accessibilityValue(session.status)
             .accessibilityIdentifier("focus-pane-\(session.host)-\(session.number)")
             .accessibilityAddTraits(active ? [.isSelected] : [])
             .help("\(session.address) · \(session.status)")
@@ -245,8 +248,11 @@ private struct TerminalSplitPane: View {
                 .help(session.connectionFailure?.title ?? session.error ?? session.status)
                 .accessibilityIdentifier("status-pane-\(session.host)-\(session.number)")
                 .popover(isPresented: $showStatus) { status }
-            } else if session.hasNewOutput {
-                Circle().fill(.blue).frame(width: 5, height: 5).accessibilityLabel(L("有新输出"))
+            }
+            if session.hasNewOutput {
+                Circle().fill(.blue).frame(width: 5, height: 5)
+                    .help(L("有新输出"))
+                    .accessibilityLabel(L("有新输出"))
             }
             RegionFoldButton(region: .headers, shown: true) {
                 layout.setPaneHeader(session.id, shown: false)
@@ -268,7 +274,7 @@ private struct TerminalSplitPane: View {
 
     private var status: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(session.title).font(.headline)
+            Text(session.sessionDetail).font(.headline)
             if let failure = session.connectionFailure {
                 let identifier = "terminal-error-\(session.host)-\(session.number)"
                 SSHFailureSummary(failure: failure, identifier: identifier)

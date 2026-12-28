@@ -155,7 +155,8 @@ struct FootChrome: View {
             .lineLimit(1)
             .contentShape(Rectangle())
             .onTapGesture(perform: openTerminal)
-            .help(([session.address, session.terminalId, session.fingerprintSha256].compactMap { $0 }).joined(separator: " · "))
+            .help(([session.address, session.status, session.terminalId, session.fingerprintSha256].compactMap { $0 })
+                .joined(separator: " · "))
             if session.recordingId != nil && !session.isClosed {
                 Label(L("录制中"), systemImage: "record.circle").foregroundStyle(.red)
             }
