@@ -265,6 +265,7 @@ final class TerminalTab: Identifiable {
     var defaultTitle: String { active.title }
     var nickname = ""
     var title: String { nickname.isEmpty ? defaultTitle : "\(defaultTitle) · \(nickname)" }
+    var stripTitle: String { nickname.isEmpty ? active.host : "\(active.host) · \(nickname)" }
     var layout: TerminalLayout
     var active: TerminalSession
     var sessions: [TerminalSession] { layout.sessions }
@@ -277,7 +278,9 @@ final class TerminalTab: Identifiable {
         guard preset != nil else { return [] }
         return sessions.filter { session in !slots.contains { $0 === session } }
     }
-    var hasMultipleSlots: Bool { preset.map { $0.capacity > 1 } ?? (sessions.count > 1) }
+    var displayedPaneCount: Int { preset?.capacity ?? sessions.count }
+    var hasMultipleSlots: Bool { displayedPaneCount > 1 }
+    var hasUnreadOutput: Bool { sessions.contains(where: \.hasNewOutput) }
 
     init(_ session: TerminalSession, originHost: String? = nil, originNumber: Int? = nil) {
         self.originHost = originHost ?? session.host

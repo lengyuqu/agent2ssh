@@ -6,6 +6,27 @@ import SwiftUI
 final class TerminalSession: Identifiable {
     private enum Phase { case opening, attached, draining, closed }
 
+    enum FileAvailability: Equatable {
+        case available, disconnected, attaching, serviceUnavailable, unsupported, restricted, attachmentUnavailable
+
+        var help: String {
+            switch self {
+            case .available: L("当前终端的文件  ⌘⇧F")
+            case .disconnected: L("SSH 已断开。重新连接后可浏览远端文件。")
+            case .attaching: L("正在连接终端并加载文件附件…")
+            case .serviceUnavailable: L("服务不可用")
+            case .unsupported: L("当前 daemon 不提供终端文件管理")
+            case .restricted: L("当前服务权限不允许通过终端管理文件。")
+            case .attachmentUnavailable: L("终端文件附件不可用。请重新连接后重试。")
+            }
+        }
+    }
+
+    private enum Issue {
+        case localized(LocalizedStringValue)
+        case raw(String)
+    }
+
     let id = UUID()
     private let profile: Host
     let number: Int
@@ -24,6 +45,8 @@ final class TerminalSession: Identifiable {
 
     var host: String { profile.name }
     var title: String { number == 1 ? host : "\(host) · \(number)" }
+    var sessionDetail: String { L("\(host) · 会话 \(number)") }
+    var accessibilityTitle: String { L("SSH 终端 \(title)") }
     // Offline layout records carry only the original alias and route digest.
     // Never present the placeholder profile's default port as a real endpoint.
     var address: String { recoveryIntent == nil ? profile.address : L("离线") }
@@ -104,7 +127,7 @@ final class TerminalSession: Identifiable {
         allowsClipboardOffers && isAttached && visible && clipboardWindowReady(view, false)
     }
 
-    private func receiveOutput(_ data: Data) {
+    func receiveOutput(_ data: Data) {
         if let path = directoryParser.consume(data) { cwd = path }
         let canOffer = allowsClipboardOffers && isAttached && visible && clipboardWindowReady(view, true)
             && view.copyCenter != nil && clipboardRequest == nil && copyingClipboardRequest == nil
@@ -176,11 +199,27 @@ final class TerminalSession: Identifiable {
         return path
     }
     var canUseFiles: Bool { phase == .attached && files.connected }
+    func fileAvailability(serviceAvailable: Bool, declaresFiles: Bool, allowsFiles: Bool) -> FileAvailability {
+        if isOpening { return .attaching }
+        guard isAttached else { return .disconnected }
+        guard serviceAvailable else { return .serviceUnavailable }
+        guard allowsFiles else { return declaresFiles ? .restricted : .unsupported }
+        return canUseFiles ? .available : .attachmentUnavailable
+    }
+
     @ObservationIgnored private var directoryParser = TerminalDirectoryParser()
     private(set) var terminalId: String?
     private(set) var recordingId: String?
     private(set) var fingerprintSha256: String?
-    private(set) var status = L("正在打开终端…")
+    var status: String {
+        switch phase {
+        case .opening: L("正在打开终端…")
+        case .attached: L("SSH 已连接")
+        case .draining: shutdownMessage ?? L("daemon 正在关闭…")
+        case .closed: recoveryIntent == nil ? L("终端已关闭") : L("已恢复离线布局")
+        }
+    }
+    private var shutdownMessage: String?
     private(set) var hasNewOutput = false
     @ObservationIgnored var visible = true {
         didSet {
@@ -194,7 +233,14 @@ final class TerminalSession: Identifiable {
             }
         }
     }
-    private(set) var error: String?
+    private var issue: Issue?
+    var error: String? {
+        switch issue {
+        case .localized(let value): L(value)
+        case .raw(let message): message
+        case nil: nil
+        }
+    }
     private(set) var connectionFailure: SSHConnectionFailure?
     private var phase = Phase.opening
     var isOpening: Bool { phase == .opening }
@@ -226,7 +272,7 @@ final class TerminalSession: Identifiable {
         self.profile = profile
         self.number = number
         view = TerminalInputView(frame: CGRect(x: 0, y: 0, width: 650, height: 420))
-        view.setAccessibilityLabel(L("SSH 终端 \(title)"))
+        view.setAccessibilityLabel(accessibilityTitle)
         view.clipboardWindowLost = { [weak self] in self?.discardClipboardRequest() }
         view.sendUserInput = { [weak self] data in
             guard let self, visible else { return }
@@ -254,7 +300,7 @@ final class TerminalSession: Identifiable {
         }
         view.resizePTY = { [weak self] cols, rows in self?.sizeChanged(cols: cols, rows: rows) }
         view.pasteRefused = { [weak self] in
-            self?.error = L("无法粘贴此文本。多行粘贴需要远端启用括号粘贴模式。")
+            self?.issue = .localized("无法粘贴此文本。多行粘贴需要远端启用括号粘贴模式。")
         }
     }
 
@@ -264,8 +310,7 @@ final class TerminalSession: Identifiable {
         recoveryRouteDigest = recovery.route
         recoveryRemoteInstance = recovery.remoteInstance
         phase = .closed
-        status = L("已恢复离线布局")
-        error = L("上次的终端进程已结束。重新连接将打开一个新终端。")
+        issue = .localized("上次的终端进程已结束。重新连接将打开一个新终端。")
     }
 
     func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = [],
@@ -303,17 +348,19 @@ final class TerminalSession: Identifiable {
                 let handshake = response.flatMap { (400...599).contains($0.statusCode) ? $0.statusCode : nil }
                 if let handshake {
                     let reason = HTTPURLResponse.localizedString(forStatusCode: handshake)
-                    self.error = L("终端握手失败（HTTP \(handshake) · \(reason)）。")
+                    self.issue = .localized("终端握手失败（HTTP \(handshake) · \(reason)）。")
                 } else if self.phase != .draining,
                           self.socket?.closeCode == .invalid || self.socket == nil {
-                    if self.error == nil {
-                        self.error = self.phase == .opening
-                            ? L("终端握手失败。\(error.localizedDescription)") : error.localizedDescription
+                    if self.issue == nil {
+                        self.issue = self.phase == .opening
+                            ? .localized("终端握手失败。\(error.localizedDescription)") : .raw(error.localizedDescription)
                     }
                 }
-                if self.usesSSH, self.phase == .opening, self.connectionFailure == nil, let message = self.error {
+                if self.usesSSH, self.phase == .opening, self.connectionFailure == nil, self.issue != nil {
+                    let raw = handshake.map { "HTTP \($0) · \(HTTPURLResponse.localizedString(forStatusCode: $0))" }
+                        ?? (error as? DaemonError)?.message ?? error.localizedDescription
                     self.connectionFailure = SSHConnectionFailure(
-                        raw: handshake == nil ? (error as? DaemonError)?.message ?? error.localizedDescription : message,
+                        raw: raw,
                         traceID: response?.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id")
                             ?? (error as? DaemonError)?.traceId ?? self.sshRequestTraceID,
                         serviceUnavailable: true)
@@ -323,9 +370,9 @@ final class TerminalSession: Identifiable {
         }
     }
 
-    private func handleControl(_ json: String, daemon: Daemon, revision: UUID?,
-                               capabilities: Set<String>, expectedFileRoute: RemoteEditorRoutePayload?,
-                               streamRecoveryScope: StreamRecoveryScope?) {
+    func handleControl(_ json: String, daemon: Daemon, revision: UUID?,
+                       capabilities: Set<String>, expectedFileRoute: RemoteEditorRoutePayload? = nil,
+                       streamRecoveryScope: StreamRecoveryScope? = nil) {
         struct Control: Decodable {
             let type: String
             let error: String?
@@ -339,7 +386,6 @@ final class TerminalSession: Identifiable {
         case "connected":
             phase = .attached
             updateCommands()
-            status = L("SSH 已连接")
             terminalId = control.terminalId
             if capabilities.contains("sftp.terminal"), let revision, let id = control.terminalId.flatMap(UUID.init(uuidString:)) {
                 // The capabilities travel with the attachment so a preview or a
@@ -355,7 +401,7 @@ final class TerminalSession: Identifiable {
             let terminal = view.terminalDimensions
             sizeChanged(cols: terminal.cols, rows: terminal.rows)
         case "error":
-            error = control.error ?? L("终端错误")
+            issue = control.error.map(Issue.raw) ?? .localized("终端错误")
             if usesSSH, phase == .opening {
                 connectionFailure = SSHConnectionFailure(raw: control.error, traceID: sshRequestTraceID)
             }
@@ -364,7 +410,7 @@ final class TerminalSession: Identifiable {
             discardClipboardRequest()
             updateCommands()
             files.disconnect()
-            status = control.message ?? L("daemon 正在关闭…")
+            shutdownMessage = control.message == "server shutting down" ? nil : control.message
             pending.removeAll()
             pendingBytes = 0
             nextSize = nil
@@ -475,7 +521,7 @@ final class TerminalSession: Identifiable {
         probe.timeout.cancel()
         recoveryProbe = nil
         if failed {
-            error = L("系统连接变化后，终端连接未响应。可手动重新连接。")
+            issue = .localized("系统连接变化后，终端连接未响应。可手动重新连接。")
             close()
         }
     }
@@ -488,7 +534,6 @@ final class TerminalSession: Identifiable {
         updateCommands()
         view.cancelPendingCopy()
         files.disconnect()
-        status = L("终端已关闭")
         receiveTask?.cancel()
         receiveTask = nil
         sendTask?.cancel()
@@ -516,7 +561,7 @@ final class TerminalSession: Identifiable {
         let bytes = chunks.reduce(0) { $0 + $1.count }
         guard phase == .attached, bytes > 0 else { return false }
         guard pendingBytes + bytes <= Self.inputQueueLimit else {
-            error = L("终端输入队列已满。请先核对远端输入行。")
+            issue = .localized("终端输入队列已满。请先核对远端输入行。")
             return false
         }
         pending.append(contentsOf: chunks.filter { !$0.isEmpty }.map { .data($0) })
@@ -556,7 +601,7 @@ final class TerminalSession: Identifiable {
                 }
             } catch {
                 guard !Task.isCancelled, self.phase == .attached else { return }
-                self.error = L("本次输入是否送达待确认。\(error.localizedDescription)")
+                self.issue = .localized("本次输入是否送达待确认。\(error.localizedDescription)")
                 self.close()
             }
         }
@@ -564,12 +609,23 @@ final class TerminalSession: Identifiable {
 
 }
 
-struct TerminalPane: NSViewRepresentable {
+struct TerminalPane: View {
     let terminal: TerminalSession
 
+    var body: some View {
+        TerminalCanvas(view: terminal.view, accessibilityTitle: terminal.accessibilityTitle)
+    }
+}
+
+private struct TerminalCanvas: NSViewRepresentable {
+    let view: TerminalInputView
+    let accessibilityTitle: String
+
     func makeNSView(context: Context) -> TerminalInputView {
-        terminal.view
+        view
     }
 
-    func updateNSView(_ nsView: TerminalInputView, context: Context) {}
+    func updateNSView(_ nsView: TerminalInputView, context: Context) {
+        nsView.setAccessibilityLabel(accessibilityTitle)
+    }
 }

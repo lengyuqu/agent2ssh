@@ -63,8 +63,10 @@ struct TerminalPage: View {
         VStack(spacing: 0) {
             if let tab = workspace.tabs.currentTab {
                 let session = tab.active
-                TerminalTabBar(workspace: workspace, layout: layout, action: $action,
-                               open: open, search: search, newTab: newTab)
+                if layout.mode != .focus {
+                    TerminalTabBar(workspace: workspace, layout: layout, action: $action,
+                                   open: open, search: search, newTab: newTab)
+                }
                 if !tab.hasMultipleSlots, session.isClosed || session.error != nil {
                     sessionNotice(session)
                 }
@@ -366,6 +368,8 @@ private struct TerminalTabBar: View {
         .frame(height: rowHeight, alignment: .bottom)
         .background(NativeAppColors.color(\.sidebar, fallback: Color(red: 0.12, green: 0.135, blue: 0.155)))
         .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("terminal-tab-bar")
         .sheet(item: $renaming, onDismiss: { workspace.terminal?.focus() }) { tab in
             TabTitleEditor(tab: tab)
         }
@@ -528,18 +532,28 @@ private struct TerminalTabBar: View {
     }
 
     private var filesButton: some View {
-        let open = layout.visible(.files)
-        let canOpen = workspace.remoteEditors.activeDraft?.openedFromRecovery == true
+        let hasReopenableDraft = workspace.remoteEditors.activeDraft?.openedFromRecovery == true
             || workspace.remoteEditors.activeDraft?.fileSide == .local
-            || (workspace.supportsTerminalFiles && workspace.terminal?.canUseFiles == true)
-        return Button(open ? L("收起文件") : L("打开文件"), systemImage: open ? "folder.fill" : "folder") {
-            layout.set(.files, shown: !layout.shown(.files))
-            if !layout.shown(.files) { workspace.terminal?.focus() }
+        let availability = workspace.terminal?.fileAvailability(
+            serviceAvailable: workspace.available,
+            declaresFiles: workspace.daemonHealth?.supports("sftp.terminal") == true,
+            allowsFiles: workspace.supportsTerminalFiles) ?? .disconnected
+        let open = layout.visible(.files) && (hasReopenableDraft || workspace.supportsTerminalFiles)
+        let canToggle = open || hasReopenableDraft || availability == .available
+        let help = hasReopenableDraft ? TerminalSession.FileAvailability.available.help : availability.help
+        // The enclosing hit area can show the reason even when the button is disabled.
+        return HStack(spacing: 0) {
+            Button(open ? L("收起文件") : L("打开文件"), systemImage: open ? "folder.fill" : "folder") {
+                layout.set(.files, shown: !open)
+                if open { workspace.terminal?.focus() }
+            }
+            .disabled(!canToggle)
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .accessibilityHint(help)
+            .accessibilityIdentifier("toggle-terminal-files")
         }
-        .disabled(!layout.shown(.files) && !canOpen)
-        .help(canOpen ? L("当前终端的文件  ⌘⇧F") : L("当前 daemon 不提供终端文件管理"))
-        .keyboardShortcut("f", modifiers: [.command, .shift])
-        .accessibilityIdentifier("toggle-terminal-files")
+        .contentShape(Rectangle())
+        .help(help)
     }
 
     private var splitMenu: some View {
@@ -610,6 +624,11 @@ private struct TerminalTabBar: View {
         let active = workspace.tabs.currentTab === tab
         let sessions = tab.sessions
         let transferring = sessions.filter { $0.files.transferring }.count
+        let summary = [L("会话 \(tab.active.number)"), tab.active.status,
+                       tab.hasMultipleSlots ? L("\(tab.displayedPaneCount) 个分屏窗格") : nil,
+                       transferring > 0 ? L("\(transferring) 个文件传输") : nil,
+                       tab.hasUnreadOutput ? L("后台有新输出") : nil]
+            .compactMap { $0 }.joined(separator: " · ")
         return HStack(spacing: 4) {
             Button {
                 workspace.selectTab(tab)
@@ -622,19 +641,22 @@ private struct TerminalTabBar: View {
                             .fill(sessions.allSatisfy(\.isClosed) ? Color.secondary : (sessions.contains { $0.error != nil } ? .orange : .mint))
                             .frame(width: 6, height: 6)
                     }
-                    Text(tab.title)
+                    Text(tab.stripTitle)
                         .font(.system(size: density.fontSize, weight: active ? .semibold : .regular))
                         .lineLimit(1).truncationMode(.middle)
-                    if sessions.count > 1 {
-                        Text(sessions.count.formatted()).font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(L("\(sessions.count) 个终端"))
+                    if tab.hasMultipleSlots {
+                        HStack(spacing: 2) {
+                            Image(systemName: "rectangle.split.2x1")
+                            Text(tab.displayedPaneCount.formatted()).monospacedDigit()
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     }
                     if transferring > 0 {
                         Image(systemName: "arrow.up.arrow.down").font(.caption2)
                             .accessibilityLabel(L("\(transferring) 个文件传输"))
                     }
-                    if sessions.contains(where: \.hasNewOutput) {
+                    if tab.hasUnreadOutput {
                         Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(.blue)
                             .accessibilityLabel(L("后台有新输出"))
                     }
@@ -644,6 +666,8 @@ private struct TerminalTabBar: View {
             }
             .foregroundStyle(NativeAppColors.color(\.sidebarText,
                                                    fallback: active ? Color.white : Color.white.opacity(0.78)))
+            .accessibilityLabel(tab.stripTitle)
+            .accessibilityValue(summary)
             .accessibilityIdentifier("tab-\(tab.originHost)-\(tab.originNumber)")
             .accessibilityAddTraits(active ? [.isSelected] : [])
             .accessibilityActions { tabMoveActions(for: tab, showUnavailable: false) }
@@ -663,9 +687,9 @@ private struct TerminalTabBar: View {
                     .frame(width: 19, height: 22).contentShape(Rectangle())
             }
             .foregroundStyle(.secondary)
-            .accessibilityLabel(L("关闭 \(tab.title)"))
+            .accessibilityLabel(L("关闭 \(tab.stripTitle)"))
             .accessibilityIdentifier(active ? "close-terminal" : "close-tab-\(tab.id)")
-            .help(L("关闭 \(tab.title)"))
+            .help(L("关闭 \(tab.stripTitle)"))
         }
         .padding(.leading, 10).padding(.trailing, 4)
         .background(active ? NativeAppColors.color(\.selection, fallback: Color(red: 0.055, green: 0.067, blue: 0.086))
@@ -679,7 +703,7 @@ private struct TerminalTabBar: View {
             }
         }
         .contentShape(Rectangle())
-        .help("\(tab.address) · \(tab.active.status)")
+        .help("\(tab.address) · \(summary)")
         .contextMenu {
             if workspace.hosts.contains(where: tab.active.matches) {
                 Button(L("为 \(tab.active.host) 新建标签页")) { workspace.openTerminal(for: tab.active.host, newTab: true) }
@@ -728,7 +752,7 @@ private struct TabTitleEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L("命名标签页")).font(.headline)
-            Text("\(tab.defaultTitle)  ·  \(tab.address)")
+            Text("\(tab.active.sessionDetail)  ·  \(tab.address)")
                 .font(.callout).foregroundStyle(.secondary)
             TextField(L("查看日志"), text: $draft)
                 .accessibilityIdentifier("tab-nickname")
