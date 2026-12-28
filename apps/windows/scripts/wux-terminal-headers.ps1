@@ -29,6 +29,8 @@ function Test-WuxSingleTerminalHeader([string]$ptyId) {
         }
         if (!$shown -and $title) { throw "$modeId unexpectedly shows the terminal title" }
         if ((Read-PtyId 'w3-one') -ne $ptyId) { throw "$modeId replaced the original PTY" }
+        # Read-PtyId opens Activity. Restore the real terminal before typing into its IME host.
+        Invoke-Button TerminalTab
         Check-PaneSize 'w3-one' "wux-size-$modeId"
     }
 
