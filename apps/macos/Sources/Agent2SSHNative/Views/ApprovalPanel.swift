@@ -35,6 +35,35 @@ struct GateControlPopover: View {
     }
 }
 
+struct ApprovalDecisionBanner: View {
+    let entry: ApprovalDecisionFeedback.Entry
+    let open: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: entry.outcome == .accepted ? "checkmark.circle" : "exclamationmark.triangle")
+                .foregroundStyle(entry.outcome == .accepted ? Color.secondary : .orange)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.heading).lineLimit(1)
+                    .accessibilityIdentifier("approval-decision-feedback-heading")
+                Text(entry.origin.title).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("approval-decision-feedback-origin")
+            }
+            .help([entry.heading, entry.origin.title, L("请求 ID \(entry.origin.requestID)"), entry.detail]
+                .compactMap { $0 }.joined(separator: "\n"))
+            Spacer(minLength: 4)
+            Button(L("查看审批记录"), action: open)
+                .buttonStyle(.borderless)
+                .accessibilityHint(L("请求 ID \(entry.origin.requestID)"))
+                .accessibilityIdentifier("approval-decision-feedback-open")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("approval-decision-feedback")
+    }
+}
+
 struct ApprovalPanel: View {
     let workspace: Workspace
     var layout: LayoutPreferences? = nil
@@ -70,6 +99,12 @@ struct ApprovalPanel: View {
     @State private var filteringBeforeReveal: Bool?
     /// The posture change waiting for the user's answer, if any.
     @State private var modeConfirmation = ApprovalModeConfirmationModel()
+    @State private var feedbackPanelID = UUID()
+
+    private var remoteFeedbackContext: ApprovalFeedbackContext? {
+        guard workspace.remoteServiceName != nil else { return nil }
+        return workspace.approvalFeedbackContext(page: feedbackPanelID.uuidString)
+    }
 
     enum HistoryScope: String, CaseIterable, Identifiable {
         case recent
@@ -140,6 +175,11 @@ struct ApprovalPanel: View {
             }
             gateBar
             Divider()
+            if let context = remoteFeedbackContext,
+               let entry = workspace.approvalFeedback.visible(in: context), entry.outcome == .accepted {
+                ApprovalDecisionBanner(entry: entry) { workspace.locateApprovalFeedback(entry) }
+                    .font(.caption).padding(.horizontal, 11).padding(.vertical, 5)
+            }
             if filtering { filterBar }
             if !filtered.isEmpty { keyboardListFocus }
             if let plan = batchPlan {
@@ -157,6 +197,9 @@ struct ApprovalPanel: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(workspace.approvalFeedback.issues) { entry in
+                        decisionIssue(entry)
+                    }
                     if workspace.approvals.isEmpty {
                         Text(workspace.review.approvalTime == nil ? L("正在等待审批列表…") : L("没有待审批的请求"))
                             .foregroundStyle(.secondary)
@@ -259,7 +302,13 @@ struct ApprovalPanel: View {
             clearApprovalReview()
             modeConfirmation.instanceDidChange()
         }
-        .onDisappear { clearApprovalReview() }
+        .onChange(of: remoteFeedbackContext, initial: true) { _, context in
+            if let context { workspace.approvalFeedback.updateContext(context) }
+        }
+        .onDisappear {
+            clearApprovalReview()
+            if let context = remoteFeedbackContext { workspace.approvalFeedback.leaveContext(context) }
+        }
         .onChange(of: workspace.locateRequest, initial: true) { _, request in
             guard let request else { return }
             reveal(request)
@@ -898,6 +947,54 @@ struct ApprovalPanel: View {
             } catch {
                 workspace.noteError(error.localizedDescription)
             }
+        }
+    }
+
+    private func decisionIssue(_ entry: ApprovalDecisionFeedback.Entry) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label(entry.heading, systemImage: "exclamationmark.triangle")
+                .fontWeight(.semibold)
+                .foregroundStyle(.orange)
+            Text(entry.origin.title)
+            Text(L("请求 ID \(entry.origin.requestID)"))
+                .monospaced().textSelection(.enabled)
+            if let detail = entry.detail {
+                Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { decisionIssueActions(entry) }
+                VStack(alignment: .leading) { decisionIssueActions(entry) }
+            }
+            .buttonStyle(.borderless)
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("approval-decision-issue-\(entry.origin.requestID)")
+    }
+
+    @ViewBuilder private func decisionIssueActions(_ entry: ApprovalDecisionFeedback.Entry) -> some View {
+        if workspace.canLocateApprovalFeedback(entry) {
+            Button(L("查看审批记录")) { workspace.locateApprovalFeedback(entry) }
+                .accessibilityIdentifier("approval-decision-issue-locate")
+        }
+        if workspace.available, workspace.remoteServiceName == entry.origin.service, let openAudit {
+            Button(L("查看审计")) { openAudit(entry.origin.host, entry.origin.source) }
+                .accessibilityIdentifier("approval-decision-issue-audit")
+        }
+        switch entry.outcome {
+        case .unknown:
+            Button(L("结果待确认 · 重新核对")) { workspace.recheckApprovalFeedback(entry) }
+                .disabled(!workspace.canRecheckApprovalFeedback(entry))
+                .accessibilityIdentifier("approval-decision-issue-recheck")
+        case .failed:
+            Button(L("关闭提示")) { workspace.approvalFeedback.dismissFailure(entry) }
+                .accessibilityIdentifier("approval-decision-issue-dismiss")
+        case .accepted:
+            EmptyView()
         }
     }
 

@@ -123,8 +123,9 @@ struct NativeSmoke {
         #expect(otherStatus == 200)
         #expect(otherResult.stdout?.trimmingCharacters(in: .newlines) == "A2S_POC_OTHER_CLIENT")
         try await wait("stale decision reconciles with other client", workspace: workspace) {
-            workspace.actionError?.contains("HTTP 400") == true
-                && !workspace.approvals.contains { $0.id == raced.id }
+            workspace.approvalFeedback.issues.contains {
+                $0.origin.matches(raced) && $0.detail?.contains("HTTP 400") == true
+            } && !workspace.approvals.contains { $0.id == raced.id }
         }
 
         type(into: terminal, "echo A2S_POC_WS_DENY\r")
