@@ -5,17 +5,10 @@ if (!$B13References -or !$app -or !$left -or !$right -or !$config) {
     throw 'Run review-b4-hosts.ps1 -Package <directory> -B13References'
 }
 
-function Select-ReferenceSection([int]$index, [string]$listId) {
-    if (!(Visible ManagementSectionPicker)) { Invoke-Ui ManagementTab }
-    Wait-Until { Visible ManagementSectionPicker } 'Management section picker unavailable'
-    if (!(Visible $listId)) {
-        Foreground
-        $picker = Ui ManagementSectionPicker
-        $picker.SetFocus()
-        $picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-        Keys ('{HOME}' + ('{DOWN}' * $index) + '{ENTER}')
-    }
-    Wait-Until { Visible $listId } "Management list $listId did not open"
+. "$PSScriptRoot/review-settings-navigation.ps1"
+function Select-ReferenceSection([string]$query, [string]$page, [string]$listId) {
+    Open-ReviewSettingsPage $window $query "Page_$page"
+    Wait-Until { Visible $listId } "Settings list $listId did not open"
 }
 
 function Select-ReferenceResource([string]$listId, [string]$label) {
@@ -42,7 +35,7 @@ function Expect-ReferenceStatus([string]$prefix, [string]$expected) {
 function Expect-ReferenceLocation([string]$prefix, [string]$alias, [string]$search) {
     Invoke-Ui "$($prefix)ReferenceHost-$alias"
     Wait-Until {
-        (Selected-Alias $alias) -and (Label "$($prefix)ReferenceNotice") -ceq "已在侧栏定位 $alias"
+        (Selected-Alias $alias) -and !(Visible SettingsOverlay)
     } "Reference row did not locate exactly $alias"
     Check ((Get-Value Search) -ceq $search) "Locating $alias changed the search input"
     Check ((Label HostFilterCount) -like "*已定位 $alias*") "Sidebar did not identify the located host"
@@ -131,7 +124,7 @@ try {
     Set-Value Search $searchValue
     Wait-Until { (Host-Row $searchValue) -and !(Host-Row $beta.name) } 'Sidebar filter did not exclude reference target'
 
-    Select-ReferenceSection 3 ProxyList
+    Select-ReferenceSection "代理" proxies ProxyList
     Select-ReferenceResource ProxyList "$($proxyEmpty.name) · http · 127.0.0.1:$($proxyEmpty.port)"
     Expect-ReferenceStatus Proxy '暂无主机引用'
     Check (!(Visible ProxyReferenceToggle)) 'Unused proxy has an expandable reference list'
@@ -151,17 +144,27 @@ try {
     Invoke-Ui ProxyReferenceToggle
     Pass 'Proxy references distinguish duplicate display names, empty results and list expansion'
 
+    Close-ReviewSettings $window
     Toggle HostMultiSelect
     Wait-Until { (Ui HostMultiSelect).Current.HelpText -eq '多选已开启' } 'Host batch mode did not start'
     Select-Host $searchValue
+    Select-ReferenceSection "代理" proxies ProxyList
+    Select-ReferenceResource ProxyList "$($proxyA.name) · http · 127.0.0.1:$($proxyA.port)"
+    Expect-ReferenceStatus Proxy '引用主机 · 2 台'
+    Invoke-Ui ProxyReferenceToggle
     Invoke-Ui "ProxyReferenceHost-$($beta.name)"
     Wait-Until { (Label ProxyReferenceNotice) -like '*退出主机多选*' } 'Reference omitted the multi-select prompt'
+    Close-ReviewSettings $window
     Check ((Selected-Alias $searchValue) -and !(Host-Row $beta.name)) 'Reference altered the multi-selection target'
     Toggle HostMultiSelect
     Wait-Until { (Ui HostMultiSelect).Current.HelpText -eq '多选已关闭' } 'Host batch mode did not exit'
 
     Invoke-Ui HostsTab
     Wait-Until { !(Visible Search) } 'Wide host sidebar did not close'
+    Select-ReferenceSection "代理" proxies ProxyList
+    Select-ReferenceResource ProxyList "$($proxyA.name) · http · 127.0.0.1:$($proxyA.port)"
+    Expect-ReferenceStatus Proxy '引用主机 · 2 台'
+    Invoke-Ui ProxyReferenceToggle
     $beforeNavigate = Read-ReferenceEffects
     Expect-ReferenceLocation Proxy $beta.name $searchValue
     Set-Value Search ''
@@ -173,7 +176,7 @@ try {
     Wait-Until { !(Visible Search) } 'Temporary wide host sidebar did not dismiss'
 
     Resize-App 830
-    Select-ReferenceSection 1 KeyList
+    Select-ReferenceSection "SSH 密钥" keys KeyList
     Select-ReferenceResource KeyList "$($unusedKey.name) · ed25519"
     Expect-ReferenceStatus Key '暂无主机引用'
     Check (!(Visible KeyReferenceToggle)) 'Unused key has an expandable reference list'
@@ -193,6 +196,11 @@ try {
     Wait-Until { !(Visible Search) } 'Temporary narrow host sidebar did not dismiss'
     Resize-App 1200
 
+    Select-ReferenceSection "SSH 密钥" keys KeyList
+    Select-ReferenceResource KeyList "$($key.name) · ed25519"
+    Expect-ReferenceStatus Key '引用主机 · 2 台'
+    Invoke-Ui KeyReferenceToggle
+
     # Fixture mutations happen while the old buttons are still visible. Hash the new fixture
     # state immediately after each intentional change, before exercising the old reference.
     Update-ReferenceHost $beta.name { param($draft) $draft.port = $left.Port }
@@ -202,7 +210,7 @@ try {
     $afterStaleHost = Read-ReferenceEffects
     Check-ReferenceEffects $beforeStaleHost $afterStaleHost
 
-    Select-ReferenceSection 3 ProxyList
+    Select-ReferenceSection "代理" proxies ProxyList
     Select-ReferenceResource ProxyList "$($proxyA.name) · http · 127.0.0.1:$($proxyA.port)"
     Expect-ReferenceStatus Proxy '引用主机 · 2 台'
     Invoke-Ui ProxyReferenceToggle
@@ -215,7 +223,7 @@ try {
     Check (!(Visible Search)) 'Rejected reference reopened the host sidebar'
     $afterStaleProxy = Read-ReferenceEffects
     Check-ReferenceEffects $beforeStaleProxy $afterStaleProxy
-    Invoke-Ui ManagementRefresh
+    Invoke-Ui SettingsRefresh
     Select-ReferenceResource ProxyList "$($renamed.name) · http · 127.0.0.1:$($renamed.port)"
     Expect-ReferenceStatus Proxy '引用主机 · 2 台'
     Pass 'Stale host and proxy definitions require fresh selection; navigation creates no SSH attempts, proxy sockets or PTYs'

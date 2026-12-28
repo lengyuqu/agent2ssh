@@ -249,18 +249,24 @@ function App-Window([string]$id) {
     [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,
         (Property pid $app.Id)) | Where-Object { Ui $_ $id } | Select-Object -First 1
 }
+. "$PSScriptRoot/review-settings-navigation.ps1"
 function Open-Desktop {
     $script:app = Spawn $appExe @() $local -ThroughRelay
     Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start.'
     $script:main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    Click $main ManagementTab
-    Await { $null -ne (Find $main (Property name "daemon $($local.health.pid)")) } 'WinUI did not attach to the fixture daemon.'
-    Choose-Combo $main ManagementSectionPicker 'SSH 密钥'
+    Await { Test-ReviewSettingsFixtureReady $main } 'WinUI did not finish loading the fixture daemon.'
+    Open-ReviewSettingsPage $main "诊断" Page_diagnostics
+    Await { (Label $main DiagnosticsVersion) -like "*PID $($local.health.pid)" } 'WinUI did not attach to the fixture daemon.'
+    Open-ReviewSettingsPage $main "SSH 密钥" Page_keys
     Select-Key $keyName $main KeyList
     Await { (Label $main KeyReferenceStatus) -ceq '引用主机 · 2 台' } 'Local authoritative reference count is wrong.'
     Click $main KeyReferenceToggle
     Click $main "KeyReferenceHost-$localVariant"
-    Await { (Label $main KeyReferenceNotice) -ceq "已在侧栏定位 $localVariant" } 'The local path alias was not located.'
+    Await {
+        !(Get-ReviewSettingsControl $main SettingsSearch) -and
+            (Label $main HostSelectionAlias) -ceq $localVariant -and
+            (Label $main HostFilterCount) -like "*已定位 $localVariant*"
+    } 'The local path alias was not located.'
     Pass 'WinUI local managed keys use the authoritative canonical reference'
     $pageMenu = Find $main (Property name '页面与工具菜单')
     Check ($null -ne $pageMenu) 'Main menu not found.'

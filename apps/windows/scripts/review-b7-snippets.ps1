@@ -221,10 +221,9 @@ function Select-Row([string]$id, [string]$label, $scope = $main, [switch]$combo)
     } "No row $label in $id"
     if ($combo) { try { $expand.Collapse() } catch [Windows.Automation.ElementNotAvailableException] {} }
 }
+. "$PSScriptRoot/review-settings-navigation.ps1"
 function Open-Snippets {
-    Click ManagementTab
-    $list = Ui SnippetList
-    if (!$list -or $list.Current.IsOffscreen) { Select-Row ManagementSectionPicker '命令片段' -combo }
+    Open-ReviewSettingsPage $main "命令片段" Page_snippets
     $null = Ready SnippetCreate
 }
 function Open-Run([switch]$single, [switch]$remote) {

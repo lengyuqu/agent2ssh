@@ -188,25 +188,10 @@ function Start-App {
             @((Relay stats).requests | Where-Object { $_.path -eq '/hosts' }).Count -gt $previousReads
     } 'WinUI did not connect to the isolated daemon.' 35
 }
+. "$PSScriptRoot/review-settings-navigation.ps1"
 function Open-WebDav {
-    if (!(Visible SettingsOverlay)) {
-        Click PageMenu
-        Click MenuSettings -Popup
-        Await { Visible SettingsOverlay } 'Settings did not open.'
-    }
-    $condition = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::NameProperty, 'WebDAV 备份')
-    $categoryFilter = $condition
-    $selection = @{}
-    Await {
-        $categories = Ui SettingsCategories
-        if (!$categories) { return $false }
-        $item = $categories.FindFirst([Windows.Automation.TreeScope]::Descendants, $categoryFilter)
-        if (!$item -or !$item.Current.IsEnabled) { return $false }
-        $selection.row = $item
-        return $true
-    } 'The WebDAV settings category was not ready.'
-    $selection.row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    if (Visible WebDavAutoBackupStatus) { return }
+    Open-ReviewSettingsPage $window WebDAV webdav
     Await { Visible WebDavAutoBackupStatus } 'The integrated package did not expose the local automatic backup panel.'
 }
 function New-LocalHost([string]$alias) {
