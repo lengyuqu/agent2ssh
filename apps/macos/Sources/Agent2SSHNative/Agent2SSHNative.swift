@@ -721,7 +721,7 @@ struct MainWindow: View {
                 workspace.settingsSection = .snippets
                 openSettings()
             },
-            openExecution: { workspace.execution.launch() },
+            openExecution: { workspace.execution.launchFromConsole(terminalPageDisplayed: page == .terminal) },
             openPlaybooks: { workspace.playbooks.launch() },
             openBinaryFile: { showBinaryFile(.read, host: workspace.selected ?? workspace.terminal?.host) },
             openOrderedSFTPBatch: {
