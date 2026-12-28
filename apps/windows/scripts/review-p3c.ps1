@@ -31,6 +31,7 @@ public static class P3CProbe {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr x);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int mode);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -975,6 +976,37 @@ try {
         }
         Test-SettingsLayout 'default' 0 0
         Test-SettingsLayout 'narrow' 880 690
+
+        foreach ($route in @(@('MCP 客户端','AgentMcpSearch'), @('CLI','AgentCliState'), @('Skills','AgentSkillList'))) {
+            Open-Palette
+            Palette-Go $route[0]
+            Wait-VisibleControl $route[1] "Palette did not open $($route[0])"
+            Close-Settings
+        }
+        Pass 'Command palette jumps directly to all three integration tabs'
+
+        # Explicitly opt into the local close preference, then restore the default in this fixture.
+        Click-Ctl $win 'SettingsTab'
+        Wait-SettingsVisible 'settings before minimize'
+        Send-Keys '^f'
+        Wait-Until { (Get-Ctl $win SettingsSearch).Current.HasKeyboardFocus } 'settings Ctrl+F'
+        Set-Value $win SettingsSearch '最小化'
+        Send-Keys '{ENTER}'
+        Wait-VisibleControl SettingsMinimizeOnClose 'minimize preference'
+        $minimize = (Get-Ctl $win SettingsMinimizeOnClose).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+        if ($minimize.Current.ToggleState -ne 'Off') { throw 'Minimize should be opt-in' }
+        $minimize.Toggle()
+        Wait-Until { (Get-CtlText $win SettingsLifecycleStatus) -like '*已保存*' } 'minimize preference saved'
+        if (!$appProc.CloseMainWindow()) { throw 'Failed to request close on fixture window' }
+        Wait-Until { [P3CProbe]::IsIconic($script:hw) } 'window minimized without exiting'
+        [void][P3CProbe]::ShowWindow($script:hw, 9)
+        Focus-App
+        Wait-VisibleControl SettingsMinimizeOnClose 'restored window'
+        $minimize.Toggle()
+        Wait-Until { $minimize.Current.ToggleState -eq 'Off' } 'restore close default'
+        Close-Settings
+        Pass 'Ctrl+F and opt-in minimize, taskbar restore and close behavior reset'
+
         $orig = $script:app.Window.Current.BoundingRectangle
         [void][P3CProbe]::MoveWindow($script:hw, [int]$orig.X, [int]$orig.Y, 986, 729, $true)
         Start-Sleep -Milliseconds 500
