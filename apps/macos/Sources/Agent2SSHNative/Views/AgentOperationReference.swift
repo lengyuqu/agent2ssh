@@ -13,9 +13,15 @@ struct AgentOperationReference: Equatable, Sendable {
     var changeID: String? = nil
     var requestID: String? = nil
     var batchRequestID: String? = nil
+    var hosts: [String]? = nil
 
     var copyText: String {
-        var parts = ["type": kind.rawValue, "id": id, "host": host]
+        var parts: [String: Any] = ["type": kind.rawValue, "id": id]
+        if kind == .localRun, let hosts, !hosts.isEmpty {
+            parts["hosts"] = hosts
+        } else {
+            parts["host"] = host
+        }
         parts["service_kind"] = service == nil ? "local" : "registered"
         parts["service"] = service
         parts["source"] = source

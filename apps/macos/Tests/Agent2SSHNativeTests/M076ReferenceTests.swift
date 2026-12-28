@@ -19,6 +19,16 @@ struct M076ReferenceTests {
         #expect(!local.copyText.contains("NOT_IN_REFERENCE"))
     }
 
+    @Test func batchReferenceKeepsHostBoundariesWithoutInventingOneTarget() throws {
+        let run = AgentOperationReference(kind: .localRun, id: "run", service: nil,
+                                          host: "", source: "native", hosts: ["host,a", "主机"])
+        let value = try JSONSerialization.jsonObject(with: Data(run.copyText.utf8))
+        let fields = try #require(value as? [String: Any])
+        #expect(fields["host"] == nil)
+        #expect(fields["hosts"] as? [String] == ["host,a", "主机"])
+        #expect(fields["request_id"] == nil)
+    }
+
     @Test func onlyAnExactLiveScopeCanStageNavigation() {
         let first = Workspace()
         let other = Workspace()
