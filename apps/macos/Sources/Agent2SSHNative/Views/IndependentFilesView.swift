@@ -23,6 +23,8 @@ struct IndependentFilesView: View {
                 Image(systemName: workspace.remoteServiceName == nil ? "desktopcomputer" : "server.rack")
                     .foregroundStyle(.secondary)
                 Text(workspace.remoteServiceName.map { L("远程服务 · \($0)") } ?? L("本机服务"))
+                    .lineLimit(1).truncationMode(.middle)
+                    .help(workspace.remoteServiceName ?? L("本机服务"))
                     .accessibilityIdentifier("independent-files-service")
                 Spacer()
                 if !resumable.isEmpty {
@@ -56,8 +58,10 @@ struct IndependentFilesView: View {
                 Divider()
             }
             HSplitView {
-                IndependentFilePane(model: left, other: right, drag: drag, id: "independent-files-left")
-                IndependentFilePane(model: right, other: left, drag: drag, id: "independent-files-right")
+                IndependentFilePane(model: left, other: right, drag: drag,
+                                    title: L("左栏"), id: "independent-files-left")
+                IndependentFilePane(model: right, other: left, drag: drag,
+                                    title: L("右栏"), id: "independent-files-right")
             }
         }
         .frame(minWidth: 660, minHeight: 370)
@@ -76,7 +80,10 @@ struct IndependentFilesView: View {
     private func paletteControls(_ location: RemotePaletteFileLocation) -> some View {
         HStack {
             Text(location.target.alias).fontWeight(.medium)
-            if let path = location.path { Text(path).textSelection(.enabled) }
+                .lineLimit(1).truncationMode(.middle).help(location.target.alias)
+            if let path = location.path {
+                Text(path).lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(path)
+            }
             Spacer()
             if let directory = location.directory {
                 Button(L("打开远端目录")) {
@@ -121,11 +128,13 @@ private struct IndependentFilePane: View {
     @Bindable var model: IndependentFilePaneModel
     let other: IndependentFilePaneModel
     let drag: IndependentFileDragSession
+    let title: String
     let id: String
     @State private var pending: IndependentFilePaneModel.PendingChange?
     @State private var name = ""
     @State private var directoryChoice: IndependentRemoteDirectoryPicker.Target?
-    @FocusState private var pathFocused: Bool
+    private enum Field: Hashable { case path, filter }
+    @FocusState private var focusedField: Field?
 
     private var browser: FileBrowser { model.browser }
 
@@ -137,10 +146,11 @@ private struct IndependentFilePane: View {
                 if let failure = model.directoryFailure {
                     IndependentDirectoryFailureView(failure: failure, listedDirectory: browser.hasListing ? model.directory : nil,
                         canReturn: model.canReturnToListedDirectory, id: id,
-                        returnToDirectory: model.returnToListedDirectory, editPath: { pathFocused = true })
+                        returnToDirectory: model.returnToListedDirectory, editPath: { focusedField = .path })
                         .id(failure.id)
                 }
-                controls
+                filters
+                fileActions
                 if !model.appendedFiles.isEmpty { appendedFiles }
                 if let problem = model.error {
                     Text(problem).font(.caption).foregroundStyle(.red)
@@ -167,6 +177,7 @@ private struct IndependentFilePane: View {
                            identifier: "\(id)-related-navigation")
         .frame(minWidth: 310, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
         .accessibilityIdentifier(id)
         .onChange(of: model.binding, initial: true) { _, _ in
             model.synchronize()
@@ -195,21 +206,30 @@ private struct IndependentFilePane: View {
         }, uniquingKeysWith: { first, _ in first })
         let staleHost = model.hostTarget != nil && model.endpoint == nil
         return VStack(alignment: .leading, spacing: 3) {
-            Picker(L("文件端点"), selection: Binding(get: { staleHost ? nil : model.choice }, set: { choice in
-                guard let choice else { return }
-                model.workspace.fileBrowser.selectEndpoint(choice, host: targets[choice], in: model)
-            })) {
-                ForEach(choices, id: \.self) { choice in
-                    Text(endpointTitle(choice)).tag(Optional(choice))
+            HStack(spacing: 8) {
+                Text(title).font(.headline)
+                    .fixedSize()
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier(id + "-title")
+                Picker(L("文件端点"), selection: Binding(get: { staleHost ? nil : model.choice }, set: { choice in
+                    guard let choice else { return }
+                    model.workspace.fileBrowser.selectEndpoint(choice, host: targets[choice], in: model)
+                })) {
+                    ForEach(choices, id: \.self) { choice in
+                        Text(endpointTitle(choice)).tag(Optional(choice))
+                    }
+                    if staleHost {
+                        Text(endpointTitle(model.choice) + " · " + L("主机已不可用"))
+                            .tag(nil as IndependentFilePaneModel.EndpointChoice?)
+                    }
                 }
-                if staleHost {
-                    Text(endpointTitle(model.choice) + " · " + L("主机已不可用"))
-                        .tag(nil as IndependentFilePaneModel.EndpointChoice?)
-                }
+                .labelsHidden()
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(endpointTitle(model.choice))
+                .disabled(model.busy)
+                .accessibilityIdentifier(id + "-endpoint")
             }
-            .labelsHidden()
-            .disabled(model.busy)
-            .accessibilityIdentifier(id + "-endpoint")
             Text(model.address).font(.caption).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle).help(model.address)
                 .accessibilityIdentifier(id + "-address")
@@ -225,105 +245,156 @@ private struct IndependentFilePane: View {
 
     private var navigation: some View {
         @Bindable var browser = browser
-        return HStack(spacing: 8) {
-            icon(L("返回"), "chevron.left", "back",
-                 disabled: model.busy || (browser.history.isEmpty && !model.canReturnToListedDirectory), model.back)
-            icon(L("返回上级目录"), "arrow.up", "up", disabled: !browser.hasListing || model.directory == "/" || model.busy,
-                 model.up)
-            icon(L("刷新"), "arrow.clockwise", "refresh", disabled: model.busy, model.refresh)
-            icon(L("选择目录"), "folder.badge.gearshape", "choose-directory",
-                 disabled: model.busy || model.currentLocation == nil, chooseDirectory)
+        return VStack(alignment: .leading, spacing: 5) {
             TextField(L("目录路径"), text: $browser.draft)
                 .font(.system(.body, design: .monospaced))
-                .focused($pathFocused)
+                .focused($focusedField, equals: .path)
                 .onSubmit { model.navigate(to: browser.draft) }
                 .onKeyPress(.escape) {
-                    guard model.canReturnToListedDirectory else { return .ignored }
+                    guard model.canReturnToListedDirectory,
+                          !NativeKeyboardInput.hasMarkedText(NSApp.keyWindow?.firstResponder) else { return .ignored }
                     model.returnToListedDirectory()
                     return .handled
                 }
                 .disabled(model.busy)
                 .accessibilityIdentifier(id + "-path")
+            HStack(spacing: 8) {
+                Button(L("返回"), action: model.back)
+                    .disabled(model.busy || (browser.history.isEmpty && !model.canReturnToListedDirectory))
+                    .accessibilityIdentifier(id + "-back")
+                Button(L("上一级"), action: model.up)
+                    .accessibilityLabel(L("返回上级目录"))
+                    .disabled(!browser.hasListing || model.directory == "/" || model.busy)
+                    .accessibilityIdentifier(id + "-up")
+                Button(L("刷新"), action: model.refresh)
+                    .disabled(model.busy)
+                    .accessibilityIdentifier(id + "-refresh")
+                Spacer(minLength: 0)
+                if model.busy || browser.loading {
+                    ProgressView().controlSize(.small).accessibilityIdentifier(id + "-loading")
+                }
+            }
+            .controlSize(.small)
         }
     }
 
-    private var controls: some View {
+    private var filters: some View {
         @Bindable var browser = browser
-        return VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                TextField(L("筛选文件"), text: $browser.filter)
-                    .accessibilityIdentifier(id + "-filter")
-                Menu {
-                    ForEach(FileSortKey.allCases, id: \.self) { key in
-                        Button(key.label) { browser.sort = browser.sort.toggling(key) }
-                    }
-                } label: {
-                    Label(browser.sort.key.label + " " + browser.sort.direction.indicator,
-                          systemImage: "arrow.up.arrow.down")
+        return VStack(alignment: .leading, spacing: 5) {
+            TextField(L("筛选文件"), text: $browser.filter)
+                .focused($focusedField, equals: .filter)
+                .onKeyPress(.escape) {
+                    guard model.canClearFilters,
+                          !NativeKeyboardInput.hasMarkedText(NSApp.keyWindow?.firstResponder) else { return .ignored }
+                    model.clearFilters()
+                    return .handled
                 }
-                .accessibilityIdentifier(id + "-sort")
+                .accessibilityIdentifier(id + "-filter")
+            HStack(spacing: 10) {
                 Picker(L("类型"), selection: $model.typeFilter) {
                     ForEach(IndependentFilePaneModel.TypeFilter.allCases, id: \.self) { filter in
                         Text(filter.title).tag(filter)
                     }
                 }
-                .labelsHidden()
                 .fixedSize()
                 .accessibilityIdentifier(id + "-type-filter")
                 Toggle(L("显示隐藏文件"), isOn: $browser.showHidden)
                     .toggleStyle(.checkbox)
+                    .fixedSize()
                     .accessibilityIdentifier(id + "-hidden")
             }
-            HStack(spacing: 9) {
-                icon(L("打开"), "folder", "open", disabled: model.selectedDirectory == nil || model.busy) {
-                    if let entry = model.selectedDirectory { model.open(entry) }
-                }
-                icon(L("预览"), "doc.text.magnifyingglass", "preview", disabled: !model.canPreviewFile, model.openPreview)
-                icon(L("编辑"), "square.and.pencil", "edit", disabled: !model.canEdit) {
-                    Task { await model.openEditor() }
-                }
-                if model.choice != .local {
-                    icon(L("远端权限"), "key", "permissions", disabled: model.permissionTarget == nil) {
-                        model.permissions.open(in: model)
-                    }
-                }
-                if model.choice == .local {
-                    icon(L("追加本机文件"), "doc.badge.plus", "append-files",
-                         disabled: model.busy || model.currentLocation == nil, appendFiles)
-                }
-                icon(L("新建目录"), "folder.badge.plus", "mkdir", disabled: !model.canMkdir) { prepare(.mkdir) }
-                icon(L("重命名"), "pencil", "rename", disabled: !model.canChange || model.selectedEntries.count != 1) {
-                    prepare(.rename)
-                }
-                icon(L("删除"), "trash", "delete", disabled: !model.canChange || model.selectedEntries.isEmpty
-                     || model.selectedEntries.count > OrderedSFTPRequest.itemLimit) { prepare(.delete) }
-                Spacer()
-                if model.busy || browser.loading {
-                    ProgressView().controlSize(.small).accessibilityIdentifier(id + "-loading")
-                }
-            }
+            .controlSize(.small)
         }
     }
 
-    private func icon(_ title: String, _ symbol: String, _ suffix: String, disabled: Bool,
-                      _ action: @escaping () -> Void) -> some View {
-        Button(title, systemImage: symbol, action: action)
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .help(title)
-            .disabled(disabled)
-            .accessibilityIdentifier(id + "-" + suffix)
+    private var fileActions: some View {
+        let selected = model.selectedEntries
+        let single = selected.count == 1 ? selected.first : nil
+        return HStack(spacing: 8) {
+            if let single, single.isDirectory {
+                Button(L("打开")) { model.open(single) }
+                    .disabled(model.busy)
+                    .accessibilityIdentifier(id + "-open")
+            } else if single?.kind == .regular {
+                Button(L("预览"), action: model.openPreview)
+                    .disabled(!model.canPreviewFile || model.busy)
+                    .accessibilityIdentifier(id + "-preview")
+                Button(L("编辑")) { Task { await model.openEditor() } }
+                    .disabled(!model.canEdit)
+                    .accessibilityIdentifier(id + "-edit")
+            } else if selected.isEmpty {
+                newFolder
+            }
+            Spacer(minLength: 0)
+            moreActions(selectionCount: selected.count)
+        }
+        .controlSize(.small)
+    }
+
+    private var newFolder: some View {
+        Button(L("新建目录")) { prepare(.mkdir) }
+            .disabled(!model.canMkdir)
+            .accessibilityIdentifier(id + "-mkdir")
+    }
+
+    private func moreActions(selectionCount: Int) -> some View {
+        Menu(L("更多操作")) {
+            Button(L("选择目录"), action: chooseDirectory)
+                .disabled(model.busy || model.currentLocation == nil)
+                .accessibilityIdentifier(id + "-choose-directory")
+            Menu(L("按\(browser.sort.key.label)排序") + " " + browser.sort.direction.indicator) {
+                ForEach(FileSortKey.allCases, id: \.self) { key in
+                    Button(key.label) { browser.sort = browser.sort.toggling(key) }
+                }
+            }
+            .accessibilityIdentifier(id + "-sort")
+            Button(L("清除筛选"), action: clearFilters)
+                .disabled(!model.canClearFilters)
+                .accessibilityIdentifier(id + "-clear-filters-menu")
+            Divider()
+            if model.choice == .local {
+                Button(L("追加本机文件"), action: appendFiles)
+                    .disabled(model.busy || model.currentLocation == nil)
+                    .accessibilityIdentifier(id + "-append-files")
+            } else {
+                Button(L("远端权限")) { model.permissions.open(in: model) }
+                    .disabled(model.permissionTarget == nil)
+                    .accessibilityIdentifier(id + "-permissions")
+            }
+            if selectionCount > 0 { newFolder }
+            Button(L("重命名")) { prepare(.rename) }
+                .disabled(!model.canChange || selectionCount != 1)
+                .accessibilityIdentifier(id + "-rename")
+            Button(L("删除"), role: .destructive) { prepare(.delete) }
+                .disabled(!model.canChange || selectionCount == 0 || selectionCount > OrderedSFTPRequest.itemLimit)
+                .accessibilityIdentifier(id + "-delete")
+        }
+        .fixedSize()
+        .accessibilityIdentifier(id + "-more-actions")
+    }
+
+    private func clearFilters() {
+        model.clearFilters()
+        focusedField = .filter
     }
 
     private var listing: some View {
-        IndependentFileTable(model: model, other: other, drag: drag, id: id,
-                             entries: model.visibleEntries, selection: browser.selection,
-                             enabled: model.currentLocation != nil)
+        let entries = model.visibleEntries
+        return IndependentFileTable(model: model, other: other, drag: drag, id: id,
+                                    entries: entries, selection: browser.selection, location: model.currentLocation)
             .overlay {
-                if browser.hasListing, !browser.loading, model.visibleEntries.isEmpty {
-                    Text(browser.entries.isEmpty ? L("目录为空") : L("没有符合筛选条件的文件"))
-                        .foregroundStyle(.secondary)
-                        .allowsHitTesting(false)
+                if entries.isEmpty, let empty = model.emptyListing {
+                    VStack(spacing: 6) {
+                        Text(empty == .directory ? L("目录为空") : L("没有符合筛选条件的文件"))
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier(id + (empty == .directory ? "-empty-directory" : "-no-filter-results"))
+                        if empty == .filtered {
+                            Button(L("清除筛选"), action: clearFilters)
+                                .accessibilityIdentifier(id + "-clear-filters")
+                        }
+                    }
+                    .multilineTextAlignment(.center)
+                    .padding(8)
                 }
             }
     }

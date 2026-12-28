@@ -1096,6 +1096,12 @@ final class RemoteDraftModel: Identifiable {
                                remoteCanonicalPath: remoteCanonicalPath)
     }
 
+    var hasRetainableExitDraft: Bool {
+        guard recovery?.hasStorage == true, recoveryIssue == nil,
+              let record = recoveryRecord() else { return false }
+        return (try? record.validated()) != nil
+    }
+
     @discardableResult
     func checkpoint(durable: Bool = false, list: Bool = false) -> Bool {
         guard let recovery else { return true }

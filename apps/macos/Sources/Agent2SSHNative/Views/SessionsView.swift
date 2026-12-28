@@ -49,10 +49,11 @@ struct SessionsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
+            countsSummary
             Divider()
             Picker("", selection: Binding(get: { kind }, set: { changeKind($0) })) {
                 Text(L("持久终端")).tag(SessionKind.persistent)
-                Text(L("常驻 Shell")).tag(SessionKind.resident)
+                Text(L("常驻本机 Shell")).tag(SessionKind.resident)
                 if workspace.hasSharedCapability("sessions.usage") {
                     Text(L("占用")).tag(SessionKind.occupancy)
                 }
@@ -256,15 +257,45 @@ struct SessionsView: View {
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
 
+    private var countsSummary: some View {
+        let counts = SessionCounts.snapshot(workspace)
+        return HStack(alignment: .top, spacing: 8) {
+            countMetric(L("交互终端"), count: counts.interactiveTerminals,
+                        explanation: L("本应用中已连接的终端面板。"), id: "interactive")
+            countMetric(L("保持连接的主机"), count: counts.retainedHosts,
+                        explanation: L("此服务中保持连接且状态正常的主机。"), id: "retained")
+            countMetric(L("持久终端"), count: counts.persistentTerminals,
+                        explanation: L("此服务中可由客户端再次附加的 SSH 终端会话。"), id: "persistent")
+            countMetric(L("常驻本机 Shell"), count: counts.residentShells,
+                        explanation: L("此服务记录的本机 Shell 会话。"), id: "resident")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("session-counts")
+    }
+
+    private func countMetric(_ title: String, count: Int?, explanation: String, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Text(count.map { $0.formatted() } ?? L("未知")).font(.callout.monospacedDigit())
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .help(explanation)
+        // Keep adjacent metrics in distinct AX groups on macOS.
+        .accessibilityElement(children: .contain)
+        .accessibilityHint(Text(explanation))
+        .accessibilityIdentifier("session-count-\(id)")
+    }
+
     // MARK: - Persistent PTY
 
     @ViewBuilder private var persistentSection: some View {
         if let failure = store.persistentError {
             failureState(failure, retry: { store.load() })
-        } else if store.persistentLoaded && filteredPersistent.isEmpty {
-            emptyState(store.persistent.isEmpty
-                       ? L("当前没有持久终端会话。")
-                       : L("没有匹配的会话。"))
+        } else if workspace.available && store.persistentLoaded && !store.persistentLoading && store.persistent.isEmpty {
+            persistentEmptyState
+        } else if !store.persistent.isEmpty && filteredPersistent.isEmpty {
+            emptyState(L("没有匹配的会话。"))
         } else {
             ScrollViewReader { scroll in
                 List(selection: $selected) {
@@ -279,6 +310,25 @@ struct SessionsView: View {
                 }
             }
             detailForSelected
+        }
+    }
+
+    private var persistentEmptyState: some View {
+        emptyState(L("当前没有持久终端会话。")) {
+            let canViewUsage = workspace.supportsShared("sessions.usage")
+            Text(canViewUsage
+                 ? L("这里列出单独创建的持久 SSH 终端。交互终端可在「占用」中查看。")
+                 : L("这里列出单独创建的持久 SSH 终端。交互终端数量见上方。"))
+                .font(.caption).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16)
+                .accessibilityIdentifier("session-persistent-empty-explanation")
+            if canViewUsage {
+                Button(L("查看当前占用")) { navigate(.occupancy) }
+                    .buttonStyle(.link).font(.caption)
+                    .accessibilityIdentifier("session-view-occupancy")
+            }
         }
     }
 
@@ -435,10 +485,10 @@ struct SessionsView: View {
     @ViewBuilder private var residentSection: some View {
         if let failure = store.residentError, store.resident.isEmpty {
             failureState(failure, retry: { store.load() })
-        } else if store.residentLoaded && filteredResident.isEmpty {
-            emptyState(store.resident.isEmpty
-                       ? L("当前没有常驻 Shell。")
-                       : L("没有匹配的会话。"))
+        } else if workspace.available && store.residentLoaded && !store.residentLoading && store.resident.isEmpty {
+            emptyState(L("当前没有常驻 Shell。"))
+        } else if !store.resident.isEmpty && filteredResident.isEmpty {
+            emptyState(L("没有匹配的会话。"))
         } else {
             ScrollViewReader { scroll in
                 List(selection: Binding(
@@ -591,6 +641,10 @@ struct SessionsView: View {
     }
 
     private func emptyState(_ text: String) -> some View {
+        emptyState(text) { EmptyView() }
+    }
+
+    private func emptyState<Content: View>(_ text: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 6) {
             Image(systemName: "terminal").font(.title3).foregroundStyle(.tertiary)
             Text(text).font(.callout).foregroundStyle(.secondary)
@@ -598,6 +652,7 @@ struct SessionsView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16)
                 .accessibilityIdentifier("session-empty")
+            content()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

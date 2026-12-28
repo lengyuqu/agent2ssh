@@ -8,7 +8,7 @@ struct WorkRecoveryRecord: NativeRecoveryRecord, Equatable {
 
         var title: String {
             switch self {
-            case .playbook: L("Playbooks 草稿")
+            case .playbook: L("剧本草稿")
             case .snippet: L("命令片段草稿")
             case .single: L("单机执行")
             case .batch: L("批量执行")
@@ -239,6 +239,12 @@ final class WorkRecovery {
             readIssue = L("无法读取工作草稿恢复副本。")
             updateIssue()
         }
+    }
+
+    /// Uses the checkpoints for the current work, excluding parked recovery items
+    /// and payload versions the writer could not persist.
+    var retainedExitPayloads: [WorkRecoveryRecord.Payload] {
+        active.values.filter { failures[$0.id] == nil }.map(\.payload)
     }
 
     /// Re-arm after each change, including changes to nested observable models.

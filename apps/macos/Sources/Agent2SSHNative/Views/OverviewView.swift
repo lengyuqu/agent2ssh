@@ -9,6 +9,12 @@ struct OverviewView: View {
     var canNavigate: (OverviewRoute) -> Bool = { _ in true }
     var refreshRemote: (() -> Void)?
     @State private var windowVisible = false
+    @State private var sshAction: SSHAction?
+    @State private var sshNotice: String?
+
+    private enum SSHAction: Equatable {
+        case locate(RecentSSHFailure), recheck(RecentSSHFailure)
+    }
 
     private struct Presentation: Equatable {
         let revision: UUID
@@ -37,6 +43,9 @@ struct OverviewView: View {
                         cardView(card)
                     }
                 }
+                TimelineView(.periodic(from: .now, by: 60)) { context in
+                    recentSSHFailures(workspace.recentSSHFailures(at: context.date))
+                }
                 if workspace.remoteServiceName == nil || workspace.remoteOverviewAuditAvailable { footer }
             }
             .padding(12)
@@ -60,9 +69,109 @@ struct OverviewView: View {
                 workspace.refreshTopology()
             }
         }
-        .onDisappear { workspace.showOverviewAudit(revision: nil) }
+        .task(id: sshAction) {
+            if let sshAction { await performSSHAction(sshAction) }
+        }
+        .onChange(of: workspace.instanceToken) { _, _ in clearSSHAction() }
+        .onDisappear {
+            workspace.showOverviewAudit(revision: nil)
+            clearSSHAction()
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("overview")
+    }
+
+    private func recentSSHFailures(_ failures: [RecentSSHFailure]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(L("近期主动 SSH 连接失败"), systemImage: "exclamationmark.circle")
+                .font(.headline)
+            Text(L("过去 24 小时 · 每台主机保留最近一次失败，最多 \(RecentSSHFailures.limit) 台。"))
+                .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("overview-ssh-failures-scope")
+            if failures.isEmpty {
+                Text(L("暂无近期主动 SSH 连接失败。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("overview-ssh-failures-empty")
+            }
+            ForEach(failures) { failure in
+                Divider()
+                recentSSHFailureRow(failure)
+            }
+            if let sshNotice {
+                Text(sshNotice).font(.caption)
+                    .accessibilityIdentifier("overview-ssh-failures-result")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NativeAppColors.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(NativeAppColors.line))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("overview-ssh-failures")
+    }
+
+    private func recentSSHFailureRow(_ failure: RecentSSHFailure) -> some View {
+        let identifier = "overview-ssh-failure-\(failure.host)"
+        let available = workspace.recentSSHFailureRoute(failure) != nil
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(failure.host).font(.callout.weight(.semibold))
+                Spacer()
+                Text(failure.occurredAt.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier(identifier + "-time")
+            }
+            Text(failure.reason.title).font(.caption)
+                .accessibilityIdentifier(identifier + "-reason")
+            if failure.reason.kind == .unknown, let reason = failure.reason.raw {
+                Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            HStack {
+                Button(L("定位主机")) { startSSHAction(.locate(failure)) }
+                    .disabled(!available || !canNavigate(.hosts) || sshAction != nil)
+                    .accessibilityIdentifier(identifier + "-locate")
+                Button(sshAction == .recheck(failure) ? L("正在检查…") : L("再次检查 SSH 连接")) {
+                    startSSHAction(.recheck(failure))
+                }
+                .disabled(!available || !workspace.canRecheckRecentSSHFailure || sshAction != nil)
+                .help(workspace.available && !workspace.canRecheckRecentSSHFailure
+                      ? L("当前服务不支持按已核对的 SSH 路由检查。") : L("再次检查 SSH 连接"))
+                .accessibilityIdentifier(identifier + "-recheck")
+                SSHFailureDetailsButton(failure: failure.reason, identifier: identifier)
+            }
+            .font(.caption)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func startSSHAction(_ action: SSHAction) {
+        guard sshAction == nil else { return }
+        sshNotice = nil
+        sshAction = action
+    }
+
+    private func clearSSHAction() {
+        sshAction = nil
+        sshNotice = nil
+    }
+
+    private func performSSHAction(_ action: SSHAction) async {
+        defer { if sshAction == action { sshAction = nil } }
+        do {
+            switch action {
+            case .locate(let failure):
+                try await workspace.locateRecentSSHFailure(failure)
+                if workspace.remoteServiceName != nil { navigate(.hosts) }
+            case .recheck(let failure):
+                let reachable = try await workspace.recheckRecentSSHFailure(failure)
+                guard !Task.isCancelled else { return }
+                sshNotice = reachable ? L("「\(failure.host)」的 SSH 连接检查成功。")
+                    : L("「\(failure.host)」的 SSH 连接仍然失败。")
+            }
+        } catch {
+            if !Task.isCancelled { sshNotice = error.localizedDescription }
+        }
     }
 
     private func header(_ snapshot: OverviewSnapshot) -> some View {

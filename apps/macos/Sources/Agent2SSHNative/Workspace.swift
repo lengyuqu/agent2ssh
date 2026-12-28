@@ -47,7 +47,9 @@ enum HostSidebarState: Equatable, Sendable {
 
 @MainActor @Observable
 final class Workspace {
-    var hosts: [Host] = []
+    var hosts: [Host] = [] {
+        didSet { reconcileRecentSSHFailures() }
+    }
     private(set) var remoteServiceName: String?
     private(set) var remoteAllowsTerminal = true
     private var remoteContainerProxy = false
@@ -84,7 +86,11 @@ final class Workspace {
 
     private(set) var hostGroups: [HostGroup] = []
     private(set) var hostCapabilities: Set<String> = []
-    private(set) var hostRevision: UUID?
+    private(set) var hostRevision: UUID? {
+        didSet {
+            if oldValue != hostRevision { recentSSHFailures = RecentSSHFailures() }
+        }
+    }
     /// The daemon's local environments, cached at the workspace level (PM16).
     ///
     /// It lives here, not only on the execution model, because an audit record
@@ -285,9 +291,14 @@ final class Workspace {
 
         remoteConnectionSubmitting.insert(host)
         remoteConnectionFeedback[host] = .submitting
+        let attempt = plan.action == .disconnect ? nil : beginRecentSSHAttempt(host)
         Task { [weak self] in
             guard let self else { return }
-            defer { remoteConnectionSubmitting.remove(host) }
+            var outcome = RecentSSHFailures.Outcome.ignored
+            defer {
+                remoteConnectionSubmitting.remove(host)
+                finishRecentSSHAttempt(attempt, with: outcome, instance: plan.instance)
+            }
             let feedback: RemoteConnectionFeedback
             do {
                 try await verifySharedHostRoutes([plan.route], revision: plan.revision)
@@ -302,8 +313,10 @@ final class Workspace {
                     throw DaemonError(message: L("服务未确认连接操作。"), kind: .resultUnknown)
                 }
                 feedback = .accepted(plan.action)
+                if !Task.isCancelled { outcome = .connected }
             } catch {
                 feedback = RemoteConnectionFeedback.failure(error)
+                if !Task.isCancelled { outcome = RecentSSHFailures.retainedOutcome(error) }
             }
             guard instanceToken == plan.instance, hostRevision == plan.revision else { return }
             remoteConnectionFeedback[host] = feedback
@@ -315,7 +328,9 @@ final class Workspace {
     /// Cached proxy list for the read-only overview and topology views.
     /// Read with the other snapshots; an old daemon without `/proxies` leaves
     /// it empty rather than failing the refresh.
-    private(set) var proxies: [HostProxy] = []
+    private(set) var proxies: [HostProxy] = [] {
+        didSet { reconcileRecentSSHFailures() }
+    }
     private(set) var proxiesLoaded = false
     @ObservationIgnored private var remoteSnapshotReadID = UUID()
     private(set) var remoteOverviewApprovalsLoaded = false
@@ -2043,16 +2058,104 @@ final class Workspace {
         }
     }
 
+    private var recentSSHFailures = RecentSSHFailures()
+
+    private func reconcileRecentSSHFailures() {
+        recentSSHFailures.reconcile(hosts: Set(hosts.map(\.name))) { [self] alias in
+            sharedHostRoute(alias).map(FileDraftRecord.routeSHA256)
+        }
+    }
+
+    func recentSSHFailures(at now: Date) -> [RecentSSHFailure] {
+        guard isPresentedService else { return [] }
+        let failures = recentSSHFailures.recent(at: now)
+        guard available, hostsLoaded else { return failures }
+        return failures.filter { failure in
+            sharedHostRoute(failure.host).map(FileDraftRecord.routeSHA256) == failure.route
+        }
+    }
+
+    func recentSSHFailureRoute(_ failure: RecentSSHFailure) -> SharedHostRoute? {
+        guard available, hostsLoaded, isPresentedService, hostRevision != nil,
+              recentSSHFailures.recent(at: .now).contains(failure),
+              let route = sharedHostRoute(failure.host),
+              FileDraftRecord.routeSHA256(route) == failure.route else { return nil }
+        return route
+    }
+
+    func locateRecentSSHFailure(_ failure: RecentSSHFailure) async throws {
+        guard let route = recentSSHFailureRoute(failure), let hostRevision else { throw recentSSHRouteChanged }
+        let instance = instanceToken
+        try await verifySharedHostRoutes([route], revision: hostRevision, strict: true)
+        try Task.checkCancellation()
+        guard instance == instanceToken, recentSSHFailureRoute(failure) != nil,
+              navigateToInspectedHost(failure.host, openTerminal: false, expectedRoute: route)
+        else { throw recentSSHRouteChanged }
+    }
+
+    var canRecheckRecentSSHFailure: Bool { supportsShared("remote.workflow.advanced") }
+
+    func recheckRecentSSHFailure(_ failure: RecentSSHFailure) async throws -> Bool {
+        guard canRecheckRecentSSHFailure, let route = recentSSHFailureRoute(failure),
+              let hostRevision else { throw recentSSHRouteChanged }
+        let instance = instanceToken
+        try await verifySharedHostRoutes([route], revision: hostRevision, strict: true)
+        try Task.checkCancellation()
+        guard instance == instanceToken, recentSSHFailureRoute(failure) != nil,
+              let attempt = beginRecentSSHAttempt(failure.host) else { throw recentSSHRouteChanged }
+        var outcome = RecentSSHFailures.Outcome.ignored
+        defer { finishRecentSSHAttempt(attempt, with: outcome, instance: instance) }
+        let request = PingRequest(hosts: [failure.host], timeoutSecs: 10,
+                                  expectedRoutes: [RemoteEditorRoutePayload(route: route)])
+        let results = try await pingHosts(request, timeout: 20)
+        try Task.checkCancellation()
+        guard instance == instanceToken, isPresentedService, available,
+              sharedHostRoute(failure.host).map(FileDraftRecord.routeSHA256) == attempt.route
+        else { throw recentSSHRouteChanged }
+        guard results.count == 1, let result = results.first, result.host == failure.host else {
+            throw DaemonError(message: L("服务未返回该主机的 SSH 检查结果。"))
+        }
+        if result.reachable {
+            outcome = .connected
+        } else if let reason = RecentSSHFailures.failure(raw: result.error, traceID: result.traceId) {
+            outcome = .failed(reason)
+        } else {
+            throw DaemonError(message: L("服务未返回该主机的 SSH 检查结果。"))
+        }
+        return result.reachable
+    }
+
+    private var recentSSHRouteChanged: DaemonError {
+        DaemonError(message: L("主机连接配置已变化，请重新选择目标。"))
+    }
+
+    private func beginRecentSSHAttempt(_ host: String) -> RecentSSHFailures.Attempt? {
+        guard available, isPresentedService, hostRevision != nil, let route = sharedHostRoute(host) else { return nil }
+        return recentSSHFailures.begin(host: host, route: FileDraftRecord.routeSHA256(route))
+    }
+
+    private func finishRecentSSHAttempt(_ attempt: RecentSSHFailures.Attempt?, with outcome: RecentSSHFailures.Outcome,
+                                        instance: UUID) {
+        guard instance == instanceToken, let attempt else { return }
+        let route = sharedHostRoute(attempt.host)
+        let current = available && hostsLoaded &&
+            route.map(FileDraftRecord.routeSHA256) == attempt.route
+        recentSSHFailures.finish(attempt, with: current ? outcome : .ignored)
+    }
+
     func reconnectRetained(_ host: String) {
         guard supportsShared("connections.reconnect"), let daemon, let revision,
               connectionRequests.insert(host).inserted else { return }
         openingConnections.insert(host)
+        let attempt = beginRecentSSHAttempt(host)
+        let instance = instanceToken
         perform {
             let alias = DaemonSettings.pathSegment(host)
             let result = try await daemon.post(Acknowledgment.self, "/connections/\(alias)/reconnect",
                                                revision: revision, timeout: 600)
             try Self.acknowledge(result)
-        } finished: { _ in
+        } finished: { error in
+            self.finishRecentSSHAttempt(attempt, with: RecentSSHFailures.retainedOutcome(error), instance: instance)
             self.connectionRequests.remove(host)
             self.openingConnections.remove(host)
             self.refresh([.connections, .approvals, .gate])
@@ -2062,12 +2165,15 @@ final class Workspace {
     func retain(_ host: String, connect: Bool) {
         guard available, let daemon, let revision, connectionRequests.insert(host).inserted else { return }
         if connect { openingConnections.insert(host) }
+        let attempt = connect ? beginRecentSSHAttempt(host) : nil
+        let instance = instanceToken
         perform {
             let alias = DaemonSettings.pathSegment(host)
             let result = try await daemon.post(Acknowledgment.self, "/connections/\(alias)/\(connect ? "connect" : "disconnect")",
                                                revision: revision, timeout: 600)
             try Self.acknowledge(result)
-        } finished: { _ in
+        } finished: { error in
+            self.finishRecentSSHAttempt(attempt, with: RecentSSHFailures.retainedOutcome(error), instance: instance)
             self.connectionRequests.remove(host)
             self.openingConnections.remove(host)
             self.refresh([.connections, .approvals, .gate])
@@ -3183,9 +3289,13 @@ final class Workspace {
         }
         let expectedFileRoute = remoteServiceName == nil ? nil : sharedHostRoute(session.host).map(RemoteEditorRoutePayload.init)
         let terminalRoute = restoredRoute ?? (hasSharedCapability("terminal.bound_route") ? expectedFileRoute : nil)
+        let attempt = beginRecentSSHAttempt(session.host)
+        let instance = instanceToken
         session.start(on: daemon, revision: revision, capabilities: hostCapabilities,
                       expectedFileRoute: expectedFileRoute, restoredRoute: terminalRoute,
-                      streamRecoveryScope: streamRecoveryScope)
+                      streamRecoveryScope: streamRecoveryScope) { [weak self] outcome in
+            self?.finishRecentSSHAttempt(attempt, with: outcome, instance: instance)
+        }
     }
 
     /// The panes a broadcast may target: every live terminal this client opened,

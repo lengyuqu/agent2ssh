@@ -1,6 +1,46 @@
 import AppKit
 import SwiftUI
 
+struct CloseRetentionSummary: Equatable, Sendable {
+    private(set) var layouts = 0
+    private(set) var tabs = 0
+    private(set) var panes = 0
+    private(set) var executionDrafts = 0
+    private(set) var snippetDrafts = 0
+    private(set) var playbookDrafts = 0
+    private(set) var approvalPolicyDrafts = 0
+    let fileDrafts: Int
+
+    init(work: [WorkRecoveryRecord.Payload] = [], fileDrafts: Int = 0) {
+        self.fileDrafts = fileDrafts
+        for payload in work {
+            switch payload {
+            case .terminal(let layout):
+                layouts += 1
+                tabs += layout.tabs.count
+                panes += layout.tabs.reduce(0) { $0 + $1.panes.count }
+            case .single, .batch: executionDrafts += 1
+            case .snippet: snippetDrafts += 1
+            case .playbook: playbookDrafts += 1
+            case .approvalPolicy: approvalPolicyDrafts += 1
+            }
+        }
+    }
+
+    var workCount: Int { layouts + executionDrafts + snippetDrafts + playbookDrafts + approvalPolicyDrafts }
+
+    var lines: [String] {
+        var lines: [String] = []
+        if layouts > 0 { lines.append(L("终端布局：\(layouts) 套（\(tabs) 个标签页，\(panes) 个窗格）")) }
+        if executionDrafts > 0 { lines.append(L("执行命令草稿：\(executionDrafts) 份")) }
+        if fileDrafts > 0 { lines.append(L("未保存的文件草稿：\(fileDrafts) 份")) }
+        if snippetDrafts > 0 { lines.append(L("命令片段草稿：\(snippetDrafts) 份")) }
+        if playbookDrafts > 0 { lines.append(L("剧本草稿：\(playbookDrafts) 份")) }
+        if approvalPolicyDrafts > 0 { lines.append(L("审批策略草稿：\(approvalPolicyDrafts) 份")) }
+        return lines
+    }
+}
+
 struct CloseProtectionSummary: Equatable, Sendable {
     let sessionTitles: [String]
     let sessionAddress: String?
@@ -12,8 +52,11 @@ struct CloseProtectionSummary: Equatable, Sendable {
     var editorDirtyDrafts: Int = 0
     /// F27: file writes currently in flight. Closing/quitting warns once.
     var editorSaving: Int = 0
-    var workDrafts: Int = 0
+    var workDraftKinds: Set<WorkRecoveryRecord.Kind> = []
     var approvalPolicyDraft = false
+    var retention = CloseRetentionSummary()
+
+    var workDrafts: Int { workDraftKinds.count }
 
     var needsConfirmation: Bool {
         !sessionTitles.isEmpty || activeTransfers > 0 || broadcastInFlight
@@ -40,8 +83,11 @@ enum TerminalClosePrompt {
             playbookDirty: workspace.playbooks.store?.hasUnsavedChanges == true,
             editorDirtyDrafts: workspace.remoteEditors.dirtyDraftCount,
             editorSaving: workspace.remoteEditors.savingDraftCount,
-            workDrafts: workspace.workRecovery.activeKinds.count,
-            approvalPolicyDraft: workspace.approvalPolicies.isDirtyOrWriting)
+            workDraftKinds: workspace.workRecovery.activeKinds,
+            approvalPolicyDraft: workspace.approvalPolicies.isDirtyOrWriting,
+            retention: CloseRetentionSummary(
+                work: workspace.workRecovery.retainedExitPayloads,
+                fileDrafts: workspace.remoteEditors.drafts.values.filter(\.hasRetainableExitDraft).count))
     }
 
     static func message(for summary: CloseProtectionSummary, quitting: Bool) -> (title: String, detail: String) {
@@ -52,6 +98,8 @@ enum TerminalClosePrompt {
                 title = L("结束「\(first)」的终端会话？")
                 if let address = summary.sessionAddress {
                     lines.append(L("\(address)\n正在运行的命令可能中断。"))
+                } else {
+                    lines.append(L("正在运行的命令可能中断。"))
                 }
             } else {
                 title = L("结束 \(summary.sessionTitles.count) 个终端会话？")
@@ -71,8 +119,9 @@ enum TerminalClosePrompt {
             lines.append(L("\n正在进行的单机或批量执行可能中断或结果待确认。"))
         }
         if summary.playbookDirty {
-            lines.append(summary.workDrafts > 0 ? L("\nPlaybooks 编辑器中有未保存的草稿。")
-                                                 : L("\nPlaybooks 编辑器中有未保存的草稿，关闭后将丢失。"))
+            lines.append(summary.workDraftKinds.contains(.playbook)
+                ? L("\n剧本编辑器中有未保存的草稿。")
+                : L("\n剧本编辑器中有未保存的草稿，关闭后将丢失。"))
         }
         if summary.approvalPolicyDraft {
             lines.append("\n" + L("审批策略有未保存的草稿或待确认的写入。"))
@@ -80,16 +129,28 @@ enum TerminalClosePrompt {
         if summary.editorSaving > 0 {
             lines.append(L("\n有 \(summary.editorSaving) 个文件正在保存，关闭或退出可能中断写入并导致结果待确认。"))
         }
-        if summary.editorDirtyDrafts > 0 {
+        if summary.editorDirtyDrafts > 0 && summary.retention.fileDrafts == 0 {
             lines.append(L("\n文件编辑器中有 \(summary.editorDirtyDrafts) 份未保存草稿。"))
         }
-        if summary.workDrafts > 0 {
-            lines.append("\n" + L("有 \(summary.workDrafts) 项可保留的工作草稿或终端布局。"))
+        let retained = summary.retention.lines
+        if !retained.isEmpty {
+            let heading = L("可保留供下次恢复")
+            let note = L("保留的草稿和布局不包含运行中的进程。")
+            let list = ([heading] + retained.map { "• " + $0 } + [note]).joined(separator: "\n")
+            lines.append((lines.isEmpty ? "" : "\n\n") + list)
+        }
+        let unavailableWork = summary.workDrafts - summary.retention.workCount
+        if unavailableWork > 0 {
+            lines.append("\n" + L("当前无法确认可保留 \(unavailableWork) 项工作草稿或终端布局。"))
+        }
+        let unavailableFiles = summary.editorDirtyDrafts + summary.editorSaving - summary.retention.fileDrafts
+        if unavailableFiles > 0 {
+            lines.append("\n" + L("当前无法确认可保留 \(unavailableFiles) 份文件草稿。"))
         }
         return (title, lines.joined())
     }
 
-    enum DraftDecision {
+    enum DraftDecision: Equatable {
         case proceed, keep, discard
     }
 
@@ -100,6 +161,27 @@ enum TerminalClosePrompt {
         }
         guard let decision = decide(workspace, quitting: quitting, closeLabel: closeLabel) else { return false }
         return apply(decision, to: workspace)
+    }
+
+    static func confirmQuit(
+        _ workspaces: [Workspace],
+        decide: @MainActor (Workspace) -> DraftDecision? = { TerminalClosePrompt.decide($0, quitting: true) },
+        apply: @MainActor (DraftDecision, Workspace) -> Bool = { TerminalClosePrompt.apply($0, to: $1) }
+    ) -> Bool {
+        var keeping: [Workspace] = []
+        var discarding: [Workspace] = []
+        for workspace in workspaces {
+            guard let decision = decide(workspace) else { return false }
+            switch decision {
+            case .keep: keeping.append(workspace)
+            case .discard: discarding.append(workspace)
+            case .proceed: break
+            }
+        }
+        // A failed keep must not destroy work from a service that has already
+        // confirmed discard. Any cancellation above leaves both sets untouched.
+        return keeping.allSatisfy { apply(.keep, $0) } &&
+            discarding.allSatisfy { apply(.discard, $0) }
     }
 
     static func decide(_ workspace: Workspace, quitting: Bool, closeLabel: String? = nil) -> DraftDecision? {
@@ -114,7 +196,7 @@ enum TerminalClosePrompt {
                 L("已提交的任务可能继续运行。请在原服务核对任务和文件。") + "\n" + content.detail
         } else { content.detail }
         let cancel = addCancel(to: alert)
-        let hasFileDrafts = workspace.remoteEditors.recovery != nil &&
+        let hasFileDrafts = workspace.remoteEditors.recovery?.hasStorage == true &&
             (summary.editorDirtyDrafts > 0 || summary.editorSaving > 0)
         if quitting && (summary.workDrafts > 0 || hasFileDrafts) {
             let keepTitle = summary.workDrafts == 0 ? L("保留文件草稿并退出") : L("保留草稿和布局并退出")
@@ -154,6 +236,7 @@ enum TerminalClosePrompt {
 
     private static func run(_ alert: NSAlert, cancel: NSButton) -> NSApplication.ModalResponse {
         let window = alert.window
+        window.setAccessibilityIdentifier("terminal-close-alert")
         window.defaultButtonCell = cancel.cell as? NSButtonCell
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard NSApp.modalWindow === window, (event.window ?? NSApp.keyWindow) === window,

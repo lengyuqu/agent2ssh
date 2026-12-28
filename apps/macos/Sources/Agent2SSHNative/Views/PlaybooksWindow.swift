@@ -24,7 +24,7 @@ final class PlaybooksWindowController: NSWindowController, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        window.title = workspace.remoteServiceName.map { L("Playbooks · \($0)") } ?? "Playbooks — Agent2SSH"
+        window.title = workspace.remoteServiceName.map { L("剧本 · \($0)") } ?? L("剧本 — Agent2SSH")
         window.minSize = NSSize(width: 900, height: 560)
         window.isReleasedWhenClosed = false
         window.center()
@@ -77,12 +77,12 @@ final class PlaybooksCoordinator {
     ///   target unset rather than aiming a playbook at the wrong machine.
     func launch(host: String? = nil) {
         guard let workspace else { return }
+        paletteTask?.cancel()
         if store == nil {
             let created = PlaybookStore()
             created.bind(workspace, revision: workspace.hostRevision, canWrite: workspace.canWritePlaybooks)
             store = created
             created.attachWorkRecovery(workspace.workRecovery)
-            Task { await created.reload() }
         } else if let store {
             store.bind(workspace, revision: workspace.hostRevision, canWrite: workspace.canWritePlaybooks)
         }
@@ -94,7 +94,10 @@ final class PlaybooksCoordinator {
                 store.runHost = nil
             }
             if store.documents.isEmpty, !store.loading {
-                Task { await store.reload() }
+                Task {
+                    guard store.documents.isEmpty, !store.loading else { return }
+                    await store.reload()
+                }
             }
         }
         showWindow()
@@ -232,9 +235,15 @@ struct PlaybooksWindow: View {
     private var titleBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "text.book.closed").foregroundStyle(.secondary)
-            Text(workspace.remoteServiceName.map { L("Playbooks · \($0)") } ?? L("Playbooks")).font(.headline)
-            Text(L("daemon 上的剧本；保存通过 JSON 接口，不直接写 playbooks.toml"))
-                .font(.caption).foregroundStyle(.secondary)
+            Text(workspace.remoteServiceName.map { L("剧本 · \($0)") } ?? L("剧本")).font(.headline)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L("编排命令，预演后在所选 SSH 主机上运行。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("playbooks-intro")
+                WorkbenchTechnicalDetails(
+                    text: L("剧本通过 JSON 接口保存。配置文件为 playbooks.toml。"),
+                    identifier: "playbooks-technical")
+            }
             Spacer()
             if store.loading { ProgressView().controlSize(.small) }
             Button {
@@ -244,7 +253,7 @@ struct PlaybooksWindow: View {
             }
             .buttonStyle(.borderless)
             .disabled(store.loading)
-            .help(L("重新读取 daemon 上的剧本列表"))
+            .help(L("刷新当前服务的剧本列表"))
             .accessibilityIdentifier("playbooks-refresh")
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
@@ -316,7 +325,7 @@ struct PlaybooksWindow: View {
             Button(L("用我的草稿覆盖"), role: .destructive) { confirm(prompt) }
             Button(L("取消并保留草稿"), role: .cancel) { store.cancelPending() }
         case .run(let plan):
-            Button(L("运行（只发送一次）")) { confirm(prompt) }
+            Button(L("确认正式运行")) { confirm(prompt) }
                 .accessibilityIdentifier("playbook-run-confirm")
             Button(L("取消"), role: .cancel) { store.cancelPending() }
             Text(L("目标：\(plan.host)"))
@@ -345,9 +354,10 @@ private struct PlaybookListPane: View {
                 ContentUnavailableView {
                     Label(L("无法读取剧本列表"), systemImage: "exclamationmark.triangle")
                 } description: {
-                    Text(store.listError ?? L("未知原因"))
+                    Text(L("请检查所选服务的连接和访问权限。"))
                 } actions: {
                     Button(L("重试")) { Task { await store.reload() } }
+                    WorkbenchTechnicalDetails(text: store.listError, identifier: "playbooks-list-technical")
                 }
                 .accessibilityIdentifier("playbooks-list-failed")
             } else if store.visibleDocuments.isEmpty {
@@ -356,7 +366,8 @@ private struct PlaybookListPane: View {
                           systemImage: "text.book.closed")
                 } description: {
                     Text(store.documents.isEmpty
-                         ? L("在 daemon 的 playbooks.toml 里还没有剧本。新建一个，或让其他客户端写入。")
+                         ? (store.canWrite ? L("新建剧本并添加要运行的命令。")
+                                           : L("请让有编辑权限的人员添加剧本。"))
                          : L("调整搜索词或标签筛选。"))
                 }
                 .accessibilityIdentifier("playbooks-list-empty")
@@ -460,7 +471,7 @@ private struct PlaybookListPane: View {
             }
             .buttonStyle(.borderless)
             .disabled(!store.canWrite)
-            .help(store.canWrite ? L("新建一个未保存的剧本") : L("当前 daemon 没有 playbooks.write 能力"))
+            .help(store.canWrite ? L("新建一个未保存的剧本") : L("当前服务未开放剧本编辑"))
             .accessibilityIdentifier("playbooks-new")
 
             Button {
@@ -513,7 +524,8 @@ private struct PlaybookDetailPane: View {
             ContentUnavailableView {
                 Label(L("没有打开的剧本"), systemImage: "text.book.closed")
             } description: {
-                Text(L("从左侧选择一个剧本，或新建一个。列表、预演与运行不需要 playbooks.write 能力。"))
+                Text(store.canWrite ? L("从左侧选择一个剧本，或新建一个。")
+                                    : L("从左侧选择要查看的剧本。"))
             }
             .accessibilityIdentifier("playbook-detail-empty")
         }
@@ -527,6 +539,14 @@ private struct PlaybookDetailPane: View {
                     .font(.caption)
                     .foregroundStyle(store.hasUnsavedChanges ? .orange : .secondary)
                     .accessibilityIdentifier("playbook-dirty-state")
+                if let version = store.storedVersion {
+                    Text(L("已保存版本：\(String(version.prefix(12)))"))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .help(version)
+                        .accessibilityIdentifier("playbook-saved-version")
+                }
             }
             Spacer()
             Picker(L("编辑方式"), selection: Binding(get: { store.editorMode },
@@ -548,7 +568,9 @@ private struct PlaybookDetailPane: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(!store.canSave || store.busy)
-            .help(store.saveBlockedReason ?? L("保存到 daemon（同名会覆盖）"))
+            .help(store.canWrite
+                  ? (store.saveBlockedReason ?? L("将剧本保存到当前服务"))
+                  : L("当前服务未开放剧本编辑"))
             .accessibilityIdentifier("playbook-save")
         }
     }
@@ -565,16 +587,20 @@ private struct PlaybookDetailPane: View {
             return store.yamlError != nil ? L("YAML 有语法错误，尚未应用") : L("YAML 有未应用的修改")
         }
         if store.hasUnsavedChanges { return L("有未保存的修改") }
+        guard let stored = store.storedCopyOfOpenPlaybook else { return L("尚未确认服务端版本") }
+        guard stored == store.draft?.original else { return L("服务端版本已变化，请重新选择此剧本。") }
         return store.hasYAMLSource ? L("展开后的剧本与服务端一致，YAML 原文仅在客户端保留") : L("与服务端一致")
     }
 
     private var readOnlyBanner: some View {
-        Label(L("当前 daemon 没有 playbooks.write 能力：只能查看列表、预演和运行。编辑、保存与删除已隐藏。"),
-              systemImage: "lock")
-            .font(.callout).foregroundStyle(.secondary)
-            .padding(9).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
-            .accessibilityIdentifier("playbooks-read-only")
+        VStack(alignment: .leading, spacing: 4) {
+            Label(L("当前服务未开放剧本编辑。已保存的剧本仍可查看。"), systemImage: "lock")
+                .font(.callout).foregroundStyle(.secondary)
+                .accessibilityIdentifier("playbooks-read-only")
+            WorkbenchTechnicalDetails(text: "playbooks.write", identifier: "playbooks-write-technical")
+        }
+        .padding(9).frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 7))
     }
 
     private func metadata(_ draft: PlaybookDraft) -> some View {
@@ -843,7 +869,7 @@ private struct PlaybookParamEditor: View {
                 .accessibilityIdentifier("playbook-add-param")
             }
             if store.supportsRuntimeVariables {
-                TextField(L("将 stdout 保存为变量"), text: Binding(
+                TextField(L("将标准输出保存为变量"), text: Binding(
                     get: { step.extra["capture_stdout_as"]?.stringValue ?? "" },
                     set: { store.setCaptureStdout(id: step.id, value: $0) }))
                     .font(.caption)
@@ -1050,15 +1076,12 @@ private struct PlaybookPreviewSection: View {
                 Button {
                     Task { await store.runDryRun() }
                 } label: {
-                    Label(L("预演（dry-run）"), systemImage: "doc.text.magnifyingglass")
+                    Label(L("预演命令"), systemImage: "doc.text.magnifyingglass")
                 }
                 .disabled(store.dryRunning || store.draft == nil || store.previewNeedsSave)
-                .help(store.previewGuardUnavailableReason
-                      ?? (store.previewNeedsSave
-                          ? (store.hasUnappliedYAMLChanges
-                             ? L("YAML 中有尚未应用的修改：请先应用到表单并保存再预演")
-                             : L("请先保存：预演针对的是 daemon 上已保存的定义"))
-                          : L("向 daemon 请求解析后的命令，不执行")))
+                .help(store.previewNeedsSave
+                      ? L("请先保存修改再预演")
+                      : L("查看参数替换后的命令"))
                 .accessibilityIdentifier("playbook-dry-run")
             }
             if store.previewNeedsSave, store.draft != nil {
@@ -1072,20 +1095,21 @@ private struct PlaybookPreviewSection: View {
                     .accessibilityIdentifier("playbook-preview-needs-save")
             }
             if let reason = store.previewGuardUnavailableReason, store.draft != nil {
-                Label(reason, systemImage: "exclamationmark.triangle")
+                Label(L("当前服务无法核对预演对应的剧本版本。预演仅供参考，请升级服务后重新预演再运行。"),
+                      systemImage: "exclamationmark.triangle")
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("playbook-preview-guard-missing")
+                WorkbenchTechnicalDetails(text: reason, identifier: "playbook-preview-guard-technical")
             }
 
             PlaybookParamSection(store: store)
 
             if let error = store.dryRunError {
-                Label(error, systemImage: "exclamationmark.triangle")
+                Label(L("预演失败。请查看详情中的原因。"), systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
                     .accessibilityIdentifier("playbook-dry-run-error")
+                WorkbenchTechnicalDetails(text: error, identifier: "playbook-dry-run-technical")
             }
             if let run = store.dryRun {
                 if store.previewIsCurrent {
@@ -1093,7 +1117,7 @@ private struct PlaybookPreviewSection: View {
                         PlaybookDryRunRow(step: step)
                     }
                 } else if store.dryRunUnverified {
-                    Label(L("预演未校验剧本定义（缺少 playbooks.dry_run_expected）：结果仅供参考，不得据此运行。请升级 daemon 后重新预演。"),
+                    Label(L("此预演未能核对剧本版本，只供参考。请升级服务并重新预演后再运行。"),
                           systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange)
                         .accessibilityIdentifier("playbook-dry-run-unverified")
@@ -1205,20 +1229,20 @@ private struct PlaybookRunSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(L("运行")).font(.headline)
-                Text(L("目标只能是 SSH 主机；本机、本机环境、容器与终端都不是剧本的运行目标。"))
+                Text(L("正式运行")).font(.headline)
+                Text(L("命令将在所选 SSH 主机上依次运行。"))
                     .font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 if store.running { ProgressView().controlSize(.small) }
                 Button {
                     store.requestRun()
                 } label: {
-                    Label(store.running ? L("运行中…") : L("运行剧本…"), systemImage: "play.fill")
+                    Label(store.running ? L("运行中…") : L("正式运行…"), systemImage: "play.fill")
                         .frame(minWidth: 108)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(store.running || store.runBlockedReason != nil || store.pending != nil)
-                .help(store.runBlockedReason ?? L("确认后只发送一次运行请求"))
+                .help(runBlockedMessage ?? L("核对目标和命令后确认运行"))
                 .accessibilityIdentifier("playbook-run")
             }
 
@@ -1237,11 +1261,11 @@ private struct PlaybookRunSection: View {
                     .accessibilityIdentifier("playbook-run-host")
                 }
                 if workspace.remoteServiceName == nil {
-                    Toggle(L("强制（force）"), isOn: Binding(get: { store.runForce },
+                    Toggle(L("跳过人工审批"), isOn: Binding(get: { store.runForce },
                                                       set: { store.runForce = $0 }))
                         .toggleStyle(.checkbox)
                         .disabled(store.running)
-                        .help(L("默认关闭。开启会跳过本应有人工审批的步骤；仍受服务端校验与审计约束。"))
+                        .help(L("启用后将跳过人工审批。其他执行规则仍然适用，操作会记入审计。"))
                         .accessibilityIdentifier("playbook-run-force")
                 }
                 Spacer()
@@ -1262,24 +1286,38 @@ private struct PlaybookRunSection: View {
                 }
             }
 
-            if let reason = store.runBlockedReason {
-                Text(reason).font(.caption).foregroundStyle(.orange)
+            if let message = runBlockedMessage {
+                Text(message).font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("playbook-run-blocked")
+                if message != store.runBlockedReason {
+                    WorkbenchTechnicalDetails(text: store.runBlockedReason, identifier: "playbook-run-blocked-technical")
+                }
             }
 
             if let error = store.runError {
-                Label(error, systemImage: "exclamationmark.triangle")
+                Label(store.runUncertain
+                      ? L("运行结果未知。命令可能已在目标主机上执行，请先核对审计。应用不会自动重发。")
+                      : L("运行失败。请查看详情中的原因。"),
+                      systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
                     .accessibilityIdentifier("playbook-run-error")
+                WorkbenchTechnicalDetails(text: error, identifier: "playbook-run-technical")
+            }
+
+            if workspace.supportsShared("playbooks.runs") {
+                Text(L("当前服务保留的正式运行也可在任务历史中查看。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("playbook-run-history-note")
             }
 
             if let result = store.runResult {
                 PlaybookRunResultView(result: result)
             } else if !store.running, !store.runUncertain, store.runError == nil {
-                Text(L("运行结果会在这里按步骤显示：退出码、stdout、stderr、耗时与是否截断。未返回的步骤不会被记为成功。"))
+                Text(L("运行后可查看每一步的状态和输出。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("playbook-run-idle")
             }
@@ -1287,6 +1325,15 @@ private struct PlaybookRunSection: View {
         .padding(11)
         .background(.quinary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+    }
+
+    private var runBlockedMessage: String? {
+        guard let reason = store.runBlockedReason else { return nil }
+        if !store.previewNeedsSave, workspace.available,
+           (!workspace.supportsPlaybookRunGuard || !workspace.supportsPlaybookDryRunGuard) {
+            return L("当前服务无法核对预演和实际运行是否使用同一版本。请升级服务，再重新载入并预演。")
+        }
+        return reason
     }
 }
 
@@ -1311,14 +1358,14 @@ struct PlaybookRunResultView: View {
             // The daemon checks every step's authorization *before* the first
             // command runs, so a rejected approval means nothing ran at all.
             if result.stepsCompleted.isEmpty && !result.success {
-                Label(L("没有任何步骤被执行。daemon 会在实际运行前检查各步骤授权，因此审批被拒绝或阻断时整批零执行。"),
+                Label(L("没有执行任何步骤。所有步骤须在运行前通过授权。"),
                       systemImage: "shield.lefthalf.filled")
                     .font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("playbook-run-zero-executed")
             }
             ForEach(result.stepsCompleted, id: \.step) { step in
-                PlaybookStepResultRow(step: step, total: result.stepsCompleted.count)
+                PlaybookStepResultRow(step: step, host: result.host)
             }
         }
         .accessibilityElement(children: .contain)
@@ -1328,7 +1375,7 @@ struct PlaybookRunResultView: View {
 
 private struct PlaybookStepResultRow: View {
     let step: PlaybookStepResult
-    let total: Int
+    let host: String
 
     private var exit: Int? { step.result?.exitCode }
 
@@ -1337,11 +1384,11 @@ private struct PlaybookStepResultRow: View {
             return (L("执行错误"), .red, "exclamationmark.triangle.fill")
         }
         if step.result == nil {
-            return (L("结果未知（daemon 未返回这一步的结果）"), .orange, "questionmark.circle.fill")
+            return (L("未收到此步骤的结果"), .orange, "questionmark.circle.fill")
         }
         switch exit {
-        case .some(0): return (L("成功（exit 0）"), .green, "checkmark.circle.fill")
-        case .some(let code): return (L("非零退出（exit \(code)）"), .red, "xmark.circle.fill")
+        case .some(0): return (L("成功（退出码 0）"), .green, "checkmark.circle.fill")
+        case .some(let code): return (L("失败（退出码 \(code)）"), .red, "xmark.circle.fill")
         case .none: return (L("已完成，无退出码"), .orange, "questionmark.circle.fill")
         }
     }
@@ -1364,10 +1411,9 @@ private struct PlaybookStepResultRow: View {
                 .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let error = step.error, !error.isEmpty {
-                Text(error).font(.caption).foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("playbook-step-error-\(step.step)")
+                WorkbenchTechnicalDetails(
+                    text: "host: \(host)\nstep: \(step.step + 1)\n\(error)",
+                    identifier: "playbook-step-error-\(step.step)")
             }
             if let result = step.result {
                 if result.isTruncated {
@@ -1376,11 +1422,11 @@ private struct PlaybookStepResultRow: View {
                         .font(.caption2).foregroundStyle(.orange)
                 }
                 if !result.stdout.isEmpty {
-                    PlaybookOutputBlock(title: "stdout", text: result.stdout,
+                    PlaybookOutputBlock(title: L("标准输出"), text: result.stdout,
                                         identifier: "playbook-step-stdout-\(step.step)")
                 }
                 if !result.stderr.isEmpty {
-                    PlaybookOutputBlock(title: "stderr", text: result.stderr,
+                    PlaybookOutputBlock(title: L("标准错误"), text: result.stderr,
                                         identifier: "playbook-step-stderr-\(step.step)")
                 }
             }
@@ -1430,6 +1476,14 @@ private struct PlaybookNoticeBar: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             Spacer()
+            if isError {
+                Button(L("复制详情")) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("playbooks-notice-copy")
+            }
             Button {
                 dismiss()
             } label: {

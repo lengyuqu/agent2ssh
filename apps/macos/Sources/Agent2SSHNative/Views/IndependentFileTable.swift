@@ -12,13 +12,17 @@ struct IndependentFileTable: NSViewRepresentable {
     let id: String
     let entries: [FileEntry]
     let selection: Set<Data>
-    let enabled: Bool
+    let location: IndependentFilePaneModel.Location?
+
+    private var enabled: Bool {
+        location != nil && model.currentLocation == location && !model.busy
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
-        let table = NSTableView()
+        let table = EntryTableView()
         table.headerView = nil
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
@@ -32,6 +36,9 @@ struct IndependentFileTable: NSViewRepresentable {
         table.delegate = context.coordinator
         table.target = context.coordinator
         table.doubleAction = #selector(Coordinator.openRow(_:))
+        table.activateSelection = { [weak coordinator = context.coordinator] row in
+            coordinator?.activate(row: row) ?? false
+        }
         table.registerForDraggedTypes([Coordinator.tokenType])
         table.setDraggingSourceOperationMask(.copy, forLocal: true)
         table.setDraggingSourceOperationMask([], forLocal: false)
@@ -116,13 +123,23 @@ struct IndependentFileTable: NSViewRepresentable {
         }
 
         @objc func openRow(_ sender: NSTableView) {
-            guard parent.enabled, parent.entries.indices.contains(sender.clickedRow) else { return }
-            let entry = parent.entries[sender.clickedRow]
-            if entry.isDirectory { parent.model.open(entry) }
-            if entry.kind == .regular {
-                parent.model.browser.selection = [entry.id]
-                parent.model.openPreview()
+            _ = activate(row: sender.clickedRow)
+        }
+
+        func activate(row: Int) -> Bool {
+            let model = parent.model
+            guard parent.enabled, parent.entries.indices.contains(row) else { return false }
+            let entry = parent.entries[row]
+            switch entry.kind {
+            case .directory:
+                model.open(entry)
+            case .regular:
+                model.browser.selection = [entry.id]
+                model.openPreview()
+            case .symlink, .other:
+                return false
             }
+            return true
         }
 
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
@@ -156,5 +173,19 @@ struct IndependentFileTable: NSViewRepresentable {
             }
             return false
         }
+    }
+}
+
+@MainActor
+private final class EntryTableView: NSTableView {
+    var activateSelection: ((Int) -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if (event.keyCode == 36 || event.keyCode == 76), modifiers.isEmpty, isEnabled,
+           selectedRowIndexes.count == 1, activateSelection?(selectedRow) == true {
+            return
+        }
+        super.keyDown(with: event)
     }
 }

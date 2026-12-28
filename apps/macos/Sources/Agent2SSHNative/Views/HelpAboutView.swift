@@ -94,7 +94,7 @@ struct HelpAboutView: View {
                 shortcut("⌥⌘L", L("打开布局与工具栏（标准 / 紧凑 / 专注）"))
                 shortcut("⌘,", L("打开设置"))
                 shortcut("⌘⇧P", L("打开全局命令面板（页面、主机、审批、片段与 MCP 工具名）"))
-                shortcut("⌘⌥P", L("打开 Playbooks 窗口"))
+                shortcut("⌘⌥P", L("打开剧本窗口"))
                 Text(L("工具菜单还提供执行命令、新建隧道与广播到已连接终端等入口；菜单中的「全局命令面板…」与 ⌘⇧P 等价。"))
                     .font(.caption2).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
