@@ -46,6 +46,8 @@ struct TopChrome: View {
     var focusToolsOpen = false
     var toggleFocusTools: () -> Void = {}
     var terminalTabs: AnyView? = nil
+    var sidebarShown: Bool? = nil
+    var approvalShown: Bool? = nil
     @State private var gatePopoverOpen = false
 
     private var mode: LayoutMode { layout.mode }
@@ -97,8 +99,8 @@ struct TopChrome: View {
             Image(systemName: "sidebar.left").frame(width: 24, height: 24).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(layout.shown(.side) ? L("收起主机侧栏  ⌥⌘S") : L("显示主机侧栏  ⌥⌘S"))
-        .accessibilityLabel(layout.shown(.side) ? L("收起主机侧栏") : L("显示主机侧栏"))
+        .help((sidebarShown ?? layout.shown(.side)) ? L("收起主机侧栏  ⌥⌘S") : L("显示主机侧栏  ⌥⌘S"))
+        .accessibilityLabel((sidebarShown ?? layout.shown(.side)) ? L("收起主机侧栏") : L("显示主机侧栏"))
         .accessibilityIdentifier("toggle-hosts")
     }
 
@@ -230,7 +232,7 @@ struct TopChrome: View {
         let count = workspace.approvals.count
         return Button(action: toggleApprovals) {
             HStack(spacing: 4) {
-                Image(systemName: layout.shown(.review) ? "sidebar.right" : "checkmark.shield")
+                Image(systemName: (approvalShown ?? layout.shown(.review)) ? "sidebar.right" : "checkmark.shield")
                     .font(.system(size: 12))
                 if count > 0 {
                     Text(count, format: .number)

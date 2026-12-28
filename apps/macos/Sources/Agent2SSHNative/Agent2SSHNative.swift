@@ -514,7 +514,9 @@ struct MainWindow: View {
                           openMcpOperations: { openCommandPalette(mcpDirectory: true) },
                           relatedNavigation: relatedNavigation, focusToolsOpen: focusToolsOpen,
                           toggleFocusTools: { focusToolsOpen.toggle() },
-                          terminalTabs: headerTabs)
+                          terminalTabs: headerTabs,
+                          sidebarShown: sidebarVisible || sidebarOverlayShown,
+                          approvalShown: (approvalDocked || approvalOverlayShown) && inspectorSection == .approvals)
             }
             if remote || (!sidebarVisible && !sidebarOverlayShown && showsRail) {
                 RemoteWorkflowPicker(local: workspace, showFileButton: remote,
@@ -1153,8 +1155,6 @@ struct MainWindow: View {
                     // value on drop, so the layout must not also be trying to
                     // pull it back to a stored ideal on every frame.
                     .frame(width: sidebarDrag ?? layout.profile.width)
-                    .frame(minWidth: LayoutLimits.sidebarWidth.lowerBound,
-                           maxWidth: LayoutLimits.sidebarWidth.upperBound)
                 sidebarDivider
             }
             main

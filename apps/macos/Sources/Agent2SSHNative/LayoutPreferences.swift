@@ -366,8 +366,14 @@ extension LayoutDocument: Codable {
     }
 }
 
-extension LayoutMode: Codable, CodingKey {}
-extension LayoutRegion: Codable, CodingKey {}
+// CodingKey's default description includes type and index metadata. Keep the
+// existing string representation used by diagnostics and accessibility tests.
+extension LayoutMode: Codable, CodingKey {
+    var description: String { rawValue }
+}
+extension LayoutRegion: Codable, CodingKey {
+    var description: String { rawValue }
+}
 
 extension LayoutProfile: Encodable {
     private enum CodingKeys: String, CodingKey {

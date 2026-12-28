@@ -331,6 +331,7 @@ import Testing
     let sidebarBlock = source[sidebar.lowerBound...].prefix(800)
     #expect(sidebarBlock.contains(".frame(width: sidebarDrag ?? layout.profile.width)"),
             "侧栏宽度没有接上拖动值")
+    #expect(!sidebarBlock.contains(".frame(minWidth: LayoutLimits.sidebarWidth"), "二次弹性布局不能在已选宽度外占据额外空间")
     #expect(!sidebarBlock.contains(".frame(idealWidth:"), "侧栏仍被 idealWidth 钉住")
     #expect(!sidebarBlock.contains("idealWidth:"), "侧栏仍被 idealWidth 钉住")
     #expect(!source.contains("@State private var sidebarWidth"), "仍保留未接线的宽度状态")
@@ -356,7 +357,7 @@ import Testing
 @MainActor @Test func mf02TheWindowUsesThePolicyInsteadOfAnAdHocThreshold() throws {
     let source = try repairSource("Agent2SSHNative.swift")
     #expect(source.contains("LayoutWindowPolicy(width: max(0, windowWidth - railWidth))"))
-    #expect(source.contains("WorkbenchRail.width(for: layout.mode)"))
+    #expect(source.contains("WorkbenchRail.width(for: railMode)"))
     #expect(source.contains("approvalDocked"), "缺少停靠判定")
     #expect(source.contains("approvalOverlay"), "缺少覆盖层判定")
     #expect(source.contains("approval-overlay"), "覆盖层没有可识别标识")

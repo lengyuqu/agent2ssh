@@ -56,6 +56,7 @@ struct LayoutPalette: View {
                 Image(systemName: "xmark").frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction)
             .accessibilityLabel(L("关闭布局设置"))
             .accessibilityIdentifier("layout-close")
         }
