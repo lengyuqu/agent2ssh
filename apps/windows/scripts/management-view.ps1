@@ -232,11 +232,15 @@ Host w6-via
     Management-Pane '代理'
     Select-Row ProxyList 'w6-proxy*'
     Invoke-Button ProxyDelete
-    Management-Submit 'Delete proxy and clear host reference'
+    Management-Submit 'Delete proxy while keeping the unresolvable host reference'
+    $via = @(Read-ManagementFixture 'hosts') | Where-Object name -EQ 'w6-via'
+    if (!$via.proxy_id) { throw 'Deleting a proxy silently switched the host to a direct connection' }
 
     Show-FixtureHosts
     Select-Row HostList 'w6-via *'
     Invoke-HostAction HostEdit
+    # Explicitly remove the missing proxy in the host form before choosing the jump route.
+    Select-Index HostProxyInput 0
     Select-Index HostJumpInput 1
     Management-Submit 'Select a jump host'
     Native-ExecProof 'w6-via' 'w6-jump'
