@@ -80,6 +80,34 @@ struct LifecycleTests {
         #expect(events == ["prompt", "duplicate: false", "stop", "install: true"])
     }
 
+    @Test func aLaterCancellationLeavesEarlierDiscardUnapplied() {
+        let first = Workspace()
+        let second = Workspace()
+        var applications = 0
+        let accepted = TerminalClosePrompt.confirmQuit([first, second], decide: { source in
+            source === first ? .discard : nil
+        }, apply: { _, _ in
+            applications += 1
+            return true
+        })
+        #expect(!accepted)
+        #expect(applications == 0)
+    }
+
+    @Test func aFailedKeepLeavesOtherServiceDraftsUndiscarded() {
+        let first = Workspace()
+        let second = Workspace()
+        var actions: [TerminalClosePrompt.DraftDecision] = []
+        let accepted = TerminalClosePrompt.confirmQuit([first, second], decide: { source in
+            source === first ? .discard : .keep
+        }, apply: { decision, source in
+            actions.append(decision)
+            return source === first
+        })
+        #expect(!accepted)
+        #expect(actions == [.keep])
+    }
+
     @Test func closingChildDoesNotTerminateApplication() {
         let lifecycle = AppLifecycle()
         #expect(!lifecycle.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared))

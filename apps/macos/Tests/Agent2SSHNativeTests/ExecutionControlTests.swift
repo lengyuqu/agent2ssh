@@ -69,8 +69,7 @@ import Testing
         broadcastInFlight: false, executionInFlight: false, playbookDirty: true)
     #expect(withDraft.needsConfirmation)
     let draftMsg = TerminalClosePrompt.message(for: withDraft, quitting: true)
-    #expect(draftMsg.detail.contains("Playbooks"))
-    #expect(draftMsg.detail.contains("未保存"))
+    #expect(draftMsg.detail.contains(L("\n剧本编辑器中有未保存的草稿，关闭后将丢失。")))
 
     // Workspace integration check: dirty playbook store triggers summary.
     let workspace = Workspace()

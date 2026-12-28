@@ -138,12 +138,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         exit.confirm {
             let workspaces = [workspace.remoteWorkflow.active, workspace].compactMap { $0 }
-            var decisions: [(Workspace, TerminalClosePrompt.DraftDecision)] = []
-            for source in workspaces {
-                guard let decision = TerminalClosePrompt.decide(source, quitting: true) else { return false }
-                decisions.append((source, decision))
-            }
-            return decisions.allSatisfy { TerminalClosePrompt.apply($0.1, to: $0.0) }
+            return TerminalClosePrompt.confirmQuit(workspaces)
         }
     }
 
