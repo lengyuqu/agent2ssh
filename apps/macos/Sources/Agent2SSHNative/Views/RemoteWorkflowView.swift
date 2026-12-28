@@ -776,11 +776,26 @@ struct RemoteWorkflowView: View {
                                }
                                showInspector = false
                                page = .tasks
-                           }, localNavigation: AnyView(EmptyView()))
+                           }, localNavigation: AnyView(EmptyView()),
+                           locateJob: locateInspectorTask)
             .frame(width: 320)
             .background(NativeAppColors.raised)
             .overlay(alignment: .leading) { Divider() }
             .shadow(radius: 10, x: -3)
+    }
+
+    private func locateInspectorTask(_ row: SharedTask, _ scope: SharedTaskServiceScope) {
+        guard canNavigatePalette else { return }
+        guard !sessionDraftActive else {
+            workspace.noteAction(L("请先处理当前会话草稿，再切换观测页面。"))
+            return
+        }
+        guard workspace.stageInspectorTask(row, from: scope) else {
+            workspace.noteAction(L("任务定位来自上一个服务实例，请重新选择。"))
+            return
+        }
+        showInspector = false
+        page = .tasks
     }
 
     private var registeredFooter: some View {

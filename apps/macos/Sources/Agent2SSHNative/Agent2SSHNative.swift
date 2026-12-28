@@ -1266,7 +1266,8 @@ struct MainWindow: View {
     private var inspector: some View {
         WorkbenchInspector(workspace: workspace, layout: layout, section: $inspectorSection,
                            openAudit: openAudit, close: closeInspector, openJobs: openJobs,
-                           localNavigation: AnyView(relatedApprovalNavigation))
+                           localNavigation: AnyView(relatedApprovalNavigation),
+                           locateJob: locateInspectorTask)
             .frame(width: inspectorWidth)
             .frame(maxHeight: .infinity)
             .background(NativeAppColors.raised)
@@ -1287,6 +1288,19 @@ struct MainWindow: View {
 
     private func showTasks() {
         revealInspector(.tasks)
+    }
+
+    private func locateInspectorTask(_ row: SharedTask, _ scope: SharedTaskServiceScope) {
+        guard !commandPaletteOpen, !workspace.isCommandPaletteOpen else { return }
+        if let reason = mainNavigationBlocker(window: lifecycle?.mainWindow, source: workspace) {
+            workspace.noteNavigationBlock(reason)
+            return
+        }
+        guard workspace.stageInspectorTask(row, from: scope) else {
+            workspace.noteAction(L("任务定位来自上一个服务实例，请重新选择。"))
+            return
+        }
+        openJobs()
     }
 
     private func openJobs() {
