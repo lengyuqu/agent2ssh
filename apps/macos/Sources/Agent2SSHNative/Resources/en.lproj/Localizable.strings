@@ -5532,3 +5532,8 @@
 "跳过相同文件" = "Skip Identical File";
 "返回预览" = "Back to Preview";
 "重新核对" = "Check Again";
+"仅限已加载文本" = "Loaded text only";
+"行 %@，列 %@" = "Ln %@, Col %@";
+"行号" = "Line Number";
+"请输入 1 至 %@ 之间的行号。" = "Enter a line number from 1 to %@.";
+"跳转到行" = "Go to Line";
