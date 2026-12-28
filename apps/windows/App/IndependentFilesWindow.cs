@@ -99,6 +99,7 @@ internal sealed partial class IndependentFilesWindow : Window
         AddRow(status, GridLength.Auto);
         AddRow(panes, new GridLength(1, GridUnitType.Star));
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
         BindFileDrag();
         if (source != null && host != null && routes != null)
         {

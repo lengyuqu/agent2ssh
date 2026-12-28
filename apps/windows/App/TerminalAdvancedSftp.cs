@@ -62,10 +62,10 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(FileAdvancedMenu, tip);
     }
 
-    private void OpenAdvancedStat(object sender, RoutedEventArgs e) => OpenAdvancedSftp(AdvancedSftpOperation.Stat);
-    private void OpenAdvancedSearch(object sender, RoutedEventArgs e) => OpenAdvancedSftp(AdvancedSftpOperation.Search);
-    private void OpenAdvancedLink(object sender, RoutedEventArgs e) => OpenAdvancedSftp(AdvancedSftpOperation.Link);
-    private void OpenAdvancedResolve(object sender, RoutedEventArgs e) => OpenAdvancedSftp(AdvancedSftpOperation.Resolve);
+    internal void OpenAdvancedStat(object sender, RoutedEventArgs e) => OpenAdvancedSftp(AdvancedSftpOperation.Stat);
+    internal void OpenAdvancedSearch(object sender, RoutedEventArgs e) => OpenAdvancedSftp(AdvancedSftpOperation.Search);
+    internal void OpenAdvancedLink(object sender, RoutedEventArgs e) => OpenAdvancedSftp(AdvancedSftpOperation.Link);
+    internal void OpenAdvancedResolve(object sender, RoutedEventArgs e) => OpenAdvancedSftp(AdvancedSftpOperation.Resolve);
 
     private void OpenAdvancedSftp(AdvancedSftpOperation operation)
     {

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -53,7 +53,7 @@ public sealed partial class MainWindow
         finally { updatingSessionSideRows = false; }
     }
 
-    private void SessionSectionChecked(object sender, RoutedEventArgs e)
+    internal void SessionSectionChecked(object sender, RoutedEventArgs e)
     {
         if (closed || SessionMainView == null) return;
         sessionSideRead++;
@@ -174,7 +174,7 @@ public sealed partial class MainWindow
             !sessionSideBusy && !sessionOccupancyClosing && client != null;
     }
 
-    private void SessionOccupancySelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void SessionOccupancySelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!closed && !updatingSessionSideRows) PaintOccupancy();
     }
@@ -223,12 +223,12 @@ public sealed partial class MainWindow
             ? "当前 daemon 未声明 connections.reconnect 能力。" : null);
     }
 
-    private void ConnectionSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void ConnectionSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!closed && !updatingSessionSideRows) PaintConnections();
     }
 
-    private async void CloseOccupiedSession(object sender, RoutedEventArgs e)
+    internal async void CloseOccupiedSession(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || sessionOccupancyClosing || SessionOccupancyList.SelectedItem is not SessionUsageRow row) return;
         if (row.Kind != "agent" || row.Pending) return;
@@ -252,9 +252,9 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ReconnectConnectionClick(object sender, RoutedEventArgs e) => await ChangeConnection(disconnect: false);
+    internal async void ReconnectConnectionClick(object sender, RoutedEventArgs e) => await ChangeConnection(disconnect: false);
 
-    private async void DisconnectConnectionClick(object sender, RoutedEventArgs e) => await ChangeConnection(disconnect: true);
+    internal async void DisconnectConnectionClick(object sender, RoutedEventArgs e) => await ChangeConnection(disconnect: true);
 
     private async Task ChangeConnection(bool disconnect)
     {

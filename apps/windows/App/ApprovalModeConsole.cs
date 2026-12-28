@@ -91,7 +91,7 @@ public sealed partial class MainWindow
     /// the picker is set from that answer rather than from the click — a rejected write must not
     /// leave the UI claiming a posture that is not in force.
     /// </summary>
-    private async void ApprovalModeChanged(object sender, SelectionChangedEventArgs e)
+    internal async void ApprovalModeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (approvalModeBusy || client is not { } source || ApprovalModePicker.SelectedIndex < 0) return;
         string chosen = ApprovalMode.Choices[ApprovalModePicker.SelectedIndex].Id;

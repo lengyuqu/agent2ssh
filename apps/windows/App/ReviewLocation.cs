@@ -16,13 +16,13 @@ public sealed partial class MainWindow
         if (ReviewOverlays) ReviewCloseButton.Focus(FocusState.Programmatic);
     }
 
-    private void LocateTypedApproval(object sender, RoutedEventArgs e)
+    internal void LocateTypedApproval(object sender, RoutedEventArgs e)
     {
         if (Guid.TryParse(ApprovalLocateId.Text, out var id) && id != Guid.Empty) RequestApprovalLocation(id);
         else ApprovalLocateStatus.Text = "请输入有效的审批请求 ID。";
     }
 
-    private void ChangeApprovalHistory(object sender, RoutedEventArgs e)
+    internal void ChangeApprovalHistory(object sender, RoutedEventArgs e)
     {
         if (review?.Snapshot is { } snapshot) RenderCards(snapshot.Approvals);
     }
@@ -82,7 +82,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(ApprovalRelated, related ? "按请求 ID 查看相关事件" : "本次连接未收到关联事件");
     }
 
-    private void OpenApprovalEvents(object sender, RoutedEventArgs e)
+    internal void OpenApprovalEvents(object sender, RoutedEventArgs e)
     {
         if (review is { } connection && Guid.TryParse(ApprovalLocateId.Text, out var id))
             ShowApprovalEvents(connection, id);
@@ -106,7 +106,7 @@ public sealed partial class MainWindow
         ActivityLocateStatus.Text = $"活动缓冲中没有请求 {id:D} 的事件。";
     }
 
-    private void LocateTypedEvent(object sender, RoutedEventArgs e)
+    internal void LocateTypedEvent(object sender, RoutedEventArgs e)
     {
         ActivitySelected.Children.Clear();
         if (!Guid.TryParse(ActivityLocateId.Text, out var id) || id == Guid.Empty)

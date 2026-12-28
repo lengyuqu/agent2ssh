@@ -50,6 +50,7 @@ internal sealed class IndependentEditorWindow : Window
         Add(text, new GridLength(1, GridUnitType.Star));
         Add(IndependentFilesWindow.Bar(save, reload, verify, close), GridLength.Auto);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
         text.TextChanging += (_, _) =>
         {
             if (populating || draft == null || writing || reading) return;

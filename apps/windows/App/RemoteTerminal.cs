@@ -28,6 +28,7 @@ public sealed partial class MainWindow
         remotePage = page != TerminalPage;
         ActivityPage.Visibility = page == ActivityPage ? Visibility.Visible : Visibility.Collapsed;
         ManagementPage.Visibility = page == ManagementPage ? Visibility.Visible : Visibility.Collapsed;
+        RegisteredHubPage.Visibility = page == RegisteredHubPage ? Visibility.Visible : Visibility.Collapsed;
         TerminalPage.Visibility = remotePage ? Visibility.Collapsed : Visibility.Visible;
         DismissWorkspaceOverlay(restoreFocus: false);
         // Tabs and the command bar belong to the terminal page; a mode change or a page
@@ -38,6 +39,7 @@ public sealed partial class MainWindow
         {
             CancelComposition();
             if (page == ManagementPage) ManagementTab.Focus(FocusState.Programmatic);
+            else if (page == RegisteredHubPage) ServicesTab.Focus(FocusState.Programmatic);
             else ActivityTab.Focus(FocusState.Programmatic);
         }
         else
@@ -52,6 +54,36 @@ public sealed partial class MainWindow
         }
         UpdateFocus();
         UpdateOverview();
+        UpdateNavHighlight();
+    }
+
+    private void UpdateNavHighlight()
+    {
+        if (TerminalTab == null || ActivityTab == null || ApprovalsTab == null || ManagementTab == null) return;
+        bool onTerminal = TerminalPage.Visibility == Visibility.Visible;
+        bool onActivity = ActivityPage.Visibility == Visibility.Visible;
+        bool onManagement = ManagementPage.Visibility == Visibility.Visible;
+        bool onServices = RegisteredHubPage?.Visibility == Visibility.Visible;
+        bool onApprovals = ReviewSidebar?.Visibility == Visibility.Visible;
+
+        void Paint(Button button, Border? bar, bool isActive)
+        {
+            button.Background = isActive ? UiTheme.ActionSubtleBrush : UiTheme.TransparentBrush;
+            button.Foreground = isActive ? UiTheme.ActionBrush : UiTheme.Text2Brush;
+            if (bar != null) bar.Visibility = isActive ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        Paint(TerminalTab, TerminalActiveBar, onTerminal && !onApprovals);
+        Paint(ActivityTab, ActivityActiveBar, onActivity);
+        Paint(ApprovalsTab, ApprovalsActiveBar, onApprovals);
+        Paint(ManagementTab, ManagementActiveBar, onManagement);
+        if (ServicesTab != null) Paint(ServicesTab, ServicesActiveBar, onServices);
+    }
+
+    private void ShowServices(object sender, RoutedEventArgs e)
+    {
+        Page(RegisteredHubPage);
+        _ = RegisteredHubViewHost.RefreshAsync();
     }
 
     private void ShowActivity(object sender, RoutedEventArgs e)
@@ -76,7 +108,7 @@ public sealed partial class MainWindow
 
     private void ShowTerminal(object sender, RoutedEventArgs e) => Page(TerminalPage);
 
-    private void DiscoverClick(object sender, RoutedEventArgs e)
+    internal void DiscoverClick(object sender, RoutedEventArgs e)
     {
         if (ReferenceEquals(sender, ReviewDiscover))
         {

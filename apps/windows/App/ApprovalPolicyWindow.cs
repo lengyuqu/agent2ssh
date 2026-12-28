@@ -95,6 +95,7 @@ internal sealed class ApprovalPolicyWindow : Window
         BuildEditor();
         BuildPreview();
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         editorTab.Click += (_, _) => SwitchView(false);
         previewTab.Click += (_, _) => SwitchView(true);

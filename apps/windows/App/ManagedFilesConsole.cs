@@ -872,25 +872,25 @@ public sealed partial class MainWindow
         }
     }
 
-    private void FileParallelModeChanged(object sender, RoutedEventArgs e)
+    internal void FileParallelModeChanged(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab || !FilesVisible(tab)) return;
         UpdateFileActions(tab);
     }
 
-    private void OpenBatchDetailClick(object sender, RoutedEventArgs e)
+    internal void OpenBatchDetailClick(object sender, RoutedEventArgs e)
     {
         if (closed) return;
         JobsSectionPicker.SelectedIndex = 1;
         OpenSharedJobs();
     }
 
-    private async void CopyRemoteToOtherHostClick(object sender, RoutedEventArgs e)
+    internal async void CopyRemoteToOtherHostClick(object sender, RoutedEventArgs e)
     {
         if (currentPane is { } tab) await StartCrossHostCopy(tab);
     }
 
-    private void FileRowMenuOpening(object sender, object e)
+    internal void FileRowMenuOpening(object sender, object e)
     {
         if (CopyToOtherHostItem == null) return;
         bool capable = client != null && client.Supports("sftp.managed_exchange");

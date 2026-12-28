@@ -81,19 +81,19 @@ public sealed partial class MainWindow
             AuditSearch.Text.Trim(), since, until, AuditModel.QueryLimit);
     }
 
-    private void RefreshAudit(object sender, RoutedEventArgs e)
+    internal void RefreshAudit(object sender, RoutedEventArgs e)
     {
         if (review is { } connection) _ = ReadAudit(connection);
     }
 
-    private void AuditFilterChanged(object sender, RoutedEventArgs e)
+    internal void AuditFilterChanged(object sender, RoutedEventArgs e)
     {
         if (!auditFiltersReady) return;
         if (ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == AuditPaneIndex && review is { } connection)
             _ = ReadAudit(connection, debounce: true);
     }
 
-    private void AuditResultChanged(object sender, SelectionChangedEventArgs e)
+    internal void AuditResultChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!auditFiltersReady || review is not { } connection) return;
         CancelAuditExport(connection, "结果条件已更改，导出已取消。");
@@ -167,7 +167,7 @@ public sealed partial class MainWindow
         await ReadAudit(connection, locate: id);
     }
 
-    private void CancelAudit(object sender, RoutedEventArgs e)
+    internal void CancelAudit(object sender, RoutedEventArgs e)
     {
         if (review is not { } connection) return;
         if (connection.AuditRead is { } reading)
@@ -283,7 +283,7 @@ public sealed partial class MainWindow
         return row;
     }
 
-    private void CopyAuditSelection(object sender, RoutedEventArgs e)
+    internal void CopyAuditSelection(object sender, RoutedEventArgs e)
     {
         if (selectedAudit.Count == 0) return;
         try
@@ -318,8 +318,8 @@ public sealed partial class MainWindow
         UpdateAuditActions();
     }
 
-    private async void ExportVisibleAudit(object sender, RoutedEventArgs e) => await ExportAudit(server: false);
-    private async void ExportServerAudit(object sender, RoutedEventArgs e) => await ExportAudit(server: true);
+    internal async void ExportVisibleAudit(object sender, RoutedEventArgs e) => await ExportAudit(server: false);
+    internal async void ExportServerAudit(object sender, RoutedEventArgs e) => await ExportAudit(server: true);
 
     private async Task ExportAudit(bool server)
     {

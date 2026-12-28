@@ -267,12 +267,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RefreshAlgoClick(object sender, RoutedEventArgs e)
+    internal async void RefreshAlgoClick(object sender, RoutedEventArgs e)
     {
         if (client is { } source) await LoadAlgo(source);
     }
 
-    private async void SaveAlgoClick(object sender, RoutedEventArgs e)
+    internal async void SaveAlgoClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || algoBusy || algoState == null || algoUnavailable) return;
         SshAlgoPrefs prefs;
@@ -351,7 +351,7 @@ public sealed partial class MainWindow
         return string.Join(",", parts);
     }
 
-    private async void ResetAlgoClick(object sender, RoutedEventArgs e)
+    internal async void ResetAlgoClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || algoBusy || algoState == null) return;
         algoBusy = true;
@@ -410,14 +410,14 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RefreshRedactClick(object sender, RoutedEventArgs e)
+    internal async void RefreshRedactClick(object sender, RoutedEventArgs e)
     {
         if (client is { } source) await LoadRedact(source);
     }
 
-    private void RedactSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintRules();
+    internal void RedactSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintRules();
 
-    private async void AddRedactClick(object sender, RoutedEventArgs e)
+    internal async void AddRedactClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || redactBusy) return;
         redactBusy = true;
@@ -443,7 +443,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void EditRedactClick(object sender, RoutedEventArgs e)
+    internal async void EditRedactClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || redactBusy || RedactList.SelectedItem is not RedactRuleInfo chosen) return;
         redactBusy = true;
@@ -471,7 +471,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void DeleteRedactClick(object sender, RoutedEventArgs e)
+    internal async void DeleteRedactClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || redactBusy || RedactList.SelectedItem is not RedactRuleInfo chosen) return;
         redactBusy = true;
@@ -495,7 +495,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ResetRedactClick(object sender, RoutedEventArgs e)
+    internal async void ResetRedactClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || redactBusy) return;
         redactBusy = true;
@@ -525,7 +525,7 @@ public sealed partial class MainWindow
         WebhookEventBlocked.IsChecked == true, WebhookEventAnomaly.IsChecked == true,
         WebhookEventDiagnostic.IsChecked == true, WebhookSecret.Password);
 
-    private void WebhookDraftChanged(object sender, RoutedEventArgs e)
+    internal void WebhookDraftChanged(object sender, RoutedEventArgs e)
     {
         if (webhookApplying || webhookConfig == null) return;
         // A draft edit does not change the saved configuration; only refresh the hint and button state.
@@ -629,12 +629,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RefreshWebhookClick(object sender, RoutedEventArgs e)
+    internal async void RefreshWebhookClick(object sender, RoutedEventArgs e)
     {
         if (client is { } source) await LoadWebhook(source);
     }
 
-    private async void SaveWebhookClick(object sender, RoutedEventArgs e)
+    internal async void SaveWebhookClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || webhookBusy || webhookTestBusy) return;
         string url = WebhookUrl.Text.Trim();
@@ -682,7 +682,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void TestWebhookClick(object sender, RoutedEventArgs e)
+    internal async void TestWebhookClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || webhookBusy || webhookTestBusy || webhookUnavailable) return;
         if (!source.Supports("webhook.test"))
@@ -844,12 +844,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RefreshHighlightClick(object sender, RoutedEventArgs e)
+    internal async void RefreshHighlightClick(object sender, RoutedEventArgs e)
     {
         if (client is { } source) await LoadHighlight(source);
     }
 
-    private void HighlightSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintRules();
+    internal void HighlightSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintRules();
 
     private static readonly Regex ColorPattern = new("^#[0-9A-Fa-f]{6}$", RegexOptions.Compiled);
 
@@ -857,7 +857,7 @@ public sealed partial class MainWindow
         ColorPattern.IsMatch(box.Text.Trim()) ? box.Text.Trim().ToUpperInvariant()
         : throw new ArgumentException("颜色须为 #RRGGBB 格式，例如 #FFD166");
 
-    private async void AddHighlightClick(object sender, RoutedEventArgs e)
+    internal async void AddHighlightClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || highlightBusy) return;
         highlightBusy = true;
@@ -893,7 +893,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void EditHighlightClick(object sender, RoutedEventArgs e)
+    internal async void EditHighlightClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || highlightBusy || HighlightList.SelectedItem is not HighlightRule chosen) return;
         highlightBusy = true;
@@ -929,7 +929,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ToggleHighlightClick(object sender, RoutedEventArgs e)
+    internal async void ToggleHighlightClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || highlightBusy || HighlightList.SelectedItem is not HighlightRule chosen) return;
         highlightBusy = true;
@@ -954,7 +954,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void DeleteHighlightClick(object sender, RoutedEventArgs e)
+    internal async void DeleteHighlightClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || highlightBusy || HighlightList.SelectedItem is not HighlightRule chosen) return;
         highlightBusy = true;
@@ -977,7 +977,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ResetHighlightClick(object sender, RoutedEventArgs e)
+    internal async void ResetHighlightClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || highlightBusy) return;
         highlightBusy = true;

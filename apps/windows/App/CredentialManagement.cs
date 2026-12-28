@@ -8,7 +8,7 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    private async void UnlockVault(object sender, RoutedEventArgs e)
+    internal async void UnlockVault(object sender, RoutedEventArgs e)
     {
         await RunManagement(async (source, ct) =>
         {
@@ -38,7 +38,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void RotatePassword(object sender, RoutedEventArgs e)
+    internal async void RotatePassword(object sender, RoutedEventArgs e)
     {
         await RunManagement(async (source, ct) =>
         {
@@ -65,7 +65,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void AnswerAuthentication(object sender, RoutedEventArgs e)
+    internal async void AnswerAuthentication(object sender, RoutedEventArgs e)
     {
         if (PromptList.SelectedItem is not AuthPrompt selected) return;
         await RunManagement(async (source, ct) =>
@@ -88,7 +88,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void RememberPassphrase(object sender, RoutedEventArgs e)
+    internal async void RememberPassphrase(object sender, RoutedEventArgs e)
     {
         if (PassphraseHost.SelectedItem is not string host) return;
         await RunManagement(async (source, ct) =>
@@ -108,12 +108,12 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void ForgetPassphrase(object sender, RoutedEventArgs e)
+    internal async void ForgetPassphrase(object sender, RoutedEventArgs e)
     {
         if (PassphraseHost.SelectedItem is string host) await ForgetPassphrase(host);
     }
 
-    private async void ClearPassphrases(object sender, RoutedEventArgs e) => await ForgetPassphrase(null);
+    internal async void ClearPassphrases(object sender, RoutedEventArgs e) => await ForgetPassphrase(null);
 
     private Task ForgetPassphrase(string? host) => RunManagement(async (source, ct) =>
     {

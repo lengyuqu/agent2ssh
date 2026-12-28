@@ -45,6 +45,12 @@ internal static class DaemonVersionPolicy
 /// </summary>
 internal static class DaemonDiscoveryPolicy
 {
+    internal static bool ShouldClearStaleDaemon(string? verdict, string? pidLock, string? observationState,
+        string? healthState, bool cleared, bool allowStart, bool listening) =>
+        !cleared && allowStart &&
+        verdict == "stale" && pidLock == "free" &&
+        observationState == "absent" && healthState == "inactive" && !listening;
+
     internal static bool ShouldStartDaemon(string? verdict, string? pidLock, string? healthState,
         bool attempted, bool allowStart, bool listening) =>
         !attempted && allowStart && !string.IsNullOrEmpty(verdict) &&

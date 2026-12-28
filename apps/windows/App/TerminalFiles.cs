@@ -376,14 +376,14 @@ public sealed partial class MainWindow
                 WindowsTerminalFiles.ShellDirectory(tab.Session.Vt.WorkingDirectory()) != null;
     }
 
-    private void FilePathChanged(object sender, TextChangedEventArgs e)
+    internal void FilePathChanged(object sender, TextChangedEventArgs e)
     {
         if (paintingFiles || currentPane is not { } tab || !FilesVisible(tab) || sender is not TextBox input) return;
         tab.Files.Browser(Equals(input.Tag, "remote")).SetDraft(input.Text);
         UpdateFileActions(tab);
     }
 
-    private void FileFilterChanged(object sender, RoutedEventArgs e)
+    internal void FileFilterChanged(object sender, RoutedEventArgs e)
     {
         if (paintingFiles || currentPane is not { } tab || !FilesVisible(tab)) return;
         tab.Files.Filter = FileFilter.Text;
@@ -391,7 +391,7 @@ public sealed partial class MainWindow
         PaintFiles(tab);
     }
 
-    private void FileSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void FileSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (paintingFiles || currentPane is not { } tab || !FilesVisible(tab) || sender is not ListView list) return;
         var browser = tab.Files.Browser(Equals(list.Tag, "remote"));
@@ -400,28 +400,28 @@ public sealed partial class MainWindow
         UpdateFileActions(tab);
     }
 
-    private void FilePathKey(object sender, KeyRoutedEventArgs e)
+    internal void FilePathKey(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key != VirtualKey.Enter) return;
         e.Handled = true;
         FileGo(sender, e);
     }
 
-    private void FileGo(object sender, RoutedEventArgs e)
+    internal void FileGo(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab) return;
         var browser = tab.Files.Browser(Equals((sender as FrameworkElement)?.Tag, "remote"));
         _ = ReadFiles(tab, browser, browser.Draft);
     }
 
-    private void FileUp(object sender, RoutedEventArgs e)
+    internal void FileUp(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab) return;
         var browser = tab.Files.Browser(Equals((sender as FrameworkElement)?.Tag, "remote"));
         if (browser.HasListing) _ = ReadFiles(tab, browser, WindowsTerminalFiles.Parent(browser.Remote, browser.Path));
     }
 
-    private void FileDoubleTap(object sender, DoubleTappedRoutedEventArgs e)
+    internal void FileDoubleTap(object sender, DoubleTappedRoutedEventArgs e)
     {
         if (currentPane is not { } tab || sender is not ListView { SelectedItem: TerminalFileEntry entry } list ||
             list.SelectedItems.Count != 1) return;
@@ -434,7 +434,7 @@ public sealed partial class MainWindow
         catch (ArgumentException ex) { ReportFileStatus(tab, ex.Message); }
     }
 
-    private async void BrowseLocalFiles(object sender, RoutedEventArgs e)
+    internal async void BrowseLocalFiles(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab) return;
         try
@@ -446,14 +446,14 @@ public sealed partial class MainWindow
         catch (Exception ex) { ReportFileStatus(tab, ex.Message); }
     }
 
-    private void OpenTerminalDirectory(object sender, RoutedEventArgs e)
+    internal void OpenTerminalDirectory(object sender, RoutedEventArgs e)
     {
         if (currentPane is { } tab && FileApi(tab) != null &&
             WindowsTerminalFiles.ShellDirectory(tab.Session.Vt.WorkingDirectory()) is { } path)
             _ = ReadFiles(tab, tab.Files.Remote, path);
     }
 
-    private void InsertFilePath(object sender, RoutedEventArgs e)
+    internal void InsertFilePath(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab || !tab.Session.Writable || composing ||
             !tab.Files.Remote.Settled || FileRemoteList.SelectedItem is not TerminalFileEntry item) return;
@@ -477,7 +477,7 @@ public sealed partial class MainWindow
         if (FilesVisible(tab)) UpdateFileActions(tab);
     }
 
-    private void FileSortClick(object sender, RoutedEventArgs e)
+    internal void FileSortClick(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab || !FilesVisible(tab) ||
             sender is not Button { Tag: string tag }) return;

@@ -11,7 +11,7 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    private async void GenerateKey(object sender, RoutedEventArgs e)
+    internal async void GenerateKey(object sender, RoutedEventArgs e)
     {
         await RunManagement(async (source, ct) =>
         {
@@ -29,7 +29,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void ImportKey(object sender, RoutedEventArgs e)
+    internal async void ImportKey(object sender, RoutedEventArgs e)
     {
         await RunManagement(async (source, ct) =>
         {
@@ -43,7 +43,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void DeleteKey(object sender, RoutedEventArgs e)
+    internal async void DeleteKey(object sender, RoutedEventArgs e)
     {
         if (KeyList.SelectedItem is not ManagedKey key) return;
         await RunManagement(async (source, ct) =>
@@ -63,10 +63,10 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void CreateGroup(object sender, RoutedEventArgs e) =>
+    internal async void CreateGroup(object sender, RoutedEventArgs e) =>
         await RunManagement((source, ct) => GroupForm(source, null, ct));
 
-    private async void EditGroup(object sender, RoutedEventArgs e)
+    internal async void EditGroup(object sender, RoutedEventArgs e)
     {
         if (GroupList.SelectedItem is HostGroup group)
             await RunManagement((source, ct) => GroupForm(source, group, ct));
@@ -90,7 +90,7 @@ public sealed partial class MainWindow
         }, ct);
     }
 
-    private async void DeleteGroup(object sender, RoutedEventArgs e)
+    internal async void DeleteGroup(object sender, RoutedEventArgs e)
     {
         if (GroupList.SelectedItem is not HostGroup group || group.Id == "default") return;
         await RunManagement(async (source, ct) =>
@@ -105,10 +105,10 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void CreateProxy(object sender, RoutedEventArgs e) =>
+    internal async void CreateProxy(object sender, RoutedEventArgs e) =>
         await RunManagement((source, ct) => ProxyForm(source, null, ct));
 
-    private async void EditProxy(object sender, RoutedEventArgs e)
+    internal async void EditProxy(object sender, RoutedEventArgs e)
     {
         if (ProxyList.SelectedItem is HostProxy proxy)
             await RunManagement((source, ct) => ProxyForm(source, proxy, ct));
@@ -140,7 +140,7 @@ public sealed partial class MainWindow
         finally { password.Clear(); }
     }
 
-    private async void DeleteProxy(object sender, RoutedEventArgs e)
+    internal async void DeleteProxy(object sender, RoutedEventArgs e)
     {
         if (ProxyList.SelectedItem is not HostProxy proxy) return;
         await RunManagement(async (source, ct) =>
@@ -155,7 +155,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void ImportOpenSshTrust(object sender, RoutedEventArgs e)
+    internal async void ImportOpenSshTrust(object sender, RoutedEventArgs e)
     {
         await RunManagement(async (source, ct) =>
         {
@@ -181,7 +181,7 @@ public sealed partial class MainWindow
     private static string ImportSummary(TrustImport value) =>
         $"新增 {value.Imported} 条 · 跳过 {value.Skipped} 条 · 冲突 {value.Conflicts} 条";
 
-    private async void ForgetOpenSshTrust(object sender, RoutedEventArgs e) =>
+    internal async void ForgetOpenSshTrust(object sender, RoutedEventArgs e) =>
         await ReviewSystemTrust(null, client);
 
     private async Task ReviewSystemTrust(HostEntry? selected, DaemonClient? original)

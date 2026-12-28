@@ -75,7 +75,7 @@ public sealed partial class MainWindow
 
     // ---- F07: what an import added ----------------------------------------------------------
 
-    private async void ImportHosts(object sender, RoutedEventArgs e)
+    internal async void ImportHosts(object sender, RoutedEventArgs e)
     {
         await RunManagement(async (source, ct) =>
         {

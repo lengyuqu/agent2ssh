@@ -10,7 +10,7 @@ public sealed partial class MainWindow
 {
     private long independentHostRequest;
 
-    private void OpenIndependentFilesClick(object sender, RoutedEventArgs e) => OpenIndependentFiles();
+    internal void OpenIndependentFilesClick(object sender, RoutedEventArgs e) => OpenIndependentFiles();
 
     internal void OpenFilesForHost(HostEntry host) => _ = OpenFilesForHostAsync(host);
 

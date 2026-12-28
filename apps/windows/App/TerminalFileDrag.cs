@@ -57,7 +57,7 @@ public sealed partial class MainWindow
         };
     }
 
-    private void FileRowPointerPressed(object sender, PointerRoutedEventArgs e)
+    internal void FileRowPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse || currentPane is not { } tab) return;
         var point = e.GetCurrentPoint(Root);

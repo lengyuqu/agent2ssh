@@ -20,6 +20,11 @@ public sealed partial class MainWindow
         return registeredTunnels = window;
     }
 
+    internal void OpenRegisteredTunnels()
+    {
+        if (MayOpenServiceTools) TunnelWorkspace().Activate();
+    }
+
     private static bool ReturnTo(Window? origin, Func<bool> current)
     {
         if (origin == null || !current()) return false;

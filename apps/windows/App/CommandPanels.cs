@@ -200,13 +200,13 @@ public sealed partial class MainWindow
 
         var title = new TextBlock
         {
-            FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromArgb(255, 223, 231, 243)),
+            FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.Text1Brush,
             VerticalAlignment = VerticalAlignment.Center
         };
         AutomationProperties.SetAutomationId(title, "CommandPanelTitle");
         var summary = new TextBlock
         {
-            FontSize = 12, Foreground = new SolidColorBrush(Color.FromArgb(255, 154, 176, 205)),
+            FontSize = 12, Foreground = UiTheme.Text2Brush,
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0)
         };
         AutomationProperties.SetAutomationId(summary, "CommandPanelSummary");
@@ -292,14 +292,14 @@ public sealed partial class MainWindow
 
         var historyHint = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(255, 24, 38, 48)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 65, 125, 115)),
-            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(5),
+            Background = UiTheme.ActionSubtleBrush,
+            BorderBrush = UiTheme.ActionBorderBrush,
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
             Padding = new Thickness(10, 7, 10, 7), Margin = new Thickness(0, 8, 0, 8),
             Child = new TextBlock
             {
                 Text = "仅检索当前终端会话的历史（最多 200 条、去重）。↑/↓ 选择，Enter 或点击回填到原输入行；绝不自动执行，须由你手动按 Enter。Esc 关闭。",
-                FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Color.FromArgb(255, 175, 232, 216))
+                FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = UiTheme.Text1Brush
             }
         };
         AutomationProperties.SetAutomationId(historyHint, "CommandHistoryHint");
@@ -315,7 +315,7 @@ public sealed partial class MainWindow
 
         var status = new TextBlock
         {
-            FontSize = 12, Foreground = new SolidColorBrush(Color.FromArgb(255, 115, 228, 195)),
+            FontSize = 12, Foreground = UiTheme.ActionBrush,
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0)
         };
         AutomationProperties.SetAutomationId(status, "CommandPanelStatus");
@@ -342,9 +342,9 @@ public sealed partial class MainWindow
 
         var card = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(252, 17, 25, 38)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 72, 108, 128)),
-            BorderThickness = new Thickness(1.5), CornerRadius = new CornerRadius(10),
+            Background = UiTheme.Canvas2Brush,
+            BorderBrush = UiTheme.EdgeStrongBrush,
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
             Padding = new Thickness(18, 14, 18, 14), MaxWidth = 920,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Stretch,
             Margin = new Thickness(0, 18, 0, 18), Child = body,
@@ -421,9 +421,9 @@ public sealed partial class MainWindow
                     (entry.Text.Contains('\n') ? " · 多行（回填依赖 bracketed paste）" : string.Empty);
                 var card = new Border
                 {
-                    Background = new SolidColorBrush(selected ? Color.FromArgb(255, 30, 54, 64) : Color.FromArgb(255, 23, 33, 49)),
-                    BorderBrush = new SolidColorBrush(selected ? Color.FromArgb(255, 115, 228, 195) : Color.FromArgb(255, 49, 67, 92)),
-                    BorderThickness = new Thickness(selected ? 2 : 1), CornerRadius = new CornerRadius(6),
+                    Background = selected ? UiTheme.ActionSubtleBrush : UiTheme.Canvas1Brush,
+                    BorderBrush = selected ? UiTheme.ActionBrush : UiTheme.EdgeBrush,
+                    BorderThickness = new Thickness(selected ? 1.5 : 1), CornerRadius = new CornerRadius(6),
                     Padding = new Thickness(10, 6, 10, 6)
                 };
                 var button = new Button
@@ -495,12 +495,12 @@ public sealed partial class MainWindow
         stack.Children.Add(new TextBlock
         {
             Text = summary, FontFamily = new FontFamily("Cascadia Mono"), FontSize = 14,
-            Foreground = new SolidColorBrush(Color.FromArgb(255, 232, 239, 249)),
+            Foreground = UiTheme.Text1Brush,
             TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = false
         });
         stack.Children.Add(new TextBlock
         {
-            Text = meta, FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(255, 150, 170, 196))
+            Text = meta, FontSize = 11, Foreground = UiTheme.Text2Brush
         });
         return stack;
     }
@@ -535,8 +535,8 @@ public sealed partial class MainWindow
 
         var card = new Border
         {
-            Background = new SolidColorBrush(selected ? Color.FromArgb(255, 28, 48, 58) : Color.FromArgb(255, 23, 33, 49)),
-            BorderBrush = new SolidColorBrush(selected ? Color.FromArgb(255, 115, 228, 195) : Color.FromArgb(255, 49, 67, 92)),
+            Background = selected ? UiTheme.ActionSubtleBrush : UiTheme.Canvas1Brush,
+            BorderBrush = selected ? UiTheme.ActionBrush : UiTheme.EdgeBrush,
             BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
             Padding = new Thickness(10, 6, 10, 8)
         };
@@ -552,7 +552,7 @@ public sealed partial class MainWindow
             Content = new TextBlock
             {
                 Text = $"{(expanded ? "▾" : "▸")} {commandLine}", FontFamily = new FontFamily("Cascadia Mono"),
-                FontSize = 14, Foreground = new SolidColorBrush(Color.FromArgb(255, 232, 239, 249)),
+                FontSize = 14, Foreground = UiTheme.Text1Brush,
                 TextWrapping = TextWrapping.Wrap
             }
         };
@@ -576,8 +576,7 @@ public sealed partial class MainWindow
             Text = $"{block.StatusSummary} · {exitText}{foldText}\n{block.StartedAt:HH:mm:ss}" +
                 (block.EndedAt.HasValue ? $" – {block.EndedAt.Value:HH:mm:ss}" : " – 进行中/待确认") +
                 (block.CanLocate ? string.Empty : " · 锚点已淘汰不可定位"),
-            FontSize = 11, Foreground = new SolidColorBrush(block.ExitCode is > 0
-                ? Color.FromArgb(255, 240, 182, 127) : Color.FromArgb(255, 150, 170, 196)),
+            FontSize = 11, Foreground = block.ExitCode is > 0 ? UiTheme.RiskMediumBrush : UiTheme.Text2Brush,
             TextWrapping = TextWrapping.Wrap
         });
 
@@ -637,8 +636,8 @@ public sealed partial class MainWindow
                 IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
                 FontFamily = new FontFamily("Cascadia Mono"), FontSize = 12, MaxHeight = 190,
                 Text = full ?? "块文本已滚出 scrollback 或超过大小上限，无法完整读取。",
-                Background = new SolidColorBrush(Color.FromArgb(255, 13, 19, 29)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(255, 45, 60, 80)),
+                Background = UiTheme.Canvas0Brush,
+                BorderBrush = UiTheme.EdgeBrush,
                 BorderThickness = new Thickness(1), Padding = new Thickness(8)
             };
             AutomationProperties.SetAutomationId(detailBox, $"CommandDetailText-{block.Id:N}");
@@ -679,7 +678,7 @@ public sealed partial class MainWindow
     private static TextBlock EmptyMessage(string text) => new()
     {
         Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 12,
-        Margin = new Thickness(4, 10, 4, 10), Foreground = new SolidColorBrush(Color.FromArgb(255, 150, 170, 196))
+        Margin = new Thickness(4, 10, 4, 10), Foreground = UiTheme.Text2Brush
     };
 
     private void LocateBlock(Guid id)

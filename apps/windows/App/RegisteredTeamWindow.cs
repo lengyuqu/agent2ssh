@@ -95,6 +95,7 @@ internal sealed partial class RegisteredTeamWindow : Window
         Row(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, star: true);
         Row(Bar(review, acknowledge, close));
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         services.SelectionChanged += async (_, _) =>
         {

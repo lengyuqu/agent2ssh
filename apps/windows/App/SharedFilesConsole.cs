@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -28,7 +28,7 @@ public sealed partial class MainWindow
         return true;
     }
 
-    private void OpenSharedFileMenu(object sender, RoutedEventArgs e)
+    internal void OpenSharedFileMenu(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab || !FilesVisible(tab) || client is not { } source) return;
         var files = tab.Files;

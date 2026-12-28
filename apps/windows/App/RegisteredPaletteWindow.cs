@@ -82,6 +82,7 @@ internal sealed partial class RegisteredPaletteWindow : Window
         Add(Bar(open));
         root.Children.Add(palette);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         services.SelectionChanged += async (_, _) =>
         {

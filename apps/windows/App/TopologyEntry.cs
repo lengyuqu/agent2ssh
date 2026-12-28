@@ -50,7 +50,7 @@ public sealed partial class MainWindow
     internal DaemonClient? TopologySource => closed || exiting ? null : client;
     internal static bool TopologyIdentityFailure(Exception error) => IdentityFailure(error);
 
-    private void ShowTopology(object sender, RoutedEventArgs e) => OpenTopology();
+    internal void ShowTopology(object sender, RoutedEventArgs e) => OpenTopology();
 
     public void OpenTopology()
     {

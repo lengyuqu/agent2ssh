@@ -67,22 +67,26 @@ public sealed partial class MainWindow
             Show(LayoutRegion.FileBar, true);
             Show(LayoutRegion.Local, true);
             Show(LayoutRegion.Remote, true);
-            Show(LayoutRegion.Queue, set.Shows(LayoutRegion.Queue));
+            Show(LayoutRegion.Queue, terminal && set.Shows(LayoutRegion.Queue));
             Show(LayoutRegion.Gate, true);
             Show(LayoutRegion.Activity, true);
             Show(LayoutRegion.Audit, true);
             Show(LayoutRegion.Creds, true);
 
             // Only the five large panels/bars return their extent when collapsed.
-            NavColumn.Width = new GridLength(64);
-            TabRow.Height = terminal ? new GridLength(compact ? 38 : 42) : new GridLength(0);
-            SshTabs.Height = compact ? 38 : 42;
+            NavColumn.Width = new GridLength(60);
+            TitleRow.Height = new GridLength(compact ? 36 : 40);
+            TabRow.Height = new GridLength(0);
+            SshTabs.Height = compact ? 32 : 36;
             if (NewTerminalLabel != null)
                 NewTerminalLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-            ToolsRow.Height = terminal ? new GridLength(compact ? 40 : 48) : new GridLength(0);
+            if (TitleBrandText != null && TitleSlash != null)
+                TitleBrandText.Visibility = TitleSlash.Visibility = remotePage ? Visibility.Visible : Visibility.Collapsed;
+            ClampTabStripWidth();
+            ToolsRow.Height = terminal ? new GridLength(compact ? 34 : 38) : new GridLength(0);
             ResidentRow.Height = new GridLength(0);
-            QueueRow.Height = Shown(LayoutRegion.Queue) ? new GridLength(compact ? 42 : 50) : new GridLength(0);
-            FootRow.Height = new GridLength(32);
+            QueueRow.Height = Shown(LayoutRegion.Queue) ? new GridLength(compact ? 32 : 34) : new GridLength(0);
+            FootRow.Height = new GridLength(28);
 
             // files / review are panels, not strips: their switch decides whether they exist.
             bool files = terminal && (set.Shows(LayoutRegion.Files) || overlay.Region == LayoutRegion.Files);
@@ -116,6 +120,7 @@ public sealed partial class MainWindow
             PageMenu.Visibility = Visibility.Visible;
             MenuFiles.Text = filesOpen ? "收起终端文件" : "终端文件";
             UpdateResidentBar();
+            UpdateNavHighlight();
             if (LeftGrip != null) SyncGrips();
             LayoutHostSidebar();
             SyncFiles();
@@ -124,6 +129,12 @@ public sealed partial class MainWindow
             LayoutTerminal();
         }
         finally { applyingLayout = false; }
+    }
+
+    private void ClampTabStripWidth()
+    {
+        if (TopChromeGrid != null && TopChromeGrid.ActualWidth > 0)
+            SshTabs.MaxWidth = Math.Max(180, TopChromeGrid.ActualWidth - 460);
     }
 
     private static string ModeTitle(LayoutMode mode) => mode switch

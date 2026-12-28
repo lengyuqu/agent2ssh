@@ -122,6 +122,7 @@ internal sealed class TopologyWindow : Window
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(actionStatus, AutomationLiveSetting.Polite);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
         details.Text = "选择一个节点查看配置关系与运行状态。";
         status.Text = "正在读取连接拓扑…";
         UpdateActionButtons();

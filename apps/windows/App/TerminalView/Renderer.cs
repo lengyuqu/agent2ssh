@@ -20,9 +20,9 @@ namespace Agent2SSHNative;
 internal sealed class Renderer : IDisposable
 {
     private static Color Rgb(int value) => Color.FromArgb(255, (byte)(value >> 16), (byte)(value >> 8), (byte)value);
-    private static readonly Color Background = Rgb(0x0E131C);
-    private static readonly Color Foreground = Rgb(0xDFE7F3);
-    private static readonly Color Accent = Rgb(0x73E4C3);
+    private static readonly Color Background = Rgb(0x0E1420);
+    private static readonly Color Foreground = Rgb(0xE6EDF5);
+    private static readonly Color Accent = Rgb(0x2DD4BF);
     internal static Color TerminalBackground => Background;
     internal static Color TerminalForeground => Foreground;
     internal static Color TerminalAccent => Accent;

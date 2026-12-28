@@ -131,9 +131,9 @@ public sealed partial class MainWindow
             card.View.StartBringIntoView();
     }
 
-    private void ApprovalKeyboardFocused(object sender, RoutedEventArgs e) => PaintApprovalKeyboardSelection();
+    internal void ApprovalKeyboardFocused(object sender, RoutedEventArgs e) => PaintApprovalKeyboardSelection();
 
-    private async void ApprovalKeyboardClick(object sender, RoutedEventArgs e)
+    internal async void ApprovalKeyboardClick(object sender, RoutedEventArgs e)
     {
         if (!ApprovalActionsAvailable) return;
         ApprovalKeyboardList.Focus(FocusState.Programmatic);
@@ -145,7 +145,7 @@ public sealed partial class MainWindow
     private static bool ApprovalKeyHeld(VirtualKey key) =>
         (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
 
-    private async void ApprovalKeyboardKeyDown(object sender, KeyRoutedEventArgs e)
+    internal async void ApprovalKeyboardKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (!ApprovalActionsAvailable || !ReferenceEquals(FocusManager.GetFocusedElement(Root.XamlRoot), ApprovalKeyboardList) ||
             ApprovalKeyHeld(VirtualKey.Shift) || ApprovalKeyHeld(VirtualKey.Menu) ||

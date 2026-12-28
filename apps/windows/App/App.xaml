@@ -3,6 +3,621 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     RequestedTheme="Dark">
     <Application.Resources>
-        <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- ── WinUI 3 Lightweight Control Theme Overrides ── -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Dark">
+                    <Color x:Key="SystemAccentColor">#2DD4BF</Color>
+                    <Color x:Key="SystemAccentColorLight1">#4AE0CD</Color>
+                    <Color x:Key="SystemAccentColorLight2">#6EEAD9</Color>
+                    <Color x:Key="SystemAccentColorDark1">#1EB8A5</Color>
+                    <Color x:Key="SystemAccentColorDark2">#149686</Color>
+                    <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#4AE0CD" />
+                    <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#1EB8A5" />
+                    <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#052420" />
+                    <SolidColorBrush x:Key="TextOnAccentFillColorSecondaryBrush" Color="#052420" />
+                    <SolidColorBrush x:Key="ControlFillColorDefaultBrush" Color="#1A2436" />
+                    <SolidColorBrush x:Key="ControlFillColorSecondaryBrush" Color="#223047" />
+                    <SolidColorBrush x:Key="ControlFillColorTertiaryBrush" Color="#151F2E" />
+                    <Color x:Key="ControlStrokeColorDefault">#27344A</Color>
+                    <Color x:Key="ControlStrongStrokeColorDefault">#27344A</Color>
+                    <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="#384A68" />
+                    <SolidColorBrush x:Key="TextControlBackground" Color="#0B111C" />
+                    <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#101828" />
+                    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#0D1524" />
+                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#384A68" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="#1C2637" />
+                    <SolidColorBrush x:Key="TextControlElevationBorderBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="TextControlElevationBorderFocusedBrush" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="CardBackgroundFillColorDefaultBrush" Color="#131B29" />
+                    <SolidColorBrush x:Key="CardStrokeColorDefaultBrush" Color="#1F2B3E" />
+                    <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#151F2E" />
+                    <SolidColorBrush x:Key="FlyoutBorderThemeBrush" Color="#2B3A52" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#151F2E" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#2B3A52" />
+                    <SolidColorBrush x:Key="ContentDialogBackground" Color="#131C2B" />
+                    <SolidColorBrush x:Key="ContentDialogBorderBrush" Color="#2B3A52" />
+                    <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#131C2B" />
+                    <SolidColorBrush x:Key="TabViewBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#172132" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#131B29" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#111827" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#8B98AC" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#E6EDF5" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#8B98AC" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundPointerOver" Color="#E6EDF5" />
+                    <SolidColorBrush x:Key="TabViewBorderBrush" Color="#1C2637" />
+                    <SolidColorBrush x:Key="PivotHeaderForegroundUnselectedBrush" Color="#8B98AC" />
+                    <SolidColorBrush x:Key="PivotHeaderForegroundPointerOverBrush" Color="#CBD5E1" />
+                    <SolidColorBrush x:Key="PivotHeaderForegroundSelectedBrush" Color="#E6EDF5" />
+                    <SolidColorBrush x:Key="PivotHeaderItemSelectedPipeFill" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="#131B29" />
+                    <SolidColorBrush x:Key="ExpanderContentBackground" Color="#0F1623" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="#222E42" />
+                    <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="#162033" />
+                    <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#1F2DD4BF" />
+                    <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPointerOver" Color="#2E2DD4BF" />
+                    <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="ComboBoxBackground" Color="#0B111C" />
+                    <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="#131C2B" />
+                    <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#151F2E" />
+                    <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#2B3A52" />
+                    <SolidColorBrush x:Key="ButtonBackground" Color="#1A2436" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#223047" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#151F2E" />
+                    <SolidColorBrush x:Key="ButtonBorderBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#384A68" />
+                    <SolidColorBrush x:Key="ButtonForeground" Color="#E6EDF5" />
+                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#F8FAFC" />
+                    <SolidColorBrush x:Key="AccentButtonBackground" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#4AE0CD" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#1EB8A5" />
+                    <SolidColorBrush x:Key="AccentButtonForeground" Color="#052420" />
+                    <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#052420" />
+                    <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#052420" />
+                    <SolidColorBrush x:Key="ToggleButtonBackground" Color="#1A2436" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="#223047" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="#151F2E" />
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#242DD4BF" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#332DD4BF" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#1F2DD4BF" />
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#662DD4BF" />
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#882DD4BF" />
+                    <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#72E3C0" />
+                    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#9EF0D7" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Default">
+                    <Color x:Key="SystemAccentColor">#2DD4BF</Color>
+                    <Color x:Key="SystemAccentColorLight1">#4AE0CD</Color>
+                    <Color x:Key="SystemAccentColorLight2">#6EEAD9</Color>
+                    <Color x:Key="SystemAccentColorDark1">#1EB8A5</Color>
+                    <Color x:Key="SystemAccentColorDark2">#149686</Color>
+                    <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#4AE0CD" />
+                    <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#1EB8A5" />
+                    <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#052420" />
+                    <SolidColorBrush x:Key="TextOnAccentFillColorSecondaryBrush" Color="#052420" />
+                    <SolidColorBrush x:Key="ControlFillColorDefaultBrush" Color="#1A2436" />
+                    <SolidColorBrush x:Key="ControlFillColorSecondaryBrush" Color="#223047" />
+                    <SolidColorBrush x:Key="ControlFillColorTertiaryBrush" Color="#151F2E" />
+                    <Color x:Key="ControlStrokeColorDefault">#27344A</Color>
+                    <Color x:Key="ControlStrongStrokeColorDefault">#27344A</Color>
+                    <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="#384A68" />
+                    <SolidColorBrush x:Key="TextControlBackground" Color="#0B111C" />
+                    <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#101828" />
+                    <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#0D1524" />
+                    <SolidColorBrush x:Key="TextControlBorderBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#384A68" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="#1C2637" />
+                    <SolidColorBrush x:Key="TextControlElevationBorderBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="TextControlElevationBorderFocusedBrush" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="CardBackgroundFillColorDefaultBrush" Color="#131B29" />
+                    <SolidColorBrush x:Key="CardStrokeColorDefaultBrush" Color="#1F2B3E" />
+                    <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#151F2E" />
+                    <SolidColorBrush x:Key="FlyoutBorderThemeBrush" Color="#2B3A52" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#151F2E" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#2B3A52" />
+                    <SolidColorBrush x:Key="ContentDialogBackground" Color="#131C2B" />
+                    <SolidColorBrush x:Key="ContentDialogBorderBrush" Color="#2B3A52" />
+                    <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#131C2B" />
+                    <SolidColorBrush x:Key="TabViewBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#172132" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#131B29" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#111827" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#8B98AC" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#E6EDF5" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForeground" Color="#8B98AC" />
+                    <SolidColorBrush x:Key="TabViewItemHeaderCloseButtonForegroundPointerOver" Color="#E6EDF5" />
+                    <SolidColorBrush x:Key="TabViewBorderBrush" Color="#1C2637" />
+                    <SolidColorBrush x:Key="PivotHeaderForegroundUnselectedBrush" Color="#8B98AC" />
+                    <SolidColorBrush x:Key="PivotHeaderForegroundPointerOverBrush" Color="#CBD5E1" />
+                    <SolidColorBrush x:Key="PivotHeaderForegroundSelectedBrush" Color="#E6EDF5" />
+                    <SolidColorBrush x:Key="PivotHeaderItemSelectedPipeFill" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="#131B29" />
+                    <SolidColorBrush x:Key="ExpanderContentBackground" Color="#0F1623" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="#222E42" />
+                    <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="#162033" />
+                    <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#1F2DD4BF" />
+                    <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPointerOver" Color="#2E2DD4BF" />
+                    <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="ComboBoxBackground" Color="#0B111C" />
+                    <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="#131C2B" />
+                    <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#151F2E" />
+                    <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#2B3A52" />
+                    <SolidColorBrush x:Key="ButtonBackground" Color="#1A2436" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#223047" />
+                    <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#151F2E" />
+                    <SolidColorBrush x:Key="ButtonBorderBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#384A68" />
+                    <SolidColorBrush x:Key="ButtonForeground" Color="#E6EDF5" />
+                    <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#F8FAFC" />
+                    <SolidColorBrush x:Key="AccentButtonBackground" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPointerOver" Color="#4AE0CD" />
+                    <SolidColorBrush x:Key="AccentButtonBackgroundPressed" Color="#1EB8A5" />
+                    <SolidColorBrush x:Key="AccentButtonForeground" Color="#052420" />
+                    <SolidColorBrush x:Key="AccentButtonForegroundPointerOver" Color="#052420" />
+                    <SolidColorBrush x:Key="AccentButtonForegroundPressed" Color="#052420" />
+                    <SolidColorBrush x:Key="ToggleButtonBackground" Color="#1A2436" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundPointerOver" Color="#223047" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundPressed" Color="#151F2E" />
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrush" Color="#27344A" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="#242DD4BF" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="#332DD4BF" />
+                    <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="#1F2DD4BF" />
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="#662DD4BF" />
+                    <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="#882DD4BF" />
+                    <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#72E3C0" />
+                    <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#9EF0D7" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <!-- ── Midnight Ops Core Palette (aligned with src/index.css v3) ── -->
+            <Color x:Key="Canvas0Color">#0A0F18</Color>
+            <Color x:Key="Canvas0MicaColor">#CC0A0F18</Color>
+            <Color x:Key="Canvas1Color">#0E1420</Color>
+            <Color x:Key="Canvas2Color">#131B29</Color>
+            <Color x:Key="Canvas3Color">#1A2436</Color>
+            <Color x:Key="CanvasHoverColor">#223047</Color>
+            <Color x:Key="CanvasPressedColor">#151F2E</Color>
+            <Color x:Key="InputBgColor">#0B111C</Color>
+            <Color x:Key="LineColor">#1C2637</Color>
+            <Color x:Key="EdgeColor">#27344A</Color>
+            <Color x:Key="EdgeStrongColor">#384A68</Color>
+            <Color x:Key="Text1Color">#E6EDF5</Color>
+            <Color x:Key="Text2Color">#94A3B8</Color>
+            <Color x:Key="Text3Color">#64748B</Color>
+            <Color x:Key="ActionColor">#2DD4BF</Color>
+            <Color x:Key="ActionHoverColor">#4AE0CD</Color>
+            <Color x:Key="ActionPressedColor">#1EB8A5</Color>
+            <Color x:Key="ActionInkColor">#052420</Color>
+            <Color x:Key="ActionSubtleColor">#1F2DD4BF</Color>
+            <Color x:Key="ActionBorderColor">#592DD4BF</Color>
+            <Color x:Key="RiskLowColor">#34D399</Color>
+            <Color x:Key="RiskMediumColor">#FFB224</Color>
+            <Color x:Key="RiskMediumBgColor">#24FFB224</Color>
+            <Color x:Key="RiskMediumBorderColor">#66FFB224</Color>
+            <Color x:Key="RiskHighColor">#F25555</Color>
+            <Color x:Key="RiskHighBgColor">#24F25555</Color>
+            <Color x:Key="RiskHighBorderColor">#66F25555</Color>
+            <Color x:Key="OverlayScrimColor">#B8060A11</Color>
+
+            <!-- ── Semantic Brushes ── -->
+            <SolidColorBrush x:Key="Canvas0Brush" Color="{StaticResource Canvas0Color}" />
+            <SolidColorBrush x:Key="Canvas0MicaBrush" Color="{StaticResource Canvas0MicaColor}" />
+            <SolidColorBrush x:Key="Canvas1Brush" Color="{StaticResource Canvas1Color}" />
+            <SolidColorBrush x:Key="Canvas2Brush" Color="{StaticResource Canvas2Color}" />
+            <SolidColorBrush x:Key="Canvas3Brush" Color="{StaticResource Canvas3Color}" />
+            <SolidColorBrush x:Key="CanvasHoverBrush" Color="{StaticResource CanvasHoverColor}" />
+            <SolidColorBrush x:Key="CanvasPressedBrush" Color="{StaticResource CanvasPressedColor}" />
+            <SolidColorBrush x:Key="InputBgBrush" Color="{StaticResource InputBgColor}" />
+            <SolidColorBrush x:Key="SidebarBrush" Color="#0C121E" />
+            <SolidColorBrush x:Key="TabStripBrush" Color="#0C121D" />
+            <SolidColorBrush x:Key="ToolbarBrush" Color="#111827" />
+            <SolidColorBrush x:Key="LineBrush" Color="{StaticResource LineColor}" />
+            <SolidColorBrush x:Key="EdgeBrush" Color="{StaticResource EdgeColor}" />
+            <SolidColorBrush x:Key="EdgeStrongBrush" Color="{StaticResource EdgeStrongColor}" />
+            <SolidColorBrush x:Key="Text1Brush" Color="{StaticResource Text1Color}" />
+            <SolidColorBrush x:Key="Text2Brush" Color="{StaticResource Text2Color}" />
+            <SolidColorBrush x:Key="Text3Brush" Color="{StaticResource Text3Color}" />
+            <SolidColorBrush x:Key="ActionBrush" Color="{StaticResource ActionColor}" />
+            <SolidColorBrush x:Key="ActionHoverBrush" Color="{StaticResource ActionHoverColor}" />
+            <SolidColorBrush x:Key="ActionPressedBrush" Color="{StaticResource ActionPressedColor}" />
+            <SolidColorBrush x:Key="ActionInkBrush" Color="{StaticResource ActionInkColor}" />
+            <SolidColorBrush x:Key="ActionSubtleBrush" Color="{StaticResource ActionSubtleColor}" />
+            <SolidColorBrush x:Key="ActionBorderBrush" Color="{StaticResource ActionBorderColor}" />
+            <SolidColorBrush x:Key="RiskLowBrush" Color="{StaticResource RiskLowColor}" />
+            <SolidColorBrush x:Key="RiskMediumBrush" Color="{StaticResource RiskMediumColor}" />
+            <SolidColorBrush x:Key="RiskMediumBgBrush" Color="{StaticResource RiskMediumBgColor}" />
+            <SolidColorBrush x:Key="RiskMediumBorderBrush" Color="{StaticResource RiskMediumBorderColor}" />
+            <SolidColorBrush x:Key="RiskHighBrush" Color="{StaticResource RiskHighColor}" />
+            <SolidColorBrush x:Key="RiskHighBgBrush" Color="{StaticResource RiskHighBgColor}" />
+            <SolidColorBrush x:Key="RiskHighBorderBrush" Color="{StaticResource RiskHighBorderColor}" />
+            <SolidColorBrush x:Key="OverlayScrimBrush" Color="{StaticResource OverlayScrimColor}" />
+
+            <!-- ── Shared Button / Control Styles ── -->
+            <!-- Implicit secondary button: elevated pill with crisp 1px edge -->
+            <Style TargetType="Button">
+                <Setter Property="Background" Value="{StaticResource Canvas3Brush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource EdgeBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Padding" Value="11,5" />
+                <Setter Property="MinHeight" Value="30" />
+                <Setter Property="Foreground" Value="{StaticResource Text1Brush}" />
+                <Setter Property="FontSize" Value="12.5" />
+            </Style>
+
+            <Style x:Key="PrimaryButtonStyle" TargetType="Button" BasedOn="{StaticResource AccentButtonStyle}">
+                <Setter Property="Background" Value="{StaticResource ActionBrush}" />
+                <Setter Property="Foreground" Value="{StaticResource ActionInkBrush}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Padding" Value="12,5" />
+                <Setter Property="MinHeight" Value="30" />
+                <Setter Property="FontSize" Value="12.5" />
+            </Style>
+
+            <Style x:Key="GhostButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Padding" Value="8,5" />
+                <Setter Property="MinHeight" Value="28" />
+                <Setter Property="Foreground" Value="#B8C7DC" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid x:Name="RootGrid">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#1D293D" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#E6EDF5" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#141D2C" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#E6EDF5" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Opacity" Value="0.45" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter x:Name="ContentPresenter"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    ContentTransitions="{TemplateBinding ContentTransitions}"
+                                    Padding="{TemplateBinding Padding}"
+                                    Foreground="{TemplateBinding Foreground}"
+                                    HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    AutomationProperties.AccessibilityView="Raw" />
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="DangerButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="{StaticResource RiskHighBgBrush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource RiskHighBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Padding" Value="11,5" />
+                <Setter Property="MinHeight" Value="30" />
+                <Setter Property="Foreground" Value="#FF8A8A" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid x:Name="RootGrid">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#38F25555" />
+                                                <Setter Target="ContentPresenter.BorderBrush" Value="#99F25555" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#FFB0B0" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#48F25555" />
+                                                <Setter Target="ContentPresenter.BorderBrush" Value="#99F25555" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#FFB0B0" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Opacity" Value="0.45" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter x:Name="ContentPresenter"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    ContentTransitions="{TemplateBinding ContentTransitions}"
+                                    Padding="{TemplateBinding Padding}"
+                                    Foreground="{TemplateBinding Foreground}"
+                                    HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    AutomationProperties.AccessibilityView="Raw" />
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="ToolbarToggleStyle" TargetType="ToggleButton">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Padding" Value="8,4" />
+                <Setter Property="MinHeight" Value="28" />
+                <Setter Property="Foreground" Value="#B8C7DC" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Grid x:Name="RootGrid">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#1D293D" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#E6EDF5" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#141D2C" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Opacity" Value="0.45" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Checked">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#242DD4BF" />
+                                                <Setter Target="ContentPresenter.BorderBrush" Value="#662DD4BF" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#72E3C0" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="CheckedPointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#332DD4BF" />
+                                                <Setter Target="ContentPresenter.BorderBrush" Value="#882DD4BF" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#9EF0D7" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="CheckedPressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#1F2DD4BF" />
+                                                <Setter Target="ContentPresenter.BorderBrush" Value="#662DD4BF" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#72E3C0" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="CheckedDisabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#242DD4BF" />
+                                                <Setter Target="ContentPresenter.Opacity" Value="0.45" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Indeterminate" />
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter x:Name="ContentPresenter"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    ContentTransitions="{TemplateBinding ContentTransitions}"
+                                    Padding="{TemplateBinding Padding}"
+                                    Foreground="{TemplateBinding Foreground}"
+                                    HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    AutomationProperties.AccessibilityView="Raw" />
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="NavRailButtonStyle" TargetType="Button">
+                <Setter Property="Width" Value="48" />
+                <Setter Property="Height" Value="46" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Foreground" Value="#8B98AC" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid x:Name="RootGrid">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#172132" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#E6EDF5" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#131C2B" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#2DD4BF" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Opacity" Value="0.45" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter x:Name="ContentPresenter"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    ContentTransitions="{TemplateBinding ContentTransitions}"
+                                    Padding="{TemplateBinding Padding}"
+                                    Foreground="{TemplateBinding Foreground}"
+                                    HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    AutomationProperties.AccessibilityView="Raw" />
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <Style x:Key="SectionCardStyle" TargetType="Border">
+                <Setter Property="Background" Value="{StaticResource Canvas2Brush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="Padding" Value="14,12" />
+            </Style>
+
+            <Style x:Key="MonoCodeBoxStyle" TargetType="TextBox">
+                <Setter Property="FontFamily" Value="Cascadia Mono" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Background" Value="{StaticResource Canvas0Brush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource LineBrush}" />
+                <Setter Property="CornerRadius" Value="6" />
+            </Style>
+
+            <Style TargetType="TextBox">
+                <Setter Property="Background" Value="{StaticResource InputBgBrush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource EdgeBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Foreground" Value="{StaticResource Text1Brush}" />
+            </Style>
+
+            <Style TargetType="PasswordBox">
+                <Setter Property="Background" Value="{StaticResource InputBgBrush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource EdgeBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="Foreground" Value="{StaticResource Text1Brush}" />
+            </Style>
+
+            <Style x:Key="SegmentedRadioStyle" TargetType="RadioButton">
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="MinHeight" Value="26" />
+                <Setter Property="Padding" Value="11,4" />
+                <Setter Property="CornerRadius" Value="5" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="Foreground" Value="{StaticResource Text2Brush}" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="RadioButton">
+                            <Grid x:Name="RootGrid">
+                                <VisualStateManager.VisualStateGroups>
+                                    <VisualStateGroup x:Name="CommonStates">
+                                        <VisualState x:Name="Normal" />
+                                        <VisualState x:Name="PointerOver">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#1A2436" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#E6EDF5" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Pressed">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#141D2C" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Disabled">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Opacity" Value="0.45" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                    </VisualStateGroup>
+                                    <VisualStateGroup x:Name="CheckStates">
+                                        <VisualState x:Name="Checked">
+                                            <VisualState.Setters>
+                                                <Setter Target="ContentPresenter.Background" Value="#242DD4BF" />
+                                                <Setter Target="ContentPresenter.BorderBrush" Value="#662DD4BF" />
+                                                <Setter Target="ContentPresenter.Foreground" Value="#72E3C0" />
+                                            </VisualState.Setters>
+                                        </VisualState>
+                                        <VisualState x:Name="Unchecked" />
+                                        <VisualState x:Name="Indeterminate" />
+                                    </VisualStateGroup>
+                                </VisualStateManager.VisualStateGroups>
+                                <ContentPresenter x:Name="ContentPresenter"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Content="{TemplateBinding Content}"
+                                    ContentTemplate="{TemplateBinding ContentTemplate}"
+                                    ContentTransitions="{TemplateBinding ContentTransitions}"
+                                    Padding="{TemplateBinding Padding}"
+                                    Foreground="{TemplateBinding Foreground}"
+                                    HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    AutomationProperties.AccessibilityView="Raw" />
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
     </Application.Resources>
 </Application>

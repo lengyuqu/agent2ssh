@@ -75,7 +75,7 @@ public sealed partial class MainWindow
         .Where(tab => tab.IsLocal && tab.CanReturn && !host.ChangesConnection(tab.Host))
         .MaxBy(tab => tab.LastActive);
 
-    private void DoubleOpen(object sender, DoubleTappedRoutedEventArgs e)
+    internal void DoubleOpen(object sender, DoubleTappedRoutedEventArgs e)
     {
         for (var element = e.OriginalSource as DependencyObject; element != null && element != HostList;
              element = VisualTreeHelper.GetParent(element))
@@ -87,12 +87,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private void OpenSelected(object sender, RoutedEventArgs e)
+    internal void OpenSelected(object sender, RoutedEventArgs e)
     {
         if (HostList.SelectedItem is Item item) OpenTerminal(item.Host, alwaysNew: false);
     }
 
-    private void OpenSelectedInNewTab(object sender, RoutedEventArgs e)
+    internal void OpenSelectedInNewTab(object sender, RoutedEventArgs e)
     {
         if (HostList.SelectedItem is Item item) OpenTerminal(item.Host, alwaysNew: true);
     }

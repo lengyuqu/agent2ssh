@@ -72,7 +72,7 @@ public sealed partial class MainWindow
         PaintContainers();
     }
 
-    private void ContainerPaneLoaded(object sender, RoutedEventArgs e)
+    internal void ContainerPaneLoaded(object sender, RoutedEventArgs e)
     {
         if (ContainerServiceTarget.ItemsSource == null)
         {
@@ -147,7 +147,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RefreshContainerServicesClick(object sender, RoutedEventArgs e)
+    internal async void RefreshContainerServicesClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || containerRegistryLoading || containerStarting) return;
         if (SelectedContainerAlias != null)
@@ -175,7 +175,7 @@ public sealed partial class MainWindow
         finally { containerUiLoading = false; }
     }
 
-    private async void ContainerServiceChanged(object sender, SelectionChangedEventArgs e)
+    internal async void ContainerServiceChanged(object sender, SelectionChangedEventArgs e)
     {
         if (containerUiLoading || closed || client is not { } source) return;
         ClearContainerDiscovery();
@@ -378,39 +378,39 @@ public sealed partial class MainWindow
         ShowText(ContainerDetail, detail);
     }
 
-    private async void RefreshContainersClick(object sender, RoutedEventArgs e)
+    internal async void RefreshContainersClick(object sender, RoutedEventArgs e)
     {
         if (client is { } source) await LoadContainers(source);
     }
 
-    private void ContainerSearchChanged(object sender, TextChangedEventArgs e) => PaintContainers();
+    internal void ContainerSearchChanged(object sender, TextChangedEventArgs e) => PaintContainers();
 
-    private void ContainerFilterChanged(object sender, RoutedEventArgs e)
+    internal void ContainerFilterChanged(object sender, RoutedEventArgs e)
     {
         if (containerUiLoading || client is not { } source) return;
         // Finish the ComboBox selection before discovery disables the filter.
         ContainerRuntimeFilter.DispatcherQueue.TryEnqueue(async () => await LoadContainers(source));
     }
 
-    private async void ContainerIncludeStoppedChanged(object sender, RoutedEventArgs e)
+    internal async void ContainerIncludeStoppedChanged(object sender, RoutedEventArgs e)
     {
         if (containerUiLoading || client is not { } source) return;
         await LoadContainers(source);
     }
 
-    private void ContainerSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void ContainerSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (containerUiLoading) return;
         containerCopyNotice = null;
         PaintContainers();
     }
 
-    private void ContainerStartRuntimeChanged(object sender, SelectionChangedEventArgs e)
+    internal void ContainerStartRuntimeChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!containerUiLoading) PaintContainers();
     }
 
-    private async void StartContainerServiceClick(object sender, RoutedEventArgs e)
+    internal async void StartContainerServiceClick(object sender, RoutedEventArgs e)
     {
         if (SelectedContainerAlias != null || client is not { } source || containerBusy || containerStarting ||
             ContainerStartRuntime.SelectedItem is not ContainerRuntimeInfo runtime) return;
@@ -449,7 +449,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private void CopyContainerExecClick(object sender, RoutedEventArgs e)
+    internal void CopyContainerExecClick(object sender, RoutedEventArgs e)
     {
         if (SelectedContainerAlias != null || containerBusy || containerStarting) return;
         if (ContainerList.SelectedItem is not ContainerDiscoveryTarget chosen)
@@ -473,7 +473,7 @@ public sealed partial class MainWindow
         PaintContainers();
     }
 
-    private void CaptureContainerClick(object sender, RoutedEventArgs e)
+    internal void CaptureContainerClick(object sender, RoutedEventArgs e)
     {
         if (closed || containerBusy || containerStarting || client is not { } source ||
             ContainerList.SelectedItem is not ContainerDiscoveryTarget chosen) return;

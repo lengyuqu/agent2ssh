@@ -13,7 +13,7 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
-    private async void CreateFileDirectory(object sender, RoutedEventArgs e)
+    internal async void CreateFileDirectory(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab || tab.Files.Working) return;
         bool remote = Equals((sender as FrameworkElement)?.Tag, "remote");
@@ -28,7 +28,7 @@ public sealed partial class MainWindow
             CancellationToken.None);
     }
 
-    private async void RenameFileEntry(object sender, RoutedEventArgs e)
+    internal async void RenameFileEntry(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab || tab.Files.Working) return;
         bool remote = Equals((sender as FrameworkElement)?.Tag, "remote");
@@ -44,7 +44,7 @@ public sealed partial class MainWindow
             CancellationToken.None);
     }
 
-    private async void DeleteFileEntries(object sender, RoutedEventArgs e)
+    internal async void DeleteFileEntries(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab || tab.Files.Working) return;
         bool remote = Equals((sender as FrameworkElement)?.Tag, "remote");
@@ -107,7 +107,7 @@ public sealed partial class MainWindow
     private static Task ApplyFileChange(bool remote, TerminalFileApi? api, TerminalFileRequest request) =>
         remote ? api!.Run(request, CancellationToken.None) : Task.Run(() => WindowsTerminalFiles.Change(request));
 
-    private async void StartFileTransfer(object sender, RoutedEventArgs e)
+    internal async void StartFileTransfer(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab) return;
         bool upload = !Equals((sender as FrameworkElement)?.Tag, "remote");
@@ -409,7 +409,7 @@ public sealed partial class MainWindow
     /// original id with resume capability when the daemon supports it; done files are never
     /// sent again; unknown or restart-required rows are left for their explicit action.
     /// </summary>
-    private async void ResumeFileTransfer(object sender, RoutedEventArgs e)
+    internal async void ResumeFileTransfer(object sender, RoutedEventArgs e)
     {
         if (currentPane is { } tab) await ResumeFileTransfer(tab);
     }
@@ -445,7 +445,7 @@ public sealed partial class MainWindow
 
     /// <summary>Explicit restart: gives the first restart-required file a brand-new transfer
     /// id (the old partial stays on disk) and runs the unfinished items from there.</summary>
-    private async void RestartFileTransfer(object sender, RoutedEventArgs e)
+    internal async void RestartFileTransfer(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab || tab.Files.Working || tab.Files.Task is not { } task || task.IsDirectoryMerge) return;
         if (!BindingAlive(tab, task))
@@ -473,7 +473,7 @@ public sealed partial class MainWindow
 
     /// <summary>Checks the daemon's own transfer record/receipt (or, on an older daemon, the
     /// destination listing) for rows whose reply was lost. Never re-sends the copy.</summary>
-    private async void VerifyFileTransfer(object sender, RoutedEventArgs e)
+    internal async void VerifyFileTransfer(object sender, RoutedEventArgs e)
     {
         if (currentPane is { } tab) await VerifyFileTransfer(tab);
     }
@@ -601,7 +601,7 @@ public sealed partial class MainWindow
         file.Reason = "daemon 无该传输记录且目标尚未生成";
     }
 
-    private void CancelFileTransfer(object sender, RoutedEventArgs e)
+    internal void CancelFileTransfer(object sender, RoutedEventArgs e)
     {
         if (currentPane is { } tab) CancelFileTransfer(tab);
     }

@@ -23,7 +23,7 @@ public sealed partial class MainWindow
     private string settingsCategory = "config";
     private object? settingsReturnFocus;
 
-    private void OpenSettingsClick(object sender, RoutedEventArgs e) => OpenSettings("config");
+    internal void OpenSettingsClick(object sender, RoutedEventArgs e) => OpenSettings("config");
 
     internal void OpenSettings(string category)
     {
@@ -97,7 +97,7 @@ public sealed partial class MainWindow
             ShowSettingsCategory(category);
     }
 
-    private void SettingsCategoryChanged(object sender, SelectionChangedEventArgs e)
+    internal void SettingsCategoryChanged(object sender, SelectionChangedEventArgs e)
     {
         if (SettingsCategories.SelectedItem is ListViewItem { Tag: string category })
             ShowSettingsCategory(category);
@@ -151,7 +151,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private void CloseSettingsClick(object sender, RoutedEventArgs e) => CloseSettings();
+    internal void CloseSettingsClick(object sender, RoutedEventArgs e) => CloseSettings();
 
     internal void CloseSettings()
     {

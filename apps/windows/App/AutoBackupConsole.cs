@@ -56,7 +56,9 @@ public sealed partial class MainWindow
         controls.Children.Add(autoBackupAcknowledge);
         autoBackupPanel.Children.Add(controls);
         autoBackupPanel.Children.Add(autoBackupStatus);
-        SettingsWebDavPane.Children.Insert(SettingsWebDavPane.Children.IndexOf(WebDavControls), autoBackupPanel);
+        var host = WebDavControls.Parent as Panel ?? SettingsWebDavPane;
+        int at = host.Children.IndexOf(WebDavControls);
+        host.Children.Insert(at >= 0 ? at : host.Children.Count, autoBackupPanel);
 
         autoBackupTimer = DispatcherQueue.CreateTimer();
         autoBackupTimer.Interval = TimeSpan.FromMilliseconds(350);

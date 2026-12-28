@@ -24,7 +24,7 @@ public sealed partial class MainWindow
         return registeredCredentials = window;
     }
 
-    private void OpenRegisteredCredentials() { if (MayOpenServiceTools) CredentialsWorkspace().Activate(); }
+    internal void OpenRegisteredCredentials() { if (MayOpenServiceTools) CredentialsWorkspace().Activate(); }
     private void OpenRegisteredCredentialsClick(object sender, RoutedEventArgs e) => OpenRegisteredCredentials();
 
     internal Task<string?> ShowActivityCredentials(RegisteredConnectionBinding binding, Func<bool> current) =>
@@ -48,8 +48,8 @@ public sealed partial class MainWindow
         return registeredSync = window;
     }
 
-    private void OpenRegisteredTeam() { if (MayOpenServiceTools) TeamWorkspace().Activate(); }
-    private void OpenRegisteredSync() { if (MayOpenServiceTools) SyncWorkspace().Activate(); }
+    internal void OpenRegisteredTeam() { if (MayOpenServiceTools) TeamWorkspace().Activate(); }
+    internal void OpenRegisteredSync() { if (MayOpenServiceTools) SyncWorkspace().Activate(); }
     private void OpenRegisteredTeamClick(object sender, RoutedEventArgs e) => OpenRegisteredTeam();
     private void OpenRegisteredSyncClick(object sender, RoutedEventArgs e) => OpenRegisteredSync();
 
@@ -81,7 +81,7 @@ public sealed partial class MainWindow
         return registeredFiles = window;
     }
 
-    private async void OpenRegisteredPalette()
+    internal async void OpenRegisteredPalette()
     {
         if (!MayOpenServiceTools) return;
         bool first = registeredPalette == null;
@@ -89,8 +89,8 @@ public sealed partial class MainWindow
         window.Activate();
         if (first) await window.OpenAsync();
     }
-    private void OpenRegisteredManagement() { if (MayOpenServiceTools) ManagementWorkspace().Activate(); }
-    private void OpenRegisteredFiles() { if (MayOpenServiceTools) FilesWorkspace().Activate(); }
+    internal void OpenRegisteredManagement() { if (MayOpenServiceTools) ManagementWorkspace().Activate(); }
+    internal void OpenRegisteredFiles() { if (MayOpenServiceTools) FilesWorkspace().Activate(); }
     private void OpenRegisteredPaletteClick(object sender, RoutedEventArgs e) => OpenRegisteredPalette();
     private void OpenRegisteredManagementClick(object sender, RoutedEventArgs e) => OpenRegisteredManagement();
     private void OpenRegisteredFilesClick(object sender, RoutedEventArgs e) => OpenRegisteredFiles();

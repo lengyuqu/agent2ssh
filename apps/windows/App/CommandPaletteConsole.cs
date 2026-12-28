@@ -144,7 +144,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private void PaletteTextChanged(object sender, TextChangedEventArgs e)
+    internal void PaletteTextChanged(object sender, TextChangedEventArgs e)
     {
         if (!paletteOpen || paletteQuery == PaletteInput.Text) return;
         paletteCopy = null;
@@ -153,14 +153,14 @@ public sealed partial class MainWindow
 
     /// <summary>Gives every result row a human-readable accessible name (Title · Detail)
     /// instead of the record's internal dump.</summary>
-    private void PaletteContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    internal void PaletteContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.InRecycleQueue || args.Item is not PaletteEntry entry) return;
         AutomationProperties.SetName(args.ItemContainer, entry.AccessibleName);
         AutomationProperties.SetAutomationId(args.ItemContainer, "PaletteEntry-" + entry.Id);
     }
 
-    private void PaletteSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void PaletteSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         var selected = PaletteResults.SelectedItem as PaletteEntry;
         if (selected != null && paletteCopy is { } request && request.EntryId != selected.Id)
@@ -168,7 +168,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(PaletteResults, selected?.AccessibleName ?? "");
     }
 
-    private void PaletteItemClick(object sender, ItemClickEventArgs e)
+    internal void PaletteItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is not PaletteEntry entry ||
             !paletteVisible.Any(row => ReferenceEquals(row, entry))) return;

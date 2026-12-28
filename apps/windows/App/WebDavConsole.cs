@@ -166,12 +166,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RefreshWebDavClick(object sender, RoutedEventArgs e)
+    internal async void RefreshWebDavClick(object sender, RoutedEventArgs e)
     {
         if (client is { } source) await LoadWebDav(source, replaceDraft: true);
     }
 
-    private async void SaveWebDavClick(object sender, RoutedEventArgs e)
+    internal async void SaveWebDavClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || WebDavOperationBusy || !source.Supports("webdav.sync")) return;
         JsonObject body;
@@ -227,7 +227,7 @@ public sealed partial class MainWindow
         catch { /* the action message already reports the outcome; status refresh is best effort */ }
     }
 
-    private async void TestWebDavClick(object sender, RoutedEventArgs e)
+    internal async void TestWebDavClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || WebDavOperationBusy || !source.Supports("webdav.sync")) return;
         webDavBusy = true;
@@ -251,10 +251,10 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void PushWebDavClick(object sender, RoutedEventArgs e) =>
+    internal async void PushWebDavClick(object sender, RoutedEventArgs e) =>
         await ConfirmWebDavWrite(WebDavWrite.Upload);
 
-    private async void PullWebDavClick(object sender, RoutedEventArgs e)
+    internal async void PullWebDavClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || WebDavOperationBusy || !source.Supports("webdav.sync")) return;
         webDavBusy = true;
@@ -279,10 +279,10 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RestoreWebDavDownloadClick(object sender, RoutedEventArgs e) =>
+    internal async void RestoreWebDavDownloadClick(object sender, RoutedEventArgs e) =>
         await ConfirmWebDavWrite(WebDavWrite.RestoreDownload);
 
-    private async void RestoreWebDavLatestClick(object sender, RoutedEventArgs e) =>
+    internal async void RestoreWebDavLatestClick(object sender, RoutedEventArgs e) =>
         await ConfirmWebDavWrite(WebDavWrite.RestoreLatest);
 
     private enum WebDavWrite { Upload, RestoreDownload, RestoreLatest }

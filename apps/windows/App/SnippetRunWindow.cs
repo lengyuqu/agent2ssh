@@ -244,6 +244,7 @@ internal sealed class SnippetRunWindow : Window
         Grid.SetRow(footer, 2);
         root.Children.Add(footer);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
         AppWindow.Closing += ProtectSnippetOnClose;
         Closed += (_, _) => { closed = true; if (ReferenceEquals(open, this)) open = null; };
         initialInput = CurrentInput();

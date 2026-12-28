@@ -54,7 +54,7 @@ public sealed partial class MainWindow
         return false;
     }
 
-    private void ClickPreviewFind(object sender, RoutedEventArgs e) => OpenPreviewFind();
+    internal void ClickPreviewFind(object sender, RoutedEventArgs e) => OpenPreviewFind();
 
     private void OpenPreviewFind()
     {
@@ -65,24 +65,24 @@ public sealed partial class MainWindow
         _ = SearchPreview();
     }
 
-    private void ClosePreviewFind(object sender, RoutedEventArgs e) => ResetPreviewFind(restoreFocus: true);
-    private void PreviousPreviewMatch(object sender, RoutedEventArgs e) => MovePreviewMatch(forward: false);
-    private void NextPreviewMatch(object sender, RoutedEventArgs e) => MovePreviewMatch(forward: true);
-    private void PreviewQueryChanged(object sender, TextChangedEventArgs e) => _ = SearchPreview();
+    internal void ClosePreviewFind(object sender, RoutedEventArgs e) => ResetPreviewFind(restoreFocus: true);
+    internal void PreviousPreviewMatch(object sender, RoutedEventArgs e) => MovePreviewMatch(forward: false);
+    internal void NextPreviewMatch(object sender, RoutedEventArgs e) => MovePreviewMatch(forward: true);
+    internal void PreviewQueryChanged(object sender, TextChangedEventArgs e) => _ = SearchPreview();
 
-    private void PreviewQueryCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args)
+    internal void PreviewQueryCompositionStarted(TextBox sender, TextCompositionStartedEventArgs args)
     {
         previewFindComposing = true;
         ClearPreviewMatches();
     }
 
-    private void PreviewQueryCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
+    internal void PreviewQueryCompositionEnded(TextBox sender, TextCompositionEndedEventArgs args)
     {
         previewFindComposing = false;
         _ = SearchPreview();
     }
 
-    private void PreviewQueryLostFocus(object sender, RoutedEventArgs e)
+    internal void PreviewQueryLostFocus(object sender, RoutedEventArgs e)
     {
         if (!previewFindComposing) return;
         previewFindComposing = false;
@@ -183,7 +183,7 @@ public sealed partial class MainWindow
             FilePreviewText.Document.GetRange(match.Start, match.End).ScrollIntoView(PointOptions.Start);
     }
 
-    private void TogglePreviewWrap(object sender, RoutedEventArgs e)
+    internal void TogglePreviewWrap(object sender, RoutedEventArgs e)
     {
         bool wrap = FilePreviewWrap.IsChecked == true;
         FilePreviewText.TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap;

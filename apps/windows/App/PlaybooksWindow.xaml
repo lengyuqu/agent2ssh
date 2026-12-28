@@ -2,22 +2,26 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="Playbooks">
-    <Grid Background="#0E131C">
+    <Grid Background="{StaticResource Canvas1Brush}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="40"/>
+            <RowDefinition Height="38"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <Grid x:Name="TitleRegion" Grid.Row="0" Background="Transparent" Margin="12,0,150,0" ColumnSpacing="10">
+        <Border Grid.Row="0" Background="{StaticResource Canvas0MicaBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
+                IsHitTestVisible="False"/>
+        <Grid x:Name="TitleRegion" Grid.Row="0" Background="Transparent" Margin="12,0,150,0" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <TextBlock Text="&#xE8F1;" FontFamily="Segoe MDL2 Assets" Foreground="#72E3C0" FontSize="14"
-                       VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="1" Text="Playbooks" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <FontIcon Glyph="&#xE8F1;" Foreground="{StaticResource ActionBrush}" FontSize="13.5"
+                      VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="1" Text="Playbooks" FontSize="13" FontWeight="SemiBold"
+                       Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
         </Grid>
-        <Grid Grid.Row="1" Margin="14,0,14,8" ColumnSpacing="12">
+        <Grid Grid.Row="1" Margin="14,10,14,10" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="240"/>
                 <ColumnDefinition Width="*"/>
@@ -32,15 +36,15 @@
                 <TextBox x:Name="PlaybookSearch" PlaceholderText="搜索名称或标签" TextChanged="PlaybookSearchChanged"
                          AutomationProperties.AutomationId="PlaybookSearch" AutomationProperties.Name="搜索 Playbook"/>
                 <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="6">
-                    <Button x:Name="PlaybookNew" Content="新建" Click="NewPlaybook"
+                    <Button x:Name="PlaybookNew" Content="新建" Style="{StaticResource PrimaryButtonStyle}" Click="NewPlaybook"
                             AutomationProperties.AutomationId="PlaybookNew"/>
-                    <Button x:Name="PlaybookDelete" Content="删除…" Click="DeletePlaybook" IsEnabled="False"
+                    <Button x:Name="PlaybookDelete" Content="删除…" Style="{StaticResource DangerButtonStyle}" Click="DeletePlaybook" IsEnabled="False"
                             AutomationProperties.AutomationId="PlaybookDelete"/>
                 </StackPanel>
                 <ListView Grid.Row="2" x:Name="PlaybookList" SelectionMode="Single"
                           SelectionChanged="PlaybookSelectionChanged"
                           AutomationProperties.Name="Playbook 列表"/>
-                <TextBox Grid.Row="3" x:Name="PlaybookListStatus" FontSize="11" Foreground="#8A99B0"
+                <TextBox Grid.Row="3" x:Name="PlaybookListStatus" FontSize="11" Foreground="{StaticResource Text3Brush}"
                          TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="Transparent"
                          AutomationProperties.AutomationId="PlaybookListStatus"
                          AutomationProperties.Name="Playbook 列表状态"/>
@@ -58,7 +62,7 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="名称" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
+                    <TextBlock Text="名称" FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
                     <TextBox Grid.Column="1" x:Name="PlaybookName" AutomationProperties.AutomationId="PlaybookName"
                              TextChanged="PlaybookFieldChanged"
                              AutomationProperties.Name="Playbook 名称"/>
@@ -68,7 +72,7 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="描述" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
+                    <TextBlock Text="描述" FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
                     <TextBox Grid.Column="1" x:Name="PlaybookDescription"
                              AutomationProperties.AutomationId="PlaybookDescription"
                              TextChanged="PlaybookFieldChanged"
@@ -76,9 +80,9 @@
                 </Grid>
                 <Grid Grid.Row="2" ColumnSpacing="8">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="120"/></Grid.ColumnDefinitions>
-                    <TextBlock Text="标签" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
+                    <TextBlock Text="标签" FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
                     <TextBox Grid.Column="1" x:Name="PlaybookTags" PlaceholderText="逗号分隔" AutomationProperties.AutomationId="PlaybookTags" TextChanged="PlaybookFieldChanged" AutomationProperties.Name="Playbook 标签"/>
-                    <TextBlock Grid.Column="2" Text="风险覆盖" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="2" Text="风险覆盖" FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
                     <TextBox Grid.Column="3" x:Name="PlaybookRisk" PlaceholderText="low / medium / high" TextChanged="PlaybookFieldChanged" AutomationProperties.AutomationId="PlaybookRisk"/>
                 </Grid>
                 <Grid Grid.Row="3" RowSpacing="4">
@@ -95,11 +99,11 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="步骤 / 完整 YAML 定义" FontSize="12" Foreground="#A4B4CD"/>
+                        <TextBlock Text="步骤 / 完整 YAML 定义" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                         <Button Grid.Column="1" x:Name="PlaybookAdvanced" Content="高级步骤…" Click="EditAdvanced" AutomationProperties.AutomationId="PlaybookAdvanced"/>
                         <Button Grid.Column="2" x:Name="PlaybookYamlToggle" Content="编辑 YAML" Click="ToggleYaml" AutomationProperties.AutomationId="PlaybookYamlToggle"/>
                         <Button Grid.Column="3" x:Name="PlaybookYamlApply" Content="应用 YAML" Click="ApplyYaml" Visibility="Collapsed" AutomationProperties.AutomationId="PlaybookYamlApply"/>
-                        <Button Grid.Column="4" x:Name="PlaybookSave" Content="保存" Click="SavePlaybook" IsEnabled="False" AutomationProperties.AutomationId="PlaybookSave"/>
+                        <Button Grid.Column="4" x:Name="PlaybookSave" Content="保存" Style="{StaticResource PrimaryButtonStyle}" Click="SavePlaybook" IsEnabled="False" AutomationProperties.AutomationId="PlaybookSave"/>
                         <Button Grid.Column="5" x:Name="PlaybookDryRun" Content="预览风险" Click="DryRunPlaybook" IsEnabled="False" AutomationProperties.AutomationId="PlaybookDryRun"/>
                     </Grid>
                     <Grid Grid.Row="1">
@@ -125,21 +129,21 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="主机" FontSize="12" Foreground="#A4B4CD" VerticalAlignment="Center"/>
+                        <TextBlock Text="主机" FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
                         <ComboBox Grid.Column="1" x:Name="PlaybookHost" HorizontalAlignment="Stretch"
                                   AutomationProperties.AutomationId="PlaybookHost"
                                   AutomationProperties.Name="运行目标主机"/>
                         <CheckBox Grid.Column="2" x:Name="PlaybookForce" Content="强制"
                                   AutomationProperties.AutomationId="PlaybookForce"/>
-                        <Button Grid.Column="3" x:Name="PlaybookRun" Content="运行" Click="RunPlaybook"
+                        <Button Grid.Column="3" x:Name="PlaybookRun" Content="运行" Style="{StaticResource PrimaryButtonStyle}" Click="RunPlaybook"
                                 IsEnabled="False" AutomationProperties.AutomationId="PlaybookRun"/>
                     </Grid>
                 </StackPanel>
             </Grid>
         </Grid>
-        <Border Grid.Row="2" Background="#121822" BorderThickness="0,1,0,0" BorderBrush="#2B3545" Padding="14,8">
+        <Border Grid.Row="2" Background="{StaticResource SidebarBrush}" BorderThickness="0,1,0,0" BorderBrush="{StaticResource LineBrush}" Padding="14,8">
             <StackPanel Spacing="4">
-                <TextBox x:Name="PlaybookBindingStatus" FontSize="11" Foreground="#F0B67F" TextWrapping="Wrap"
+                <TextBox x:Name="PlaybookBindingStatus" FontSize="11" Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap"
                          IsReadOnly="True" BorderThickness="0" Background="Transparent"
                          AutomationProperties.AutomationId="PlaybookBindingStatus"
                          AutomationProperties.Name="Playbook 预览绑定状态"/>

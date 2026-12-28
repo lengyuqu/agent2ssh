@@ -181,6 +181,7 @@ internal sealed class SharedFileBatchWindow : Window
         Grid.SetRow(footer, 5);
         root.Children.Add(footer);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
         AppWindow.Closing += ProtectBatchOnClose;
         Closed += (_, _) => { closed = true; if (ReferenceEquals(open, this)) open = null; };
         if (recoverableBatchId is { } savedId && recoverableInstance == client.IdentityKey)

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -23,7 +23,7 @@ public sealed partial class MainWindow
 {
     private bool netcattyBusy;
 
-    private void ImportNetcatty(object sender, RoutedEventArgs e) => _ = NetcattyDialog();
+    internal void ImportNetcatty(object sender, RoutedEventArgs e) => _ = NetcattyDialog();
 
     private async Task NetcattyDialog()
     {

@@ -34,9 +34,9 @@ public sealed partial class MainWindow
         PaintRecordings();
     }
 
-    private void RecordingPaneLoaded(object sender, RoutedEventArgs e) => PaintRecordings();
+    internal void RecordingPaneLoaded(object sender, RoutedEventArgs e) => PaintRecordings();
 
-    private void RecordingSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintRecordings();
+    internal void RecordingSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintRecordings();
 
     private async Task LoadRecordings(DaemonClient source)
     {
@@ -103,7 +103,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(RecordingDetail, RecordingDetail.Text);
     }
 
-    private async void ToggleRecording(object sender, RoutedEventArgs e)
+    internal async void ToggleRecording(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || recordingBusy) return;
         recordingBusy = true;
@@ -121,13 +121,13 @@ public sealed partial class MainWindow
         }
     }
 
-    private void RefreshRecordings(object sender, RoutedEventArgs e)
+    internal void RefreshRecordings(object sender, RoutedEventArgs e)
     {
         if (client is { } source) _ = LoadRecordings(source);
     }
 
     /// <summary>Opens the replay window. The recording is fetched once and played from memory.</summary>
-    private async void ReplayRecording(object sender, RoutedEventArgs e)
+    internal async void ReplayRecording(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || recordingBusy || RecordingList.SelectedItem is not RecordingInfo chosen) return;
         recordingBusy = true;
@@ -152,7 +152,7 @@ public sealed partial class MainWindow
     /// Deletes a recording after an explicit confirmation. The daemon's route takes a literal
     /// `confirm=delete`, so an unconfirmed call cannot remove a file by accident.
     /// </summary>
-    private async void DeleteRecording(object sender, RoutedEventArgs e)
+    internal async void DeleteRecording(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || recordingBusy || RecordingList.SelectedItem is not RecordingInfo chosen) return;
         recordingBusy = true;

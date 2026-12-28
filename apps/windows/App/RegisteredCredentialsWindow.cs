@@ -85,6 +85,7 @@ internal sealed class RegisteredCredentialsWindow : Window
         Row(new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }, star: true);
         Row(Bar(review, acknowledge, close));
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         root.Loaded += async (_, _) => { if (!listing && services.ItemsSource == null && !Busy) await Run(List); };
         timer.Tick += async (_, _) => await FollowPrompts();

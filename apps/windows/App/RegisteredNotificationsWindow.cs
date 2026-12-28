@@ -41,6 +41,7 @@ internal sealed class RegisteredNotificationsWindow : Window
         AddRow(status);
         AddRow(bar);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         AutomationProperties.SetName(list, "登记服务通知");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);

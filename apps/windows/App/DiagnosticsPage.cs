@@ -27,11 +27,11 @@ public sealed partial class MainWindow
 
     private string? diagnosticsNotice;
 
-    private void DiagnosticsPaneLoaded(object sender, RoutedEventArgs e) => PaintDiagnostics();
+    internal void DiagnosticsPaneLoaded(object sender, RoutedEventArgs e) => PaintDiagnostics();
 
     private static string WindowsVersion => $"Agent2SSH Windows {typeof(MainWindow).Assembly.GetName().Version!.ToString(3)}";
 
-    private void HelpPaneLoaded(object sender, RoutedEventArgs e) => PaintHelp();
+    internal void HelpPaneLoaded(object sender, RoutedEventArgs e) => PaintHelp();
 
     /// <summary>Reads health, config directory and the log tail in one pass.</summary>
     private async Task LoadDiagnostics(DaemonClient source)
@@ -108,14 +108,14 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(DiagnosticsLog, DiagnosticsLog.Text);
     }
 
-    private void RefreshDiagnostics(object sender, RoutedEventArgs e)
+    internal void RefreshDiagnostics(object sender, RoutedEventArgs e)
     {
         if (client is { } source) _ = LoadDiagnostics(source);
         else if (finding == null) _ = DiscoverHosts();
     }
 
     /// <summary>Writes the log to a file the user picks. Nothing is sent anywhere.</summary>
-    private async void ExportDiagnostics(object sender, RoutedEventArgs e)
+    internal async void ExportDiagnostics(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -145,7 +145,7 @@ public sealed partial class MainWindow
     /// Clears the log. It is confirmed and it truncates rather than deletes, so the daemon keeps
     /// writing to the same handle.
     /// </summary>
-    private async void ClearDiagnostics(object sender, RoutedEventArgs e)
+    internal async void ClearDiagnostics(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || closeDialog) return;
         string path = DiagnosticsLogPath.Text;
@@ -172,7 +172,7 @@ public sealed partial class MainWindow
     /// to the shell, which is what "open in the default browser" means on Windows and avoids a
     /// WinRT projection that differs between SDK versions.
     /// </summary>
-    private void OpenConsole(object sender, RoutedEventArgs e)
+    internal void OpenConsole(object sender, RoutedEventArgs e)
     {
         if (client is not { } source) return;
         try
@@ -188,7 +188,7 @@ public sealed partial class MainWindow
         PaintDiagnostics();
     }
 
-    private void RediscoverDiagnostics(object sender, RoutedEventArgs e)
+    internal void RediscoverDiagnostics(object sender, RoutedEventArgs e)
     {
         // WA04 C5: manual rediscovery reuses an existing daemon and never starts one.
         _ = DiscoverHosts(allowStart: false, restartIfRunning: true);
@@ -201,7 +201,7 @@ public sealed partial class MainWindow
     /// never duplicated). There is deliberately no stop or restart: the daemon may serve other
     /// clients, so its lifetime is not this window's to end.
     /// </summary>
-    private async void StartDaemon(object sender, RoutedEventArgs e)
+    internal async void StartDaemon(object sender, RoutedEventArgs e)
     {
         bool alreadyOnline = client != null && review != null;
         diagnosticsNotice = alreadyOnline ? "正在核对本地服务…" : "正在启动本地服务…";

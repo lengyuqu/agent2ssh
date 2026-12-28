@@ -63,14 +63,17 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void CreateHost(object sender, RoutedEventArgs e) =>
+    internal async void CreateHost(object sender, RoutedEventArgs e) =>
         await RunManagement((source, ct) => HostForm(source, null, ct));
 
-    private async void EditHost(object sender, RoutedEventArgs e)
+    internal async void EditHost(object sender, RoutedEventArgs e)
     {
         if (HostList.SelectedItem is Item item)
-            await RunManagement((source, ct) => HostForm(source, item.Host, ct));
+            await EditHostEntry(item.Host);
     }
+
+    private Task EditHostEntry(HostEntry host) =>
+        RunManagement((source, ct) => HostForm(source, host, ct));
 
     private async Task HostForm(DaemonClient source, HostEntry? original, CancellationToken ct)
     {
@@ -188,25 +191,28 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void DeleteHost(object sender, RoutedEventArgs e)
+    internal async void DeleteHost(object sender, RoutedEventArgs e)
     {
-        if (HostList.SelectedItem is not Item item) return;
-        await RunManagement(async (source, ct) =>
-        {
-            if (IsRetained(item.Host.Name)) throw new InvalidOperationException("请先解除这台主机的保持连接");
-            var dependents = inventory?.Hosts.Where(host => host.JumpHost == item.Host.Name).Select(host => host.Name).ToArray() ?? [];
-            if (dependents.Length > 0) throw new InvalidOperationException($"请先解除跳板引用 · {string.Join("、", dependents)}");
-            await ConfirmManagement($"删除 {item.Host.Name}？", "删除",
-                $"删除 {item.Host.Address} 的主机配置。已打开的 SSH 终端可继续使用。",
-                async () =>
-                {
-                    await source.DeleteHost(item.Host.Name, ct);
-                    HostManagementNotice.Text = $"已删除 {item.Host.Name}";
-                }, ct);
-        });
+        if (HostList.SelectedItem is Item item)
+            await DeleteHostEntry(item.Host);
     }
 
-    private async void ShowFingerprint(object sender, RoutedEventArgs e)
+    private Task DeleteHostEntry(HostEntry host) =>
+        RunManagement(async (source, ct) =>
+        {
+            if (IsRetained(host.Name)) throw new InvalidOperationException("请先解除这台主机的保持连接");
+            var dependents = inventory?.Hosts.Where(other => other.JumpHost == host.Name).Select(other => other.Name).ToArray() ?? [];
+            if (dependents.Length > 0) throw new InvalidOperationException($"请先解除跳板引用 · {string.Join("、", dependents)}");
+            await ConfirmManagement($"删除 {host.Name}？", "删除",
+                $"删除 {host.Address} 的主机配置。已打开的 SSH 终端可继续使用。",
+                async () =>
+                {
+                    await source.DeleteHost(host.Name, ct);
+                    HostManagementNotice.Text = $"已删除 {host.Name}";
+                }, ct);
+        });
+
+    internal async void ShowFingerprint(object sender, RoutedEventArgs e)
     {
         if (HostList.SelectedItem is not Item item) return;
         await RunManagement(async (source, ct) =>
@@ -231,7 +237,7 @@ public sealed partial class MainWindow
         }, refresh: false);
     }
 
-    private async void ToggleRetained(object sender, RoutedEventArgs e)
+    internal async void ToggleRetained(object sender, RoutedEventArgs e)
     {
         if (HostList.SelectedItem is not Item item) return;
         await RunManagement(async (source, ct) =>

@@ -72,7 +72,7 @@ public sealed partial class MainWindow
 
     /// <summary>Any path edit invalidates the preview: the confirm button can never submit a
     /// file the user did not preview.</summary>
-    private void ConfigImportPathChanged(object sender, TextChangedEventArgs e)
+    internal void ConfigImportPathChanged(object sender, TextChangedEventArgs e)
     {
         if (configSettingPath) return;
         string path = ConfigImportPath.Text.Trim();
@@ -100,7 +100,7 @@ public sealed partial class MainWindow
     private static string HashText(string text) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
-    private async void ExportConfigClick(object sender, RoutedEventArgs e)
+    internal async void ExportConfigClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || configBusy) return;
         configBusy = true;
@@ -147,7 +147,7 @@ public sealed partial class MainWindow
         export.ValueKind == JsonValueKind.Object && export.TryGetProperty(property, out var value) &&
         value.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(value.GetString());
 
-    private async void BrowseConfigImport(object sender, RoutedEventArgs e)
+    internal async void BrowseConfigImport(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || configBusy) return;
         try
@@ -167,7 +167,7 @@ public sealed partial class MainWindow
         await PreviewConfigFile(source, ConfigImportPath.Text.Trim());
     }
 
-    private async void PickConfigImport(object sender, RoutedEventArgs e)
+    internal async void PickConfigImport(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || configBusy) return;
         await PreviewConfigFile(source, ConfigImportPath.Text.Trim());
@@ -235,7 +235,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ApplyConfigImport(object sender, RoutedEventArgs e)
+    internal async void ApplyConfigImport(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || configBusy || configBundle is not { } bundle || configPreview is not { } before) return;
         string? previewedPath = configPreviewPath;
@@ -382,7 +382,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RefreshSshSync(object sender, RoutedEventArgs e)
+    internal async void RefreshSshSync(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || configBusy) return;
         configBusy = true;
@@ -408,7 +408,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ExportSshSync(object sender, RoutedEventArgs e)
+    internal async void ExportSshSync(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || configBusy) return;
         bool attempt = false;

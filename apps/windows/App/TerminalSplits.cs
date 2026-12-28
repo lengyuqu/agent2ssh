@@ -74,8 +74,8 @@ public sealed partial class MainWindow
     private bool layoutDirty = true;
     private readonly List<Grid> shownDividers = [];
     private (PaneBranch Branch, uint Pointer, double Origin, double First)? dividerDrag;
-    private readonly SolidColorBrush paneActive = new(ColorHelper.FromArgb(255, 41, 63, 79));
-    private readonly SolidColorBrush paneIdle = new(ColorHelper.FromArgb(255, 28, 36, 49));
+    private readonly SolidColorBrush paneActive = new(ColorHelper.FromArgb(255, 23, 40, 54));
+    private readonly SolidColorBrush paneIdle = new(ColorHelper.FromArgb(255, 17, 24, 38));
 
     private void SplitCurrentHost(object sender, RoutedEventArgs e)
     {
@@ -85,7 +85,7 @@ public sealed partial class MainWindow
         else SplitPane(inventory?.Hosts.FirstOrDefault(host => host.Name == pane.Host.Name), right);
     }
 
-    private void SplitSelectedHost(object sender, RoutedEventArgs e)
+    internal void SplitSelectedHost(object sender, RoutedEventArgs e)
     {
         if (HostList.SelectedItem is Item item)
             SplitPane(item.Host, Equals((sender as FrameworkElement)?.Tag, "right"));

@@ -15,7 +15,7 @@ namespace Agent2SSHNative;
 /// </summary>
 public sealed partial class MainWindow
 {
-    private async void ChangeGate(object sender, RoutedEventArgs e)
+    internal async void ChangeGate(object sender, RoutedEventArgs e)
     {
         if (closed || exiting || closeDialog || editDialogOpen || gateDialog != null) return;
         if (review is not { GateReadFailed: false, SnapshotError: null, Snapshot.Gate: { } gate } connection) return;

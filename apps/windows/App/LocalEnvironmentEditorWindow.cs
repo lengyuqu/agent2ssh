@@ -80,6 +80,7 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
         foreach (var field in new[] { id, description, cwd, shell as FrameworkElement, distro, keepPrelude, prelude, addVariable, variables })
             form.Children.Add(field);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
         ShowSources();
         Paint();
 

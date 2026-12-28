@@ -1,0 +1,475 @@
+<UserControl x:Class="Agent2SSHNative.Views.SettingsOverlayView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        <Grid x:Name="SettingsOverlay" x:FieldModifier="internal"
+              Background="{StaticResource OverlayScrimBrush}" Visibility="Collapsed" TabFocusNavigation="Cycle"
+              AutomationProperties.AutomationId="SettingsOverlay" AutomationProperties.Name="设置与规则">
+            <Border Background="{StaticResource Canvas1Brush}" BorderBrush="{StaticResource EdgeStrongBrush}"
+                    BorderThickness="1" CornerRadius="10"
+                    MaxWidth="980" Margin="26" VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid Padding="20,12,20,12" ColumnSpacing="10" Background="{StaticResource SidebarBrush}"
+                          BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" CornerRadius="10,10,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="设置与规则" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                            <TextBlock x:Name="SettingsStatus" x:FieldModifier="internal" Text="选择左侧分类" FontSize="12" Foreground="{StaticResource Text2Brush}"
+                                       TextWrapping="Wrap" AutomationProperties.AutomationId="SettingsStatus"
+                                       AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="登记服务设置…" Click="OpenRegisteredSettingsClick"
+                                VerticalAlignment="Center" AutomationProperties.AutomationId="OpenRegisteredSettingsButton"/>
+                        <Button Grid.Column="2" x:Name="SettingsClose" x:FieldModifier="internal" Content="关闭" Click="CloseSettingsClick"
+                                Style="{StaticResource PrimaryButtonStyle}"
+                                VerticalAlignment="Center" AutomationProperties.AutomationId="SettingsClose"/>
+                    </Grid>
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="184"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Background="{StaticResource Canvas0Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="0,0,1,0" CornerRadius="0,0,0,10">
+                            <ListView x:Name="SettingsCategories" x:FieldModifier="internal" SelectionMode="Single" Margin="8,10,8,10"
+                                      SelectionChanged="SettingsCategoryChanged"
+                                      AutomationProperties.AutomationId="SettingsCategories"
+                                      AutomationProperties.Name="设置分类">
+                                <ListViewItem Content="配置与同步" Tag="config"/>
+                                <ListViewItem Content="SSH 算法" Tag="algo"/>
+                                <ListViewItem Content="脱敏规则" Tag="redact"/>
+                                <ListViewItem Content="Webhook 通知" Tag="webhook"/>
+                                <ListViewItem Content="终端高亮" Tag="highlight"/>
+                                <ListViewItem Content="WebDAV 备份" Tag="webdav"/>
+                            </ListView>
+                        </Border>
+                        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="16,12,16,22" Spacing="12">
+                                <!-- PW18 / F70 -->
+                                <StackPanel x:Name="SettingsConfigPane" x:FieldModifier="internal" Spacing="12">
+                                    <Border Style="{StaticResource SectionCardStyle}">
+                                        <StackPanel Spacing="10">
+                                            <TextBlock Text="配置与同步" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                            <TextBlock Text="团队配置导出不包含私钥路径、密码与口令。导入会先比对预览，确认后才写入。"
+                                                       FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox x:Name="ConfigImportPath" x:FieldModifier="internal" PlaceholderText="导入：团队配置 JSON 文件路径"
+                                                         TextChanged="ConfigImportPathChanged"
+                                                         AutomationProperties.AutomationId="ConfigImportPath"
+                                                         AutomationProperties.Name="团队配置导入文件路径"/>
+                                                <Button Grid.Column="1" x:Name="ConfigImportBrowse" x:FieldModifier="internal" Content="选择文件…" Click="BrowseConfigImport"
+                                                        AutomationProperties.AutomationId="ConfigImportBrowse"/>
+                                                <Button Grid.Column="2" x:Name="ConfigImportPick" x:FieldModifier="internal" Content="预览导入" Click="PickConfigImport"
+                                                        AutomationProperties.AutomationId="ConfigImportPick"/>
+                                            </Grid>
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBox x:Name="ConfigExportPath" x:FieldModifier="internal"
+                                                         PlaceholderText="导出文件路径（留空则弹出保存对话框）"
+                                                         AutomationProperties.AutomationId="ConfigExportPath"
+                                                         AutomationProperties.Name="团队配置导出文件路径"/>
+                                                <Button Grid.Column="1" x:Name="ConfigExport" x:FieldModifier="internal" Content="导出团队配置" Click="ExportConfigClick"
+                                                        AutomationProperties.AutomationId="ConfigExport"/>
+                                            </Grid>
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <Button x:Name="ConfigImportApply" x:FieldModifier="internal" Content="确认导入…" Style="{StaticResource PrimaryButtonStyle}" Click="ApplyConfigImport"
+                                                        IsEnabled="False" AutomationProperties.AutomationId="ConfigImportApply"/>
+                                                <TextBlock Text="导入与 SSH 导出都需要明确确认；取消不会写入。" FontSize="11"
+                                                           Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="ConfigStatus" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="ConfigStatus"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="导入预览" FontSize="13" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="ConfigPreviewSummary" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}"
+                                                           TextWrapping="Wrap" AutomationProperties.AutomationId="ConfigPreviewSummary"/>
+                                                <TextBlock x:Name="ConfigPreviewHosts" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11"
+                                                           Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                           AutomationProperties.AutomationId="ConfigPreviewHosts"/>
+                                                <TextBlock Text="导入按「主机 → 风险规则 → Playbooks」顺序写入：若中途失败，前面的更改可能已经保存。结果不明时会回读实际状态，不会自动重试写入。"
+                                                           FontSize="11" Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="回读实际状态" FontSize="13" FontWeight="SemiBold"/>
+                                                <TextBlock x:Name="ConfigReadback" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                           AutomationProperties.AutomationId="ConfigReadback"
+                                                           AutomationProperties.LiveSetting="Polite"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Style="{StaticResource SectionCardStyle}">
+                                        <StackPanel Spacing="10">
+                                            <TextBlock Text="SSH 配置同步" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                            <TextBlock Text="读取 daemon 用户的 ~/.ssh/config 与 Agent2SSH 主机对比，只读不改文件。导出会写入 ~/.ssh/config.d/agent2ssh.conf，提交前会确认。"
+                                                       FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="SshSyncRefresh" x:FieldModifier="internal" Content="查看 SSH 配置差异" Click="RefreshSshSync"
+                                                        AutomationProperties.AutomationId="SshSyncRefresh"/>
+                                                <Button x:Name="SshSyncExport" x:FieldModifier="internal" Content="导出 SSH 配置…" Click="ExportSshSync"
+                                                        AutomationProperties.AutomationId="SshSyncExport"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="SshSyncStatus" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="SshSyncStatus"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                            <TextBlock x:Name="SshSyncDetails" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11"
+                                                       Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="SshSyncDetails"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <!-- PW18 / PA11, PA12: local snapshots and built-in templates -->
+                                    <TextBlock x:Name="ConfigSnapshotMissingNote" x:FieldModifier="internal" Visibility="Collapsed" FontSize="11"
+                                               Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="ConfigSnapshotMissingNote"/>
+                                    <StackPanel x:Name="ConfigSnapshotBlock" x:FieldModifier="internal" Spacing="12">
+                                        <Border Style="{StaticResource SectionCardStyle}">
+                                            <StackPanel x:Name="ConfigSnapshotControls" x:FieldModifier="internal" Spacing="8">
+                                                <TextBlock Text="配置快照" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                                <TextBlock Text="快照保存在本地 daemon 的 backups 目录。恢复或应用模板前会先自动创建回退快照；删除快照不会修改当前配置，也不会生成回退快照。"
+                                                           FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBox x:Name="ConfigSnapshotLabel" x:FieldModifier="internal" PlaceholderText="快照标签（可选，留空为 manual）"
+                                                             AutomationProperties.AutomationId="ConfigSnapshotLabel"
+                                                             AutomationProperties.Name="配置快照标签"/>
+                                                    <Button Grid.Column="1" x:Name="ConfigSnapshotCreate" x:FieldModifier="internal" Content="创建快照"
+                                                            Style="{StaticResource PrimaryButtonStyle}"
+                                                            Click="CreateConfigSnapshotClick"
+                                                            AutomationProperties.AutomationId="ConfigSnapshotCreate"/>
+                                                    <Button Grid.Column="2" x:Name="ConfigSnapshotRefresh" x:FieldModifier="internal" Content="刷新快照"
+                                                            Click="RefreshSnapshotClick"
+                                                            AutomationProperties.AutomationId="ConfigSnapshotRefresh"/>
+                                                </Grid>
+                                                <ListView x:Name="ConfigSnapshotList" x:FieldModifier="internal" SelectionMode="Single" MinHeight="60" MaxHeight="150"
+                                                          SelectionChanged="ConfigSnapshotSelectionChanged"
+                                                          AutomationProperties.AutomationId="ConfigSnapshotList"
+                                                          AutomationProperties.Name="配置快照列表"/>
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <Button x:Name="ConfigSnapshotRestore" x:FieldModifier="internal" Content="恢复所选快照…"
+                                                            Click="RestoreConfigSnapshotClick" IsEnabled="False"
+                                                            AutomationProperties.AutomationId="ConfigSnapshotRestore"/>
+                                                    <Button x:Name="ConfigSnapshotDelete" x:FieldModifier="internal" Content="删除所选快照…"
+                                                            Style="{StaticResource DangerButtonStyle}"
+                                                            Click="DeleteConfigSnapshotClick" IsEnabled="False"
+                                                            AutomationProperties.AutomationId="ConfigSnapshotDelete"/>
+                                                    <Button x:Name="ConfigSnapshotUndo" x:FieldModifier="internal" Content="撤销上次操作…"
+                                                            Click="UndoLastSnapshotClick" IsEnabled="False"
+                                                            AutomationProperties.AutomationId="ConfigSnapshotUndo"/>
+                                                </StackPanel>
+                                                <TextBlock x:Name="ConfigSnapshotStatus" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}"
+                                                           TextWrapping="Wrap" AutomationProperties.AutomationId="ConfigSnapshotStatus"
+                                                           AutomationProperties.LiveSetting="Polite"/>
+                                                <TextBlock x:Name="ConfigSnapshotUndoInfo" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}"
+                                                           FontFamily="Cascadia Mono" TextWrapping="Wrap"
+                                                           AutomationProperties.AutomationId="ConfigSnapshotUndoInfo"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Style="{StaticResource SectionCardStyle}">
+                                            <StackPanel x:Name="ConfigTemplateControls" x:FieldModifier="internal" Spacing="8">
+                                                <TextBlock Text="策略模板" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                                <TextBlock Text="内置模板只覆盖 policy.toml 与 execution_limits.toml；覆盖前自动创建 pre-template 快照，可撤销。"
+                                                           FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                                <ListView x:Name="ConfigTemplateList" x:FieldModifier="internal" SelectionMode="Single" MinHeight="60" MaxHeight="130"
+                                                          SelectionChanged="ConfigSnapshotSelectionChanged"
+                                                          AutomationProperties.AutomationId="ConfigTemplateList"
+                                                          AutomationProperties.Name="策略模板列表"/>
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <Button x:Name="ConfigTemplateApply" x:FieldModifier="internal" Content="应用所选模板…"
+                                                            Click="ApplyConfigTemplateClick" IsEnabled="False"
+                                                            AutomationProperties.AutomationId="ConfigTemplateApply"/>
+                                                    <Button x:Name="ConfigTemplateRefresh" x:FieldModifier="internal" Content="刷新模板"
+                                                            Click="RefreshSnapshotClick"
+                                                            AutomationProperties.AutomationId="ConfigTemplateRefresh"/>
+                                                </StackPanel>
+                                                <TextBlock x:Name="ConfigTemplateStatus" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}"
+                                                           TextWrapping="Wrap" AutomationProperties.AutomationId="ConfigTemplateStatus"
+                                                           AutomationProperties.LiveSetting="Polite"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <!-- PW22 / F55 -->
+                                <StackPanel x:Name="SettingsAlgoPane" x:FieldModifier="internal" Spacing="8" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SectionCardStyle}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="SSH 算法偏好" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                            <TextBlock Text="每项是逗号分隔的算法列表，按优先级排列。保存后仅影响之后新建的连接；与默认不同的项会列出。"
+                                                       FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="AlgoMode" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}"
+                                                       AutomationProperties.AutomationId="AlgoMode"/>
+                                            <TextBox x:Name="AlgoKex" x:FieldModifier="internal" Header="KEX" AutomationProperties.AutomationId="AlgoKex"/>
+                                            <TextBox x:Name="AlgoHostkey" x:FieldModifier="internal" Header="HostKey" AutomationProperties.AutomationId="AlgoHostkey"/>
+                                            <TextBox x:Name="AlgoCipherCs" x:FieldModifier="internal" Header="Cipher (客户端 → 服务端)" AutomationProperties.AutomationId="AlgoCipherCs"/>
+                                            <TextBox x:Name="AlgoCipherSc" x:FieldModifier="internal" Header="Cipher (服务端 → 客户端)" AutomationProperties.AutomationId="AlgoCipherSc"/>
+                                            <TextBox x:Name="AlgoMacCs" x:FieldModifier="internal" Header="MAC (客户端 → 服务端)" AutomationProperties.AutomationId="AlgoMacCs"/>
+                                            <TextBox x:Name="AlgoMacSc" x:FieldModifier="internal" Header="MAC (服务端 → 客户端)" AutomationProperties.AutomationId="AlgoMacSc"/>
+                                            <TextBox x:Name="AlgoCompCs" x:FieldModifier="internal" Header="Compression (客户端 → 服务端)" AutomationProperties.AutomationId="AlgoCompCs"/>
+                                            <TextBox x:Name="AlgoCompSc" x:FieldModifier="internal" Header="Compression (服务端 → 客户端)" AutomationProperties.AutomationId="AlgoCompSc"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="AlgoSave" x:FieldModifier="internal" Content="保存算法偏好" Style="{StaticResource PrimaryButtonStyle}" Click="SaveAlgoClick"
+                                                        AutomationProperties.AutomationId="AlgoSave"/>
+                                                <Button x:Name="AlgoReset" x:FieldModifier="internal" Content="恢复默认…" Style="{StaticResource DangerButtonStyle}" Click="ResetAlgoClick"
+                                                        AutomationProperties.AutomationId="AlgoReset"/>
+                                                <Button x:Name="AlgoRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshAlgoClick"
+                                                        AutomationProperties.AutomationId="AlgoRefresh"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="AlgoDiff" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="AlgoDiff"/>
+                                            <TextBlock x:Name="AlgoStatus" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="AlgoStatus"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- PW22 / F56 -->
+                                <StackPanel x:Name="SettingsRedactPane" x:FieldModifier="internal" Spacing="8" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SectionCardStyle}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="脱敏规则" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                            <TextBlock Text="写入审计、Webhook 通知、Playbook 结果与诊断导出前，daemon 按这些规则替换敏感内容。规则的 pattern 即身份。"
+                                                       FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="RedactAdd" x:FieldModifier="internal" Content="新增…" Style="{StaticResource PrimaryButtonStyle}" Click="AddRedactClick"
+                                                        AutomationProperties.AutomationId="RedactAdd"/>
+                                                <Button x:Name="RedactEdit" x:FieldModifier="internal" Content="编辑…" Click="EditRedactClick"
+                                                        IsEnabled="False" AutomationProperties.AutomationId="RedactEdit"/>
+                                                <Button x:Name="RedactDelete" x:FieldModifier="internal" Content="删除…" Style="{StaticResource DangerButtonStyle}" Click="DeleteRedactClick"
+                                                        IsEnabled="False" AutomationProperties.AutomationId="RedactDelete"/>
+                                                <Button x:Name="RedactReset" x:FieldModifier="internal" Content="恢复默认…" Style="{StaticResource DangerButtonStyle}" Click="ResetRedactClick"
+                                                        AutomationProperties.AutomationId="RedactReset"/>
+                                                <Button x:Name="RedactRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshRedactClick"
+                                                        AutomationProperties.AutomationId="RedactRefresh"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="RedactEmptyWarning" x:FieldModifier="internal" Visibility="Collapsed" Foreground="{StaticResource RiskMediumBrush}"
+                                                       FontSize="12" TextWrapping="Wrap" AutomationProperties.AutomationId="RedactEmptyWarning"
+                                                       Text="脱敏规则为空：daemon 写入审计与通知前不会替换任何敏感内容。"/>
+                                            <ListView x:Name="RedactList" x:FieldModifier="internal" SelectionMode="Single" MinHeight="80" MaxHeight="220"
+                                                      SelectionChanged="RedactSelectionChanged"
+                                                      AutomationProperties.AutomationId="RedactList"
+                                                      AutomationProperties.Name="脱敏规则列表"/>
+                                            <TextBox x:Name="RedactDetail" x:FieldModifier="internal" Header="所选规则" IsReadOnly="True" AcceptsReturn="True"
+                                                     TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="12"
+                                                     AutomationProperties.AutomationId="RedactDetail"/>
+                                            <TextBlock x:Name="RedactClipboardNote" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="RedactClipboardNote"
+                                                       Text="终端复制脱敏依赖 daemon 的 /redact/clipboard（PA14），当前 daemon 未提供该路由，复制仍为原文。"/>
+                                            <TextBlock x:Name="RedactStatus" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="RedactStatus"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- PW22 / F57 -->
+                                <StackPanel x:Name="SettingsWebhookPane" x:FieldModifier="internal" Spacing="8" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SectionCardStyle}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="Webhook 通知" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                            <TextBlock Text="daemon 在所选事件发生时向 Webhook URL 推送；通知只用于告知，不含批准或拒绝动作。"
+                                                       FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                            <TextBox x:Name="WebhookUrl" x:FieldModifier="internal" Header="Webhook URL（留空则停用）"
+                                                     PlaceholderText="https://example.invalid/hook"
+                                                     TextChanged="WebhookDraftChanged"
+                                                     AutomationProperties.AutomationId="WebhookUrl"/>
+                                            <PasswordBox x:Name="WebhookSecret" x:FieldModifier="internal" Header="签名密钥（留空保留已设置的密钥）"
+                                                         PasswordChanged="WebhookDraftChanged"
+                                                         AutomationProperties.AutomationId="WebhookSecret"/>
+                                            <TextBlock x:Name="WebhookSecretState" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}"
+                                                       AutomationProperties.AutomationId="WebhookSecretState"/>
+                                            <TextBlock Text="事件" FontSize="13" FontWeight="SemiBold"/>
+                                            <CheckBox x:Name="WebhookEventApproval" x:FieldModifier="internal" Content="approval_required · 需要审批"
+                                                      Checked="WebhookDraftChanged" Unchecked="WebhookDraftChanged"
+                                                      AutomationProperties.AutomationId="WebhookEventApproval"/>
+                                            <CheckBox x:Name="WebhookEventCompleted" x:FieldModifier="internal" Content="exec_completed · 执行结束"
+                                                      Checked="WebhookDraftChanged" Unchecked="WebhookDraftChanged"
+                                                      AutomationProperties.AutomationId="WebhookEventCompleted"/>
+                                            <CheckBox x:Name="WebhookEventBlocked" x:FieldModifier="internal" Content="exec_blocked · 命令被阻止"
+                                                      Checked="WebhookDraftChanged" Unchecked="WebhookDraftChanged"
+                                                      AutomationProperties.AutomationId="WebhookEventBlocked"/>
+                                            <CheckBox x:Name="WebhookEventAnomaly" x:FieldModifier="internal" Content="anomaly_detected · 检测到异常"
+                                                      Checked="WebhookDraftChanged" Unchecked="WebhookDraftChanged"
+                                                      AutomationProperties.AutomationId="WebhookEventAnomaly"/>
+                                            <CheckBox x:Name="WebhookEventDiagnostic" x:FieldModifier="internal" Content="diagnostic_error · 诊断错误"
+                                                      Checked="WebhookDraftChanged" Unchecked="WebhookDraftChanged"
+                                                      AutomationProperties.AutomationId="WebhookEventDiagnostic"/>
+                                            <TextBlock x:Name="WebhookUnknownEvents" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}"
+                                                       TextWrapping="Wrap" AutomationProperties.AutomationId="WebhookUnknownEvents"/>
+                                            <TextBlock x:Name="WebhookDraftHint" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource RiskMediumBrush}"
+                                                       TextWrapping="Wrap" AutomationProperties.AutomationId="WebhookDraftHint"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="WebhookSave" x:FieldModifier="internal" Content="保存 Webhook 设置" Style="{StaticResource PrimaryButtonStyle}" Click="SaveWebhookClick"
+                                                        AutomationProperties.AutomationId="WebhookSave"/>
+                                                <Button x:Name="WebhookRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshWebhookClick"
+                                                        AutomationProperties.AutomationId="WebhookRefresh"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="WebhookStatus" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="WebhookStatus"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                            <TextBlock Text="测试投递与最近投递结果" FontSize="13" FontWeight="SemiBold" Margin="0,6,0,0"/>
+                                            <TextBlock Text="测试只向已保存的目标发送一次标识为测试的合成通知；最近业务投递来自真实订阅事件，daemon 重启后两者记录均清空。"
+                                                       FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="WebhookTestButton" x:FieldModifier="internal" Content="发送测试投递…" Click="TestWebhookClick"
+                                                        AutomationProperties.AutomationId="WebhookTestButton"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="WebhookCapabilityNote" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}"
+                                                       TextWrapping="Wrap" AutomationProperties.AutomationId="WebhookCapabilityNote"/>
+                                            <TextBlock x:Name="WebhookTestResult" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="WebhookTestResult"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                            <TextBlock x:Name="WebhookBusinessResult" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="WebhookBusinessResult"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- PW22 / F22 -->
+                                <StackPanel x:Name="SettingsHighlightPane" x:FieldModifier="internal" Spacing="8" Visibility="Collapsed">
+                                    <Border Style="{StaticResource SectionCardStyle}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="终端高亮规则" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                            <TextBlock Text="管理 daemon 中保存的高亮规则。规则按正则表达式保存，颜色为 #RRGGBB。"
+                                                       FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="HighlightAdd" x:FieldModifier="internal" Content="新增…" Style="{StaticResource PrimaryButtonStyle}" Click="AddHighlightClick"
+                                                        AutomationProperties.AutomationId="HighlightAdd"/>
+                                                <Button x:Name="HighlightEdit" x:FieldModifier="internal" Content="编辑…" Click="EditHighlightClick"
+                                                        IsEnabled="False" AutomationProperties.AutomationId="HighlightEdit"/>
+                                                <Button x:Name="HighlightToggle" x:FieldModifier="internal" Content="启用 / 禁用" Click="ToggleHighlightClick"
+                                                        IsEnabled="False" AutomationProperties.AutomationId="HighlightToggle"/>
+                                                <Button x:Name="HighlightDelete" x:FieldModifier="internal" Content="删除…" Style="{StaticResource DangerButtonStyle}" Click="DeleteHighlightClick"
+                                                        IsEnabled="False" AutomationProperties.AutomationId="HighlightDelete"/>
+                                                <Button x:Name="HighlightReset" x:FieldModifier="internal" Content="恢复默认…" Style="{StaticResource DangerButtonStyle}" Click="ResetHighlightClick"
+                                                        AutomationProperties.AutomationId="HighlightReset"/>
+                                                <Button x:Name="HighlightRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshHighlightClick"
+                                                        AutomationProperties.AutomationId="HighlightRefresh"/>
+                                            </StackPanel>
+                                            <ListView x:Name="HighlightList" x:FieldModifier="internal" SelectionMode="Single" MinHeight="80" MaxHeight="200"
+                                                      SelectionChanged="HighlightSelectionChanged"
+                                                      AutomationProperties.AutomationId="HighlightList"
+                                                      AutomationProperties.Name="终端高亮规则列表"/>
+                                            <TextBlock x:Name="HighlightDetail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11"
+                                                       Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="HighlightDetail"/>
+                                            <TextBlock Text="原生终端保持原始字节与 ANSI 语义：此页只管理 daemon 规则，不改动终端输出、输入法、复制或真实命令结果。"
+                                                       FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="HighlightStatus" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="HighlightStatus"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+
+                                <!-- PW19 / PA10 -->
+                                <StackPanel x:Name="SettingsWebDavPane" x:FieldModifier="internal" Spacing="8" Visibility="Collapsed"
+                                            AutomationProperties.AutomationId="SettingsWebDavPane">
+                                    <Border Style="{StaticResource SectionCardStyle}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="WebDAV 备份" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                            <TextBlock Text="桌面加密备份（webdav_sync.json + 凭据库）。下载只保存并校验备份，不修改本机配置；恢复才会覆盖本机便携配置，且先自动创建回退快照。两个口令只写不读。"
+                                                       FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="WebDavMissingNote" x:FieldModifier="internal" Visibility="Collapsed" FontSize="12"
+                                                       Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="WebDavMissingNote"/>
+                                            <TextBlock x:Name="WebDavNotice" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="WebDavNotice"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                            <StackPanel x:Name="WebDavControls" x:FieldModifier="internal" Spacing="8">
+                                                <CheckBox x:Name="WebDavEnabled" x:FieldModifier="internal" Content="启用桌面 WebDAV 备份（上传/恢复需要启用）"
+                                                          AutomationProperties.AutomationId="WebDavEnabled"/>
+                                                <TextBox x:Name="WebDavUrl" x:FieldModifier="internal" Header="WebDAV URL（http:// 或 https://，不要内嵌凭据）"
+                                                         PlaceholderText="https://dav.example.invalid/remote.php/dav/files/user"
+                                                         AutomationProperties.AutomationId="WebDavUrl"
+                                                         AutomationProperties.Name="WebDAV URL"/>
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="1.4*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBox x:Name="WebDavUsername" x:FieldModifier="internal" Header="用户名（留空表示清除用户名）"
+                                                             AutomationProperties.AutomationId="WebDavUsername"/>
+                                                    <TextBox Grid.Column="1" x:Name="WebDavRemotePath" x:FieldModifier="internal" Header="远端备份路径"
+                                                             PlaceholderText="agent2ssh/backup.json"
+                                                             AutomationProperties.AutomationId="WebDavRemotePath"/>
+                                                </Grid>
+                                                <Grid ColumnSpacing="10">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Spacing="4">
+                                                        <PasswordBox x:Name="WebDavPassword" x:FieldModifier="internal" Header="WebDAV 密码（留空保留，不回显）"
+                                                                     AutomationProperties.AutomationId="WebDavPassword"/>
+                                                        <CheckBox x:Name="WebDavClearPassword" x:FieldModifier="internal" Content="清除已保存的 WebDAV 密码"
+                                                                  AutomationProperties.AutomationId="WebDavClearPassword"/>
+                                                    </StackPanel>
+                                                    <StackPanel Grid.Column="1" Spacing="4">
+                                                        <PasswordBox x:Name="WebDavSyncPassword" x:FieldModifier="internal" Header="备份同步加密密码（留空保留，不回显）"
+                                                                     AutomationProperties.AutomationId="WebDavSyncPassword"/>
+                                                        <CheckBox x:Name="WebDavClearSyncPassword" x:FieldModifier="internal" Content="清除已保存的同步加密密码"
+                                                                  AutomationProperties.AutomationId="WebDavClearSyncPassword"/>
+                                                    </StackPanel>
+                                                </Grid>
+                                                <TextBox x:Name="WebDavSecretsState" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
+                                                         TextWrapping="Wrap" FontSize="11" BorderThickness="0" Background="Transparent"
+                                                         Foreground="{StaticResource Text2Brush}" AutomationProperties.AutomationId="WebDavSecretsState"
+                                                         AutomationProperties.Name="WebDAV 口令状态"/>
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <Button x:Name="WebDavSave" x:FieldModifier="internal" Content="保存 WebDAV 配置" Style="{StaticResource PrimaryButtonStyle}" Click="SaveWebDavClick"
+                                                            AutomationProperties.AutomationId="WebDavSave"/>
+                                                    <Button x:Name="WebDavRefresh" x:FieldModifier="internal" Content="刷新" Click="RefreshWebDavClick"
+                                                            AutomationProperties.AutomationId="WebDavRefresh"/>
+                                                    <Button x:Name="WebDavTest" x:FieldModifier="internal" Content="测试连接" Click="TestWebDavClick"
+                                                            IsEnabled="False" AutomationProperties.AutomationId="WebDavTest"/>
+                                                    <Button x:Name="WebDavPush" x:FieldModifier="internal" Content="上传备份…" Click="PushWebDavClick"
+                                                            IsEnabled="False" AutomationProperties.AutomationId="WebDavPush"/>
+                                                    <Button x:Name="WebDavPull" x:FieldModifier="internal" Content="下载并校验" Click="PullWebDavClick"
+                                                            IsEnabled="False" AutomationProperties.AutomationId="WebDavPull"/>
+                                                </StackPanel>
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <Button x:Name="WebDavRestoreDownload" x:FieldModifier="internal" Content="恢复已下载备份…"
+                                                            Click="RestoreWebDavDownloadClick" IsEnabled="False"
+                                                            AutomationProperties.AutomationId="WebDavRestoreDownload"/>
+                                                    <Button x:Name="WebDavRestoreLatest" x:FieldModifier="internal" Content="恢复云端最新备份…"
+                                                            Click="RestoreWebDavLatestClick" IsEnabled="False"
+                                                            AutomationProperties.AutomationId="WebDavRestoreLatest"/>
+                                                </StackPanel>
+                                                <TextBlock x:Name="WebDavStatusText" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                           AutomationProperties.AutomationId="WebDavStatusText"
+                                                           AutomationProperties.LiveSetting="Polite"/>
+                                                <TextBlock x:Name="WebDavPullText" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                           AutomationProperties.AutomationId="WebDavPullText"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+</UserControl>

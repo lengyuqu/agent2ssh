@@ -91,8 +91,7 @@ public sealed partial class ExecutionWindow : Window
         Title = "执行 · Agent2SSH";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
-        AppWindow.TitleBar.ButtonForegroundColor = Colors.White;
-        AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+        UiTheme.ApplyWindowChrome(this, customTitleBar: true);
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.PreferredMinimumWidth = 720;

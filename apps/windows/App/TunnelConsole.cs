@@ -115,7 +115,7 @@ public sealed partial class MainWindow
         !closed && !exiting && !tunnelBusy && client == source && request == tunnelHostRequest &&
         ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == TunnelPaneIndex;
 
-    private async void LocateTunnelHost(object sender, RoutedEventArgs e)
+    internal async void LocateTunnelHost(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || tunnelBusy || SelectedTunnels() is not [var chosen]) return;
         if (tunnelSnapshot is not { } displayed || tunnelSnapshotUnknown)
@@ -158,13 +158,13 @@ public sealed partial class MainWindow
         PaintTunnels();
     }
 
-    private void TunnelHostFilterChanged(object sender, SelectionChangedEventArgs e)
+    internal void TunnelHostFilterChanged(object sender, SelectionChangedEventArgs e)
     {
         if (paintingTunnels || tunnelBusy || TunnelHostFilter.SelectedItem is not ComboBoxItem item) return;
         ApplyTunnelHostFilter(item.Tag as string);
     }
 
-    private void ClearTunnelHostFilter(object sender, RoutedEventArgs e)
+    internal void ClearTunnelHostFilter(object sender, RoutedEventArgs e)
     {
         if (!tunnelBusy) ApplyTunnelHostFilter(null);
     }
@@ -202,7 +202,7 @@ public sealed partial class MainWindow
         finally { paintingTunnels = false; }
     }
 
-    private void ClearTunnelTopologyScope(object sender, RoutedEventArgs e)
+    internal void ClearTunnelTopologyScope(object sender, RoutedEventArgs e)
     {
         if (tunnelBusy || tunnelTopologyScope == null) return;
         ResetTopologyTunnelScope();
@@ -228,7 +228,7 @@ public sealed partial class MainWindow
 
     private ForwardRule[] SelectedTunnels() => TunnelList.SelectedItems.OfType<ForwardRule>().ToArray();
 
-    private void CreateTunnelBatch(object sender, RoutedEventArgs e) => OpenTunnelBatchEditor();
+    internal void CreateTunnelBatch(object sender, RoutedEventArgs e) => OpenTunnelBatchEditor();
 
     internal void OpenTunnelBatchEditor()
     {
@@ -304,7 +304,7 @@ public sealed partial class MainWindow
         return true;
     }
 
-    private void TunnelRowChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    internal void TunnelRowChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.InRecycleQueue || args.Item is not ForwardRule rule) return;
         AutomationProperties.SetAutomationId(args.ItemContainer, $"TunnelRule-{rule.Id:D}");
@@ -426,15 +426,15 @@ public sealed partial class MainWindow
         return $"\n状态：{status.StateLabel}{port}\n{traffic}{policy}{probe}";
     }
 
-    private void TunnelPaneLoaded(object sender, RoutedEventArgs e) => PaintTunnels();
+    internal void TunnelPaneLoaded(object sender, RoutedEventArgs e) => PaintTunnels();
 
-    private void TunnelSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void TunnelSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!paintingTunnels) PaintTunnels();
     }
 
     /// <summary>Creates a rule for one host, pre-selecting the host the sidebar is showing.</summary>
-    private async void CreateTunnel(object sender, RoutedEventArgs e) =>
+    internal async void CreateTunnel(object sender, RoutedEventArgs e) =>
         await TunnelForm(null, tunnelTopologyScope == null ? tunnelHostFilter : null);
 
     private async void CreateTunnelForHost(object sender, RoutedEventArgs e)
@@ -443,7 +443,7 @@ public sealed partial class MainWindow
         await TunnelForm(null, host?.Name);
     }
 
-    private async void EditTunnel(object sender, RoutedEventArgs e)
+    internal async void EditTunnel(object sender, RoutedEventArgs e)
     {
         if (SelectedTunnels() is [var chosen]) await TunnelForm(chosen, chosen.Host);
     }
@@ -621,7 +621,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void StartTunnel(object sender, RoutedEventArgs e)
+    internal async void StartTunnel(object sender, RoutedEventArgs e)
     {
         if (SelectedTunnels() is not [var chosen]) return;
         await RunTunnelSelection($"启动 {chosen.Label}", [chosen], async (source, instance) =>
@@ -631,7 +631,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void StopTunnel(object sender, RoutedEventArgs e)
+    internal async void StopTunnel(object sender, RoutedEventArgs e)
     {
         if (SelectedTunnels() is not [var chosen]) return;
         await RunTunnelSelection($"停止 {chosen.Label}", [chosen], async (source, instance) =>
@@ -641,7 +641,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void DeleteTunnel(object sender, RoutedEventArgs e)
+    internal async void DeleteTunnel(object sender, RoutedEventArgs e)
     {
         if (SelectedTunnels() is not [var chosen]) return;
         await RunTunnelSelection($"删除隧道 {chosen.Label}", [chosen], async (source, instance) =>
@@ -651,7 +651,7 @@ public sealed partial class MainWindow
         }, $"{chosen.Detail}\n删除会关闭这条转发。使用它的本地连接会中断。");
     }
 
-    private void SelectAllTunnels(object sender, RoutedEventArgs e)
+    internal void SelectAllTunnels(object sender, RoutedEventArgs e)
     {
         if (tunnelBusy) return;
         paintingTunnels = true;
@@ -664,7 +664,7 @@ public sealed partial class MainWindow
         PaintTunnels();
     }
 
-    private void ClearTunnelSelection(object sender, RoutedEventArgs e)
+    internal void ClearTunnelSelection(object sender, RoutedEventArgs e)
     {
         if (tunnelBusy) return;
         paintingTunnels = true;
@@ -678,7 +678,7 @@ public sealed partial class MainWindow
         "start" => "启动", "stop" => "停止", "restart" => "重启", "probe" => "检测目标", "remove" => "删除", _ => action
     };
 
-    private async void TunnelBatchAction(object sender, RoutedEventArgs e)
+    internal async void TunnelBatchAction(object sender, RoutedEventArgs e)
     {
         if (!Supports("forwards.control") || sender is not FrameworkElement { Tag: string action }) return;
         var selected = SelectedTunnels();
@@ -702,8 +702,8 @@ public sealed partial class MainWindow
         }, targets);
     }
 
-    private async void SaveCurrentTunnel(object sender, RoutedEventArgs e) => await SaveDisplayedTunnel(autoStart: false);
-    private async void SaveTunnelAutoStart(object sender, RoutedEventArgs e) => await SaveDisplayedTunnel(autoStart: true);
+    internal async void SaveCurrentTunnel(object sender, RoutedEventArgs e) => await SaveDisplayedTunnel(autoStart: false);
+    internal async void SaveTunnelAutoStart(object sender, RoutedEventArgs e) => await SaveDisplayedTunnel(autoStart: true);
 
     private async Task SaveDisplayedTunnel(bool autoStart)
     {

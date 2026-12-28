@@ -46,13 +46,13 @@ public sealed partial class MainWindow
         else if (finding == null) _ = DiscoverHosts();
     }
 
-    private void RefreshManagement(object sender, RoutedEventArgs e)
+    internal void RefreshManagement(object sender, RoutedEventArgs e)
     {
         if (client is { } source) _ = LoadManagement(source);
         else if (finding == null) _ = DiscoverHosts();
     }
 
-    private void ManagementTabChanged(object sender, SelectionChangedEventArgs e)
+    internal void ManagementTabChanged(object sender, SelectionChangedEventArgs e)
     {
         // The Pivot reports the changed item as the source, not the Pivot itself, so comparing
         // against ManagementTabs would drop every selection change and no page would load.
@@ -69,7 +69,7 @@ public sealed partial class MainWindow
         if (ManagementPage.Visibility == Visibility.Visible && client is { } source) _ = LoadManagement(source);
     }
 
-    private void ManagementSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void ManagementSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         UpdateManagementActions();
         ReferenceSelectionChanged(sender);
@@ -80,7 +80,7 @@ public sealed partial class MainWindow
     /// <summary>Visible overflow/jump menu for the management sections: at narrow width or high
     /// DPI the Pivot header scrolls and can hide the first/last tabs. Selecting here changes the
     /// same Pivot selection, so page state, focus and every PivotItem AutomationId stay intact.</summary>
-    private void ManagementSectionPickerChanged(object sender, SelectionChangedEventArgs e)
+    internal void ManagementSectionPickerChanged(object sender, SelectionChangedEventArgs e)
     {
         if (syncingManagementPicker || ManagementTabs == null) return;
         int index = ManagementSectionPicker.SelectedIndex;
@@ -229,7 +229,7 @@ public sealed partial class MainWindow
 
     private (DaemonClient Source, HostEntry Host)? hostMenuTarget;
 
-    private void HostActionsOpening(object sender, object e)
+    internal void HostActionsOpening(object sender, object e)
     {
         hostMenuTarget = !batchMode && !managementBusy && client is { } source &&
             HostList.SelectedItem is Item item ? (source, item.Host) : null;
@@ -237,7 +237,7 @@ public sealed partial class MainWindow
             HostTunnelsForSelection.IsEnabled = hostMenuTarget.HasValue;
     }
 
-    private void OpenSelectedHostView(object sender, RoutedEventArgs e)
+    internal void OpenSelectedHostView(object sender, RoutedEventArgs e)
     {
         if (closed || exiting || closeDialog) return;
         if (batchMode || managementBusy || hostMenuTarget is not { } target ||
@@ -285,7 +285,10 @@ public sealed partial class MainWindow
         VaultRotate.IsEnabled = ready && Supports("secrets.change-password") && credentials is { Automatic: false, Unlocked: true };
         PromptAnswer.IsEnabled = ready && PromptList.SelectedItem is AuthPrompt;
         PromptStatus.Text = promptNotice ?? (authPrompts.Length == 0 ? "暂无认证提示" : "请确认所选提示属于自己发起的认证");
-        ManagementTab.Content = authPrompts.Length == 0 ? "管理" : $"管理 ({authPrompts.Length})";
+        string managementLabel = authPrompts.Length == 0 ? "管理" : $"管理 ({authPrompts.Length})";
+        ManagementNavLabel.Text = authPrompts.Length == 0 ? "管理" : $"管理 {authPrompts.Length}";
+        AutomationProperties.SetName(ManagementTab, managementLabel);
+        ToolTipService.SetToolTip(ManagementTab, authPrompts.Length == 0 ? "管理" : $"管理 · {authPrompts.Length} 项待认证提示");
         PassphraseRemember.IsEnabled = PassphraseForget.IsEnabled =
             ready && Supports("passphrase-cache.write") && PassphraseHost.SelectedItem is string and not ("." or "..");
         PassphraseClear.IsEnabled = ready && Supports("passphrase-cache.write");

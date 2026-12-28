@@ -10,7 +10,7 @@ public sealed partial class MainWindow
     internal bool CanStartApprovalPolicyOperation => !closed && !exiting && !closeDialog;
     internal Task RediscoverApprovalPolicyService() => DiscoverHosts(allowStart: false);
 
-    private void ShowApprovalPolicies(object sender, RoutedEventArgs e) => OpenApprovalPolicies(false);
+    internal void ShowApprovalPolicies(object sender, RoutedEventArgs e) => OpenApprovalPolicies(false);
 
     public void OpenApprovalPolicies(bool preview)
     {

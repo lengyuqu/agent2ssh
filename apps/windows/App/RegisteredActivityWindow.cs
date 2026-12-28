@@ -81,6 +81,7 @@ internal sealed partial class RegisteredActivityWindow : Window
         AddRow(root, Body(), fill: true);
         AddRow(root, result);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         foreach (var control in new[] { status, eventStatus, result })
             AutomationProperties.SetLiveSetting(control, AutomationLiveSetting.Polite);

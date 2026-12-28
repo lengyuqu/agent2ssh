@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -52,7 +52,7 @@ public sealed partial class MainWindow
         PaintSessions();
     }
 
-    private void SessionPaneLoaded(object sender, RoutedEventArgs e)
+    internal void SessionPaneLoaded(object sender, RoutedEventArgs e)
     {
         PaintSessions();
         if (SessionSectionIndex >= 2) _ = LoadSessionSide();
@@ -69,7 +69,7 @@ public sealed partial class MainWindow
         if (ResidentList.SelectedItem is ResidentSummary resident) _ = ReadResidentDetail(resident);
     }
 
-    private void SessionSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void SessionSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         // Selecting a persistent session must not read it: that read drains output another client
         // may still need. The pane shows an explicit hint instead.
@@ -77,7 +77,7 @@ public sealed partial class MainWindow
         PaintSessions();
     }
 
-    private void ResidentSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void ResidentSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         PaintSessions();
         if (ResidentList.SelectedItem is ResidentSummary chosen) _ = ReadResidentDetail(chosen);
@@ -141,7 +141,7 @@ public sealed partial class MainWindow
     /// The one destructive read, behind an explicit click. The confirmation says it takes the
     /// buffered bytes, because another client's read would then find nothing.
     /// </summary>
-    private async void ReadPtyOnce(object sender, RoutedEventArgs e)
+    internal async void ReadPtyOnce(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || sessionBusy || SessionList.SelectedItem is not DaemonSession chosen) return;
         sessionBusy = true;
@@ -216,7 +216,7 @@ public sealed partial class MainWindow
         return "选择上面的会话查看内容";
     }
 
-    private void RefreshSessions(object sender, RoutedEventArgs e)
+    internal void RefreshSessions(object sender, RoutedEventArgs e)
     {
         if (client is { } source)
         {
@@ -225,7 +225,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void CloseDaemonSession(object sender, RoutedEventArgs e)
+    internal async void CloseDaemonSession(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || sessionBusy || SessionList.SelectedItem is not DaemonSession chosen) return;
         sessionBusy = true;
@@ -249,7 +249,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void CloseResidentSession(object sender, RoutedEventArgs e)
+    internal async void CloseResidentSession(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || sessionBusy || ResidentList.SelectedItem is not ResidentSummary chosen) return;
         sessionBusy = true;

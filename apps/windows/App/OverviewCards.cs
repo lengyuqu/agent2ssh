@@ -109,22 +109,22 @@ internal sealed class OverviewCards : Grid
         string id = $"Overview{kind}";
         var caption = Text(id + "Title");
         caption.Text = title;
-        caption.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        caption.Foreground = UiTheme.Text2Brush;
+        caption.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
         var state = Text(id + "State", 11);
-        var value = Text(id + "Value", 20);
+        state.Foreground = UiTheme.Text3Brush;
+        var value = Text(id + "Value", 22);
+        value.Foreground = UiTheme.Text1Brush;
         value.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         var detail = Text(id + "Detail");
+        detail.Foreground = UiTheme.Text2Brush;
         var scope = Text(id + "Scope", 11);
-        var content = new StackPanel { Spacing = 5 };
+        scope.Foreground = UiTheme.Text3Brush;
+        var content = new StackPanel { Spacing = 6 };
         foreach (var element in new FrameworkElement[] { caption, state, value, detail, scope,
             ActionButton(id + "Open", action, () => navigate(kind)) })
             content.Children.Add(element);
-        var frame = new Border
-        {
-            Padding = new Thickness(12), CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1),
-            Background = new SolidColorBrush(Color.FromArgb(255, 25, 35, 48)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 54, 67, 88)), Child = content
-        };
+        var frame = UiTheme.Card(content, new Thickness(14, 12, 14, 12));
         AutomationProperties.SetAutomationId(frame, id + "Card");
         return new(frame, state, value, detail, scope);
     }

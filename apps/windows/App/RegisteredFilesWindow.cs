@@ -64,6 +64,7 @@ internal sealed partial class RegisteredFilesWindow : Window
         var workArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         AppWindow.ResizeClient(new SizeInt32(Math.Min(workArea.Width, 1140), Math.Min(workArea.Height, 820)));
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
         var toolbar = Bar(services, hosts, refresh, connect);
         Add(toolbar);
         Add(destination);

@@ -25,7 +25,7 @@ public sealed partial class MainWindow
 
     private Item[] BatchSelection => HostList.SelectedItems.OfType<Item>().ToArray();
 
-    private void ToggleBatchMode(object sender, RoutedEventArgs e)
+    internal void ToggleBatchMode(object sender, RoutedEventArgs e)
     {
         // Follow the toggle's own state rather than negating the field: the batch is also turned
         // off programmatically after a delete, and a stale field would then flip it back on.
@@ -74,7 +74,7 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(HostBatchDelete, "删除当前可见的所选主机");
     }
 
-    private void ClearBatch(object sender, RoutedEventArgs e)
+    internal void ClearBatch(object sender, RoutedEventArgs e)
     {
         batchHostNames.Clear();
         HostList.SelectedItems.Clear();
@@ -120,7 +120,7 @@ public sealed partial class MainWindow
         return (ready, skipped);
     }
 
-    private async void DeleteBatch(object sender, RoutedEventArgs e)
+    internal async void DeleteBatch(object sender, RoutedEventArgs e)
     {
         if (batchBusy || client is not { } source || !Supports("hosts.write")) return;
         var selection = BatchSelection.Select(item => item.Host).ToArray();

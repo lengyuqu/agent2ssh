@@ -37,7 +37,7 @@ public sealed partial class MainWindow
         PaintAgentIntegration();
     }
 
-    private void AgentPaneLoaded(object sender, RoutedEventArgs e) => PaintAgentIntegration();
+    internal void AgentPaneLoaded(object sender, RoutedEventArgs e) => PaintAgentIntegration();
 
     private async Task LoadAgentIntegration(DaemonClient source)
     {
@@ -124,11 +124,11 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(AgentCliState, AgentCliState.Text);
     }
 
-    private void AgentMcpSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintAgentIntegration();
+    internal void AgentMcpSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintAgentIntegration();
 
-    private void AgentSkillSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintAgentIntegration();
+    internal void AgentSkillSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintAgentIntegration();
 
-    private async void InstallMcp(object sender, RoutedEventArgs e)
+    internal async void InstallMcp(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || agentBusy || AgentMcpList.SelectedItem is not McpIntegration chosen) return;
         // Configure writes into the client's own config file, so the target path is shown first.
@@ -142,7 +142,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void RemoveMcp(object sender, RoutedEventArgs e)
+    internal async void RemoveMcp(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || agentBusy || AgentMcpList.SelectedItem is not McpIntegration chosen) return;
         string detail = chosen.BackupPath is { } backup
@@ -161,7 +161,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private void CopyMcpCommandClick(object sender, RoutedEventArgs e)
+    internal void CopyMcpCommandClick(object sender, RoutedEventArgs e)
     {
         if (agentBusy || AgentMcpList.SelectedItem is not McpIntegration chosen) return;
         string cliPath = System.IO.Path.Combine(AppContext.BaseDirectory, "tools", "agent2ssh.exe");
@@ -180,7 +180,7 @@ public sealed partial class MainWindow
         PaintAgentIntegration();
     }
 
-    private async void InstallSkill(object sender, RoutedEventArgs e)
+    internal async void InstallSkill(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || agentBusy || AgentSkillList.SelectedItem is not SkillIntegration chosen) return;
         await RunAgentAction(source, async () =>
@@ -191,7 +191,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void RemoveSkill(object sender, RoutedEventArgs e)
+    internal async void RemoveSkill(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || agentBusy || AgentSkillList.SelectedItem is not SkillIntegration chosen) return;
         if (!await ConfirmAgent($"卸载 {chosen.Name} 的 skill？", "卸载",
@@ -204,7 +204,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void InstallCli(object sender, RoutedEventArgs e)
+    internal async void InstallCli(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || agentBusy) return;
         if (!await ConfirmAgent("把 agent2ssh 加入 PATH？", "加入",
@@ -216,7 +216,7 @@ public sealed partial class MainWindow
         });
     }
 
-    private async void RemoveCli(object sender, RoutedEventArgs e)
+    internal async void RemoveCli(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || agentBusy) return;
         if (!await ConfirmAgent("从 PATH 移除 agent2ssh？", "移除",

@@ -33,5 +33,5 @@ public sealed partial class MainWindow
 
     internal void CloseRegisteredSettingsForExit() => registeredSettingsWindow?.ForceClose();
 
-    private void OpenRegisteredSettingsClick(object sender, RoutedEventArgs e) => OpenRegisteredSettings();
+    internal void OpenRegisteredSettingsClick(object sender, RoutedEventArgs e) => OpenRegisteredSettings();
 }

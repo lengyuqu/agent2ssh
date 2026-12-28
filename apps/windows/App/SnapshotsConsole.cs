@@ -154,17 +154,17 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RefreshSnapshotClick(object sender, RoutedEventArgs e)
+    internal async void RefreshSnapshotClick(object sender, RoutedEventArgs e)
     {
         if (client is { } source) await LoadSnapshots(source);
     }
 
-    private void ConfigSnapshotSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void ConfigSnapshotSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!snapshotUiLoading) PaintSnapshots();
     }
 
-    private async void CreateConfigSnapshotClick(object sender, RoutedEventArgs e)
+    internal async void CreateConfigSnapshotClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || snapshotBusy || !CanSnapshots) return;
         string label = ConfigSnapshotLabel.Text.Trim();
@@ -191,7 +191,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RestoreConfigSnapshotClick(object sender, RoutedEventArgs e)
+    internal async void RestoreConfigSnapshotClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || snapshotBusy || !CanSnapshots ||
             ConfigSnapshotList.SelectedItem is not ConfigSnapshotInfo chosen) return;
@@ -249,7 +249,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void DeleteConfigSnapshotClick(object sender, RoutedEventArgs e)
+    internal async void DeleteConfigSnapshotClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || snapshotBusy || !CanSnapshots ||
             ConfigSnapshotList.SelectedItem is not ConfigSnapshotInfo chosen) return;
@@ -305,7 +305,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void UndoLastSnapshotClick(object sender, RoutedEventArgs e)
+    internal async void UndoLastSnapshotClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || snapshotBusy || !CanSnapshots) return;
         if (string.IsNullOrEmpty(lastRollbackId))
@@ -369,7 +369,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void ApplyConfigTemplateClick(object sender, RoutedEventArgs e)
+    internal async void ApplyConfigTemplateClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || snapshotBusy || !CanTemplates ||
             ConfigTemplateList.SelectedItem is not ConfigTemplateInfo chosen) return;

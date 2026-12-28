@@ -192,6 +192,7 @@ internal sealed partial class DaemonClient : IDisposable
         try
         {
             string? startError = null;
+            bool clearedStale = false;
             bool attempted = false;
             for (int poll = 0; ; poll++)
             {
@@ -215,8 +216,24 @@ internal sealed partial class DaemonClient : IDisposable
 
                 string pidLock = status.GetProperty("pid_lock").GetString() ?? "";
                 string healthState = status.GetProperty("health").GetProperty("state").GetString() ?? "";
+                string observationState = status.TryGetProperty("observation", out var obs) &&
+                    obs.ValueKind == JsonValueKind.Object &&
+                    obs.TryGetProperty("state", out var obsState) ? obsState.GetString() ?? "" : "";
+                bool listening = await Listening(endpoint, ct);
+                if (DaemonDiscoveryPolicy.ShouldClearStaleDaemon(verdict, pidLock, observationState,
+                    healthState, clearedStale, allowStart, listening) &&
+                    TryBuildClearStaleArgs(status, out var clearArgs))
+                {
+                    clearedStale = true;
+                    try
+                    {
+                        await Cli(cli, ct, clearArgs);
+                        continue;
+                    }
+                    catch (IOException ex) { startError = ex.Message; }
+                }
                 if (DaemonDiscoveryPolicy.ShouldStartDaemon(verdict, pidLock, healthState,
-                    attempted, allowStart, await Listening(endpoint, ct)))
+                    attempted, allowStart, listening))
                 {
                     attempted = true;
                     try { await Cli(cli, ct, "daemon", "start"); }
@@ -230,6 +247,41 @@ internal sealed partial class DaemonClient : IDisposable
             }
         }
         finally { gate.Release(); }
+    }
+
+    private static bool TryBuildClearStaleArgs(JsonElement status, out string[] args)
+    {
+        args = [];
+        if (!status.TryGetProperty("record", out var record) ||
+            !record.TryGetProperty("pid", out var pidProp) ||
+            !pidProp.TryGetInt32(out int pid) || pid <= 0)
+            return false;
+        if (!status.TryGetProperty("config_dir", out var cfgProp) ||
+            cfgProp.ValueKind != JsonValueKind.String ||
+            cfgProp.GetString() is not { Length: > 0 } configDir)
+            return false;
+
+        string instancePath = Path.Combine(configDir, "daemon.instance.json");
+        if (File.Exists(instancePath))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(instancePath));
+                var root = doc.RootElement;
+                if (root.TryGetProperty("pid", out var instPid) && instPid.TryGetInt32(out int instPidVal) &&
+                    instPidVal == pid &&
+                    root.TryGetProperty("instance_id", out var idProp) && idProp.ValueKind == JsonValueKind.String &&
+                    idProp.GetString() is { Length: > 0 } instanceId)
+                {
+                    args = ["daemon", "clear-stale", "--expect-pid", pid.ToString(), "--expect-instance", instanceId];
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+            return false;
+        }
+        args = ["daemon", "clear-stale", "--expect-pid", pid.ToString()];
+        return true;
     }
 
     private static string Normalize(string path)

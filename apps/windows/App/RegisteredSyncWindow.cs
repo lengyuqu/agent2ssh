@@ -58,6 +58,7 @@ internal sealed class RegisteredSyncWindow : Window
             new GridLength(1, GridUnitType.Star));
         Row(root, Bar(readback, acknowledge, close));
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         refreshServices.Click += async (_, _) => await Run(ListServices);
         services.SelectionChanged += async (_, _) =>

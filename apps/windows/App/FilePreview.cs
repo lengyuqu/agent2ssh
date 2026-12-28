@@ -30,10 +30,10 @@ public sealed partial class MainWindow
     private CancellationTokenSource? previewRequest;
     private FilePreviewDocument? previewDocument;
 
-    private void PreviewFile(object sender, RoutedEventArgs e) => _ = PreviewSelection();
+    internal void PreviewFile(object sender, RoutedEventArgs e) => _ = PreviewSelection();
 
     /// <summary>Space opens the preview for the focused list's selection, the way a file browser does.</summary>
-    private void PreviewKey(object sender, KeyRoutedEventArgs e)
+    internal void PreviewKey(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key != Windows.System.VirtualKey.Space) return;
         e.Handled = true;
@@ -213,7 +213,7 @@ public sealed partial class MainWindow
         previewCopyRequest = null;
     }
 
-    private async void CopyPreviewSelection(object sender, TextControlCopyingToClipboardEventArgs e)
+    internal async void CopyPreviewSelection(object sender, TextControlCopyingToClipboardEventArgs e)
     {
         e.Handled = true;
         if (previewDocument is not { } document) return;
@@ -275,7 +275,7 @@ public sealed partial class MainWindow
         _ => Color.FromArgb(255, 200, 208, 218)
     };
 
-    private void ClosePreview(object sender, RoutedEventArgs e) => CloseFilePreview();
+    internal void ClosePreview(object sender, RoutedEventArgs e) => CloseFilePreview();
 
     private void CloseFilePreview(bool restoreFocus = true)
     {

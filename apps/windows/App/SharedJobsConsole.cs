@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -92,13 +92,13 @@ public sealed partial class MainWindow
         PaintJobs();
     }
 
-    private void JobsPaneLoaded(object sender, RoutedEventArgs e)
+    internal void JobsPaneLoaded(object sender, RoutedEventArgs e)
     {
         PaintJobs();
         _ = RefreshJobs(force: true);
     }
 
-    private void JobsSectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void JobsSectionChanged(object sender, SelectionChangedEventArgs e)
     {
         PaintJobs();
         if (client != null && review != null)
@@ -108,15 +108,15 @@ public sealed partial class MainWindow
         }
     }
 
-    private void RefreshSharedJobsClick(object sender, RoutedEventArgs e) => _ = RefreshJobs(force: true);
+    internal void RefreshSharedJobsClick(object sender, RoutedEventArgs e) => _ = RefreshJobs(force: true);
 
-    private void TaskBatchIdChanged(object sender, TextChangedEventArgs e)
+    internal void TaskBatchIdChanged(object sender, TextChangedEventArgs e)
     {
         batchLookupGeneration++;
         if (TaskBatchResult != null) TaskBatchResult.Text = "批次 ID 已变更，请重新只读查询；不会重发任务。";
     }
 
-    private async void LookupTaskBatchClick(object sender, RoutedEventArgs e)
+    internal async void LookupTaskBatchClick(object sender, RoutedEventArgs e)
     {
         if (closed || client is not { } source) return;
         string id = TaskBatchId.Text.Trim();
@@ -256,7 +256,7 @@ public sealed partial class MainWindow
         taskDetailError = null;
     }
 
-    private void SharedTaskSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void SharedTaskSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (jobsPainting) return;
         string? next = (SharedTaskList.SelectedItem as ExecTaskStatus)?.TaskId;
@@ -267,7 +267,7 @@ public sealed partial class MainWindow
         PaintJobs();
     }
 
-    private async void StopSharedTaskClick(object sender, RoutedEventArgs e)
+    internal async void StopSharedTaskClick(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || taskStopBusy || selectedSharedTaskId is not { } id ||
             sharedTasks.FirstOrDefault(item => item.TaskId == id) is not { Finished: false }) return;
@@ -292,7 +292,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private void TransferTaskSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void TransferTaskSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (jobsPainting) return;
         selectedTransferId = (TransferTaskList.SelectedItem as ManagedTransfer)?.TransferId;
@@ -305,9 +305,9 @@ public sealed partial class MainWindow
 
     private sealed record StoreTransfer(ManagedTransfer Row);
 
-    private async void PauseTransferClick(object sender, RoutedEventArgs e) => await ControlTransfer(pause: true);
+    internal async void PauseTransferClick(object sender, RoutedEventArgs e) => await ControlTransfer(pause: true);
 
-    private async void ResumeTransferClick(object sender, RoutedEventArgs e) => await ControlTransfer(pause: false);
+    internal async void ResumeTransferClick(object sender, RoutedEventArgs e) => await ControlTransfer(pause: false);
 
     private async Task ControlTransfer(bool pause)
     {
@@ -335,7 +335,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private void PlaybookJobSelectionChanged(object sender, SelectionChangedEventArgs e)
+    internal void PlaybookJobSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (jobsPainting) return;
         var next = (PlaybookRunsList.SelectedItem as BackgroundPlaybookSummary)?.RunId;
@@ -346,7 +346,7 @@ public sealed partial class MainWindow
         PaintJobs();
     }
 
-    private async void NewManagedTransferClick(object sender, RoutedEventArgs e) => await ManagedTransferDialog();
+    internal async void NewManagedTransferClick(object sender, RoutedEventArgs e) => await ManagedTransferDialog();
 
     private async Task ManagedTransferDialog(string? hostName = null, string? operation = "upload",
         string? remotePath = null, string? localPath = null, bool replace = false)

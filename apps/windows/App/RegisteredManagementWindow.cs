@@ -91,6 +91,7 @@ internal sealed partial class RegisteredManagementWindow : Window
             new GridLength(1, GridUnitType.Star));
         Row(root, Bar(refresh, readback, acknowledge, close));
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         foreach (var (button, tool) in routes)
             button.Click += async (_, _) => await OpenSelected(tool, tool == "connections" ? HostArguments() : "");

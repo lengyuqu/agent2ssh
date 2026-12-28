@@ -66,7 +66,7 @@ public sealed partial class MainWindow
     private DateTimeOffset nextHostSortRead;
     private Retained[]? failedHostSortSnapshot;
 
-    private void ShowHostSort(object sender, RoutedEventArgs e)
+    internal void ShowHostSort(object sender, RoutedEventArgs e)
     {
         var menu = new MenuFlyout();
         foreach (var order in Enum.GetValues<HostSortOrder>())
@@ -85,9 +85,9 @@ public sealed partial class MainWindow
         menu.ShowAt(HostSortButton);
     }
 
-    private void BindHostSortRefresh(object sender, RoutedEventArgs e) => reviewClock.Tick += ReadHostSortConnections;
+    internal void BindHostSortRefresh(object sender, RoutedEventArgs e) => reviewClock.Tick += ReadHostSortConnections;
 
-    private void UnbindHostSortRefresh(object sender, RoutedEventArgs e) => reviewClock.Tick -= ReadHostSortConnections;
+    internal void UnbindHostSortRefresh(object sender, RoutedEventArgs e) => reviewClock.Tick -= ReadHostSortConnections;
 
     // Refresh only while status sorting is visible. GET /connections reports
     // the supervisor snapshot; it never opens an SSH connection.
@@ -142,14 +142,14 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(HostSortButton, hint);
     }
 
-    private void FilterHosts(object sender, TextChangedEventArgs e)
+    internal void FilterHosts(object sender, TextChangedEventArgs e)
     {
         if (HostList == null) return;
         locatedHost = null;
         RebuildList();
     }
 
-    private void ResetHostFilters(object sender, RoutedEventArgs e) => ClearHostFilters();
+    internal void ResetHostFilters(object sender, RoutedEventArgs e) => ClearHostFilters();
 
     private void ClearHostFilters()
     {
@@ -263,7 +263,7 @@ public sealed partial class MainWindow
             next.Focus(FocusState.Programmatic);
     }
 
-    private void ShowHostFilters(object sender, RoutedEventArgs e)
+    internal void ShowHostFilters(object sender, RoutedEventArgs e)
     {
         var fields = new StackPanel { Spacing = 4 };
         var hosts = inventory?.Hosts ?? [];
@@ -306,7 +306,7 @@ public sealed partial class MainWindow
             .ShowAt(HostFilterButton);
     }
 
-    private void ShowHostFields(object sender, RoutedEventArgs e)
+    internal void ShowHostFields(object sender, RoutedEventArgs e)
     {
         var menu = new MenuFlyout();
         foreach (var field in HostAttributes.All)
@@ -348,7 +348,7 @@ public sealed partial class MainWindow
 
     private bool hostSearchComposing;
 
-    private void HostSearchKey(object sender, KeyRoutedEventArgs e)
+    internal void HostSearchKey(object sender, KeyRoutedEventArgs e)
     {
         // Esc is handled by the workspace overlay before the search box sees it.
         if (batchMode || hostSearchComposing || Held(VirtualKey.Control) ||
@@ -370,7 +370,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private void ChooseHost(object sender, SelectionChangedEventArgs e)
+    internal void ChooseHost(object sender, SelectionChangedEventArgs e)
     {
         if (rebuildingHosts) return;
         if (batchMode)
@@ -396,7 +396,7 @@ public sealed partial class MainWindow
         UpdateOpenHost();
     }
 
-    private void HostRowChanged(ListViewBase sender, ContainerContentChangingEventArgs args)
+    internal void HostRowChanged(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
         if (args.InRecycleQueue)
         {
@@ -415,8 +415,12 @@ public sealed partial class MainWindow
         var tunnel = new MenuFlyoutItem { Text = "新建隧道…" };
         var execute = new MenuFlyoutItem { Text = "执行命令…" };
         var files = new MenuFlyoutItem { Text = "查看文件" };
+        var edit = new MenuFlyoutItem { Text = "编辑主机" };
         var trust = new MenuFlyoutItem { Text = "移除 OpenSSH 信任记录…" };
+        var remove = new MenuFlyoutItem { Text = "删除主机", Foreground = UiTheme.RiskHighBrush };
+        AutomationProperties.SetAutomationId(edit, "SidebarContextEdit");
         AutomationProperties.SetAutomationId(trust, "SidebarContextSystemTrust");
+        AutomationProperties.SetAutomationId(remove, "SidebarContextDelete");
         var original = client;
         AutomationProperties.SetAutomationId(newTab, "SidebarContextNewTab");
         AutomationProperties.SetAutomationId(right, "SidebarContextRight");
@@ -434,7 +438,10 @@ public sealed partial class MainWindow
         menu.Items.Add(execute);
         menu.Items.Add(files);
         menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(edit);
         menu.Items.Add(trust);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(remove);
         menu.Opening += (_, _) =>
         {
             bool existing = FindTerminalTab(item.Host) != null;
@@ -444,6 +451,9 @@ public sealed partial class MainWindow
             right.IsEnabled = below.IsEnabled = newTab.IsEnabled && currentPane is { IsLocal: true };
             tunnel.IsEnabled = TunnelCapable && !tunnelBusy;
             execute.IsEnabled = ExecutionCapable;
+            bool canWrite = original != null && original == client && !managementBusy && Supports("hosts.write");
+            edit.IsEnabled = canWrite;
+            remove.IsEnabled = canWrite && item.Host.Name is not ("." or ".." or "import");
             trust.IsEnabled = original != null && original == client && original.Endpoint.IsLoopback &&
                 Supports("known-hosts.system-forget") && MayOpenServiceTools && !managementBusy;
         };
@@ -456,10 +466,20 @@ public sealed partial class MainWindow
         execute.Tag = item.Host;
         execute.Click += (_, _) => ShowExecutionForHost(item.Host);
         files.Click += (_, _) => OpenFilesForHost(item.Host);
+        edit.Click += async (_, _) =>
+        {
+            if (original != null && original == client && !managementBusy)
+                await EditHostEntry(item.Host);
+        };
         trust.Click += async (_, _) =>
         {
             if (original != null && original == client && MayOpenServiceTools && !managementBusy)
                 await ReviewSystemTrust(item.Host, original);
+        };
+        remove.Click += async (_, _) =>
+        {
+            if (original != null && original == client && !managementBusy)
+                await DeleteHostEntry(item.Host);
         };
         args.ItemContainer.ContextFlyout = menu;
     }

@@ -44,12 +44,19 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        CommandPaletteViewHost.Bind(this);
+        SettingsOverlayViewHost.Bind(this);
+        RegisteredHubViewHost.Bind(this);
+        TerminalFilesViewHost.Bind(this);
+        ActivityPageViewHost.Bind(this);
+        ManagementPageViewHost.Bind(this);
+        ReviewSidebarViewHost.Bind(this);
+        HostSidebarViewHost.Bind(this);
         IndependentTransfer = PreviewIndependentTransferAsync;
         Active = this;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
-        AppWindow.TitleBar.ButtonForegroundColor = Colors.White;
-        AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+        UiTheme.ApplyWindowChrome(this, customTitleBar: true);
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.PreferredMinimumWidth = 720;
@@ -60,6 +67,7 @@ public sealed partial class MainWindow : Window
         BindDividerDrag();
         BindFileDrag();
         BindLayoutRegions();
+        TopChromeGrid.SizeChanged += (_, _) => ClampTabStripWidth();
         TerminalLayoutHost.SizeChanged += (_, _) => LayoutPaneSurfaces();
         RenderPaneLayout();
         BindInput();

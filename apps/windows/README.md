@@ -8,7 +8,7 @@ Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 
 
 在 Windows 11 x64 上运行 `Agent2SSH-Native-0.7.0-win-x64-Setup.exe`。安装向导默认写入当前用户的 `%LOCALAPPDATA%\Programs\Agent2SSH Native`，创建开始菜单快捷方式。需要桌面快捷方式时在向导中勾选。应用和工具均随包安装，无需单独安装 .NET。
 
-更新或卸载前先保存工作，关闭客户端。若安装目录中的工具或共享 daemon 仍在使用，先确认其他客户端已不再依赖它们，再手动停止相关进程。重新运行安装包可覆盖安装。可从 Windows「设置 → 应用 → 已安装的应用」卸载 Agent2SSH Native。卸载保留用户配置和凭据，不改动 PATH。
+更新或卸载前建议先保存工作。重新运行安装包覆盖安装或执行卸载时，会自动尝试优雅停止并清理目标安装目录内仍在运行的 `Agent2SSHNative.exe` 与 `tools\` 进程。可从 Windows「设置 → 应用 → 已安装的应用」卸载 Agent2SSH Native。卸载保留用户配置和凭据，不改动 PATH。
 
 ## 三种布局与 17 个可收放区域
 

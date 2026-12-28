@@ -178,7 +178,7 @@ public sealed partial class MainWindow
         controls.Scroll.Visibility = Visibility.Visible;
     }
 
-    private void ToggleManagementReferences(object sender, RoutedEventArgs e)
+    internal void ToggleManagementReferences(object sender, RoutedEventArgs e)
     {
         if (!ReferenceEquals(CurrentReferenceControls()?.Toggle, sender) || referenceSnapshot == null) return;
         referenceExpanded = !referenceExpanded;

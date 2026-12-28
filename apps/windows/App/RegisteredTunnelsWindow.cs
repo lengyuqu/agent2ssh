@@ -55,6 +55,7 @@ internal sealed class RegisteredTunnelsWindow : Window
         var dismiss = Button("关闭", "Close");
         Row(Bar(locate, control, dismiss));
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         host.SelectionChanged += (_, _) =>
         {

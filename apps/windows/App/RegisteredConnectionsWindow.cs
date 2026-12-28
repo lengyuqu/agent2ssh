@@ -114,6 +114,8 @@ internal sealed partial class RegisteredConnectionsWindow : Window
             root.Height = Math.Max(args.NewSize.Width < 430 ? 610 : 525, args.NewSize.Height);
         };
         Content = viewport;
+        UiTheme.ApplyWindowChrome(this);
+        UiTheme.ApplySurface(root);
 
         services.SelectionChanged += async (_, _) =>
         {

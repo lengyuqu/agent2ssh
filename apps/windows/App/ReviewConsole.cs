@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -54,13 +54,14 @@ public sealed partial class MainWindow
         Button Rewrite, Button Prefill, Button Copy, Button CopyPrefill);
     private readonly Dictionary<Guid, ApprovalCard> cards = new();
     private readonly DispatcherTimer reviewClock = new() { Interval = TimeSpan.FromSeconds(1) };
-    private readonly Brush cardBackground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 29, 35, 48));
+    private readonly Brush cardBackground = UiTheme.Canvas2Brush;
+    private readonly Brush cardBorder = UiTheme.EdgeBrush;
     private ReviewConnection? review;
     private readonly GateControlModel gateModel = new();
     private ContentDialog? gateDialog;
     private bool rejectingVisibleApprovals;
     private Guid? locatedApprovalId;
-    private readonly Brush locatedBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 114, 227, 192));
+    private readonly Brush locatedBorder = UiTheme.ActionBrush;
 
     // The activity page now holds only the activity and audit panes; approvals live in
     // their own sidebar. Named indices keep call sites from drifting with the Pivot.
@@ -75,7 +76,7 @@ public sealed partial class MainWindow
         OpenReview();
     }
 
-    private void CloseReview(object sender, RoutedEventArgs e)
+    internal void CloseReview(object sender, RoutedEventArgs e)
     {
         SetWorkspaceSidebar(LayoutRegion.Review, false);
         RestoreSidebarFocus(LayoutRegion.Review);
@@ -321,7 +322,7 @@ public sealed partial class MainWindow
         line.Contains("事件流中断", StringComparison.Ordinal) ||
         line.Contains("检测到异常", StringComparison.Ordinal);
 
-    private void ActivityFilterChanged(object sender, RoutedEventArgs e)
+    internal void ActivityFilterChanged(object sender, RoutedEventArgs e)
     {
         if (review is { } connection) RenderEvents(connection);
     }
@@ -573,8 +574,8 @@ public sealed partial class MainWindow
         foreach (var pair in cards)
         {
             bool hit = locatedApprovalId == pair.Key;
-            pair.Value.View.BorderBrush = hit ? locatedBorder : null;
-            pair.Value.View.BorderThickness = hit ? new Thickness(2) : new Thickness(0);
+            pair.Value.View.BorderBrush = hit ? locatedBorder : cardBorder;
+            pair.Value.View.BorderThickness = hit ? new Thickness(2) : new Thickness(1);
             if (!hit) AutomationProperties.SetHelpText(pair.Value.View, "");
         }
         if (locatedApprovalId is { } id && cards.TryGetValue(id, out var card))
@@ -603,7 +604,7 @@ public sealed partial class MainWindow
         RejectVisible.Content = shown == 0 ? "拒绝全部…" : $"拒绝全部（{shown}）…";
     }
 
-    private void ApprovalFilterChanged(object sender, TextChangedEventArgs e)
+    internal void ApprovalFilterChanged(object sender, TextChangedEventArgs e)
     {
         locatedApprovalId = null;
         ApprovalLocateStatus.Text = "";
@@ -616,7 +617,7 @@ public sealed partial class MainWindow
     /// Rejects every pending request the filter currently shows. Each one is still a separate
     /// POST by id — there is no bulk route — and the confirmation defaults to cancel.
     /// </summary>
-    private async void RejectVisibleApprovals(object sender, RoutedEventArgs e)
+    internal async void RejectVisibleApprovals(object sender, RoutedEventArgs e)
     {
         if (!ApprovalActionsAvailable || review is not { SnapshotError: null, Snapshot: { } snapshot } connection) return;
         var targets = snapshot.Approvals
@@ -757,8 +758,8 @@ public sealed partial class MainWindow
             ? "approved_rewritten" : item.Status));
         AutomationProperties.SetAutomationId(status, $"Decision-{item.Id:D}");
         content.Children.Add(status);
-        var approve = new Button { Content = "批准", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-        var reject = new Button { Content = "拒绝" };
+        var approve = UiTheme.StyleButton(new Button { Content = "批准" }, "PrimaryButtonStyle");
+        var reject = UiTheme.StyleButton(new Button { Content = "拒绝" }, "DangerButtonStyle");
         var rewrite = new Button { Content = "改写审批", Visibility = Visibility.Collapsed };
         var prefill = ApprovalAction("预填执行", $"PrefillApproval-{item.Id:D}");
         var copy = ApprovalAction("复制命令", $"CopyApproval-{item.Id:D}");
@@ -817,7 +818,7 @@ public sealed partial class MainWindow
         return WriteStage.AwaitingConfirmation;
     }
 
-    private void RefreshConsole(object sender, RoutedEventArgs e)
+    internal void RefreshConsole(object sender, RoutedEventArgs e)
     {
         if (review is not { } connection) return;
         _ = ReadReview(connection);
@@ -829,7 +830,7 @@ public sealed partial class MainWindow
         if (ReviewTabs.SelectedIndex == JobsPaneIndex) _ = RefreshJobs(force: true);
     }
 
-    private void ReviewTabChanged(object sender, SelectionChangedEventArgs e)
+    internal void ReviewTabChanged(object sender, SelectionChangedEventArgs e)
     {
         // A Pivot reports the changed item as the event source, not the Pivot itself, so
         // comparing against ReviewTabs would drop every selection change and no page would load.
@@ -894,7 +895,9 @@ public sealed partial class MainWindow
 
     private Border Tile(UIElement content) => new()
     {
-        Child = content, Background = cardBackground, Padding = new Thickness(14), CornerRadius = new CornerRadius(8)
+        Child = content, Background = cardBackground, BorderBrush = cardBorder,
+        BorderThickness = new Thickness(1), Padding = new Thickness(12, 10, 12, 10),
+        CornerRadius = new CornerRadius(8)
     };
 
     private static TextBlock Label(string text, bool strong = false, bool command = false) => new()

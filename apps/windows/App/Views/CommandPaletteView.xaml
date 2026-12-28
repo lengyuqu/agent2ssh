@@ -1,0 +1,40 @@
+<UserControl x:Class="Agent2SSHNative.Views.CommandPaletteView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        <Grid x:Name="CommandPaletteOverlay" x:FieldModifier="internal"
+              Background="{StaticResource OverlayScrimBrush}" Visibility="Collapsed" TabFocusNavigation="Cycle"
+              AutomationProperties.AutomationId="CommandPaletteOverlay" AutomationProperties.Name="命令面板">
+            <Border Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource EdgeStrongBrush}"
+                    BorderThickness="1" CornerRadius="12"
+                    Width="650" MaxHeight="520" HorizontalAlignment="Center" VerticalAlignment="Top"
+                    Margin="0,84,0,24" Padding="14,12">
+                <Grid RowSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <TextBox x:Name="PaletteInput" x:FieldModifier="internal" PlaceholderText="搜索页面、主机、终端、片段、Playbook、审批、设置或 MCP 工具（> 仅工具）"
+                             TextChanged="PaletteTextChanged" AutomationProperties.AutomationId="PaletteInput"
+                             AutomationProperties.Name="命令面板搜索"
+                             AutomationProperties.HelpText="输入大于号以仅搜索 MCP 工具。"/>
+                    <ListView Grid.Row="1" x:Name="PaletteResults" x:FieldModifier="internal" SelectionMode="Single" MinHeight="60" MaxHeight="380"
+                              SelectionChanged="PaletteSelectionChanged" IsItemClickEnabled="True" ItemClick="PaletteItemClick"
+                              ContainerContentChanging="PaletteContainerChanging"
+                              AutomationProperties.AutomationId="PaletteResults"
+                              AutomationProperties.Name="命令面板结果">
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel Spacing="2" Margin="0,4">
+                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBlock Grid.Row="2" x:Name="PaletteStatus" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                               AutomationProperties.AutomationId="PaletteStatus" AutomationProperties.LiveSetting="Polite"/>
+                </Grid>
+            </Border>
+        </Grid>
+</UserControl>

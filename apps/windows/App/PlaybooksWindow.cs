@@ -126,8 +126,7 @@ public sealed partial class PlaybooksWindow : Window
         Title = "Playbooks";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
-        AppWindow.TitleBar.ButtonForegroundColor = Colors.White;
-        AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+        UiTheme.ApplyWindowChrome(this, customTitleBar: true);
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.PreferredMinimumWidth = 820;

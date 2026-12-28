@@ -102,6 +102,7 @@ internal sealed class TunnelBatchWindow : Window
         Grid.SetRow(actions, 2);
         root.Children.Add(actions);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         host.SelectionChanged += (_, _) => { foreach (var row in fields) UpdateJumpChoices(row.Via); };
         append.Click += (_, _) => AddRow();

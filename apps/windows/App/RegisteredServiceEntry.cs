@@ -26,12 +26,12 @@ public sealed partial class MainWindow
         return window;
     }
 
-    private void OpenRegisteredConnections()
+    internal void OpenRegisteredConnections()
     {
         if (MayOpenServiceTools) ConnectionsWindow().Activate();
     }
 
-    private void OpenRegisteredKeys()
+    internal void OpenRegisteredKeys()
     {
         if (MayOpenServiceTools) KeysWorkspace().Activate();
     }
@@ -50,7 +50,7 @@ public sealed partial class MainWindow
         return registeredKeys;
     }
 
-    private void OpenRegisteredActivity()
+    internal void OpenRegisteredActivity()
     {
         if (MayOpenServiceTools) ActivityWorkspace().Activate();
     }

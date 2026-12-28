@@ -94,6 +94,7 @@ internal sealed partial class RegisteredSettingsWindow : Window
         Row(recordingsPane, Bar(recordingToggle, recordingReplay, recordingDelete), GridLength.Auto);
         Row(recordingsPane, recordingList, new GridLength(1, GridUnitType.Star));
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         services.SelectionChanged += async (_, _) =>
         {

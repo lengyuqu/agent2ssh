@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     private ServiceMonitorWindow? serviceMonitorWindow;
     internal DaemonClient? ServiceMonitorSource => closed || exiting ? null : client;
 
-    private void ShowServiceMonitor(object sender, RoutedEventArgs e) => OpenServiceMonitor();
+    internal void ShowServiceMonitor(object sender, RoutedEventArgs e) => OpenServiceMonitor();
 
     public void OpenServiceMonitor() => OpenServiceMonitor("current");
 
@@ -146,6 +146,7 @@ internal sealed partial class ServiceMonitorWindow : Window
         Grid.SetColumn(content, 1);
         root.Children.Add(content);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         SetupHealthPanels();
         refresh.Click += (_, _) => _ = Refresh();

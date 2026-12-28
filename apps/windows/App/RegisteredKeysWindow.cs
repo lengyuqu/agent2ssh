@@ -85,6 +85,7 @@ internal sealed partial class RegisteredKeysWindow : Window
         Row(root, result, GridLength.Auto);
         Row(root, close, GridLength.Auto);
         Content = root;
+        UiTheme.ApplyWindowChrome(this);
 
         services.SelectionChanged += async (_, _) => { if (!changingServices) await ReadView(); };
         refreshServices.Click += async (_, _) => await ListServices();

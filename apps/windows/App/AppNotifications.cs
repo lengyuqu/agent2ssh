@@ -41,7 +41,7 @@ public sealed partial class MainWindow
         RefreshApprovalNotificationStatus();
     }
 
-    private void ToggleApprovalNotifications(object sender, RoutedEventArgs e)
+    internal void ToggleApprovalNotifications(object sender, RoutedEventArgs e)
     {
         if (!notificationSettingsLoaded) return;
         notificationPreferenceSaved = false;

@@ -290,6 +290,16 @@ internal static class LifecycleTests
             Check(!DaemonVersionPolicy.IsCompatibleVersion(invalid), $"incompatible version '{invalid}'");
         Check(!DaemonVersionPolicy.IsCompatibleVersion(null) && !DaemonVersionPolicy.IsCompatibleVersion("0.6.١"), "unicode digits rejected");
 
+        // Stale-record recovery runs once only when the PID is definitely absent, free and port idle.
+        Check(DaemonDiscoveryPolicy.ShouldClearStaleDaemon("stale", "free", "absent", "inactive", false, true, false), "stale absent record cleared when allowed");
+        Check(!DaemonDiscoveryPolicy.ShouldClearStaleDaemon("stale", "free", "absent", "inactive", false, false, false), "rediscovery never clears stale record");
+        Check(!DaemonDiscoveryPolicy.ShouldClearStaleDaemon("stale", "free", "absent", "inactive", true, true, false), "never clear stale twice in one discovery");
+        Check(!DaemonDiscoveryPolicy.ShouldClearStaleDaemon("stale", "free", "absent", "inactive", false, true, true), "listening endpoint never triggers stale cleanup");
+        Check(!DaemonDiscoveryPolicy.ShouldClearStaleDaemon("stale", "locked", "absent", "inactive", false, true, false), "locked pid never cleared");
+        Check(!DaemonDiscoveryPolicy.ShouldClearStaleDaemon("stale", "free", "live", "inactive", false, true, false), "live pid never cleared");
+        foreach (var otherVerdict in new[] { "damaged", "not-running", "healthy" })
+            Check(!DaemonDiscoveryPolicy.ShouldClearStaleDaemon(otherVerdict, "free", "absent", "inactive", false, true, false), $"verdict {otherVerdict} not cleared");
+
         // Only explicit allowStart may start a daemon, and only when genuinely not running and free.
         Check(DaemonDiscoveryPolicy.ShouldStartDaemon("not-running", "free", "inactive", false, true, false), "cold start allowed when allowed");
         Check(!DaemonDiscoveryPolicy.ShouldStartDaemon("not-running", "free", "inactive", false, false, false), "rediscovery never starts daemon");

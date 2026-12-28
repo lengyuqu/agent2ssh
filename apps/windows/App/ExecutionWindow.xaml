@@ -3,22 +3,9 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:Agent2SSHNative"
     Title="执行 · Agent2SSH">
-    <Grid Background="#151922" x:Name="Root">
-        <Grid.Resources>
-            <Style TargetType="Button">
-                <Setter Property="Background" Value="#232B3A"/>
-                <Setter Property="BorderThickness" Value="0"/>
-                <Setter Property="Padding" Value="12,6"/>
-                <Setter Property="Foreground" Value="#D8E1EF"/>
-            </Style>
-            <Style TargetType="TextBox">
-                <Setter Property="Background" Value="#1B2230"/>
-                <Setter Property="Foreground" Value="#E4EBF5"/>
-                <Setter Property="BorderBrush" Value="#2B3545"/>
-            </Style>
-        </Grid.Resources>
+    <Grid Background="{StaticResource Canvas1Brush}" x:Name="Root">
         <Grid.RowDefinitions>
-            <RowDefinition Height="42"/>
+            <RowDefinition Height="38"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -26,21 +13,35 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Grid x:Name="TitleRegion" Grid.Row="0" Background="Transparent" Margin="12,0,150,0" ColumnSpacing="10">
+        <Border Grid.Row="0" Background="{StaticResource Canvas0MicaBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
+                IsHitTestVisible="False"/>
+        <Grid x:Name="TitleRegion" Grid.Row="0" Background="Transparent" Margin="12,0,150,0" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <TextBlock Text="&gt;_" FontFamily="Consolas" Foreground="#72E3C0" FontSize="17" FontWeight="Bold"
-                       VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="1" Text="执行" FontWeight="SemiBold" VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="2" Text="单机 · 批量 · 对比 · Ping" Foreground="#8A99B0" FontSize="12"
+            <Border Width="22" Height="22" CornerRadius="6"
+                    Background="{StaticResource ActionSubtleBrush}"
+                    BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1"
+                    VerticalAlignment="Center">
+                <TextBlock Text="&gt;_" FontFamily="Cascadia Mono" Foreground="{StaticResource ActionBrush}"
+                           FontSize="10.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <TextBlock Grid.Column="1" Text="执行" FontSize="13" FontWeight="SemiBold"
+                       Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
+            <TextBlock Grid.Column="2" Text="单机 · 批量 · 对比 · Ping" Foreground="{StaticResource Text2Brush}" FontSize="12"
                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
         </Grid>
 
         <Pivot Grid.Row="1" x:Name="ModeTabs" Margin="12,0" SelectionChanged="ModeChanged"
                AutomationProperties.Name="执行模式">
+            <Pivot.HeaderTemplate>
+                <DataTemplate>
+                    <TextBlock Text="{Binding}" FontSize="13.5" FontWeight="Medium"/>
+                </DataTemplate>
+            </Pivot.HeaderTemplate>
             <PivotItem x:Name="SinglePane" Header="单机">
                 <Grid Margin="0,8,0,0" RowSpacing="8">
                     <Grid.RowDefinitions>
@@ -75,12 +76,12 @@
                             <Button x:Name="ClearCaptureTarget" Content="清除容器" Click="ClearCaptureTargetClick"
                                     Visibility="Collapsed" AutomationProperties.AutomationId="ExecContainerClear"/>
                         </StackPanel>
-                        <TextBlock x:Name="ContainerCaptureNote" FontSize="11" Foreground="#8A99B0" TextWrapping="Wrap"
+                        <TextBlock x:Name="ContainerCaptureNote" FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
                                    AutomationProperties.AutomationId="ExecContainerNotice"/>
-                        <TextBlock x:Name="LocalEnvironmentNote" FontSize="11" Foreground="#8A99B0"
+                        <TextBlock x:Name="LocalEnvironmentNote" FontSize="11" Foreground="{StaticResource Text3Brush}"
                                    TextWrapping="Wrap" AutomationProperties.AutomationId="LocalEnvironmentNote"/>
                     </StackPanel>
-                    <TextBlock Grid.Row="2" x:Name="PolicyText" FontSize="12" Foreground="#8A99B0"
+                    <TextBlock Grid.Row="2" x:Name="PolicyText" FontSize="12" Foreground="{StaticResource Text3Brush}"
                                AutomationProperties.AutomationId="PolicyText"/>
                     <Expander Grid.Row="3" x:Name="InputOptions" Header="高级（标准输入、超时、输出上限、force）"
                               HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" AutomationProperties.AutomationId="ExecInputOptions">
@@ -118,7 +119,7 @@
                                              TextWrapping="Wrap" Height="78" Visibility="Collapsed"
                                              AutomationProperties.AutomationId="ExecStdinPreview"/>
                                 </StackPanel>
-                                <TextBlock x:Name="StdinInputNotice" TextWrapping="Wrap" Foreground="#B5C4DB"
+                                <TextBlock x:Name="StdinInputNotice" TextWrapping="Wrap" Foreground="{StaticResource Text2Brush}"
                                            AutomationProperties.AutomationId="ExecStdinNotice"/>
                                 <StackPanel Orientation="Horizontal" Spacing="12">
                                     <TextBox x:Name="TimeoutBox" Header="超时秒数" Width="120" PlaceholderText="默认"
@@ -133,7 +134,7 @@
                                     <CheckBox x:Name="ForceToggle" Content="force（跳过审批）" VerticalAlignment="Bottom"
                                               AutomationProperties.Name="跳过审批"/>
                                 </StackPanel>
-                                <TextBlock x:Name="OutputLimitNotice" TextWrapping="Wrap" Foreground="#B5C4DB"
+                                <TextBlock x:Name="OutputLimitNotice" TextWrapping="Wrap" Foreground="{StaticResource Text2Brush}"
                                            AutomationProperties.AutomationId="ExecOutputNotice"/>
                             </StackPanel>
                         </ScrollViewer>
@@ -153,7 +154,7 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Spacing="6">
-                            <TextBlock Text="主机（可多选）" FontSize="12" Foreground="#A4B4CD"/>
+                            <TextBlock Text="主机（可多选）" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                             <ListBox x:Name="BatchTargets" SelectionMode="Multiple" Height="120"
                                      AutomationProperties.Name="批量目标主机"/>
                         </StackPanel>
@@ -164,10 +165,10 @@
                                 <Button Content="全选筛选结果" Click="SelectFiltered" VerticalAlignment="Bottom"/>
                                 <Button Content="清空" Click="ClearBatchSelection" VerticalAlignment="Bottom"/>
                             </StackPanel>
-                            <TextBlock x:Name="BatchSelectionNote" FontSize="12" Foreground="#A4B4CD"/>
+                            <TextBlock x:Name="BatchSelectionNote" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <Button x:Name="RunBatchButton" Content="运行批量" Click="RunBatch"
-                                        Style="{StaticResource AccentButtonStyle}"
+                                        Style="{StaticResource PrimaryButtonStyle}"
                                         AutomationProperties.AutomationId="RunBatch"/>
                                 <Button x:Name="BackgroundBatchButton" Content="后台执行…" Click="RunBatchBackground"
                                         Visibility="Collapsed" AutomationProperties.AutomationId="BackgroundBatch"
@@ -180,7 +181,7 @@
                     <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="10">
                         <ComboBox x:Name="BatchHistory" Header="已捕获的批次" MinWidth="340"
                                   SelectionChanged="BatchSelected" AutomationProperties.Name="执行批次历史"/>
-                        <TextBlock VerticalAlignment="Bottom" FontSize="12" Foreground="#8A99B0" MaxWidth="420"
+                        <TextBlock VerticalAlignment="Bottom" FontSize="12" Foreground="{StaticResource Text3Brush}" MaxWidth="420"
                                    TextWrapping="Wrap" Text="切换批次、筛选或查看对比都不会重新执行命令。"/>
                     </StackPanel>
                 </Grid>
@@ -198,7 +199,7 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Spacing="6">
-                            <TextBlock Text="主机（可多选）" FontSize="12" Foreground="#A4B4CD"/>
+                            <TextBlock Text="主机（可多选）" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                             <ListBox x:Name="PingTargets" SelectionMode="Multiple" Height="120"
                                      AutomationProperties.Name="Ping 目标主机" AutomationProperties.AutomationId="PingTargets"
                                      SelectionChanged="PingTargetSelectionChanged"/>
@@ -238,18 +239,18 @@
                     <Button x:Name="PreviewButton" Content="预览风险" Click="RefreshPreview"
                             AutomationProperties.AutomationId="PreviewRisk"/>
                     <Button x:Name="RunSingleButton" Content="运行" Click="RunSingle"
-                            Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="RunSingle"/>
+                            Style="{StaticResource PrimaryButtonStyle}" AutomationProperties.AutomationId="RunSingle"/>
                     <Button x:Name="BackgroundSingleButton" Content="后台执行…" Click="RunSingleBackground"
                             Visibility="Collapsed" AutomationProperties.AutomationId="BackgroundSingle"
                             ToolTipService.ToolTip="由 daemon 托管，立即返回任务 ID；在活动 → 任务查看进度与结果"/>
                 </StackPanel>
-                <TextBlock x:Name="RiskBadge" FontWeight="SemiBold" Foreground="#F0B67F"
+                <TextBlock x:Name="RiskBadge" FontWeight="SemiBold" Foreground="{StaticResource RiskMediumBrush}"
                            AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" MaxWidth="360"
                            AutomationProperties.AutomationId="RiskBadge"/>
             </StackPanel>
         </Grid>
 
-        <TextBlock Grid.Row="3" x:Name="RiskNotice" Margin="16,6,16,0" Foreground="#F0B67F" FontSize="12"
+        <TextBlock Grid.Row="3" x:Name="RiskNotice" Margin="16,6,16,0" Foreground="{StaticResource RiskMediumBrush}" FontSize="12"
                    AutomationProperties.AutomationId="RiskNotice"/>
 
         <!-- Results: single target on the left of the pivot, batch list and comparison side by side. -->
@@ -264,7 +265,7 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="ResultStatus" Foreground="#B9C7D9" TextWrapping="Wrap" VerticalAlignment="Center"
+                <TextBlock x:Name="ResultStatus" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" VerticalAlignment="Center"
                            AutomationProperties.LiveSetting="Polite"
                            AutomationProperties.AutomationId="ResultStatus"/>
                 <Button Grid.Column="1" Content="复制当前结果" Click="CopyResult"
@@ -287,13 +288,13 @@
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="4">
-                        <TextBlock Text="标准输出" FontSize="12" Foreground="#A4B4CD"/>
+                        <TextBlock Text="标准输出" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                         <TextBox x:Name="OutputBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
                                  FontFamily="Cascadia Mono" AutomationProperties.Name="标准输出"
                                  AutomationProperties.AutomationId="OutputBox"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Spacing="4">
-                        <TextBlock Text="标准错误" FontSize="12" Foreground="#A4B4CD"/>
+                        <TextBlock Text="标准错误" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                         <TextBox x:Name="ErrorBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
                                  FontFamily="Cascadia Mono" AutomationProperties.Name="标准错误"
                                  AutomationProperties.AutomationId="ErrorBox"/>
@@ -305,11 +306,11 @@
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Spacing="4">
-                        <TextBlock Text="结果" FontSize="12" Foreground="#A4B4CD"/>
+                        <TextBlock Text="结果" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                         <ListView x:Name="BatchResults" AutomationProperties.Name="批量结果"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Spacing="4">
-                        <TextBlock Text="结果对比（本地计算，不重新执行）" FontSize="12" Foreground="#A4B4CD"/>
+                        <TextBlock Text="结果对比（本地计算，不重新执行）" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                         <ScrollViewer>
                             <TextBlock x:Name="ComparisonBox" FontFamily="Cascadia Mono" FontSize="12"
                                        TextWrapping="Wrap" IsTextSelectionEnabled="True"
@@ -321,7 +322,7 @@
             </Grid>
         </Grid>
 
-        <TextBlock Grid.Row="5" x:Name="PingStatus" Margin="16,0,16,8" Foreground="#B9C7D9"
+        <TextBlock Grid.Row="5" x:Name="PingStatus" Margin="16,0,16,8" Foreground="{StaticResource Text2Brush}"
                    AutomationProperties.AutomationId="PingStatus"/>
     </Grid>
 </Window>

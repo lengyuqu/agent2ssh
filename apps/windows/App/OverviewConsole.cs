@@ -44,8 +44,8 @@ public sealed partial class MainWindow
         OverviewOpen.Focus(FocusState.Programmatic);
     }
 
-    private void OpenOverviewClick(object sender, RoutedEventArgs e) => SelectOverview(true);
-    private void OpenActivityEventsClick(object sender, RoutedEventArgs e) => SelectOverview(false);
+    internal void OpenOverviewClick(object sender, RoutedEventArgs e) => SelectOverview(true);
+    internal void OpenActivityEventsClick(object sender, RoutedEventArgs e) => SelectOverview(false);
 
     private void SelectOverview(bool selected)
     {

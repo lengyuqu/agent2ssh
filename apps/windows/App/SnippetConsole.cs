@@ -158,11 +158,11 @@ public sealed partial class MainWindow
 
     // A Pivot creates its content lazily, so the first paint has to wait for the page itself;
     // SelectionChanged can run before the controls exist.
-    private void SnippetPaneLoaded(object sender, RoutedEventArgs e) => PaintSnippets();
+    internal void SnippetPaneLoaded(object sender, RoutedEventArgs e) => PaintSnippets();
 
-    private void SnippetFilterChanged(object sender, TextChangedEventArgs e) => PaintSnippets();
+    internal void SnippetFilterChanged(object sender, TextChangedEventArgs e) => PaintSnippets();
 
-    private void SnippetSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintSnippets();
+    internal void SnippetSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintSnippets();
 
     private static IOrderedEnumerable<Snippet> OrderSnippets(IEnumerable<Snippet> items) =>
         items.OrderByDescending(item => item.FavoriteOn).ThenBy(item => item.Name, StringComparer.OrdinalIgnoreCase);
@@ -201,14 +201,14 @@ public sealed partial class MainWindow
             : "先打开一个 SSH 终端窗格，才能插入片段。";
     }
 
-    private async void CreateSnippet(object sender, RoutedEventArgs e) => await SnippetForm(null);
+    internal async void CreateSnippet(object sender, RoutedEventArgs e) => await SnippetForm(null);
 
-    private async void EditSnippet(object sender, RoutedEventArgs e)
+    internal async void EditSnippet(object sender, RoutedEventArgs e)
     {
         if (SnippetList.SelectedItem is Snippet chosen) await SnippetForm(chosen);
     }
 
-    private void InsertSelectedSnippet(object sender, RoutedEventArgs e)
+    internal void InsertSelectedSnippet(object sender, RoutedEventArgs e)
     {
         if (SnippetList.SelectedItem is not Snippet chosen || currentPane is not { IsLocal: true, Session.Writable: true } pane) return;
         Page(TerminalPage);
@@ -217,7 +217,7 @@ public sealed partial class MainWindow
 
     /// <summary>Opens the non-modal parameterised run window; the dialog never blocks the
     /// main window's approval sidebar while the daemon waits on a run request.</summary>
-    private async void RunSelectedSnippet(object sender, RoutedEventArgs e)
+    internal async void RunSelectedSnippet(object sender, RoutedEventArgs e)
     {
         if (SnippetList.SelectedItem is not Snippet chosen) return;
         if (await OpenLocalSnippetAsync(chosen, multi: false) is { } reason && !closed)
@@ -246,7 +246,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void RunRegisteredSnippet(object sender, RoutedEventArgs e)
+    internal async void RunRegisteredSnippet(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || !source.Supports("remote.workflow") || snippetBusy || closeDialog) return;
         snippetBusy = true;
@@ -372,7 +372,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async void DeleteSnippet(object sender, RoutedEventArgs e)
+    internal async void DeleteSnippet(object sender, RoutedEventArgs e)
     {
         if (client is not { } source || snippetBusy || SnippetList.SelectedItem is not Snippet chosen) return;
         snippetBusy = true;

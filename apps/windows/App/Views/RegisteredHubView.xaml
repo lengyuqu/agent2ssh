@@ -1,0 +1,348 @@
+<UserControl x:Class="Agent2SSHNative.Views.RegisteredHubView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Background="{StaticResource Canvas1Brush}" Padding="24,14,24,20" RowSpacing="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Spacing="2" VerticalAlignment="Center">
+                <TextBlock Text="登记服务工作台" FontSize="18" FontWeight="SemiBold"
+                           Foreground="{StaticResource Text1Brush}"/>
+                <TextBlock x:Name="HubRegistryStatus" x:FieldModifier="internal"
+                           Text="打开后自动读取已登记的远端 daemon 服务。"
+                           FontSize="12" Foreground="{StaticResource Text2Brush}"
+                           MaxLines="2" TextTrimming="CharacterEllipsis" TextWrapping="Wrap"
+                           AutomationProperties.AutomationId="RegisteredHubStatus"
+                           AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+            <Button Grid.Column="1" x:Name="HubRefreshButton" Content="刷新服务"
+                    Click="RefreshClick" VerticalAlignment="Center"
+                    AutomationProperties.AutomationId="RegisteredHubRefresh"/>
+            <Button Grid.Column="2" Content="服务监控…" Click="OpenMonitorClick"
+                    VerticalAlignment="Center"
+                    AutomationProperties.AutomationId="RegisteredHubMonitor"/>
+            <Button Grid.Column="3" Content="WebDAV 立即同步…" Click="OpenWebDavClick"
+                    VerticalAlignment="Center"
+                    AutomationProperties.AutomationId="RegisteredHubWebDav"/>
+        </Grid>
+
+        <!-- Body -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel Spacing="16" MaxWidth="920" HorizontalAlignment="Stretch" Margin="0,0,4,12">
+                <!-- Registered daemon inventory card -->
+                <Border Style="{StaticResource SectionCardStyle}">
+                    <StackPanel Spacing="10">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="已登记的远端 daemon" FontSize="14.5" FontWeight="SemiBold"
+                                       Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
+                            <Border Grid.Column="1" Background="{StaticResource ActionSubtleBrush}"
+                                    BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1"
+                                    CornerRadius="10" Padding="8,1" VerticalAlignment="Center">
+                                <TextBlock x:Name="HubCountBadge" Text="0" FontFamily="Cascadia Mono"
+                                           FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource ActionBrush}"/>
+                            </Border>
+                        </Grid>
+                        <TextBlock x:Name="HubEmptyHint" Text="尚未读取到远端登记服务；所有下方入口打开后可选择目标服务。"
+                                   FontSize="12" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"/>
+                        <ItemsControl x:Name="HubServiceList">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <StackPanel Orientation="Horizontal" Spacing="8"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Background="{StaticResource Canvas0Brush}"
+                                            BorderBrush="{StaticResource EdgeBrush}"
+                                            BorderThickness="1" CornerRadius="6" Padding="10,4">
+                                        <StackPanel Orientation="Horizontal" Spacing="6">
+                                            <Ellipse Width="6" Height="6" Fill="{StaticResource ActionBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="{Binding}" FontFamily="Cascadia Mono" FontSize="12"
+                                                       Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- Daily Operations -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="日常操作" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
+                    <Grid ColumnSpacing="10" RowSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenConnectionsClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE839;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="连接与主机" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="浏览分组主机、查看保持状态、重连或聚焦终端" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenPaletteClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE721;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="命令面板" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="在所选服务上检索主机与 95 个 MCP 操作表单" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Row="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenFilesClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE8B7;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="远端文件" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="本机与登记服务 SSH 主机双栏传输及批处理" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenActivityClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE9D9;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="实时活动与拓扑" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="查看对端事件流、概览卡片与连接拓扑图" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                    </Grid>
+                </StackPanel>
+
+                <!-- Security & Ops -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="安全与运维" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
+                    <Grid ColumnSpacing="10" RowSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenCredentialsClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE72E;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="凭据与交互提示" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="查看对端凭据摘要、临时口令与 SSH 提示应答" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenNotificationsClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xEA8F;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="服务通知" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="复核远端待审批与异常通知投递记录" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Row="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenKeysClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE8D7;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="受管密钥" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="查看远端受管 SSH 密钥元数据与引用主机" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenTunnelsClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE968;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="隧道规则" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="查看与控制登记服务上的端口转发规则" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                    </Grid>
+                </StackPanel>
+
+                <!-- Config & Sync -->
+                <StackPanel Spacing="8">
+                    <TextBlock Text="配置与同步" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
+                    <Grid ColumnSpacing="10" RowSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenManagementClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE713;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="综合管理" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="代理、容器、审批策略、常驻 Shell 与 WebDAV" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenTeamClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE902;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="团队配置与模板" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="预览导入导出团队 JSON 与内置策略模板" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Row="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenSyncClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE895;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="SSH 同步与诊断" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="核对对端 SSH 配置差异并运行远程 Doctor" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
+                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="8" Click="OpenSettingsClick">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
+                                        BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
+                                    <FontIcon Glyph="&#xE7C5;" FontSize="15" Foreground="{StaticResource ActionBrush}"/>
+                                </Border>
+                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                    <TextBlock Text="快照与录制设置" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                    <TextBlock Text="管理对端配置快照、终端录制与回放" FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                        </Button>
+                    </Grid>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

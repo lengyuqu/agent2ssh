@@ -28,7 +28,7 @@ public sealed partial class MainWindow
         internal int Skipped => Plan.Rows.Count - Steps.Count + Excluded.Count;
     }
 
-    private async void PreviewDirectoryMerge(object sender, RoutedEventArgs e)
+    internal async void PreviewDirectoryMerge(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab || tab.Files.Working || !tab.Files.Local.Settled || !tab.Files.Remote.Settled ||
             !tab.Source.Supports("sftp.terminal.directory_copy") ||

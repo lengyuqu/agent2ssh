@@ -30,6 +30,10 @@
   <!-- The .NET 11 SDK can omit WinUI's compiled resources on an unpackaged
        publish. Require them even when the app was built incrementally. -->
   <Target Name="PublishWinUIResources" AfterTargets="Publish">
-    <Copy SourceFiles="$(TargetDir)$(TargetName).pri;$(TargetDir)App.xbf;$(TargetDir)MainWindow.xbf" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <ItemGroup>
+      <_WinUiXbf Include="$(TargetDir)**\*.xbf" />
+    </ItemGroup>
+    <Copy SourceFiles="$(TargetDir)$(TargetName).pri" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_WinUiXbf)" DestinationFiles="@(_WinUiXbf->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
   </Target>
 </Project>
