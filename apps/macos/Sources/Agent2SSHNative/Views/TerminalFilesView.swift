@@ -536,73 +536,168 @@ struct TerminalFilesView: View {
     }
 
     private func fileConflictPrompt(_ conflict: TerminalFileConflict) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(L("覆盖目标文件？"), systemImage: "exclamationmark.triangle")
-                .fontWeight(.semibold)
-            HStack(alignment: .top, spacing: 16) {
-                fileConflictEndpoint(L("来源"), endpoint: conflict.source,
-                                     entry: conflict.comparison?.source.entry, id: "file-conflict-source")
-                Divider()
-                fileConflictEndpoint(L("目标"), endpoint: conflict.destination,
-                                     entry: conflict.comparison?.destination.entry, id: "file-conflict-target")
+        let comparison = conflict.comparison
+        let service = workspace.remoteServiceName ?? L("本机服务")
+        let canReview = remoteEnabled && !files.running && !conflict.checking
+        return VStack(alignment: .leading, spacing: 4) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(L("覆盖目标文件？"), systemImage: "exclamationmark.triangle")
+                        .fontWeight(.semibold)
+                    fileConflictResult(conflict)
+                    Text(L("服务：\(service) · SSH 主机：\(conflict.host)"))
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("file-conflict-route")
+                    Text(L("方向：\(conflict.plan.label) · \(conflict.source.side.title) → \(conflict.destination.side.title)"))
+                        .accessibilityIdentifier("file-conflict-direction")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 12) {
+                            fileConflictEndpoint(L("来源"), endpoint: conflict.source,
+                                entry: comparison?.source.entry, id: "file-conflict-source")
+                                .frame(minWidth: 175)
+                            Divider()
+                            fileConflictEndpoint(L("目标"), endpoint: conflict.destination,
+                                entry: comparison?.destination.entry, id: "file-conflict-target")
+                                .frame(minWidth: 175)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            fileConflictEndpoint(L("来源"), endpoint: conflict.source,
+                                entry: comparison?.source.entry, id: "file-conflict-source")
+                            fileConflictEndpoint(L("目标"), endpoint: conflict.destination,
+                                entry: comparison?.destination.entry, id: "file-conflict-target")
+                        }
+                    }
+                    Text(L("跳过会保留目标文件。覆盖会在再次核对后替换目标文件。"))
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("file-conflict-impact")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 8)
             }
-            .fixedSize(horizontal: false, vertical: true)
-            if conflict.checking {
-                Label(L("正在核对文件内容…"), systemImage: "arrow.clockwise")
-                    .font(.caption)
-                    .accessibilityIdentifier("file-conflict-checking")
-            } else if let message = conflict.message {
-                Text(message)
-                    .font(.caption)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("file-conflict-message")
-            }
+            .frame(minHeight: 34, maxHeight: 118)
+            .layoutPriority(1)
             HStack(spacing: 8) {
-                Spacer()
-                Button(L("定位目标"), action: files.locateFileConflict)
-                    .disabled(!remoteEnabled)
-                    .accessibilityIdentifier("file-conflict-locate")
-                Button(L("取消"), action: files.cancelFileConflict)
-                    .keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier("file-prompt-cancel")
-                Button(L("覆盖"), role: .destructive, action: files.confirmFileConflict)
-                    .buttonStyle(.bordered)
-                    .tint(.red)
-                    .disabled(!remoteEnabled || files.running || conflict.checking || conflict.comparison == nil)
-                    .accessibilityIdentifier("file-confirm-replace")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        fileConflictReviewActions(conflict, canReview: canReview)
+                    }
+                    .fixedSize()
+                    Menu(L("更多操作")) {
+                        fileConflictReviewActions(conflict, canReview: canReview)
+                    }
+                    .fixedSize()
+                    .accessibilityIdentifier("file-conflict-more")
+                }
+                Spacer(minLength: 2)
+                fileConflictCommitActions(canOverwrite: canReview && comparison != nil)
             }
         }
-        .padding(8)
+        .font(.caption)
+        .padding(6)
         .background(.orange.opacity(0.10))
         .onExitCommand(perform: files.cancelFileConflict)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-conflict-comparison")
     }
 
+    @ViewBuilder
+    private func fileConflictResult(_ conflict: TerminalFileConflict) -> some View {
+        if conflict.checking {
+            Label(L("正在核对文件内容…"), systemImage: "arrow.clockwise")
+                .accessibilityIdentifier("file-conflict-checking")
+        } else {
+            if let message = conflict.message {
+                Text(message).foregroundStyle(.orange)
+                    .accessibilityIdentifier("file-conflict-message")
+            }
+            if let comparison = conflict.comparison {
+                Text(comparison.contentsMatch ? L("已核对：文件内容相同") : L("已核对：文件内容不同"))
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("file-conflict-content")
+                Text(fileConflictSizeDifference(comparison.sizeDifference))
+                    .accessibilityIdentifier("file-conflict-size-difference")
+                Text(fileConflictModificationOrder(comparison.modificationOrder))
+                    .accessibilityIdentifier("file-conflict-time-order")
+            } else {
+                Text(L("文件内容尚未核实"))
+                    .accessibilityIdentifier("file-conflict-content")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fileConflictReviewActions(_ conflict: TerminalFileConflict, canReview: Bool) -> some View {
+        Button(L("定位目标"), action: files.locateFileConflict)
+            .disabled(!remoteEnabled)
+            .fixedSize()
+            .accessibilityIdentifier("file-conflict-locate")
+        Button(L("重新核对"), action: files.recheckFileConflict)
+            .disabled(!canReview)
+            .fixedSize()
+            .accessibilityIdentifier("file-conflict-recheck")
+        if conflict.comparison?.contentsMatch == true {
+            Button(L("跳过相同文件"), action: files.skipIdenticalFileConflict)
+                .disabled(!canReview)
+                .fixedSize()
+                .accessibilityIdentifier("file-conflict-skip-identical")
+        }
+    }
+
+    @ViewBuilder
+    private func fileConflictCommitActions(canOverwrite: Bool) -> some View {
+        Button(L("取消"), action: files.cancelFileConflict)
+            .keyboardShortcut(.defaultAction)
+            .fixedSize()
+            .accessibilityIdentifier("file-prompt-cancel")
+        Button(L("覆盖"), role: .destructive, action: files.confirmFileConflict)
+            .buttonStyle(.bordered)
+            .tint(.red)
+            .disabled(!canOverwrite)
+            .fixedSize()
+            .accessibilityIdentifier("file-confirm-replace")
+    }
+
     private func fileConflictEndpoint(_ title: String, endpoint: TerminalFileConflict.Endpoint,
                                       entry verified: FileEntry?, id: String) -> some View {
-        let entry = verified ?? endpoint.entry
-        let size = entry.size.map { L("\($0.formatted()) 字节") } ?? L("未知")
-        let modified = entry.modifiedUnix.map {
-            Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .standard)
+        let size = verified?.size.map { L("\($0.formatted()) 字节") } ?? L("未知")
+        let modified = verified?.modifiedUnix.flatMap { time in
+            time.isFinite ? Date(timeIntervalSince1970: time).formatted(date: .abbreviated, time: .standard) : nil
         } ?? L("未知")
         return VStack(alignment: .leading, spacing: 2) {
             Text("\(title) · \(endpoint.side.title)").fontWeight(.semibold)
-            LabeledContent(L("名称"), value: entry.name).accessibilityIdentifier("\(id)-name")
+            LabeledContent(L("名称"), value: endpoint.entry.name).accessibilityIdentifier("\(id)-name")
             LabeledContent(L("路径")) {
                 Text(endpoint.path)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .help(endpoint.path)
             }.accessibilityIdentifier("\(id)-path")
             LabeledContent(L("大小"), value: size).accessibilityIdentifier("\(id)-size")
             LabeledContent(L("修改时间"), value: modified).accessibilityIdentifier("\(id)-modified")
         }
-        .font(.caption)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
+    }
+
+    private func fileConflictSizeDifference(_ difference: TerminalFileConflict.Comparison.SizeDifference) -> String {
+        switch difference {
+        case .same: L("文件大小相同")
+        case .sourceLarger(let bytes): L("源文件大 \(bytes.formatted()) 字节")
+        case .destinationLarger(let bytes): L("目标文件大 \(bytes.formatted()) 字节")
+        case .unknown: L("大小差未知")
+        }
+    }
+
+    private func fileConflictModificationOrder(_ order: TerminalFileConflict.Comparison.ModificationOrder) -> String {
+        switch order {
+        case .same: L("修改时间相同")
+        case .sourceNewer: L("源文件较新")
+        case .destinationNewer: L("目标文件较新")
+        case .unknown: L("修改时间无法比较")
+        }
     }
 
     private func confirmation(title: String, detail: String, button: String, id: String, enabled: Bool,
