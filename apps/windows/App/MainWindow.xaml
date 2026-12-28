@@ -667,23 +667,27 @@
               Background="{StaticResource Canvas0Brush}"
               BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" ColumnSpacing="12">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="7">
-                <Ellipse x:Name="Lamp" Width="6" Height="6" Fill="{StaticResource ActionBrush}"/>
-                <TextBlock x:Name="FocusLabel" VerticalAlignment="Center" FontSize="11.5" Foreground="{StaticResource Text2Brush}"/>
-            </StackPanel>
-            <TextBlock Grid.Column="1" x:Name="CanvasInfo" FontSize="11.5" FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"
-                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-            <TextBlock Grid.Column="2" x:Name="Status" FontSize="11.5" MaxWidth="240" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Text3Brush}"
-                VerticalAlignment="Center" AutomationProperties.AutomationId="PreviewStatus"/>
-            <!-- PW09: Cover only the status text. The transfer queue must remain clickable during an alert. -->
-            <Border Grid.ColumnSpan="3" x:Name="AttentionBar" Visibility="Collapsed"
+            <Grid x:Name="FootStatus" ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                    <Ellipse x:Name="Lamp" Width="6" Height="6" Fill="{StaticResource ActionBrush}"/>
+                    <TextBlock x:Name="FocusLabel" VerticalAlignment="Center" FontSize="11.5" Foreground="{StaticResource Text2Brush}"/>
+                </StackPanel>
+                <TextBlock Grid.Column="1" x:Name="CanvasInfo" FontSize="11.5" FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"
+                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Grid.Column="2" x:Name="Status" FontSize="11.5" MaxWidth="240" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Text3Brush}"
+                    VerticalAlignment="Center" AutomationProperties.AutomationId="PreviewStatus"/>
+            </Grid>
+            <Border x:Name="AttentionBar" Visibility="Collapsed"
                     Background="{StaticResource RiskMediumBgBrush}" BorderThickness="0,1,0,0" BorderBrush="{StaticResource RiskMediumBorderBrush}"
-                    Padding="8,0" Canvas.ZIndex="3" AutomationProperties.AutomationId="AttentionBar">
+                    Padding="8,0" AutomationProperties.AutomationId="AttentionBar" AutomationProperties.LiveSetting="Polite">
                 <Grid ColumnSpacing="10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -708,12 +712,12 @@
                     <Button Grid.Column="3" x:Name="AttentionActivity" Content="活动" Click="OpenAttentionActivity"
                             MinHeight="26" Padding="8,2" AutomationProperties.AutomationId="AttentionActivityOpen"/>
                     <Button Grid.Column="4" x:Name="AttentionDismiss" Click="DismissAttention" MinHeight="26" Padding="6,2"
-                            AutomationProperties.Name="关闭提醒" ToolTipService.ToolTip="关闭提醒">
+                            AutomationProperties.AutomationId="AttentionDismiss" AutomationProperties.Name="关闭提醒" ToolTipService.ToolTip="关闭提醒">
                         <FontIcon Glyph="&#xE711;" FontSize="11"/>
                     </Button>
                 </Grid>
             </Border>
-            <Button Grid.Column="3" x:Name="WorkspaceTransfersButton" Content="传输队列"
+            <Button Grid.Column="1" x:Name="WorkspaceTransfersButton" Content="传输队列"
                     Visibility="Collapsed" Padding="8,2" VerticalAlignment="Center"
                     AutomationProperties.AutomationId="WorkspaceTransfersButton">
                 <Button.Flyout>

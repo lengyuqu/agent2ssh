@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.Windows.Storage.Pickers;
@@ -30,6 +31,7 @@ public sealed partial class MainWindow
     private CredentialStatus? credentials;
     private bool managementBusy, readingPrompts, editDialogOpen, managementDialogSubmitting;
     private Action? stopActiveManagementDialog;
+    private Action? requestCloseHostDialog;
     private int managementRead;
     private string? promptNotice;
 
@@ -402,7 +404,7 @@ public sealed partial class MainWindow
     }
 
     private async Task<bool> EditDialog(string title, string primary, FrameworkElement fields, Func<Task> apply,
-        CancellationToken ct, string? target = null)
+        CancellationToken ct, string? target = null, Func<bool>? validate = null, Func<bool>? isDirty = null)
     {
         // Two ContentDialogs on one XamlRoot crash the window inside combase (E_UNEXPECTED), so a
         // second request is refused rather than allowed to race the first. The flag is released
@@ -412,13 +414,11 @@ public sealed partial class MainWindow
         string targetText = string.IsNullOrWhiteSpace(target) ? title : target!;
         var message = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         AutomationProperties.SetAutomationId(message, "ManagementDialogMessage");
+        AutomationProperties.SetLiveSetting(message, AutomationLiveSetting.Polite);
         // A TextBlock's text is not its automation Name; publishing it as help text makes the
         // dialog body readable to a screen reader and to the window tests.
         message.RegisterPropertyChangedCallback(TextBlock.TextProperty, (sender, _) =>
             AutomationProperties.SetHelpText((TextBlock)sender!, ((TextBlock)sender!).Text));
-        var stack = new StackPanel { Spacing = 10 };
-        stack.Children.Add(fields);
-        stack.Children.Add(message);
         // In-content stop button: a footer SecondaryButton whose text changes after the dialog
         // is shown did not reliably deliver SecondaryButtonClick on WinUI 3, and this button
         // keeps a stable AutomationId while the dialog is open.
@@ -428,12 +428,21 @@ public sealed partial class MainWindow
         };
         AutomationProperties.SetAutomationId(stopWait, "ManagementDialogStopWait");
         AutomationProperties.SetName(stopWait, "停止等待");
-        stack.Children.Add(stopWait);
+        var scroller = new ScrollViewer { Content = fields, Padding = new Thickness(0, 0, 10, 0), MaxHeight = 430 };
+        var feedback = new StackPanel { Spacing = 6 };
+        feedback.Children.Add(message);
+        feedback.Children.Add(stopWait);
+        var content = new Grid { RowSpacing = 8 };
+        content.RowDefinitions.Add(new RowDefinition());
+        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        content.Children.Add(scroller);
+        Grid.SetRow(feedback, 1);
+        content.Children.Add(feedback);
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot, Title = title, PrimaryButtonText = primary, CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
-            Content = new ScrollViewer { Content = stack, Padding = new Thickness(0, 0, 10, 0), MaxHeight = 430 }
+            Content = content
         };
         // The confirmation window observes the current daemon connection even when a caller
         // passed CancellationToken.None: switching daemon/disconnecting cancels the attempt and
@@ -443,6 +452,35 @@ public sealed partial class MainWindow
         bool succeeded = false;
         CancellationTokenSource? attemptCts = null;
         int attemptSerial = 0;
+        bool confirmingDiscard = false, discardConfirmed = false;
+        Control? beforeDiscardFocus = null;
+        var keepEditing = new Button { Content = "继续编辑" };
+        var discardDraft = new Button { Content = "放弃更改" };
+        var discardPrompt = new StackPanel { Visibility = Visibility.Collapsed, Spacing = 6 };
+        if (isDirty != null)
+        {
+            var discardText = new TextBlock { Text = "主机资料有未保存的更改。", TextWrapping = TextWrapping.Wrap };
+            AutomationProperties.SetAutomationId(discardText, "ManagementDialogDiscardPrompt");
+            AutomationProperties.SetLiveSetting(discardText, AutomationLiveSetting.Polite);
+            AutomationProperties.SetAutomationId(keepEditing, "ManagementDialogKeepEditing");
+            AutomationProperties.SetAutomationId(discardDraft, "ManagementDialogDiscardDraft");
+            var discardActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            discardActions.Children.Add(keepEditing);
+            discardActions.Children.Add(discardDraft);
+            discardPrompt.Children.Add(discardText);
+            discardPrompt.Children.Add(discardActions);
+            feedback.Children.Add(discardPrompt);
+        }
+        void ContinueEditing()
+        {
+            confirmingDiscard = false;
+            discardPrompt.Visibility = Visibility.Collapsed;
+            scroller.IsEnabled = true;
+            dialog.DefaultButton = ContentDialogButton.Close;
+            dialog.IsPrimaryButtonEnabled = !needsRefresh && !lifecycle.IsCancellationRequested;
+            beforeDiscardFocus?.Focus(FocusState.Programmatic);
+            beforeDiscardFocus = null;
+        }
         void RequestStop(bool close)
         {
             if (!submitting || stopRequested) return;
@@ -463,20 +501,56 @@ public sealed partial class MainWindow
         }
         stopWait.Click += (_, _) => RequestStop(close: true);
         stopActiveManagementDialog = () => RequestStop(close: true);
-        dialog.Closing += (_, args) =>
+        if (isDirty != null)
+            requestCloseHostDialog = () => { if (CanDismiss()) dialog.Hide(); };
+        keepEditing.Click += (_, _) => ContinueEditing();
+        discardDraft.Click += (_, _) =>
         {
-            if (!submitting) return;
-            // Clicking close/Esc while a write is in flight is an alternative stop-wait path,
-            // not a silent veto: cancel the local wait, then close once the outcome is known.
-            args.Cancel = true;
-            RequestStop(close: true);
+            discardConfirmed = true;
+            dialog.Hide();
         };
-        dialog.PrimaryButtonClick += async (sender, args) =>
+        bool CanDismiss()
         {
             if (submitting)
             {
+                RequestStop(close: true);
+                return false;
+            }
+            if (succeeded || stopRequested || instanceLost || lifecycle.IsCancellationRequested || discardConfirmed ||
+                isDirty?.Invoke() != true) return true;
+            if (confirmingDiscard)
+            {
+                ContinueEditing();
+                return false;
+            }
+            confirmingDiscard = true;
+            beforeDiscardFocus = FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
+            scroller.IsEnabled = false;
+            dialog.IsPrimaryButtonEnabled = false;
+            dialog.DefaultButton = ContentDialogButton.None;
+            discardPrompt.Visibility = Visibility.Visible;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (confirmingDiscard) keepEditing.Focus(FocusState.Programmatic);
+            });
+            return false;
+        }
+        dialog.Closing += (_, args) => args.Cancel = !CanDismiss();
+        dialog.PrimaryButtonClick += async (sender, args) =>
+        {
+            if (submitting || confirmingDiscard || needsRefresh || lifecycle.IsCancellationRequested)
+            {
                 args.Cancel = true;
                 return;
+            }
+            if (validate != null)
+            {
+                message.Text = "";
+                if (!validate())
+                {
+                    args.Cancel = true;
+                    return;
+                }
             }
             var deferral = args.GetDeferral();
             args.Cancel = true;
@@ -627,6 +701,7 @@ public sealed partial class MainWindow
         {
             managementDialogSubmitting = false;
             stopActiveManagementDialog = null;
+            requestCloseHostDialog = null;
             editDialogOpen = false;
         }
     }
@@ -692,8 +767,12 @@ public sealed partial class MainWindow
 
     private static int Port(TextBox input)
     {
-        if (!ushort.TryParse(input.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out ushort port) || port == 0)
-            throw new ArgumentException("端口须为 1 到 65535 的整数");
+        if (!TryPort(input, out ushort port)) throw new ArgumentException(InvalidPortMessage);
         return port;
     }
+
+    private const string InvalidPortMessage = "端口须为 1 到 65535 的整数";
+
+    private static bool TryPort(TextBox input, out ushort port) =>
+        ushort.TryParse(input.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out port) && port > 0;
 }

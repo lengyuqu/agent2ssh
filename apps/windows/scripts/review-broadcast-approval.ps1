@@ -1,5 +1,6 @@
 
 # PW17 high-risk approval: all four outcomes must be observable and must send nothing on refusal.
+. "$PSScriptRoot/wux-approval-reminder-view.ps1"
 #
 # The fixture's default policy lets low-risk commands through, so this installs a policy that
 # forces approval for one synthetic marker, drives each outcome, and checks the terminals
@@ -85,6 +86,8 @@ requires_approval = true
     # Without it, "only approve ids seen after the batch started" could still sweep up anything
     # else that appeared at the same moment.
     $decoyCmd = "echo bwauth-decoy-$([Guid]::NewGuid().ToString('N').Substring(0,6))"
+    Activate-TestWindow
+    (Get-Control Input).SetFocus()
     $decoyJob = Start-Job -ScriptBlock {
         param($base, $token, $targets, $cmd)
         try {
@@ -101,6 +104,7 @@ requires_approval = true
     }
     Write-Host "BA decoy raised: $($null -ne $decoy) id=$(if($decoy){$decoy.id})"
     Assert-View ($null -ne $decoy) 'BA: the decoy approval never appeared, so the isolation check cannot run'
+    Assert-WuxApprovalReminder
     # Give the decoy a moment to settle into the list before the batch snapshot is taken.
     Start-Sleep -Milliseconds 800
     # ① approved

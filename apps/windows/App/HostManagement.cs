@@ -5,7 +5,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 
 namespace Agent2SSHNative;
 
@@ -35,6 +37,9 @@ public sealed partial class MainWindow
         private readonly PasswordBox input;
         internal StackPanel View { get; }
         internal bool Changed => Selected(mode) != "keep";
+        internal PasswordBox Input => input;
+        internal string? MissingReplacement => Selected(mode) == "replace" && input.Password.Length == 0
+            ? $"请输入{input.Header}" : null;
 
         internal SecretChange(string id, string heading)
         {
@@ -60,6 +65,45 @@ public sealed partial class MainWindow
                 "replace" => throw new ArgumentException($"请输入{input.Header}"),
                 _ => null
             };
+        }
+    }
+
+    private sealed class HostFormField
+    {
+        private readonly Func<string?> validate;
+        private readonly TextBlock error = new()
+        {
+            TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed,
+            Foreground = (Brush)Application.Current.Resources["RiskHighBrush"]
+        };
+        internal Control Input { get; }
+        internal StackPanel View { get; }
+
+        internal HostFormField(FrameworkElement view, Control input, Func<string?> validate)
+        {
+            this.validate = validate;
+            Input = input;
+            AutomationProperties.SetAutomationId(error, AutomationProperties.GetAutomationId(input) + "Error");
+            AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite);
+            View = Form(view, error);
+            View.Spacing = 4;
+            if (input is TextBox text) text.TextChanged += (_, _) => RefreshError();
+            if (input is PasswordBox password) password.PasswordChanged += (_, _) => RefreshError();
+            input.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => RefreshError());
+        }
+
+        private void RefreshError()
+        {
+            if (error.Visibility == Visibility.Visible) Validate();
+        }
+
+        internal bool Validate()
+        {
+            string? reason = validate();
+            error.Text = reason ?? "";
+            error.Visibility = reason == null ? Visibility.Collapsed : Visibility.Visible;
+            AutomationProperties.SetHelpText(Input, error.Text);
+            return reason == null;
         }
     }
 
@@ -121,8 +165,36 @@ public sealed partial class MainWindow
         var password = new SecretChange("HostPassword", "SSH 密码");
         var passphrase = new SecretChange("HostPassphrase", "持久私钥口令");
         var (vault, clearUnlock) = InlineVault(source, vaultTask.Result, ct);
-        var fields = Form(alias, address, user, port, group, proxy, jump, keyField, managed,
-            vault, password.View, passphrase.View, tags, env, role, owner, init, risk, ai);
+        var aliasField = new HostFormField(alias, alias, () => Optional(alias) == null ? "请输入别名" : null);
+        var addressField = new HostFormField(address, address, () => Optional(address) == null ? "请输入主机地址" : null);
+        var portField = new HostFormField(port, port, () => Optional(port) == null || TryPort(port, out _) ? null : InvalidPortMessage);
+        var passwordField = new HostFormField(password.View, password.Input, () => password.MissingReplacement);
+        var passphraseField = new HostFormField(passphrase.View, passphrase.Input, () => passphrase.MissingReplacement);
+        var fields = Form(aliasField.View, addressField.View, user, portField.View, group, proxy, jump, keyField, managed,
+            vault, passwordField.View, passphraseField.View, tags, env, role, owner, init, risk, ai);
+        HostFormField[] validated = [aliasField, addressField, portField, passwordField, passphraseField];
+        bool Validate()
+        {
+            HostFormField? first = null;
+            foreach (var field in validated)
+                if (!field.Validate()) first ??= field;
+            if (first == null) return true;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                first.Input.Focus(FocusState.Programmatic);
+                first.View.StartBringIntoView();
+            });
+            return false;
+        }
+
+        TextBox[] textFields = [alias, address, user, port, keyPath, tags, env, role, owner, init];
+        ComboBox[] choiceFields = [group, proxy, jump, risk];
+        var initialText = textFields.Select(field => field.Text).ToArray();
+        var initialChoices = choiceFields.Select(Selected).ToArray();
+        bool? initialAi = ai.IsChecked;
+        bool IsDirty() => !textFields.Select(field => field.Text).SequenceEqual(initialText, StringComparer.Ordinal) ||
+            !choiceFields.Select(Selected).SequenceEqual(initialChoices, StringComparer.Ordinal) ||
+            ai.IsChecked != initialAi || password.Changed || passphrase.Changed;
         // A conflict is detected inside the dialog (the daemon answers 409) but explained after it
         // closes: a second ContentDialog cannot open while the first is still up.
         HostEntry? conflicted = null;
@@ -172,7 +244,7 @@ public sealed partial class MainWindow
                     RebuildList();
                     HostList.SelectedItem = HostList.Items.OfType<Item>().FirstOrDefault(item => item.Host.Name == saved.Name);
                 }
-            }, ct);
+            }, ct, validate: Validate, isDirty: IsDirty);
         }
         finally
         {

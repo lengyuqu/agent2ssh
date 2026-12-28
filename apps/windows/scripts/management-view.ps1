@@ -1,4 +1,5 @@
 # Loaded by test-view.ps1 with a real window and test-pty.ps1's isolated daemon.
+. "$PSScriptRoot/wux-host-form-view.ps1"
 
 function Read-ManagementFixture([string]$route) {
     $token = (Get-Content -Raw -LiteralPath "$env:AGENT2SSH_CONFIG_DIR/daemon.token").Trim()
@@ -129,7 +130,9 @@ function Test-ManagementView {
     $fixture = Get-Content -Raw -LiteralPath "$dir/management-fixture.json" | ConvertFrom-Json
     $plain = Join-Path $dir 'client'
     $encrypted = Join-Path $dir 'encrypted-client'
+    Test-WuxNewHostForm
     Add-ManagementHost 'w6-direct' $fixture.sshPort $fixture.sshUser $plain
+    Test-WuxEditHostForm 'w6-direct'
     Native-ExecProof 'w6-direct' 'w6-first'
     Write-Host 'PASS first host created from an empty directory and used through real OpenSSH PTY'
 
