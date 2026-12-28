@@ -23,6 +23,13 @@ function Test-BroadcastApprovalPaths {
     # A policy that forces approval for commands containing the marker only.
     $policyPath = Join-Path $env:AGENT2SSH_CONFIG_DIR 'approval_policies.toml'
     @"
+# Only the expiry probe needs a lifetime shorter than its HTTP deadline.
+[[policies]]
+name = "audit-broadcast-expiry"
+command_pattern = "*bwauth-exp-*"
+requires_approval = true
+ttl_secs = 5
+
 [[policies]]
 name = "audit-broadcast-approval"
 command_pattern = "*bwauth*"
@@ -221,6 +228,7 @@ requires_approval = true
     # ③ expired — an approval that times out must send nothing either. A failed or malformed
     # response is NOT a zero-send: it must fail, because it proves nothing about the outcome.
     $mark3 = "bwauth-exp-$([Guid]::NewGuid().ToString('N').Substring(0,6))"
+    $seen3 = @(@(Api 'approvals') | ForEach-Object { $_.id })
     $job3 = Start-Job -ScriptBlock {
         param($base, $token, $targets, $cmd)
         try {
@@ -232,10 +240,11 @@ requires_approval = true
             [pscustomobject]@{ Ok = $false; Status = -1; Body = $_.Exception.Message }
         }
     } -ArgumentList $base, $token, $targets, "echo $mark3"
-    $seen3 = @(@(Api 'approvals') | ForEach-Object { $_.id })
     $pending3 = $null
     for ($i = 0; $i -lt 60; $i++) {
-        $fresh = @(Api 'approvals') | Where-Object { $_.status -eq 'pending' -and $seen3 -notcontains $_.id }
+        $fresh = @(Api 'approvals') | Where-Object {
+            $_.status -eq 'pending' -and $seen3 -notcontains $_.id -and $_.command -like "*$mark3*"
+        }
         $pending3 = if ($fresh.Count -gt 0) { $fresh[0] } else { $null }
         if ($pending3) { break }
         Start-Sleep -Milliseconds 300
