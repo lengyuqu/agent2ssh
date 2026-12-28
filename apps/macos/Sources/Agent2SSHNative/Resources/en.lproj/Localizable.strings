@@ -5292,3 +5292,8 @@
 "请输入有效的目录路径" = "Enter a valid folder path";
 "返回原目录" = "Return to Previous Folder";
 "放弃主机草稿？" = "Discard host draft?";
+"批准决定提交失败" = "Approval submission failed";
+"批准决定结果待核对" = "Approval result unconfirmed";
+"拒绝决定提交失败" = "Denial submission failed";
+"拒绝决定结果待核对" = "Denial result unconfirmed";
+"查看审批记录" = "View Approval Record";
