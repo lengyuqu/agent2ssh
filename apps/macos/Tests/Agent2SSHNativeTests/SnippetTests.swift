@@ -350,7 +350,10 @@ import Testing
     // Settings page.
     let window = try repairSource("Agent2SSHNative.swift")
     #expect(window.contains("SnippetsSettingsView(workspace: workspace)"))
-    #expect(window.contains("case .snippets: (L(\"命令片段\"),") || window.contains("Label(L(\"命令片段\""))
+    #expect(SettingsGroup.allCases.flatMap(\.sections).filter { $0 == .snippets }.count == 1)
+    #expect(SettingsView.isSectionAvailable(.snippets, for: Workspace()))
+    #expect(SettingsView.meta(for: .snippets, language: .zhHans).title == "命令片段")
+    #expect(SettingsView.meta(for: .snippets, language: .en).title == "Command Snippets")
     // Terminal toolbar menu, inside the existing tools row.
     let page = try repairSource("Views/TerminalPage.swift")
     #expect(page.contains("SnippetMenu(workspace: workspace"))

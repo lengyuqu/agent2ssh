@@ -432,7 +432,16 @@ struct MainWindow: View {
             if !request.openTerminal { revealSidebarForNavigation() }
         }
         lifecycle?.showMainWindow()
-        if request.openTerminal { source.terminal?.focus() }
+        if request.openTerminal, let session = source.terminal {
+            session.focus()
+            // The wizard can still own focus until its window finishes closing.
+            DispatchQueue.main.async {
+                guard source.isPresentedService, source.terminal === session,
+                      let window = session.view.window, window.isKeyWindow,
+                      window.firstResponder === window, window.attachedSheet == nil else { return }
+                session.focus()
+            }
+        }
     }
 
     private var localBody: some View {
@@ -1584,6 +1593,7 @@ struct SettingsView: View {
             }
             .nativeSidebarTheme()
             .navigationSplitViewColumnWidth(min: 185, ideal: 205, max: 240)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings-sidebar")
         } detail: {
             detailView(for: workspace.settingsSection)
@@ -1624,34 +1634,36 @@ struct SettingsView: View {
             .scrollContentBackground(NativeAppColors.palette == nil ? .automatic : .hidden)
         } else {
             let results = searchResults
-            List {
-                if results.isEmpty {
-                    Text(L("没有匹配的设置"))
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("settings-search-empty")
-                }
-                ForEach(results) { result in
-                    let info = Self.meta(for: result.section)
-                    Button { navigate(to: result.section, target: result.target) } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(result.target?.title ?? info.title)
-                                if result.target != nil {
-                                    Text(info.title).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        } icon: {
-                            Image(systemName: info.icon)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 5) {
+                    if results.isEmpty {
+                        Text(L("没有匹配的设置"))
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("settings-search-empty")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("settings-search-result-\(result.id)")
+                    ForEach(results) { result in
+                        let info = Self.meta(for: result.section)
+                        Button { navigate(to: result.section, target: result.target) } label: {
+                            Label {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(result.target?.title ?? info.title)
+                                    if result.target != nil {
+                                        Text(info.title).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            } icon: {
+                                Image(systemName: info.icon)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, 3)
+                        .accessibilityIdentifier("settings-search-result-\(result.id)")
+                    }
                 }
+                .padding(12)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(NativeAppColors.palette == nil ? .automatic : .hidden)
         }
     }
 
