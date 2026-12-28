@@ -10,6 +10,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 
 ### Native desktop
 - The macOS native client now reports 0.7.3. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.
+- macOS 0.7.3 simplifies the two file panes and explains session counts. The overview lists recent SSH connection failures separately. Playbook history links to the editor, execution screens put technical details behind a disclosure, and quit prompts itemize what can be restored.
 - macOS 0.7.2 adds settings search, a first-connection workflow and field-level port feedback. The host list can reveal the active terminal without losing filters, and the service switcher stays hidden until a remote service is registered.
 - On macOS, the focus shortcut restores the previous layout. Terminal status follows language changes, close prompts support safe keyboard cancellation, and SFTP conflicts show both files before overwriting.
 - macOS checks the active SSH pane before execution, requires review of hidden or restored batch targets and protects unsaved host edits. Transfer summaries show both endpoints. Failed directory changes preserve the last successful listing and label its path.
