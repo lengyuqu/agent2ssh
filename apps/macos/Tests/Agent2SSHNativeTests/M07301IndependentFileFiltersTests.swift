@@ -82,7 +82,8 @@ struct M07301IndependentFileFiltersTests {
 
         let previousTable = IndependentFileTable(model: pane, other: other, drag: IndependentFileDragSession(),
             id: "fixture", entries: pane.visibleEntries, selection: [], location: pane.currentLocation).makeCoordinator()
-        let folderIndex = try #require(pane.visibleEntries.firstIndex(where: \.isDirectory))
+        let firstFolder = pane.visibleEntries.firstIndex { $0.isDirectory }
+        let folderIndex = try #require(firstFolder)
         pane.navigate(to: "/missing")
         try await independentFilesUntil { pane.directoryFailure != nil }
         pane.browser.filter = "unmatched"
