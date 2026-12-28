@@ -216,7 +216,11 @@ struct MainWindow: View {
 
     private var showsRail: Bool { layout.mode != .focus || focusToolsOpen }
 
-    private var railWidth: CGFloat { showsRail ? WorkbenchRail.width(for: layout.mode) : 0 }
+    private var railMode: LayoutMode {
+        layout.mode == .focus && focusToolsOpen ? .compact : layout.mode
+    }
+
+    private var railWidth: CGFloat { WorkbenchRail.width(for: railMode) }
 
     private var windowPolicy: LayoutWindowPolicy {
         LayoutWindowPolicy(width: max(0, windowWidth - railWidth))
@@ -510,7 +514,7 @@ struct MainWindow: View {
                           openMcpOperations: { openCommandPalette(mcpDirectory: true) },
                           relatedNavigation: relatedNavigation, focusToolsOpen: focusToolsOpen,
                           toggleFocusTools: { focusToolsOpen.toggle() },
-                          terminalTabs: headerTabs, openTasks: showTasks)
+                          terminalTabs: headerTabs)
             }
             if remote || (!sidebarVisible && !sidebarOverlayShown && showsRail) {
                 RemoteWorkflowPicker(local: workspace, showFileButton: remote,
@@ -1127,21 +1131,19 @@ struct MainWindow: View {
     /// the identity: a closed pane reports why instead of opening a new
     /// session under the same alias.
     private func locate(_ session: TerminalSession) {
-        page = .terminal
-        workspace.tabs.displayed = true
-        guard workspace.tabs.containing(session) != nil else {
+        guard workspace.isPresentedService, workspace.tabs.containing(session) != nil else {
             workspace.noteAction(L("发起这次传输的窗格已关闭，任务结果保留在原连接上。"))
             return
         }
+        page = .terminal
+        workspace.tabs.displayed = true
         workspace.selectTerminal(session)
     }
 
     @ViewBuilder private var content: some View {
         HStack(spacing: 0) {
             if showsRail {
-                WorkbenchRail(page: railPage, mode: layout.mode, credentialsWaiting: credentialsWaiting)
-                    .frame(width: railWidth)
-                    .overlay(alignment: .trailing) { Divider() }
+                WorkbenchRail(page: railPage, mode: railMode, credentialsWaiting: credentialsWaiting)
             }
             if sidebarVisible {
                 HostSidebar(workspace: workspace, action: $hostAction, open: open, layout: layout,

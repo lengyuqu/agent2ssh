@@ -46,7 +46,6 @@ struct TopChrome: View {
     var focusToolsOpen = false
     var toggleFocusTools: () -> Void = {}
     var terminalTabs: AnyView? = nil
-    var openTasks: () -> Void = {}
     @State private var gatePopoverOpen = false
 
     private var mode: LayoutMode { layout.mode }
@@ -104,33 +103,10 @@ struct TopChrome: View {
     }
 
     private var focusTarget: some View {
-        HStack(spacing: 6) {
-            Image(systemName: page.icon)
-                .accessibilityHidden(true)
-            if page == .terminal, let session = workspace.terminal {
-                Text(session.title)
-                    .fontWeight(.semibold)
-                    .truncationMode(.middle)
-                    .help(session.address)
-                    .accessibilityIdentifier("terminal-host")
-                Text(session.status)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("terminal-status")
-                if session.recordingId != nil && !session.isClosed {
-                    Image(systemName: "record.circle")
-                        .foregroundStyle(.red)
-                        .help(L("录制中"))
-                        .accessibilityLabel(L("录制中"))
-                }
-            } else {
-                Text(page.title).fontWeight(.semibold)
-                Text(workspace.available ? L("本地服务已连接") : workspace.status)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("daemon-status")
-            }
-        }
-        .font(.system(size: 12))
-        .lineLimit(1)
+        Label(page.title, systemImage: page.icon)
+            .font(.callout.weight(.medium))
+            .lineLimit(1)
+            .accessibilityIdentifier("focus-current-module")
     }
 
     @ViewBuilder private var relatedMenu: some View {

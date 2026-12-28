@@ -702,7 +702,7 @@ struct RemoteWorkflowView: View {
             .disabled(!workspace.supportsTerminalFiles || workspace.terminal == nil)
             .accessibilityIdentifier("remote-workflow-files")
             Button(L("执行命令…"), systemImage: "play.rectangle") {
-                workspace.execution.launch(host: workspace.selected ?? workspace.hosts.first?.name)
+                workspace.execution.launchFromConsole(terminalPageDisplayed: page == .terminal)
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(!workspace.available || (workspace.hosts.isEmpty && !workspace.supportsShared("remote.workflow.advanced")))
@@ -773,7 +773,8 @@ struct RemoteWorkflowView: View {
         Menu(activityMenuTitle, systemImage: "waveform.path") {
             ForEach([NavigationModule.dashboard, .activity, .topology]) { module in
                 Button(module.title, systemImage: module.icon) {
-                    navigateModule(ModuleNavigationRequest(module: module, scope: navigationScope))
+                    let request = ModuleNavigationRequest(module: module, scope: navigationScope)
+                    ModuleNavigationInput.afterMenuTracking { navigateModule(request) }
                 }
                 .disabled(!module.isAvailable(in: workspace))
                 .accessibilityIdentifier("remote-workflow-\(module.id)")
