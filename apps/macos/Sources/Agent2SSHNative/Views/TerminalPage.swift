@@ -46,6 +46,7 @@ struct TerminalPage: View {
     let open: (String, Bool) -> Void
     let search: () -> Void
     let newTab: () -> Void
+    var tabsInToolbar = false
     @GestureState private var drawerDrag = 0.0
 
     private var density: LayoutDensity { layout.mode.density }
@@ -63,7 +64,7 @@ struct TerminalPage: View {
         VStack(spacing: 0) {
             if let tab = workspace.tabs.currentTab {
                 let session = tab.active
-                if layout.mode != .focus {
+                if !tabsInToolbar && layout.mode != .focus {
                     TerminalTabBar(workspace: workspace, layout: layout, action: $action,
                                    open: open, search: search, newTab: newTab)
                 }
@@ -325,43 +326,64 @@ struct TerminalPage: View {
     }
 }
 
-/// The tab strip, prominent new-terminal menu and terminal tools share one
-/// always-visible row so session creation and core controls are never folded away.
-private struct TerminalTabBar: View {
+private struct TerminalTabBarInToolbarKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var terminalTabBarInToolbar: Bool {
+        get { self[TerminalTabBarInToolbarKey.self] }
+        set { self[TerminalTabBarInToolbarKey.self] = newValue }
+    }
+}
+
+/// The window supplies the title bar placement. The standalone row is used
+/// when the window does not host the terminal tabs in its title bar.
+struct TerminalTabBar: View {
     let workspace: Workspace
     @Bindable var layout: LayoutPreferences
     @Binding var action: HostAction?
     let open: (String, Bool) -> Void
     let search: () -> Void
     let newTab: () -> Void
+    @Environment(\.terminalTabBarInToolbar) private var inToolbar
+    @Environment(\.colorScheme) private var colorScheme
     @State private var renaming: TerminalTab?
     @State private var tabDrag = TerminalTabDrag()
     @State private var dropTarget: UUID?
 
-    private var density: LayoutDensity { layout.mode.density }
+    private var density: LayoutDensity { inToolbar ? .compact : layout.mode.density }
     private var rowHeight: CGFloat { density.tabHeight + 4 }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 3) {
-                    ForEach(workspace.tabs.tabs) { item in
-                        tab(item)
-                    }
-                }
+        HStack(alignment: inToolbar ? .center : .bottom, spacing: 6) {
+            if inToolbar {
+                newTerminalMenu
                 tabScroll
+                    .frame(minWidth: 105)
+                tools
+                    .fixedSize(horizontal: true, vertical: false)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 3) {
+                        ForEach(workspace.tabs.tabs) { item in
+                            tab(item)
+                        }
+                    }
+                    tabScroll
+                }
+                newTerminalMenu
+                    .padding(.bottom, 3)
+                Spacer(minLength: 6)
+                Divider().frame(height: 16).padding(.bottom, 6)
+                tools
+                    .padding(.bottom, 5)
             }
-            newTerminalMenu
-                .padding(.bottom, 3)
-            Spacer(minLength: 6)
-            Divider().frame(height: 16).padding(.bottom, 6)
-            tools
-                .padding(.bottom, 5)
         }
-        .padding(.horizontal, 8)
-        .frame(height: rowHeight, alignment: .bottom)
-        .background(NativeAppColors.color(\.sidebar, fallback: Color(red: 0.12, green: 0.135, blue: 0.155)))
-        .environment(\.colorScheme, .dark)
+        .padding(.horizontal, inToolbar ? 0 : 8)
+        .frame(height: rowHeight, alignment: inToolbar ? .center : .bottom)
+        .background(inToolbar ? .clear : NativeAppColors.color(\.sidebar, fallback: Color(red: 0.12, green: 0.135, blue: 0.155)))
+        .environment(\.colorScheme, inToolbar ? colorScheme : .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("terminal-tab-bar")
         .sheet(item: $renaming, onDismiss: { workspace.terminal?.focus() }) { tab in
@@ -431,7 +453,7 @@ private struct TerminalTabBar: View {
                 }
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
             }
-            .foregroundStyle(Color.white)
+            .foregroundStyle(inToolbar ? Color.primary : Color.white)
             .padding(.horizontal, density == .compact ? 7 : 9)
             .frame(height: density.tabHeight - 6)
             .background(Color.accentColor.opacity(0.28), in: RoundedRectangle(cornerRadius: 6))
@@ -474,55 +496,75 @@ private struct TerminalTabBar: View {
                 SnippetMenu(workspace: workspace, pageDisplayed: workspace.tabs.displayed)
             }
             filesButton
-            Button(L("命令块"), systemImage: "square.stack") {
-                workspace.terminal?.openCommandPanel(.blocks)
+            if !inToolbar {
+                commandBlocksButton
+                commandHistoryButton
             }
-            .disabled(workspace.terminal == nil)
-            .help(L("命令块"))
-            .accessibilityIdentifier("open-terminal-command-blocks")
-            Button(L("搜索命令历史"), systemImage: "clock.arrow.circlepath") {
-                workspace.terminal?.openCommandPanel(.history)
-            }
-            .disabled(workspace.terminal == nil)
-            .help(L("搜索命令历史 · Control-R"))
-            .accessibilityIdentifier("open-terminal-command-history")
-            Menu {
-                Button(L("命名当前标签页…")) { renaming = workspace.tabs.currentTab }
-                    .accessibilityIdentifier("rename-current-tab")
-                if let current = workspace.tabs.currentTab {
-                    tabMoveActions(for: current, showUnavailable: true)
-                }
-                Divider()
-                // PM17: one command to several already-connected terminals.
-                // A sheet, not a resident toolbar, and not a keyboard mode.
-                if workspace.remoteServiceName == nil || workspace.remoteOperationsSupported {
-                    Button(L("广播到已连接终端…"), systemImage: "antenna.radiowaves.left.and.right") {
-                        workspace.openBroadcast()
-                    }
-                    .disabled(workspace.broadcastCandidates().count < 2)
-                    .help(workspace.broadcastCandidates().count < 2
-                          ? L("至少需要两个已连接的终端")
-                          : L("向多个已连接的终端各发送一条命令"))
-                    .accessibilityIdentifier("open-broadcast")
-                    Divider()
-                }
-                ForEach(workspace.tabs.tabs) { tab in
-                    Button {
-                        workspace.selectTab(tab)
-                    } label: {
-                        Label("\(tab.title)  ·  \(tab.address)",
-                              systemImage: workspace.tabs.currentTab === tab ? "checkmark" : "terminal")
-                    }
-                }
-            } label: {
-                Image(systemName: "chevron.down")
-            }
-            .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-            .help(L("全部终端标签页"))
-            .accessibilityIdentifier("terminal-list")
+            terminalList
         }
         .buttonStyle(.plain).labelStyle(.iconOnly)
         .font(.system(size: 12))
+    }
+
+    private var commandBlocksButton: some View {
+        Button(L("命令块"), systemImage: "square.stack") {
+            workspace.terminal?.openCommandPanel(.blocks)
+        }
+        .disabled(workspace.terminal == nil)
+        .help(L("命令块"))
+        .accessibilityIdentifier("open-terminal-command-blocks")
+    }
+
+    private var commandHistoryButton: some View {
+        Button(L("搜索命令历史"), systemImage: "clock.arrow.circlepath") {
+            workspace.terminal?.openCommandPanel(.history)
+        }
+        .disabled(workspace.terminal == nil)
+        .help(L("搜索命令历史 · Control-R"))
+        .accessibilityIdentifier("open-terminal-command-history")
+    }
+
+    private var terminalList: some View {
+        let title = inToolbar ? L("更多终端操作") : L("全部终端标签页")
+        return Menu {
+            if inToolbar {
+                commandBlocksButton.labelStyle(.titleAndIcon)
+                commandHistoryButton.labelStyle(.titleAndIcon)
+                Divider()
+            }
+            Button(L("命名当前标签页…")) { renaming = workspace.tabs.currentTab }
+                .accessibilityIdentifier("rename-current-tab")
+            if let current = workspace.tabs.currentTab {
+                tabMoveActions(for: current, showUnavailable: true)
+            }
+            Divider()
+            // Keep broadcast on the existing sheet and selection path.
+            if workspace.remoteServiceName == nil || workspace.remoteOperationsSupported {
+                Button(L("广播到已连接终端…"), systemImage: "antenna.radiowaves.left.and.right") {
+                    workspace.openBroadcast()
+                }
+                .disabled(workspace.broadcastCandidates().count < 2)
+                .help(workspace.broadcastCandidates().count < 2
+                      ? L("至少需要两个已连接的终端")
+                      : L("向多个已连接的终端各发送一条命令"))
+                .accessibilityIdentifier("open-broadcast")
+                Divider()
+            }
+            ForEach(workspace.tabs.tabs) { tab in
+                Button {
+                    workspace.selectTab(tab)
+                } label: {
+                    Label("\(tab.title)  ·  \(tab.address)",
+                          systemImage: workspace.tabs.currentTab === tab ? "checkmark" : "terminal")
+                }
+            }
+        } label: {
+            Image(systemName: inToolbar ? "ellipsis" : "chevron.down")
+        }
+        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("terminal-list")
     }
 
     private var filesButton: some View {
@@ -537,7 +579,7 @@ private struct TerminalTabBar: View {
         let help = hasReopenableDraft ? TerminalSession.FileAvailability.available.help : availability.help
         // The enclosing hit area can show the reason even when the button is disabled.
         return HStack(spacing: 0) {
-            Button(open ? L("收起文件") : L("打开文件"), systemImage: open ? "folder.fill" : "folder") {
+            Button(open ? L("关闭终端文件面板") : L("打开文件面板"), systemImage: open ? "folder.fill" : "folder") {
                 layout.set(.files, shown: !open)
                 if open { workspace.terminal?.focus() }
             }
@@ -658,8 +700,9 @@ private struct TerminalTabBar: View {
                 .frame(minWidth: 66, maxWidth: 168, minHeight: density.tabHeight - 6, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .foregroundStyle(NativeAppColors.color(\.sidebarText,
-                                                   fallback: active ? Color.white : Color.white.opacity(0.78)))
+            .foregroundStyle(inToolbar ? (active ? Color.primary : .secondary)
+                             : NativeAppColors.color(\.sidebarText,
+                                                     fallback: active ? Color.white : Color.white.opacity(0.78)))
             .accessibilityLabel(tab.stripTitle)
             .accessibilityValue(summary)
             .accessibilityIdentifier("tab-\(tab.originHost)-\(tab.originNumber)")
@@ -686,9 +729,9 @@ private struct TerminalTabBar: View {
             .help(L("关闭 \(tab.stripTitle)"))
         }
         .padding(.leading, 10).padding(.trailing, 4)
-        .background(active ? NativeAppColors.color(\.selection, fallback: Color(red: 0.055, green: 0.067, blue: 0.086))
-                           : Color.white.opacity(0.055),
-                    in: UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8))
+        .background(tabBackground(active: active),
+                    in: UnevenRoundedRectangle(topLeadingRadius: 8, bottomLeadingRadius: inToolbar ? 8 : 0,
+                                               bottomTrailingRadius: inToolbar ? 8 : 0, topTrailingRadius: 8))
         .overlay(alignment: .top) {
             if dropTarget == tab.id || active {
                 Capsule().fill(NativeAppColors.sidebarAccent)
@@ -707,6 +750,14 @@ private struct TerminalTabBar: View {
             Divider()
             Button(L("关闭此标签页")) { workspace.requestCloseTab(tab) }
         }
+    }
+
+    private func tabBackground(active: Bool) -> Color {
+        if inToolbar {
+            return active ? NativeAppColors.selected(fallback: .accentColor.opacity(0.15)) : .primary.opacity(0.055)
+        }
+        return active ? NativeAppColors.color(\.selection, fallback: Color(red: 0.055, green: 0.067, blue: 0.086))
+                      : Color.white.opacity(0.055)
     }
 
     private func cancelTabDrag() {
