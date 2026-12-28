@@ -1,6 +1,35 @@
 import AppKit
 import SwiftUI
 
+struct HostSidebarFilterState {
+    struct Settings: Equatable {
+        var query = ""
+        var attributes = HostAttributeFilter()
+        var expanded = false
+        var revealedGroup: String?
+    }
+
+    var current = Settings()
+    private(set) var saved: Settings?
+
+    mutating func suspend(revealing group: String?) {
+        if saved == nil { saved = current }
+        current = Settings(revealedGroup: group)
+    }
+
+    mutating func restore() {
+        guard let saved else { return }
+        current = saved
+        self.saved = nil
+    }
+
+    func hiddenTerminalHost(_ active: Host?, in results: HostDirectory) -> Host? {
+        guard let active, HostDirectory.isFiltering(query: current.query, attributeFilter: current.attributes),
+              !results.matches.contains(where: { $0.name == active.name }) else { return nil }
+        return active
+    }
+}
+
 struct HostSidebar: View {
     @Bindable var workspace: Workspace
     @Environment(\.openSettings) private var openSettings
@@ -9,18 +38,16 @@ struct HostSidebar: View {
     @Bindable var layout: LayoutPreferences
     var compact = false
     var onSearchFocusChange: (Bool) -> Void = { _ in }
-    @State private var search = ""
-    @State private var revealedGroup: String?
+    @State private var filters = HostSidebarFilterState()
+    private var search: String { filters.current.query }
+    private var filter: HostAttributeFilter { filters.current.attributes }
+    private var revealedGroup: String? { filters.current.revealedGroup }
     @State private var scrollRequest: Workspace.HostReveal?
     private var foldedGroups: Set<String> {
         var groups = layout.profile.foldedGroups
         if let revealedGroup { groups.remove(revealedGroup) }
         return groups
     }
-    /// The temporary attribute filter. Deliberately `@State` only: it is never
-    /// written to preferences, unlike the display-field choice below.
-    @State private var filter = HostAttributeFilter()
-    @State private var filterExpanded = false
     /// Which optional host attributes the rows show. Persisted under its own
     /// key in `HostDisplayPreferences`, separate from the temporary filter.
     @State private var displayPreferences = HostDisplayPreferences.load()
@@ -54,8 +81,10 @@ struct HostSidebar: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Text(L("主机")).font(.headline)
-                Text(results.matches.count.formatted()).font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("host-match-count")
+                if !workspace.hosts.isEmpty {
+                    Text(results.matches.count.formatted()).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("host-match-count")
+                }
                 Spacer()
                 if workspace.canImportHosts || workspace.canImportNetcatty {
                     // One import menu rather than two buttons: the two
@@ -79,20 +108,23 @@ struct HostSidebar: View {
                 if workspace.canWriteHosts {
                     Button(L("新增主机"), systemImage: "plus") { action = .create }
                         .help(L("新增主机")).accessibilityIdentifier("host-create")
-                    // Batch selection is an explicit mode, never a modifier
-                    // the user has to discover.
-                    Button(selecting ? L("完成选择") : L("选择主机"),
-                           systemImage: selecting ? "checkmark.circle.fill" : "checklist") {
-                        toggleSelecting()
+                    if !workspace.hosts.isEmpty {
+                        Button(selecting ? L("完成选择") : L("选择主机"),
+                               systemImage: selecting ? "checkmark.circle.fill" : "checklist") {
+                            toggleSelecting()
+                        }
+                        .help(selecting ? L("退出多选") : L("选择多台主机以批量操作"))
+                        .accessibilityIdentifier("host-select-toggle")
                     }
-                    .help(selecting ? L("退出多选") : L("选择多台主机以批量操作"))
-                    .accessibilityIdentifier("host-select-toggle")
                 }
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless)
             .padding(.horizontal, 12).padding(.vertical, compact ? 6 : 10)
-            searchField(results)
-            filterBar(results)
+            if !workspace.hosts.isEmpty {
+                searchField
+                filterBar()
+                filterContext(results)
+            }
             if results.sections.isEmpty {
                 emptyState(results)
                 Spacer()
@@ -113,7 +145,7 @@ struct HostSidebar: View {
             // The batch bar replaces the single-host actions while picking: two
             // action panels at once would make "which host does this apply to"
             // ambiguous, which is the whole question a batch has to answer.
-            if selecting {
+            if selecting && !workspace.hosts.isEmpty {
                 Divider()
                 batchBar(results)
             } else if let selected = workspace.selected, let host = results.matches.first(where: { $0.name == selected }) {
@@ -127,23 +159,22 @@ struct HostSidebar: View {
                   workspace.presentedHostRevealID != request.id, request.alias == workspace.selected,
                   let host = workspace.hosts.first(where: { $0.name == request.alias }) else { return }
             workspace.presentedHostRevealID = request.id
-            if !directory.matches.contains(where: { $0.name == request.alias }) {
-                clearSearchAndFilters()
-            }
-            let group = host.group ?? "default"
-            revealedGroup = layout.profile.foldedGroups.contains(group) ? group : nil
-            scrollRequest = request
+            revealRow(host, request: request)
         }
         .onChange(of: searchFocused) { _, focused in onSearchFocusChange(focused) }
         .onDisappear { if searchFocused { onSearchFocusChange(false) } }
         .onChange(of: workspace.searchFocus) {
-            searchFocused = true
+            searchFocused = !workspace.hosts.isEmpty
         }
-        .onChange(of: filter) { _, _ in reconcileSelection() }
         .onChange(of: workspace.hostRevision) {
-            search = ""
-            filter.clearAll()
-            filterExpanded = false
+            filters = HostSidebarFilterState()
+            scrollRequest = nil
+        }
+        .onChange(of: workspace.isFirstUse) { _, isFirstUse in
+            guard isFirstUse else { return }
+            filters = HostSidebarFilterState()
+            scrollRequest = nil
+            if selecting { toggleSelecting() }
         }
         .sheet(item: $batchPlan) { plan in
             HostBatchDeleteSheet(workspace: workspace, plan: plan, revision: workspace.hostRevision) {
@@ -217,12 +248,7 @@ struct HostSidebar: View {
                 .frame(maxWidth: .infinity).padding(.top, 18)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("hosts-no-match-panel")
-            case .firstUse:
-                // First use is only shown after a successful host read
-                // returned an empty list; loading, offline and failed reads
-                // are separate states above.
-                HostOnboardingCard(workspace: workspace, action: $action)
-            case .noHosts:
+            case .firstUse, .noHosts:
                 VStack(spacing: 8) {
                     Text(L("还没有主机")).foregroundStyle(.secondary)
                 }
@@ -236,12 +262,12 @@ struct HostSidebar: View {
 
     /// The temporary attribute filter bar. The filter itself is never stored;
     /// the display-field choice beside it has its own persisted preference.
-    private func filterBar(_ results: HostDirectory) -> some View {
+    private func filterBar() -> some View {
         let catalog = HostAttributeCatalog(hosts: workspace.hosts)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Button {
-                    filterExpanded.toggle()
+                    filters.current.expanded.toggle()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: filter.isActive
@@ -262,7 +288,7 @@ struct HostSidebar: View {
                 .accessibilityValue("\(filter.activeCount)")
                 .accessibilityIdentifier("host-filter-toggle")
                 if filter.isActive {
-                    Button(L("清除全部")) { filter.clearAll() }
+                    Button(L("清除全部")) { changeFilter { $0.clearAll() } }
                         .buttonStyle(.link).font(.caption)
                         .accessibilityIdentifier("host-filter-clear-all")
                 }
@@ -270,7 +296,7 @@ struct HostSidebar: View {
                 HostSortMenu(order: $sortOrder, identifier: "host-sort")
                 displayFieldsMenu
             }
-            if filterExpanded {
+            if filters.current.expanded {
                 VStack(spacing: 4) {
                     ForEach(HostAttribute.allCases) { attribute in
                         filterMenu(attribute, catalog: catalog)
@@ -306,7 +332,7 @@ struct HostSidebar: View {
             if options.hasUnset {
                 Toggle(L("未设置"), isOn: Binding(
                     get: { filter[attribute].includesUnset },
-                    set: { _ in filter.toggleUnset(attribute) }))
+                    set: { _ in changeFilter { $0.toggleUnset(attribute) } }))
                     .accessibilityIdentifier("host-filter-\(attribute.rawValue)-unset")
             }
             if !options.values.isEmpty {
@@ -314,12 +340,12 @@ struct HostSidebar: View {
                 ForEach(options.values, id: \.self) { value in
                     Toggle(value, isOn: Binding(
                         get: { filter[attribute].values.contains(value) },
-                        set: { _ in filter.toggle(attribute, value: value) }))
+                        set: { _ in changeFilter { $0.toggle(attribute, value: value) } }))
                         .accessibilityIdentifier("host-filter-\(attribute.rawValue)-value")
                 }
             }
             Divider()
-            Button(L("清除 \(attribute.title) 筛选")) { filter.clear(attribute) }
+            Button(L("清除 \(attribute.title) 筛选")) { changeFilter { $0.clear(attribute) } }
                 .disabled(selection.isEmpty)
                 .accessibilityIdentifier("host-filter-\(attribute.rawValue)-clear")
         } label: {
@@ -351,7 +377,7 @@ struct HostSidebar: View {
     }
 
     private func filterChip(_ token: HostAttributeFilter.Token) -> some View {
-        Button { filter.remove(token) } label: {
+        Button { changeFilter { $0.remove(token) } } label: {
             HStack(spacing: 3) {
                 Text(token.display).lineLimit(1).truncationMode(.tail)
                 Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
@@ -437,45 +463,94 @@ struct HostSidebar: View {
         workspace.selected = names.first
     }
 
-    /// The zero-match action clears both the search text and the temporary
-    /// attribute filter, since both narrow the same result list.
-    private func clearSearchAndFilters() {
-        search = ""
-        filter.clearAll()
-        let all = HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: "",
-                                sortOrder: sortOrder, retainedHosts: retainedHostsForSorting)
-        if let selected = workspace.selected,
-           all.matches.contains(where: { $0.name == selected }) { return }
-        workspace.selected = all.matches.first?.name
+    private func changeFilter(_ change: (inout HostAttributeFilter) -> Void) {
+        change(&filters.current.attributes)
+        reconcileSelection()
     }
 
-    private func searchField(_ results: HostDirectory) -> some View {
+    private func clearSearchAndFilters() {
+        filters.current.query = ""
+        changeFilter { $0.clearAll() }
+    }
+
+    private func revealRow(_ host: Host, request: Workspace.HostReveal) {
+        let group = host.group ?? "default"
+        let foldedGroup = layout.profile.foldedGroups.contains(group) ? group : nil
+        if directory.matches.contains(where: { $0.name == host.name }) {
+            filters.current.revealedGroup = foldedGroup
+        } else {
+            filters.suspend(revealing: foldedGroup)
+        }
+        scrollRequest = request
+    }
+
+    @ViewBuilder private func filterContext(_ results: HostDirectory) -> some View {
+        let active = workspace.tabs.displayed
+            ? workspace.terminal.flatMap { session in workspace.hosts.first(where: session.matches) }
+            : nil
+        let hidden = filters.hiddenTerminalHost(active, in: results)
+        if hidden != nil || filters.saved != nil {
+            VStack(alignment: .leading, spacing: 4) {
+                if let hidden {
+                    Text(L("当前终端 \(hidden.name) 不在筛选结果中"))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("host-active-outside-filter")
+                    Button(L("定位当前主机")) {
+                        guard workspace.tabs.displayed, let session = workspace.terminal,
+                              let host = workspace.hosts.first(where: session.matches),
+                              filters.hiddenTerminalHost(host, in: directory) != nil else { return }
+                        workspace.selected = host.name
+                        searchFocused = false
+                        revealRow(host, request: Workspace.HostReveal(alias: host.name, openTerminal: false))
+                    }
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier("host-locate-active")
+                }
+                if filters.saved != nil {
+                    Button(L("恢复原筛选")) {
+                        scrollRequest = nil
+                        filters.restore()
+                    }
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier("host-restore-filters")
+                }
+            }
+            .font(.caption)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.bottom, 8)
+        }
+    }
+
+    private func setSearch(_ query: String) {
+        filters.current.query = query
+        if !query.isEmpty { workspace.selected = directory.matches.first?.name }
+    }
+
+    private var searchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(L("搜索主机、分组或标签"), text: $search)
+            TextField(L("搜索主机、分组或标签"), text: Binding(get: { search }, set: setSearch))
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
                 .accessibilityIdentifier("host-search")
-                .onChange(of: search) { _, query in
-                    if !query.isEmpty { workspace.selected = directory.matches.first?.name }
-                }
                 .onKeyPress(keys: [.upArrow, .downArrow]) { press in
                     guard searchFocused, (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
                     else { return .ignored }
-                    workspace.selected = results.move(workspace.selected, by: press.key == .upArrow ? -1 : 1)
+                    workspace.selected = directory.move(workspace.selected, by: press.key == .upArrow ? -1 : 1)
                     return .handled
                 }
                 .onSubmit {
-                    guard let host = results.target(workspace.selected) else { return }
+                    guard !selecting, let host = directory.target(workspace.selected) else { return }
                     searchFocused = false
                     open(host.name, false)
                 }
                 .onExitCommand {
-                    if !search.isEmpty { search = "" }
+                    if !search.isEmpty { setSearch("") }
                     else { searchFocused = false; workspace.terminal?.focus() }
                 }
             if !search.isEmpty {
-                Button(L("清除搜索"), systemImage: "xmark.circle.fill") { search = ""; searchFocused = true }
+                Button(L("清除搜索"), systemImage: "xmark.circle.fill") { setSearch(""); searchFocused = true }
                     .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
             } else if !searchFocused {
                 Text("⌘F").font(.caption).foregroundStyle(.tertiary)
@@ -565,7 +640,7 @@ struct HostSidebar: View {
                                                       attributeFilter: filter,
                                                       foldedGroups: foldedGroups)
         return Button {
-            if revealedGroup == section.id { revealedGroup = nil }
+            if revealedGroup == section.id { filters.current.revealedGroup = nil }
             else { layout.toggleGroup(section.id) }
         } label: {
             HStack(spacing: 4) {
@@ -605,7 +680,7 @@ struct HostSidebar: View {
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: compact ? 1 : 2) {
-                Text(host.name).fontWeight(.medium).lineLimit(1)
+                Text(host.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                 if !compact {
                     Text(host.address).font(.caption).foregroundStyle(.secondary)
                         .truncationMode(.middle).lineLimit(1)
@@ -635,11 +710,13 @@ struct HostSidebar: View {
             if !sessions.isEmpty {
                 Text("\(sessions.count)").font(.caption.weight(.medium)).monospacedDigit()
                     .padding(.horizontal, 5).padding(.vertical, 1).background(.quaternary, in: Capsule())
+                    .fixedSize()
                     .help(L("已打开 \(sessions.count) 个终端"))
                     .accessibilityHidden(true)
             }
             if retained?.connected == true || retained?.reconnecting == true {
                 Image(systemName: "link").font(.caption).foregroundStyle(retained?.healthy == true ? .green : .orange)
+                    .fixedSize()
                     .help(L("已为自动化保持 SSH 连接"))
                     .accessibilityHidden(true)
             }
@@ -862,9 +939,15 @@ struct HostSidebar: View {
         let existing = workspace.tabs.existing(for: host)
         let active = existing != nil && existing === workspace.terminal && workspace.tabs.displayed
         return VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(host.name).font(.headline)
+                    .accessibilityIdentifier("selected-host")
+                Text(host.address).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("selected-host-address")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
             HStack {
-                Text(host.name).font(.headline).lineLimit(1).accessibilityIdentifier("selected-host")
-                Spacer()
                 if workspace.canWriteHosts {
                     Button(L("编辑"), systemImage: "pencil") { action = .edit(host) }
                         .help(L("编辑主机")).accessibilityIdentifier("host-edit")

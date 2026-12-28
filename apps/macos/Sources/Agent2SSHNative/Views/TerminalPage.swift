@@ -198,8 +198,9 @@ struct TerminalPage: View {
                         .font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("welcome-error")
                 case .empty:
-                    Text(workspace.canWriteHosts ? L("填写 SSH 连接信息，或从已有配置导入。")
-                         : L("当前 daemon 不支持写入主机，请在现有桌面版中添加。"))
+                    Text(presentation.showsCreate || presentation.showsImport || workspace.canImportNetcatty
+                         ? L("配置一台主机后即可打开终端。")
+                         : L("当前 daemon 缺少主机写入与导入能力；更新 daemon 后可从主机栏新增或导入主机。"))
                         .accessibilityIdentifier("welcome-empty-detail")
                 case .hosts:
                     if let selected {
@@ -224,14 +225,7 @@ struct TerminalPage: View {
                     Button(L("重试")) { workspace.refresh() }
                         .accessibilityIdentifier("welcome-retry")
                 case .empty:
-                    if presentation.showsCreate {
-                        Button(L("新增主机"), systemImage: "plus") { action = .create }
-                            .accessibilityIdentifier("welcome-create")
-                    }
-                    if presentation.showsImport {
-                        Button(L("导入 SSH 配置")) { action = .importConfig }
-                            .accessibilityIdentifier("welcome-import")
-                    }
+                    HostOnboardingCard(workspace: workspace, presentation: presentation, action: $action)
                 case .hosts:
                     if let selected {
                         Button(L("打开终端"), systemImage: "terminal") { open(selected.name, false) }

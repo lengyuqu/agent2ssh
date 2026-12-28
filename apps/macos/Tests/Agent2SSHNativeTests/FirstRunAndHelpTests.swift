@@ -5,26 +5,51 @@ import Testing
 @MainActor
 @Suite("First run and help")
 struct FirstRunAndHelpTests {
-    @Test func wizardFlowSupportsSkipBackFinishAndNewOpening() {
+    @Test func wizardRequiresExplicitHostChoiceAfterAddingOrImporting() {
         var flow = FirstRunFlow()
-        #expect(flow.atStart)
+        let alpha = Agent2SSHNative.Host(name: "alpha", host: "127.0.0.1")
+        let beta = Agent2SSHNative.Host(name: "beta", host: "127.0.0.2")
+        flow.configurationClosed()
+        #expect(flow.step == .configure)
+        #expect(flow.target(in: []) == nil)
+
+        flow.configurationSucceeded()
+        #expect(flow.step == .configure)
+        flow.configurationClosed()
+        #expect(flow.step == .connect)
+        #expect(flow.target(in: [alpha]) == nil)
+        flow.select(alpha.name, from: [alpha])
+        #expect(flow.target(in: [alpha]) == alpha)
+
         flow.back()
-        #expect(flow.step == .welcome)
-        flow.advance()
-        #expect(flow.step == .service)
-        flow.advance()
-        #expect(flow.step == .importHosts)
-        flow.back()
-        #expect(flow.step == .service)
-        flow.advance()
-        flow.advance()
-        #expect(flow.step == .keys)
-        flow.advance()
-        #expect(flow.step == .webConsole)
-        #expect(flow.atEnd)
-        flow.advance()
-        #expect(flow.step == .webConsole)
-        #expect(FirstRunFlow().step == .welcome)
+        #expect(flow.step == .configure)
+        flow.configurationClosed()
+        #expect(flow.step == .configure)
+        #expect(flow.target(in: [alpha, beta]) == nil)
+        flow.configurationSucceeded()
+        flow.configurationClosed()
+        #expect(flow.step == .connect)
+        #expect(flow.target(in: [alpha, beta]) == nil)
+        flow.select(beta.name, from: [alpha, beta])
+        #expect(flow.target(in: [alpha, beta]) == beta)
+        #expect(FirstRunFlow().step == .configure)
+    }
+
+    @Test func wizardDoesNotOpenARemovedOrRetargetedChoice() {
+        var flow = FirstRunFlow()
+        let host = Agent2SSHNative.Host(name: "fixture", host: "127.0.0.1")
+        flow.showHostChoices()
+        flow.select(host.name, from: [host])
+
+        var updated = host
+        updated.tags = ["onboarding"]
+        #expect(flow.target(in: [updated]) == updated)
+        #expect(flow.target(in: []) == nil)
+
+        updated.host = "127.0.0.2"
+        #expect(flow.target(in: [updated]) == nil)
+        flow.select(updated.name, from: [updated])
+        #expect(flow.target(in: [updated]) == updated)
     }
 
     @Test func paletteEntriesUseActualCapabilitiesAndKeepRemoteSettingsReachableOffline() throws {

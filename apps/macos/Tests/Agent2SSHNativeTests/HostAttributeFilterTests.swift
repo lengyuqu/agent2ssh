@@ -440,6 +440,47 @@ struct HostAttributeFilterTests {
         String(describing: state)
     }
 
+    @Test("Locating an active terminal preserves the complete filter and restores it in one step")
+    func sidebarActiveTerminalFilterRestoration() {
+        let alpha = Agent2SSHNative.Host(name: "alpha", host: "127.0.0.1", group: "folded", env: "dev")
+        let beta = Agent2SSHNative.Host(name: "beta", host: "127.0.0.2", tags: ["core"], env: "prod")
+        let hosts = [alpha, beta]
+        var state = HostSidebarFilterState()
+        state.current.query = "  beta "
+        state.current.attributes.toggle(.env, value: "prod")
+        state.current.attributes.toggle(.tags, value: "core")
+        state.current.attributes.toggleUnset(.owner)
+        state.current.expanded = true
+        state.current.revealedGroup = "previous"
+        let original = state.current
+
+        func directory(_ settings: HostSidebarFilterState.Settings) -> HostDirectory {
+            HostDirectory(hosts: hosts, groups: [], query: settings.query, attributeFilter: settings.attributes)
+        }
+        let results = directory(state.current)
+        #expect(results.matches.map(\.name) == [beta.name])
+        #expect(state.hiddenTerminalHost(beta, in: results) == nil)
+        #expect(state.hiddenTerminalHost(alpha, in: results) == alpha)
+
+        state.suspend(revealing: alpha.group)
+        #expect(state.current.query.isEmpty)
+        #expect(!state.current.attributes.isActive)
+        #expect(!state.current.expanded)
+        #expect(state.current.revealedGroup == alpha.group)
+        #expect(state.hiddenTerminalHost(alpha, in: directory(state.current)) == nil)
+
+        state.current.query = "no matches"
+        let empty = directory(state.current)
+        #expect(empty.target(alpha.name) == nil)
+        #expect(state.hiddenTerminalHost(alpha, in: empty) == alpha)
+        state.suspend(revealing: alpha.group)
+        state.restore()
+        #expect(state.saved == nil)
+        #expect(state.current == original)
+        #expect(directory(state.current).matches.map(\.name) == [beta.name])
+        #expect(state.hiddenTerminalHost(alpha, in: directory(state.current)) == alpha)
+    }
+
     // MARK: Sidebar wiring
 
     @Test("Sidebar keeps one result list, persistent display fields and the existing batch flow")
@@ -448,7 +489,7 @@ struct HostAttributeFilterTests {
         #expect(source.contains("attributeFilter: filter"),
                 "搜索、分组和属性筛选必须进入同一个 HostDirectory")
         #expect(source.contains("HostAttributeCatalog(hosts: workspace.hosts)"))
-        #expect(source.contains("@State private var filter = HostAttributeFilter()"),
+        #expect(source.contains("@State private var filters = HostSidebarFilterState()"),
                 "临时筛选只能是视图状态")
         #expect(source.contains("HostDisplayPreferences.load()"))
         #expect(source.contains("displayPreferences.save()"))
