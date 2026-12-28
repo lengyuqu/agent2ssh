@@ -178,6 +178,9 @@ function Test-ManagementView {
     Wait-Review { (Get-Label Bytes) -like '已关闭*' } 'First terminal did not close'
     Write-Host 'PASS first host created from an empty directory and used through real OpenSSH PTY'
 
+    # Exercise both first-connection methods while the workspace tab is still
+    # visible, before the proxy and trust cases fill the virtualized tab strip.
+    Test-WuxPasswordHost $fixture.promptPort
     Management-Pane '凭据'
     Wait-Review { (Get-Label VaultStatus) -like '凭据自动加密*' } 'Automatic credential storage unavailable'
 
@@ -372,6 +375,5 @@ Host w6-via
     }
     Write-Host 'PASS trust preview/import and unreferenced key and host deletion'
 
-    Test-WuxPasswordHost $fixture.promptPort
     Test-WuxLongHostAliases $fixture.sshPort $fixture.sshUser
 }

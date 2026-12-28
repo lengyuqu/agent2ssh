@@ -139,6 +139,7 @@ function Test-WuxEditHostForm([string]$alias) {
 
 function Test-WuxPasswordHost([int]$port) {
     Invoke-Button TerminalTab
+    Wait-Control TerminalOfflineTab
     $tab = Get-Control TerminalOfflineTab
     $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Review { Wux-Visible WorkspaceBrowseHosts } 'Return to workspace'
@@ -156,6 +157,10 @@ function Test-WuxPasswordHost([int]$port) {
     Invoke-Button WorkspaceConnectHost
     Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'Saved SSH password opened a real authenticated PTY'
     $null = Read-PtyId 'wux-password'
+    Invoke-Button TerminalTab
+    Invoke-Button Disconnect
+    Invoke-Button PrimaryButton
+    Wait-Review { (Get-Label Bytes) -like '已关闭*' } 'Password terminal did not disconnect'
     Write-Host 'PASS explicit password connection using the saved first-screen credentials'
 }
 
