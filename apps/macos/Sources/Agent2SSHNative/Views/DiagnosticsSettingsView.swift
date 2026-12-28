@@ -8,7 +8,6 @@ import UniformTypeIdentifiers
 struct DiagnosticsSettingsView: View {
     @Environment(\.openWindow) private var openWindow
     let workspace: Workspace
-    @State private var notificationsOn = false
     @State private var reportText = ""
     @State private var reportMessage: String?
     @State private var consoleMessage: String?
@@ -32,31 +31,33 @@ struct DiagnosticsSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                NativeRecoverySection(workspace: workspace)
-                NativeFaultDiagnosticsSection(recovery: workspace.recovery)
-                versionSection
-                GroupBox {
-                    HStack {
-                        Label(L("服务监控"), systemImage: "waveform.path.ecg")
-                        Spacer()
-                        Button(L("打开服务监控…")) {
-                            workspace.monitoringSection = .current
-                            openWindow(id: ServiceMonitorView.windowID)
+        SettingsScrollReader {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    NativeRecoverySection(workspace: workspace)
+                    NativeFaultDiagnosticsSection(recovery: workspace.recovery)
+                    versionSection
+                    GroupBox {
+                        HStack {
+                            Label(L("服务监控"), systemImage: "waveform.path.ecg")
+                            Spacer()
+                            Button(L("打开服务监控…")) {
+                                workspace.monitoringSection = .current
+                                openWindow(id: ServiceMonitorView.windowID)
+                            }
+                            .accessibilityIdentifier("diag-monitor-open")
                         }
-                        .accessibilityIdentifier("diag-monitor-open")
                     }
+                    RemoteDaemonPanelEntry(workspace: workspace)
+                        .settingsAnchor(.remoteServices)
+                    consoleSection
+                    logSection
+                    reportSection
+                    LocalTelemetrySection(model: workspace.recovery.telemetry)
+                    DiagnosticsBundleSection(workspace: workspace, appVersion: appVersion, appBuild: appBuild)
                 }
-                RemoteDaemonPanelEntry(workspace: workspace)
-                notificationSection
-                consoleSection
-                logSection
-                reportSection
-                LocalTelemetrySection(model: workspace.recovery.telemetry)
-                DiagnosticsBundleSection(workspace: workspace, appVersion: appVersion, appBuild: appBuild)
+                .padding(16)
             }
-            .padding(16)
         }
         .background(.background)
         .task {
@@ -136,42 +137,6 @@ struct DiagnosticsSettingsView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(identifier)
-        }
-    }
-
-    // MARK: Notifications (existing switch kept here)
-
-    private var notificationSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle(L("用 macOS 通知提示新的审批与异常"), isOn: $notificationsOn)
-                    .accessibilityIdentifier("settings-notifications-toggle")
-                    .onChange(of: notificationsOn) { _, on in
-                        guard on != workspace.notifier.enabled else { return }
-                        Task {
-                            await workspace.notifier.setEnabled(on)
-                            notificationsOn = workspace.notifier.enabled
-                        }
-                    }
-                    .onAppear { notificationsOn = workspace.notifier.enabled }
-                if let reason = workspace.notifier.refusalReason {
-                    Text(reason)
-                        .font(.caption).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("settings-notifications-refusal")
-                } else {
-                    Text(L("通知正文不含命令或凭据。点按通知打开对应页面；审批快捷操作需要解锁，并在应用窗口中核对和确认。"))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !workspace.notifier.isAttached {
-                    Text(L("当前会话没有可用的通知中心，无法投递系统通知；窗口内的待办与异常提示不受影响。"))
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("settings-notifications-unavailable")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

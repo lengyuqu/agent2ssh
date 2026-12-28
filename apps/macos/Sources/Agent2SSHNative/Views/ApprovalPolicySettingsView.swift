@@ -1,7 +1,15 @@
+import Observation
 import SwiftUI
+
+@MainActor @Observable
+final class ApprovalPolicyPreviewInput {
+    var host = "local"
+    var command = ""
+}
 
 struct ApprovalReviewSettingsView: View {
     let workspace: Workspace
+    @State var previewInput = ApprovalPolicyPreviewInput()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -25,7 +33,7 @@ struct ApprovalReviewSettingsView: View {
             case .policies:
                 ApprovalPolicyListView(workspace: workspace)
             case .preview:
-                ApprovalPolicyPreviewView(workspace: workspace)
+                ApprovalPolicyPreviewView(workspace: workspace, input: previewInput)
             }
         }
         .task(id: workspace.approvalPolicyTarget) {
@@ -349,8 +357,9 @@ private struct ApprovalPolicyRuleEditor: View {
 
 private struct ApprovalPolicyPreviewView: View {
     let workspace: Workspace
-    @State private var host = "local"
-    @State private var command = ""
+    @Bindable var input: ApprovalPolicyPreviewInput
+    private var host: String { input.host }
+    private var command: String { input.command }
     @State private var output: ApprovalPolicyPreview?
     @State private var error: String?
     @State private var activeRun: UUID?
@@ -372,7 +381,7 @@ private struct ApprovalPolicyPreviewView: View {
                     Label(L("请先在审批策略列表刷新当前服务。"), systemImage: "info.circle")
                     Button(L("查看审批策略")) { store.tab = .policies }
                 } else {
-                    Picker(L("目标主机"), selection: $host) {
+                    Picker(L("目标主机"), selection: $input.host) {
                         Text(L("本机")).tag("local")
                         ForEach(choices.dropFirst(), id: \.self) { name in Text(name).tag(name) }
                         if !choices.contains(host) {
@@ -380,7 +389,7 @@ private struct ApprovalPolicyPreviewView: View {
                         }
                     }
                     .accessibilityIdentifier("approval-policy-preview-host")
-                    TextField(L("命令"), text: $command, axis: .vertical)
+                    TextField(L("命令"), text: $input.command, axis: .vertical)
                         .lineLimit(2...5)
                         .accessibilityIdentifier("approval-policy-preview-command")
                     Button(L("测试匹配"), action: run)
