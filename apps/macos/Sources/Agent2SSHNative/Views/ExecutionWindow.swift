@@ -223,7 +223,8 @@ struct ExecutionWindow: View {
     }
 
     private var navigationHost: String? {
-        guard model.mode == .single, case let .host(alias) = model.singleTarget else { return nil }
+        guard model.mode == .single, !model.singleTargetNeedsConfirmation,
+              case let .host(alias) = model.singleTarget else { return nil }
         return alias
     }
 
@@ -490,7 +491,7 @@ private struct LocalTargetSection: View {
 
     private func row(id: String, title: String, detail: String, symbol: String, enabled: Bool) -> some View {
         let target: SingleTarget = id == "local" ? .local : .namedEnvironment(id)
-        let selected = model.singleTarget == target
+        let selected = !model.singleTargetNeedsConfirmation && model.singleTarget == target
         return Button {
             model.setSingleTarget(target)
         } label: {
@@ -551,7 +552,7 @@ private struct LocalTargetSection: View {
 
     private func hostRow(_ host: Host) -> some View {
         let selected: Bool = switch model.mode {
-        case .single: model.singleTarget == .host(host.name)
+        case .single: !model.singleTargetNeedsConfirmation && model.singleTarget == .host(host.name)
         case .batch: model.batchSelection.contains(host.name)
         case .ping: model.pingSelection.contains(host.name)
         }
@@ -823,13 +824,15 @@ private struct ExecutionSinglePane: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(L("单机执行")).font(.title3.weight(.semibold))
-                    Text(model.singleTarget.displayTitle(registered: model.sshOnly)).font(.callout).foregroundStyle(.secondary)
+                    Text(selectedTargetTitle).font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("exec-single-target")
                     Spacer()
                 }
+                targetChoices
                 commandEditor
                 ExecutionRiskPanel(risk: model.singleRisk, force: model.force,
-                                   isLocal: model.singleTarget.isLocal, title: L("风险与策略"))
+                                   isLocal: !model.singleTargetNeedsConfirmation && model.singleTarget.isLocal,
+                                   title: L("风险与策略"))
                 if let error = model.singleFormError {
                     Text(error).font(.callout).foregroundStyle(.red)
                         .accessibilityIdentifier("exec-form-error")
@@ -848,7 +851,8 @@ private struct ExecutionSinglePane: View {
                     .accessibilityIdentifier("exec-run")
                     if workspace.supportsShared("exec.tasks") {
                         Button(L("后台执行…")) {
-                            if let request = model.prepareSingleRequest(), let revision = workspace.hostRevision,
+                            if model.canRunSingle, let request = model.prepareSingleRequest(),
+                               let revision = workspace.hostRevision,
                                let route = workspace.sharedHostRoute(request.host) {
                                 backgroundSubmission = .single(request, UUID(), revision, route)
                             }
@@ -858,7 +862,6 @@ private struct ExecutionSinglePane: View {
                         .accessibilityIdentifier("exec-single-background")
                     }
                     if model.singleBusy { ProgressView().controlSize(.small) }
-                    Text(L("目标：\(model.singleTarget.displayTitle(registered: model.sshOnly))")).font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button(L("高级选项 \(model.showAdvanced ? "▲" : "▼")")) {
                         model.showAdvanced.toggle()
@@ -867,8 +870,9 @@ private struct ExecutionSinglePane: View {
                     .accessibilityIdentifier("exec-advanced-toggle")
                 }
                 if model.showAdvanced { advancedFields }
-                ApprovalBanner(model: model, targets: Set([model.singleTarget.hostName].compactMap { $0 }))
-                SingleResultView(run: model.singleRun, currentTarget: model.singleTarget,
+                let draftTarget: SingleTarget = model.singleTargetNeedsConfirmation ? .unselected : model.singleTarget
+                ApprovalBanner(model: model, targets: Set([draftTarget.hostName].compactMap { $0 }))
+                SingleResultView(run: model.singleRun, currentTarget: draftTarget,
                                  currentCommand: model.singleCommand, remote: model.sshOnly)
             }
             .padding(14)
@@ -889,10 +893,55 @@ private struct ExecutionSinglePane: View {
         }
     }
 
+    private var selectedTargetTitle: String {
+        model.singleTargetNeedsConfirmation ? L("请重新选择目标")
+            : model.singleTarget.displayTitle(registered: model.sshOnly)
+    }
+
+    @ViewBuilder private var targetChoices: some View {
+        if model.consoleSSHHost != nil || model.singleTargetNeedsConfirmation || model.singleTarget == .unselected {
+            VStack(alignment: .leading, spacing: 6) {
+                if model.singleTargetNeedsConfirmation || model.singleTarget == .unselected {
+                    Text(L("请选择此次执行的目标。"))
+                        .font(.callout).foregroundStyle(.orange)
+                        .accessibilityIdentifier("exec-single-target-review")
+                }
+                HStack(spacing: 8) {
+                    if let host = model.consoleSSHHost {
+                        Button(L("当前 SSH 主机：\(host)")) { model.setSingleTarget(.host(host)) }
+                            .accessibilityIdentifier("exec-target-current-ssh")
+                    }
+                    if model.allowsLocalTarget {
+                        Button(SingleTarget.local.displayTitle(registered: model.sshOnly)) {
+                            model.setSingleTarget(.local)
+                        }
+                        .disabled(model.localEnvironments.environment(id: "local")?.available == false)
+                        .accessibilityIdentifier("exec-target-choose-local")
+                    }
+                    if model.singleTargetNeedsConfirmation, model.singleTarget != .unselected,
+                       model.singleTarget != .local, model.singleTarget.hostName != model.consoleSSHHost {
+                        Button(L("沿用上次目标：\(model.singleTarget.displayTitle(registered: model.sshOnly))")) {
+                            model.setSingleTarget(model.singleTarget)
+                        }
+                        .accessibilityIdentifier("exec-target-keep-single")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
     private var runTitle: String {
-        if model.singleRun?.phase == .awaitingApproval { return L("已提交，预计需要审批…") }
-        if model.singleBusy { return L("正在执行…") }
-        return L("执行命令")
+        if let run = model.singleRun, run.phase.isActive {
+            let target = run.target.displayTitle(registered: model.sshOnly)
+            return run.phase == .awaitingApproval ? L("已提交至 \(target)，预计需要审批…")
+                : L("正在 \(target) 执行…")
+        }
+        if model.singleTargetNeedsConfirmation || model.singleTarget == .unselected {
+            return L("请重新选择目标")
+        }
+        return L("在 \(selectedTargetTitle) 执行")
     }
 
     private var commandEditor: some View {
@@ -1213,6 +1262,7 @@ private struct ExecutionBatchPane: View {
     @Bindable var model: ExecutionModel
     let workspace: Workspace
     @State private var backgroundSubmission: TaskSubmission?
+    @State private var showingTargets = false
 
     var body: some View {
         ScrollView {
@@ -1244,6 +1294,7 @@ private struct ExecutionBatchPane: View {
                     Text(error).font(.callout).foregroundStyle(.red)
                         .accessibilityIdentifier("exec-batch-form-error")
                 }
+                batchTargetReview
                 HStack(spacing: 10) {
                     Button {
                         model.runBatch()
@@ -1257,8 +1308,8 @@ private struct ExecutionBatchPane: View {
                     .accessibilityIdentifier("exec-batch-run")
                     if workspace.supportsShared("exec.multi_tasks") {
                         Button(L("后台执行…")) {
-                            if let request = try? model.makeBatchRequest(), let revision = workspace.hostRevision,
-                               request.strategy == nil, request.changeId == nil {
+                            if model.canRunBatch, let request = try? model.makeBatchRequest(),
+                               let revision = workspace.hostRevision, request.strategy == nil, request.changeId == nil {
                                 let routes = request.hosts.compactMap { workspace.sharedHostRoute($0) }
                                 if routes.count == request.hosts.count {
                                     backgroundSubmission = .batch(request, UUID(), revision, routes)
@@ -1294,10 +1345,65 @@ private struct ExecutionBatchPane: View {
         }
     }
 
+    @ViewBuilder private var batchTargetReview: some View {
+        let targets = model.selectedBatchTargets
+        let hidden = Set(model.hiddenBatchTargets)
+        if !targets.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                if !hidden.isEmpty {
+                    Label(L("将执行 \(targets.count) 台，其中 \(hidden.count) 台被筛选隐藏。"),
+                          systemImage: "line.3.horizontal.decrease.circle")
+                        .font(.callout.weight(.medium)).foregroundStyle(.orange)
+                        .accessibilityIdentifier("exec-batch-hidden-count")
+                }
+                if model.batchSelectionNeedsReview {
+                    Text(L("已保留上次的目标，请确认后再执行。"))
+                        .font(.callout).foregroundStyle(.orange)
+                        .accessibilityIdentifier("exec-batch-reopen-review")
+                }
+                HStack(spacing: 8) {
+                    Button(L("查看全部目标")) { showingTargets.toggle() }
+                        .accessibilityIdentifier("exec-batch-view-all")
+                        .popover(isPresented: $showingTargets, arrowEdge: .bottom) {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ForEach(targets, id: \.self) { host in
+                                        HStack {
+                                            Text(host).font(.callout.monospaced())
+                                            Spacer()
+                                            if hidden.contains(host) {
+                                                Text(L("被筛选隐藏")).font(.caption).foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .accessibilityElement(children: .combine)
+                                        .accessibilityIdentifier("exec-batch-review-host-\(host)")
+                                    }
+                                }
+                                .padding(12)
+                            }
+                            .frame(width: 300, height: CGFloat(min(targets.count, 10)) * 26 + 24)
+                            .accessibilityIdentifier("exec-batch-review-targets")
+                        }
+                    if !hidden.isEmpty {
+                        Button(L("仅保留可见目标")) { model.keepVisibleBatchTargets() }
+                            .accessibilityIdentifier("exec-batch-keep-visible")
+                    }
+                    if model.batchTargetsNeedConfirmation {
+                        Button(L("确认这 \(targets.count) 台目标")) { model.confirmBatchTargets() }
+                            .accessibilityIdentifier("exec-batch-confirm-targets")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+    }
+
     private var runTitle: String {
         if model.batchRun?.phase == .awaitingApproval { return L("已提交，预计需要审批…") }
         if model.batchBusy { return L("正在执行…") }
-        return L("执行批量命令")
+        let count = model.selectedBatchTargets.count
+        return count == 0 ? L("执行批量命令") : L("在 \(count) 台主机执行")
     }
 
     private var commandEditor: some View {

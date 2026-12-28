@@ -311,6 +311,8 @@ final class ExecutionModel {
 
     // Single target and draft.
     private(set) var singleTarget: SingleTarget = .local
+    private(set) var consoleSSHHost: String?
+    private(set) var singleTargetNeedsConfirmation = false
     private(set) var sshOnly = false
     @ObservationIgnored private var remoteAdvancedAvailable: (() -> Bool)?
     var allowsLocalTarget: Bool { !sshOnly || remoteAdvancedAvailable?() == true }
@@ -364,6 +366,8 @@ final class ExecutionModel {
     var batchSizeText = ""
     var pauseBetweenBatchesText = ""
     private(set) var batchSelection: Set<String> = []
+    private(set) var batchSelectionNeedsReview = false
+    private var confirmedHiddenBatchTargets: [String]?
     private(set) var batchRisk = RiskAssessment()
     private(set) var batchRun: BatchRun?
     private(set) var batchFormError: String?
@@ -432,6 +436,7 @@ final class ExecutionModel {
     func restoreSingleWork(_ draft: SingleWorkDraft) {
         mode = .single
         singleTarget = .unselected
+        singleTargetNeedsConfirmation = false
         previousSingleTarget = draft.targetHint
         singleCommand = draft.command
         singleTimeoutText = draft.timeout
@@ -452,6 +457,8 @@ final class ExecutionModel {
     func restoreBatchWork(_ draft: BatchWorkDraft) {
         mode = .batch
         batchSelection = []
+        batchSelectionNeedsReview = false
+        confirmedHiddenBatchTargets = nil
         previousBatchTargets = draft.targetHints
         batchCommand = draft.command
         batchTimeoutText = draft.timeout
@@ -524,6 +531,18 @@ final class ExecutionModel {
         hosts.filter { batchSelection.contains($0.name) }.map(\.name)
     }
 
+    var hiddenBatchTargets: [String] {
+        let visible = Set(filteredHosts.map(\.name))
+        return selectedBatchTargets.filter { !visible.contains($0) }
+    }
+
+    var batchTargetsNeedConfirmation: Bool {
+        if selectedBatchTargets.isEmpty { return false }
+        if batchSelectionNeedsReview { return true }
+        let hidden = hiddenBatchTargets
+        return !hidden.isEmpty && hidden != confirmedHiddenBatchTargets
+    }
+
     var selectedPingTargets: [String] {
         hosts.filter { pingSelection.contains($0.name) }.map(\.name)
     }
@@ -548,6 +567,7 @@ final class ExecutionModel {
     }
 
     var singleValidationError: String? {
+        if singleTargetNeedsConfirmation { return L("请重新选择目标") }
         if !allowsLocalTarget && singleTarget.isLocal { return L("请选择远程主机") }
         if singleCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return L("请输入要执行的命令。")
@@ -584,6 +604,7 @@ final class ExecutionModel {
             return L("请输入要执行的命令。")
         }
         if selectedBatchTargets.isEmpty { return L("请至少选择一台主机。") }
+        if batchTargetsNeedConfirmation { return L("请先确认批量目标。") }
         if let error = Self.validateTimeout(batchTimeoutText, label: L("超时时间")) { return error }
         for (text, label) in [(concurrencyText, L("并发数")), (maxFailuresText, L("最大失败数")),
                               (batchSizeText, L("批次大小")), (pauseBetweenBatchesText, L("批次间隔"))] {
@@ -641,18 +662,58 @@ final class ExecutionModel {
         schedulePreview()
     }
 
-    func setHostQuery(_ value: String) { hostQuery = value }
-    func setGroupFilter(_ value: String?) { groupFilter = value }
-    func setTagFilter(_ value: String?) { tagFilter = value }
+    func setHostQuery(_ value: String) {
+        guard hostQuery != value else { return }
+        hostQuery = value
+        confirmedHiddenBatchTargets = nil
+    }
+
+    func setGroupFilter(_ value: String?) {
+        guard groupFilter != value else { return }
+        groupFilter = value
+        confirmedHiddenBatchTargets = nil
+    }
+
+    func setTagFilter(_ value: String?) {
+        guard tagFilter != value else { return }
+        tagFilter = value
+        confirmedHiddenBatchTargets = nil
+    }
 
     func setSingleTarget(_ target: SingleTarget) {
-        guard singleTarget != target, !(target.isLocal && !allowsLocalTarget) else { return }
+        guard !(target.isLocal && !allowsLocalTarget),
+              singleTarget != target || singleTargetNeedsConfirmation else { return }
+        if singleTarget != target, singleRun?.phase.isActive != true { singleRun = nil }
         singleTarget = target
+        singleTargetNeedsConfirmation = false
         if sshOnly && target.isLocal { force = false }
         previousSingleTarget = nil
-        if singleRun?.phase.isActive != true { singleRun = nil }
         singleFormError = nil
         schedulePreview()
+    }
+
+    /// The console provides only the active SSH context. If the existing draft
+    /// was aimed somewhere else, require a target choice without editing the draft.
+    func prepareConsoleLaunch(activeHost: String?) {
+        let active = activeHost.flatMap { name in hosts.contains { $0.name == name } ? name : nil }
+        if active != consoleSSHHost && !batchSelection.isEmpty { batchSelectionNeedsReview = true }
+        consoleSSHHost = active
+        if mode != .batch || batchWorkSnapshot == nil { setMode(.single) }
+        let target = active.map(SingleTarget.host) ?? .unselected
+        let hasDraft = !singleCommand.isEmpty || singleWorkSnapshot != nil
+            || !stdinText.isEmpty || stdinFileURL != nil || stdinFileLoading || force
+            || !reasonText.isEmpty || !changeIdText.isEmpty || !sideEffectText.isEmpty
+        if hasDraft {
+            if active == nil || singleTarget != target { singleTargetNeedsConfirmation = true }
+        } else {
+            setSingleTarget(target)
+        }
+        singleFormError = nil
+        schedulePreview()
+    }
+
+    func clearConsoleTargetChoice() {
+        consoleSSHHost = nil
     }
 
     // MARK: - Local environments (PM16)
@@ -774,6 +835,8 @@ final class ExecutionModel {
         guard hosts.contains(where: { $0.name == name }) else { return }
         if batchSelection.contains(name) { batchSelection.remove(name) }
         else { batchSelection.insert(name) }
+        if batchSelection.isEmpty { batchSelectionNeedsReview = false }
+        confirmedHiddenBatchTargets = nil
         batchFormError = nil
         schedulePreview()
     }
@@ -782,6 +845,8 @@ final class ExecutionModel {
         previousBatchTargets = []
         let valid = Set(hosts.map(\.name))
         batchSelection = names.intersection(valid)
+        batchSelectionNeedsReview = false
+        confirmedHiddenBatchTargets = nil
         batchFormError = nil
         schedulePreview()
     }
@@ -789,15 +854,24 @@ final class ExecutionModel {
     func selectFilteredBatchHosts() {
         previousBatchTargets = []
         batchSelection.formUnion(filteredHosts.map(\.name))
+        confirmedHiddenBatchTargets = nil
         batchFormError = nil
         schedulePreview()
     }
 
     func clearBatchSelection() {
-        previousBatchTargets = []
-        batchSelection.removeAll()
+        setBatchSelection([])
+    }
+
+    func keepVisibleBatchTargets() {
+        setBatchSelection(batchSelection.subtracting(hiddenBatchTargets))
+    }
+
+    func confirmBatchTargets() {
+        guard !selectedBatchTargets.isEmpty else { return }
+        batchSelectionNeedsReview = false
+        confirmedHiddenBatchTargets = hiddenBatchTargets
         batchFormError = nil
-        schedulePreview()
     }
 
     func togglePingHost(_ name: String) {
@@ -834,15 +908,26 @@ final class ExecutionModel {
     }
 
     func sync(hosts newHosts: [Host], groups newGroups: [HostGroup]) {
+        let oldSelection = batchSelection
+        let oldHidden = hiddenBatchTargets
+        let oldHosts = hosts
         hosts = newHosts
         groups = newGroups
         let names = Set(newHosts.map(\.name))
         batchSelection.formIntersection(names)
+        if oldSelection != batchSelection { batchSelectionNeedsReview = !batchSelection.isEmpty }
+        if oldSelection != batchSelection || oldHidden != hiddenBatchTargets { confirmedHiddenBatchTargets = nil }
         pingSelection.formIntersection(names)
         reconcilePingRoutes()
-        if case .host(let name) = singleTarget, !names.contains(name) {
-            singleTarget = newHosts.first.map { .host($0.name) } ?? .local
-            if singleRun?.phase.isActive != true { singleRun = nil }
+        func hostChanged(_ name: String) -> Bool {
+            guard let new = newHosts.first(where: { $0.name == name }) else { return true }
+            return oldHosts.first(where: { $0.name == name }).map { new.changesConnection(from: $0) } ?? false
+        }
+        if let consoleSSHHost, hostChanged(consoleSSHHost) { self.consoleSSHHost = nil }
+        if case .host(let name) = singleTarget, hostChanged(name) {
+            singleTarget = .unselected
+            singleTargetNeedsConfirmation = false
+            previousSingleTarget = name
         }
         // A named environment is not in the host list and never will be, so the
         // SSH branch above cannot decide it. It is re-checked against its own
@@ -950,9 +1035,13 @@ final class ExecutionModel {
             singleFormError = prefill.refusal
             return
         }
-        if let target = prefill.target, singleTarget != target {
-            singleTarget = target
-            if singleRun?.phase.isActive != true { singleRun = nil }
+        if let target = prefill.target {
+            singleTargetNeedsConfirmation = false
+            if singleTarget != target {
+                singleTarget = target
+                previousSingleTarget = nil
+                if singleRun?.phase.isActive != true { singleRun = nil }
+            }
             singleFormError = nil
         }
         if !prefill.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1025,7 +1114,10 @@ final class ExecutionModel {
                 return
             }
             let target = singleTarget
-            guard target.hostField != nil else { singleRisk = RiskAssessment(); return }
+            guard !singleTargetNeedsConfirmation, target.hostField != nil else {
+                singleRisk = RiskAssessment()
+                return
+            }
             let timeout = Self.optionalTimeout(singleTimeoutText)
             singleRisk = RiskAssessment(checking: true, localTarget: target.isLocal)
             let debounce = previewDebounce
@@ -1636,6 +1728,8 @@ final class ExecutionModel {
     /// a remote process stopped; an in-flight request becomes explicitly
     /// unknown and is not retried.
     func windowDidClose() {
+        batchSelectionNeedsReview = !batchSelection.isEmpty
+        confirmedHiddenBatchTargets = nil
         previewTask?.cancel(); previewTask = nil
         previewGeneration &+= 1
         singleRisk.checking = false
@@ -1771,6 +1865,33 @@ final class ExecutionCoordinator {
         self.workspace = workspace
     }
 
+    func launchFromConsole(terminalPageDisplayed: Bool) {
+        guard let workspace else { return }
+        if let window = controller?.window, window.isKeyWindow {
+            showWindow()
+            return
+        }
+        let activeHost: String?
+        if terminalPageDisplayed, workspace.tabs.displayed, workspace.isPresentedService, workspace.available,
+           let pane = workspace.terminal, pane.visible, pane.isAttached,
+           ModuleNavigationScope(workspace, pane: pane).matches(workspace, module: .execute) {
+            activeHost = pane.host
+        } else {
+            activeHost = nil
+        }
+        let workbench: ExecutionModel
+        if let model {
+            workbench = model
+            model.sync(hosts: workspace.hosts, groups: workspace.hostGroups)
+        } else {
+            workbench = ExecutionModel(workspace: workspace)
+            workbench.attachWorkRecovery(workspace.workRecovery)
+            model = workbench
+        }
+        workbench.prepareConsoleLaunch(activeHost: activeHost)
+        showWindow()
+    }
+
     func launch(host: String? = nil, command: String? = nil) {
         guard let workspace else { return }
         // A string host has to be re-derived, which is fine for callers that only
@@ -1811,6 +1932,7 @@ final class ExecutionCoordinator {
             model = created
             created.attachWorkRecovery(workspace.workRecovery)
         } else if let model {
+            model.clearConsoleTargetChoice()
             model.sync(hosts: workspace.hosts, groups: workspace.hostGroups)
             if named {
                 // Routed through the same confirmation path as a first open, so a
