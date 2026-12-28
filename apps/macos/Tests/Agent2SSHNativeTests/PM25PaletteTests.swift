@@ -79,7 +79,9 @@ struct PM25PaletteTests {
         #expect(titles.contains { $0.contains("打开主机终端：api-prod") })
         #expect(titles.contains { $0.contains("在主机栏定位：db-staging") })
         #expect(titles.contains { $0.contains("执行命令") })
-        #expect(titles.contains { $0.contains("Playbooks") })
+        let playbooks = commands.first { $0.id == "tool:playbooks" }
+        #expect(playbooks?.title == L("剧本…"))
+        #expect(playbooks?.destination == .openPlaybooks)
         #expect(titles.contains { $0.contains("连接拓扑") })
         #expect(titles.contains { $0.contains("概览") })
         #expect(titles.contains { $0.contains("录制与回放") })

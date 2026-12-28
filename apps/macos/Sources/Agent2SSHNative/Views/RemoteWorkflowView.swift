@@ -927,7 +927,7 @@ struct RemoteWorkflowView: View {
     @ViewBuilder private var operationControls: some View {
         if workspace.remoteOperationsSupported {
             HStack(spacing: 8) {
-                Button(L("Playbooks"), systemImage: "text.book.closed") {
+                Button(L("剧本"), systemImage: "text.book.closed") {
                     workspace.playbooks.launch(host: workspace.selected)
                 }
                 .accessibilityIdentifier("remote-workflow-playbooks")

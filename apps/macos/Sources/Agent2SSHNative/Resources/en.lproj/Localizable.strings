@@ -120,7 +120,7 @@
 "MCP 工具名" = "MCP Tool Name";
 "M月d日" = "MMM d";
 "Netcatty 备份…" = "Netcatty Backup…";
-"Playbooks 列表" = "Playbooks";
+"剧本列表" = "Playbooks";
 "SSH 代理" = "SSH Agent";
 "SSH 信任" = "SSH Trust";
 "SSH 同步" = "SSH Sync";
@@ -1567,7 +1567,7 @@
 "所选目标无法映射为可执行的主机 id。" = "The selected target can’t be mapped to a host ID that supports command execution.";
 "打开" = "Open";
 "打开 / 收起终端文件面板" = "Show / Hide Terminal File Panel";
-"打开 Playbooks 窗口" = "Open Playbooks Window";
+"打开剧本窗口" = "Open Playbooks Window";
 "打开 Web 控制台" = "Open Web Console";
 "打开 daemon 持久 PTY 会话" = "Open Persistent PTY Session in the Daemon";
 "打开主机终端：%@" = "Open Terminal for Host: %@";
@@ -2786,7 +2786,7 @@
 "输出较大，仅显示首尾差异摘要" = "Large output. Only a summary of differences at the beginning and end is shown.";
 "达到 max_failures 阈值，停止启动后续批次。" = "The max_failures threshold was reached. No more batches will start.";
 "运行" = "Run";
-"运行 Playbook" = "Run Playbook";
+"运行剧本" = "Run Playbook";
 "运行中" = "Running";
 "运行中…" = "Running…";
 "运行前无法读取 daemon 上的剧本定义进行核对：%@。本次运行没有发送，请刷新后重试。" = "Couldn’t read the playbook definition from the daemon to verify it before running: %@. The run request wasn’t sent. Refresh and try again.";
@@ -3012,7 +3012,7 @@
 "顶部导航" = "Top Navigation";
 "顺序 %@ · %@" = "Order %@ · %@";
 "预演" = "Dry Run";
-"预演 Playbook" = "Dry Run Playbook";
+"预演剧本" = "Dry Run Playbook";
 "预演剧本而不执行" = "Preview the playbook without running it";
 "预演未校验剧本定义（缺少 playbooks.dry_run_expected）：结果仅供参考，不得据此运行。请升级 daemon 后重新预演。" = "The dry run didn’t verify the playbook definition (missing playbooks.dry_run_expected). The results are for reference only. Do not run the playbook based on these results. Upgrade the daemon and repeat the dry run.";
 "预演结果已作废：命令、参数或剧本内容已经变化。请重新预演。" = "The dry run results are no longer valid because the command, parameters, or playbook content changed. Repeat the dry run.";
@@ -3317,9 +3317,9 @@
 "转发规则控制" = "Forward Rule Control";
 "会话占用情况" = "Session Occupancy";
 "执行参数化片段" = "Run Parameterized Snippet";
-"保存 Playbook" = "Save Playbook";
-"删除 Playbook" = "Delete Playbook";
-"Playbook 运行状态" = "Playbook Run Status";
+"保存剧本" = "Save Playbook";
+"删除剧本" = "Delete Playbook";
+"剧本运行状态" = "Playbook Run Status";
 "加载 MCP 工具组" = "Load MCP Tool Groups";
 "在 daemon 中启动可轮询的 SSH 任务并立即返回 task_id；需至少一台已配置主机" = "Start a pollable daemon SSH task and return task_id immediately; requires at least one configured host";
 "预检多台主机并启动各自独立的后台任务；需至少两台已配置主机" = "Preflight multiple hosts and start independent background tasks; requires at least two configured hosts";
@@ -5357,3 +5357,4 @@
 "绑定端口可留空或填 0，由服务自动分配。" = "Leave the bind port blank or enter 0 to let the service assign it.";
 "绑定端口需在 0–65535 之间。0 表示自动分配。" = "The bind port must be between 0 and 65535. Enter 0 for automatic assignment.";
 "请输入目标端口（1–65535）。" = "Enter a target port from 1 to 65535.";
+"剧本…" = "Playbooks…";
