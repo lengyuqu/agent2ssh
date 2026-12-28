@@ -72,6 +72,8 @@ struct ApprovalPanel: View {
     var openAudit: ((String, String?) -> Void)? = nil
     var onFold: (() -> Void)? = nil
     var localNavigation: AnyView? = nil
+    var embeddedInInspector = false
+    var inspectorTabVisible = true
     @State private var decisionReview = ApprovalNotificationReview()
     @State private var decisionTask: Task<Void, Never>?
     @State private var keyboardReview: Approval?
@@ -136,12 +138,12 @@ struct ApprovalPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Label(L("待审批"), systemImage: "checkmark.shield").font(.headline)
-                // The badge is always the *total*: filtering must not be able
-                // to make the window understate what is waiting.
-                Text(workspace.approvals.count.formatted()).monospacedDigit()
-                    .accessibilityLabel(L("待审批数量"))
-                    .accessibilityIdentifier("approval-count")
+                if !embeddedInInspector {
+                    Label(L("待审批"), systemImage: "checkmark.shield").font(.headline)
+                    Text(workspace.approvals.count.formatted()).monospacedDigit()
+                        .accessibilityLabel(L("待审批数量"))
+                        .accessibilityIdentifier("approval-count")
+                }
                 if !filter.isEmpty {
                     Text(L("匹配 \(filtered.count)"))
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -155,11 +157,14 @@ struct ApprovalPanel: View {
                                                      : "line.3.horizontal.decrease.circle.fill")
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel(L("筛选审批"))
                 .help(filter.isEmpty ? L("筛选审批") : L("筛选生效中：\(filter.summary)"))
                 .accessibilityIdentifier("approval-filter-toggle")
-                RegionFoldButton(region: .review, shown: true) {
-                    if let onFold { onFold() }
-                    if workspace.remoteServiceName == nil { layout?.set(.review, shown: false) }
+                if !embeddedInInspector {
+                    RegionFoldButton(region: .review, shown: true) {
+                        if let onFold { onFold() }
+                        if workspace.remoteServiceName == nil { layout?.set(.review, shown: false) }
+                    }
                 }
             }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
             if workspace.remoteServiceName == nil {
@@ -239,6 +244,7 @@ struct ApprovalPanel: View {
             .accessibilityIdentifier("approvals")
         }
         .frame(maxHeight: .infinity)
+        .disabled(!inspectorTabVisible)
         // Entering `full` is the one posture change that needs an answer. Cancel is
         // the default action, so Escape and the highlighted button both do nothing.
         .confirmationDialog(L("切换到「完全放行审批」？"),
@@ -298,8 +304,13 @@ struct ApprovalPanel: View {
                 self.selectedApprovalID = nil
             }
         }
+        .onChange(of: inspectorTabVisible) { _, visible in
+            if !visible { approvalListFocused = false }
+        }
         .onChange(of: workspace.instanceToken) { _, _ in
             clearApprovalReview()
+            batchPlan = nil
+            gateMenu = false
             modeConfirmation.instanceDidChange()
         }
         .onChange(of: remoteFeedbackContext, initial: true) { _, context in
@@ -309,7 +320,7 @@ struct ApprovalPanel: View {
             clearApprovalReview()
             if let context = remoteFeedbackContext { workspace.approvalFeedback.leaveContext(context) }
         }
-        .onChange(of: workspace.locateRequest, initial: true) { _, request in
+        .onChange(of: inspectorTabVisible ? workspace.locateRequest : nil, initial: true) { _, request in
             guard let request else { return }
             reveal(request)
         }
@@ -329,7 +340,7 @@ struct ApprovalPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.borderless)
-        .focusable()
+        .focusable(inspectorTabVisible)
         .focused($approvalListFocused)
         .onChange(of: approvalListFocused) { _, focused in
             if focused, selectedApprovalID == nil { selectedApprovalID = filtered.first?.id }
@@ -343,7 +354,8 @@ struct ApprovalPanel: View {
     }
 
     private func handleListKey(_ press: KeyPress) -> KeyPress.Result {
-        guard approvalListFocused, let window = NSApp.keyWindow, window.attachedSheet == nil,
+        guard inspectorTabVisible, approvalListFocused,
+              let window = NSApp.keyWindow, window.attachedSheet == nil,
               NSApp.modalWindow == nil, !gateMenu, modeConfirmation.pending == nil,
               batchPlan == nil, !batch.running, rewritePlan == nil, keyboardReview == nil,
               decisionReview.plan == nil, !decisionReview.loading, !decisionReview.submitting,
@@ -568,6 +580,7 @@ struct ApprovalPanel: View {
         } label: {
             Text(candidate.title)
                 .font(.caption2)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background(isCurrent ? Color.accentColor.opacity(0.22) : Color.secondary.opacity(0.10),
                             in: RoundedRectangle(cornerRadius: 4))
@@ -701,24 +714,37 @@ struct ApprovalPanel: View {
                 .labelsHidden().font(.caption)
                 .accessibilityIdentifier("approval-filter-source")
             }
-            HStack(spacing: 6) {
-                // Refusal only: there is no batch-approve path anywhere in this
-                // view, and no default action that approves.
-                Button(L("拒绝筛选结果（\(filtered.count)）…")) {
-                    batchPlan = batch.plan(filtered: filtered,
-                                           revision: workspace.hostRevision ?? UUID())
+            if embeddedInInspector {
+                VStack(alignment: .leading, spacing: 3) {
+                    batchFilterAction
+                    filterSummary
                 }
-                .buttonStyle(.borderless).font(.caption)
-                .disabled(filtered.isEmpty || workspace.hostRevision == nil || batch.running)
-                .accessibilityIdentifier("approval-batch-reject")
-                Spacer()
-                Text(L("匹配 \(filtered.count) / 全部待办 \(workspace.approvals.count)"))
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("approval-filter-summary")
+            } else {
+                HStack(spacing: 6) {
+                    batchFilterAction
+                    Spacer()
+                    filterSummary
+                }
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
         .background(.quinary)
+    }
+
+    private var batchFilterAction: some View {
+        Button(L("拒绝筛选结果（\(filtered.count)）…")) {
+            batchPlan = batch.plan(filtered: filtered, revision: workspace.hostRevision ?? UUID())
+        }
+        .buttonStyle(.borderless).font(.caption)
+        .disabled(filtered.isEmpty || workspace.hostRevision == nil || batch.running)
+        .accessibilityIdentifier("approval-batch-reject")
+    }
+
+    private var filterSummary: some View {
+        Text(L("匹配 \(filtered.count) / 全部待办 \(workspace.approvals.count)"))
+            .font(.caption2).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("approval-filter-summary")
     }
 
     /// The confirmation freezes the ids. Nothing outside the plan is touched,
@@ -736,7 +762,7 @@ struct ApprovalPanel: View {
                 // Cancel is the default action: the escape key and the
                 // highlighted button both do nothing.
                 Button(L("取消")) { batchPlan = nil }
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(inspectorTabVisible ? .cancelAction : nil)
                     .accessibilityIdentifier("approval-batch-cancel")
                 Button(L("拒绝 \(plan.count) 项"), role: .destructive) {
                     let frozen = plan

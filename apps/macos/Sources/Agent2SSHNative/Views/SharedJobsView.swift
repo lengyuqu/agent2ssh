@@ -486,9 +486,22 @@ struct SharedTasksView: View {
     }
 }
 
-private struct SharedTaskDetail: View {
+struct SharedTaskServiceScope: Hashable {
+    let workspaceID: ObjectIdentifier
+    let instance: UUID
+    let revision: UUID?
+
+    @MainActor init(_ workspace: Workspace) {
+        workspaceID = ObjectIdentifier(workspace)
+        instance = workspace.instanceToken
+        revision = workspace.hostRevision
+    }
+}
+
+struct SharedTaskDetail: View {
     let workspace: Workspace
     let row: SharedTask
+    var readOnly = false
     @State private var stdout = SharedOutputBuffer()
     @State private var stderr = SharedOutputBuffer()
     @State private var result: SharedTaskResult?
@@ -496,16 +509,36 @@ private struct SharedTaskDetail: View {
     @State private var stopping = false
 
     var body: some View {
+        let scope = SharedTaskServiceScope(workspace)
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(row.statusTitle).fontWeight(.medium)
-                if let code = result?.result?.exitCode { Text(L("退出码 \(code)")).font(.caption) }
-                if row.outcomeUnknown { Text(L("结果待确认")).font(.caption).foregroundStyle(.orange) }
-                Spacer()
-                if !row.finished {
-                    Button(L("请求停止")) { stop() }
-                        .disabled(stopping || row.status == "cancelling")
-                        .accessibilityIdentifier("shared-task-stop")
+            if readOnly {
+                Text(row.host).font(.headline).textSelection(.enabled)
+                    .accessibilityIdentifier("workbench-inspector-task-host")
+                Text(row.statusTitle)
+                    .fontWeight(.medium)
+                    .foregroundStyle(row.outcomeUnknown ? .orange : .primary)
+                    .accessibilityIdentifier("workbench-inspector-task-status")
+                Text(row.source).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(row.command).font(.caption.monospaced())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("workbench-inspector-task-command")
+                Text(row.dispatched ? L("已派发") : L("未派发"))
+                    .font(.caption).foregroundStyle(.secondary)
+                if let execution = result?.result {
+                    if let code = execution.exitCode { Text(L("退出码 \(code)")).font(.caption) }
+                    Text(L("耗时 \(execution.durationMs) 毫秒")).font(.caption)
+                }
+            } else {
+                HStack {
+                    Text(row.statusTitle).fontWeight(.medium)
+                    if let code = result?.result?.exitCode { Text(L("退出码 \(code)")).font(.caption) }
+                    if row.outcomeUnknown { Text(L("结果待确认")).font(.caption).foregroundStyle(.orange) }
+                    Spacer()
+                    if !row.finished {
+                        Button(L("请求停止")) { stop() }
+                            .disabled(stopping || row.status == "cancelling")
+                            .accessibilityIdentifier("shared-task-stop")
+                    }
                 }
             }
             Text(row.id).font(.caption2.monospaced()).textSelection(.enabled)
@@ -520,52 +553,76 @@ private struct SharedTaskDetail: View {
             if stdout.incomplete || stderr.incomplete {
                 Text(L("部分历史输出已截断。")).font(.caption).foregroundStyle(.orange)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(stdout.text).frame(maxWidth: .infinity, alignment: .leading)
-                    if !stderr.text.isEmpty {
-                        Text("stderr").fontWeight(.semibold)
-                        Text(stderr.text).foregroundStyle(.orange)
-                    }
-                }
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
+            if readOnly {
+                output.accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("workbench-inspector-task-output")
+            } else {
+                ScrollView { output }
+                    .frame(minHeight: 64, maxHeight: 220)
+                    .accessibilityIdentifier("shared-task-output")
             }
-            .frame(minHeight: 64, maxHeight: 220)
-            .accessibilityIdentifier("shared-task-output")
         }
-        .task(id: workspace.hostRevision) {
-            let revision = workspace.hostRevision
-            while !Task.isCancelled {
-                do {
-                    let page = try await workspace.sharedPost(SharedTaskOutput.self, route + "/output",
-                        capability: "exec.tasks", revision: revision,
-                        body: SharedTaskOutputQuery(stdoutOffset: stdout.offset, stderrOffset: stderr.offset))
-                    guard !Task.isCancelled, workspace.hostRevision == revision else { return }
-                    try stdout.append(page.stdout)
-                    try stderr.append(page.stderr)
-                    let status = try await workspace.sharedGet(SharedTask.self, route,
-                                                                capability: "exec.tasks", revision: revision)
-                    if status.finished && !page.stdout.hasMore && !page.stderr.hasMore &&
-                        stdout.offset >= status.stdoutBytes && stderr.offset >= status.stderrBytes {
-                        result = try await workspace.sharedGet(SharedTaskResult.self, route + "/result",
-                                                                 capability: "exec.tasks", revision: revision)
-                        return
-                    }
+        .task(id: scope) {
+            await loadOutput(scope: scope)
+        }
+    }
+
+    private var output: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(stdout.text).frame(maxWidth: .infinity, alignment: .leading)
+            if !stderr.text.isEmpty {
+                Text("stderr").fontWeight(.semibold)
+                Text(stderr.text).foregroundStyle(.orange)
+            }
+        }
+        .font(.system(.caption, design: .monospaced))
+        .textSelection(.enabled)
+    }
+
+    private func loadOutput(scope: SharedTaskServiceScope) async {
+        guard canRead(scope) else { return }
+        stdout = SharedOutputBuffer()
+        stderr = SharedOutputBuffer()
+        result = nil
+        error = nil
+        while canRead(scope) {
+            do {
+                let page = try await workspace.sharedPost(SharedTaskOutput.self, route + "/output",
+                    capability: "exec.tasks", revision: scope.revision,
+                    body: SharedTaskOutputQuery(stdoutOffset: stdout.offset, stderrOffset: stderr.offset))
+                guard canRead(scope) else { return }
+                try stdout.append(page.stdout)
+                try stderr.append(page.stderr)
+                let status = try await workspace.sharedGet(SharedTask.self, route,
+                    capability: "exec.tasks", revision: scope.revision)
+                guard canRead(scope) else { return }
+                if status.finished && !page.stdout.hasMore && !page.stderr.hasMore &&
+                    stdout.offset >= status.stdoutBytes && stderr.offset >= status.stderrBytes {
+                    let snapshot = try await workspace.sharedGet(SharedTaskResult.self, route + "/result",
+                        capability: "exec.tasks", revision: scope.revision)
+                    guard canRead(scope) else { return }
+                    result = snapshot
                     error = nil
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    self.error = error.localizedDescription
+                    return
                 }
-                try? await Task.sleep(for: .milliseconds(500))
+                error = nil
+            } catch {
+                guard canRead(scope) else { return }
+                self.error = error.localizedDescription
             }
+            try? await Task.sleep(for: .milliseconds(500))
         }
+    }
+
+    private func canRead(_ scope: SharedTaskServiceScope) -> Bool {
+        !Task.isCancelled && scope == SharedTaskServiceScope(workspace) &&
+            (!readOnly || (workspace.isPresentedService && workspace.supportsShared("exec.tasks")))
     }
 
     private var route: String { "/tasks/" + DaemonSettings.pathSegment(row.id) }
 
     private func stop() {
-        guard !stopping, !row.finished else { return }
+        guard !readOnly, !stopping, !row.finished else { return }
         let revision = workspace.hostRevision
         stopping = true
         Task {
