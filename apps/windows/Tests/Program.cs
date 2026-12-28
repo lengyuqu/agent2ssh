@@ -60,6 +60,7 @@ try
     RegisteredSettingsTests.Verify();
     ApprovalRewriteTests.Verify();
     ApprovalInteractionTests.Verify();
+    WuxCFileLayoutTests.Verify();
     IndependentFilesTests.Verify();
     IndependentDragTests.Verify();
     IndependentEditorTests.Verify();

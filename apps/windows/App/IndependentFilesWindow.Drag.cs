@@ -174,9 +174,10 @@ internal sealed partial class IndependentFilesWindow
         bool current = CanStartCopy && IsCopyCurrent(drag.Intent) &&
             drag.SelectionVersion == drag.Intent.From.SelectionVersion;
         string hint = !current ? "拖放已失效：源、目标、选择或服务已变化。" :
-            drag.Intent.Rejection ?? (drag.Intent.To.ContainsDropPoint(root, point.Position)
+            drag.Intent.Rejection ?? (IsDropTarget(drag.Intent.To, point.Position)
                 ? $"释放鼠标以预览复制 · {drag.Intent.Entries.Length} 项"
-                : $"拖到另一栏的文件列表 · {drag.Intent.Entries.Length} 项");
+                : singlePane ? $"拖到另一栏的端点摘要 · {drag.Intent.Entries.Length} 项"
+                    : $"拖到另一栏的文件列表 · {drag.Intent.Entries.Length} 项");
         if (drag.Hint != hint) status.Text = drag.Hint = hint;
         e.Handled = true;
     }
@@ -195,9 +196,10 @@ internal sealed partial class IndependentFilesWindow
         }
 
         e.Handled = true;
-        if (!drag.Intent.To.ContainsDropPoint(root, point.Position))
+        if (!IsDropTarget(drag.Intent.To, point.Position))
         {
-            status.Text = "请拖到另一栏的文件列表。已取消拖放。";
+            status.Text = singlePane ? "请拖到另一栏的端点摘要。已取消拖放。" :
+                "请拖到另一栏的文件列表。已取消拖放。";
             return;
         }
         await Copy(drag.Intent, drag.SelectionVersion);
