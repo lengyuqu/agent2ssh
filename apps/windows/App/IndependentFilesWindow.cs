@@ -6,7 +6,9 @@ using System.Threading.Tasks;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Windows.Foundation;
 using Windows.Graphics;
 
 namespace Agent2SSHNative;
@@ -59,15 +61,21 @@ internal sealed partial class IndependentFilesWindow : Window
     private readonly MainWindow owner;
     private readonly CancellationTokenSource stopping = new();
     private readonly CancellationToken lifetime;
-    private readonly Grid root = Id(new Grid { Padding = new Thickness(16), RowSpacing = 10 }, "IndependentFiles");
-    private readonly Button copyRight = Button("复制到右栏 →", "IndependentFilesCopyLeftToRight");
-    private readonly Button copyLeft = Button("← 复制到左栏", "IndependentFilesCopyRightToLeft");
+    private readonly Grid root = Id(new Grid { Padding = new Thickness(10), RowSpacing = 5 }, "IndependentFiles");
+    private readonly Grid panes = new() { ColumnSpacing = 10 };
+    private readonly Button copyRight = Button("复制 左 → 右", "IndependentFilesCopyLeftToRight");
+    private readonly Button copyLeft = Button("复制 右 → 左", "IndependentFilesCopyRightToLeft");
     private readonly Button hosts = Button("刷新主机", "IndependentFilesRefreshHosts");
-    private readonly TextBlock status = Id(new TextBlock { TextWrapping = TextWrapping.Wrap }, "IndependentFilesStatus");
+    private readonly Button switchPane = Button("查看右栏", "IndependentFilesSwitchPane");
+    private readonly Grid endpoints = new() { ColumnSpacing = 8, Visibility = Visibility.Collapsed };
+    private readonly TextBlock leftEndpoint = EndpointLabel("IndependentFilesLeftLocation");
+    private readonly TextBlock rightEndpoint = EndpointLabel("IndependentFilesRightLocation");
+    private readonly TextBlock status = EndpointLabel("IndependentFilesStatus");
     private readonly IndependentFilesPane left;
     private readonly IndependentFilesPane right;
     private ContentDialog? prompt;
     private bool reviewing, checkingHosts, started, closed, forceClose;
+    private bool singlePane, showRightPane;
     private long hostSelectionVersion;
 
     internal DaemonClient? CurrentDaemon => owner.IndependentFilesDaemon;
@@ -88,16 +96,52 @@ internal sealed partial class IndependentFilesWindow : Window
 
         left = new IndependentFilesPane(this, "左栏", "IndependentFilesLeft");
         right = new IndependentFilesPane(this, "右栏", "IndependentFilesRight");
-        var panes = new Grid { ColumnSpacing = 18 };
+        showRightPane = host != null;
+        left.Root.GotFocus += (_, _) => showRightPane = false;
+        right.Root.GotFocus += (_, _) => showRightPane = true;
         panes.ColumnDefinitions.Add(new ColumnDefinition());
         panes.ColumnDefinitions.Add(new ColumnDefinition());
         panes.Children.Add(left.Root);
         Grid.SetColumn(right.Root, 1);
         panes.Children.Add(right.Root);
 
-        AddRow(Bar(copyLeft, copyRight, hosts), GridLength.Auto);
+        endpoints.ColumnDefinitions.Add(new ColumnDefinition());
+        endpoints.ColumnDefinitions.Add(new ColumnDefinition());
+        endpoints.Children.Add(leftEndpoint);
+        Grid.SetColumn(rightEndpoint, 1);
+        endpoints.Children.Add(rightEndpoint);
+
+        var toolbar = Bar(copyRight, copyLeft, hosts, switchPane);
+        switchPane.Visibility = Visibility.Collapsed;
+        switchPane.Click += (_, _) =>
+        {
+            showRightPane = !showRightPane;
+            ShowPanes();
+        };
+        AddRow(toolbar, GridLength.Auto);
+        AddRow(endpoints, GridLength.Auto);
         AddRow(status, GridLength.Auto);
         AddRow(panes, new GridLength(1, GridUnitType.Star));
+        status.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+        status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+        {
+            status.Visibility = status.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            ToolTipService.SetToolTip(status, status.Text);
+        });
+        root.SizeChanged += (_, e) =>
+        {
+            if (e.NewSize.Width <= 0) return;
+            bool narrow = FilePanelLayout.IndependentSingleBrowser(e.NewSize.Width);
+            if (singlePane == narrow) return;
+            singlePane = narrow;
+            if (!narrow && switchPane.FocusState != FocusState.Unfocused)
+            {
+                ShowPanes();
+                (showRightPane ? right : left).FocusPath();
+            }
+            else ShowPanes();
+        };
         Content = root;
         UiTheme.ApplyWindowChrome(this);
         BindFileDrag();
@@ -112,7 +156,7 @@ internal sealed partial class IndependentFilesWindow : Window
         {
             if (started) return;
             started = true;
-            if (host != null) right.FocusPath();
+            if (host != null) RevealPane(right);
             await Task.WhenAll(left.Start(), right.Start(), routes == null ? RefreshHosts() : Task.CompletedTask);
             UpdateCopyButtons();
         };
@@ -174,7 +218,7 @@ internal sealed partial class IndependentFilesWindow : Window
         {
             status.Text = $"查看文件 · 已聚焦{(ReferenceEquals(pane, left) ? "左栏" : "右栏")} · {route.Host.Name}";
             Activate();
-            pane.FocusPath();
+            RevealPane(pane);
             return null;
         }
         var block = IndependentFileHostTarget.RedirectIssue(EditorState, editor?.HasUnfinishedWork == true,
@@ -192,7 +236,7 @@ internal sealed partial class IndependentFilesWindow : Window
         right.UseHost(source, route);
         status.Text = $"查看文件 · 已切换右栏 · {route.Host.Name}";
         Activate();
-        right.FocusPath();
+        RevealPane(right);
         _ = right.Start();
         return null;
     }
@@ -265,11 +309,64 @@ internal sealed partial class IndependentFilesWindow : Window
     {
         if (closed) return;
         if (left == null || right == null) return;
+        UpdateEndpointSummary();
         bool available = CanStartCopy;
         copyRight.IsEnabled = available && CaptureCopy(left, right, left.Selected) is { Rejection: null };
         copyLeft.IsEnabled = available && CaptureCopy(right, left, right.Selected) is { Rejection: null };
         left.UpdateFileChoiceButtons();
         right.UpdateFileChoiceButtons();
+    }
+
+    private void RevealPane(IndependentFilesPane pane)
+    {
+        showRightPane = ReferenceEquals(pane, right);
+        ShowPanes();
+        pane.FocusPath();
+    }
+
+    private void ShowPanes()
+    {
+        if (pointerCopy is { } drag) EndFilePointer(drag);
+        left.Root.Visibility = !singlePane || !showRightPane ? Visibility.Visible : Visibility.Collapsed;
+        right.Root.Visibility = !singlePane || showRightPane ? Visibility.Visible : Visibility.Collapsed;
+        Grid.SetColumnSpan(left.Root, singlePane ? 2 : 1);
+        Grid.SetColumn(right.Root, singlePane ? 0 : 1);
+        Grid.SetColumnSpan(right.Root, singlePane ? 2 : 1);
+        switchPane.Content = showRightPane ? "查看左栏" : "查看右栏";
+        endpoints.Visibility = switchPane.Visibility = singlePane ? Visibility.Visible : Visibility.Collapsed;
+        UpdateEndpointSummary();
+    }
+
+    private void UpdateEndpointSummary()
+    {
+        SetSummary(leftEndpoint, $"左栏 · {left.EndpointSummary}");
+        SetSummary(rightEndpoint, $"右栏 · {right.EndpointSummary}");
+        DescribeCopy(copyRight, leftEndpoint, rightEndpoint);
+        DescribeCopy(copyLeft, rightEndpoint, leftEndpoint);
+    }
+
+    private static void SetSummary(TextBlock summary, string text)
+    {
+        summary.Text = text;
+        ToolTipService.SetToolTip(summary, text);
+    }
+
+    private static void DescribeCopy(Button button, TextBlock from, TextBlock to)
+    {
+        string direction = $"源 {from.Text}\n目标 {to.Text}";
+        AutomationProperties.SetHelpText(button, direction);
+        ToolTipService.SetToolTip(button, direction);
+    }
+
+    private bool IsDropTarget(IndependentFilesPane to, Point point)
+    {
+        if (to.Root.Visibility == Visibility.Visible) return to.ContainsDropPoint(root, point);
+        // In single-pane mode, the other pane's summary is the same destination
+        // as its list. Copy still validates the captured endpoint and path.
+        var label = ReferenceEquals(to, right) ? rightEndpoint : leftEndpoint;
+        return singlePane && label.ActualWidth > 0 && label.ActualHeight > 0 &&
+            label.TransformToVisual(root).TransformBounds(new Rect(0, 0, label.ActualWidth, label.ActualHeight))
+                .Contains(point);
     }
 
     private Task Copy(IndependentFilesPane from, IndependentFilesPane to) =>
@@ -339,6 +436,12 @@ internal sealed partial class IndependentFilesWindow : Window
         AutomationProperties.SetAutomationId(element, id);
         return element;
     }
+
+    private static TextBlock EndpointLabel(string id) => Id(new TextBlock
+    {
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        VerticalAlignment = VerticalAlignment.Center
+    }, id);
 
     internal static Button Button(string label, string id) => Id(new Button { Content = label }, id);
 
