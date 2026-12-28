@@ -5500,3 +5500,5 @@
 "此任务已离开列表。" = "This job is no longer listed.";
 "耗时 %@ 毫秒" = "Duration %@ ms";
 "返回任务列表" = "Back to Jobs";
+"%@ 个在途传输" = "%@ transfers in progress";
+"这条传输已不在原窗格。" = "This transfer is no longer in its original pane.";
