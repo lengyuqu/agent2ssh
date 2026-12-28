@@ -424,7 +424,7 @@ public sealed partial class MainWindow
                 lastRollbackReason = downloadId == null ? "WebDAV 恢复（云端最新）" : $"WebDAV 恢复（已下载 {downloadId}）";
                 await AfterConfigDataChanged(source);
                 if (!closed && client == source)
-                    webDavNotice = WebDavModel.DescribeRestore(restored) + " 可在「配置与同步」中用回退快照撤销。";
+                    webDavNotice = WebDavModel.DescribeRestore(restored) + " 可在「同步与配置」中用回退快照撤销。";
             }
             else if (!attempted)
                 webDavNotice = upload ? "已取消上传，未修改远端备份。" : "已取消恢复，本机配置未改变。";

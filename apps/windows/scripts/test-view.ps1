@@ -909,7 +909,7 @@ if ($env:AGENT2SSH_CONFIG_DIR) {
     # Pin the test process too so the daemon, the app and review-agent-integration.ps1 all
     # compute the same isolated absolute directory and never inherit a daily CodeBuddy path.
     $env:CODEBUDDY_CONFIG_DIR = $isolatedCodebuddy
-    if ($AgentFixture) {
+    if ($AgentFixture -or $WorkspaceFixture) {
         # The write-isolation test seeds an original .mcp.json before the first configure; the
         # daemon expects the directory to exist. Create only the directory (no config files), so
         # the "original file did not exist" first-install assertions still hold.

@@ -44,6 +44,9 @@ Require(SettingsNavigation.Search("没有对应的设置项 xyzzy").Count == 0, 
 Require(SettingsNavigation.Title("future") == "future", "Unexpected navigation title fallback");
 
 Top("MCP", "integrations", "mcp");
+Top("最小化", "lifecycle", null);
+Top("布局", "appearance", null);
+Top("配置修复", "maintenance", null);
 Top("　ＭＣＰ　客户端　", "integrations", "mcp");
 Top("modèl cóntéxt prótocòl", "integrations", "mcp");
 Top("CLI", "integrations", "cli");

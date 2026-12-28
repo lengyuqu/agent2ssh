@@ -76,7 +76,7 @@
                                 <StackPanel x:Name="SettingsConfigPane" x:FieldModifier="internal" Spacing="12">
                                     <Border Style="{StaticResource SectionCardStyle}">
                                         <StackPanel Spacing="10">
-                                            <TextBlock Text="配置与同步" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                            <TextBlock Text="团队配置" FontSize="15.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                             <TextBlock Text="团队配置导出不包含私钥路径、密码与口令。导入会先比对预览，确认后才写入。"
                                                        FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
                                             <Grid ColumnSpacing="8">

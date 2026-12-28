@@ -170,7 +170,7 @@ public sealed partial class MainWindow
         // PW25 / PW18: the command palette and the settings overlay are reachable in every
         // layout mode, including when every rail and toolbar has been collapsed.
         if (PaletteKey(e.Key, ctrl, shift, alt, e.KeyStatus.WasKeyDown)) { e.Handled = true; return; }
-        // Global settings shortcut: reachable from terminal/activity/management and every layout
+        // Global settings shortcut: reachable from terminal/activity/credentials and every layout
         // mode, including when the rail and toolbars are collapsed. It only opens/focuses the
         // existing settings overlay.
         // 0xBC is VK_OEM_COMMA on a US layout (Windows.System.VirtualKey does not expose it by name).

@@ -394,13 +394,13 @@
                                         <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="112" ItemHeight="38">
                                             <Button x:Name="AgentMcpInstall" x:FieldModifier="internal" Content="配置 MCP…" Style="{StaticResource PrimaryButtonStyle}" Click="InstallMcp"
                                                     IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpInstall"/>
-                                            <Button x:Name="AgentMcpRebind" x:FieldModifier="internal" Content="重新绑定…" Click="RebindMcp"
-                                                    IsEnabled="False" Visibility="Collapsed" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpRebind"/>
                                             <Button x:Name="AgentMcpRemove" x:FieldModifier="internal" Content="移除…" Style="{StaticResource DangerButtonStyle}" Click="RemoveMcp"
                                                     IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpRemove"/>
                                             <Button x:Name="AgentMcpCopyCommand" x:FieldModifier="internal" Content="复制注册命令" Click="CopyMcpCommandClick"
                                                     IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpCopyCommand"
                                                     ToolTipService.ToolTip="复制随包 CLI 的 MCP 注册命令"/>
+                                            <Button x:Name="AgentMcpRebind" x:FieldModifier="internal" Content="重新绑定…" Click="RebindMcp"
+                                                    IsEnabled="False" Visibility="Collapsed" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpRebind"/>
                                         </VariableSizedWrapGrid>
                                         <TextBlock x:Name="AgentMcpDetail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text2Brush}"
                                                    TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="AgentMcpDetail"/>

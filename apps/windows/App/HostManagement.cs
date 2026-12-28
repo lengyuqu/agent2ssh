@@ -421,7 +421,7 @@ public sealed partial class MainWindow
     {
         var label = new TextBlock
         {
-            Text = status?.Label ?? "凭据库状态不可用，填写凭据前请在管理页核对。",
+            Text = status?.Label ?? "凭据库状态不可用，请先在「凭据」中检查凭据库状态。",
             TextWrapping = TextWrapping.Wrap
         };
         if (status == null || status.Ready || status.KeyMissing) return (label, () => { });

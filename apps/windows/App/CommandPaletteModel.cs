@@ -126,7 +126,7 @@ internal static class CommandPaletteModel
         new("nav-independent-files", "独立文件管理", "双栏浏览与编辑本机或 SSH 文件，拖放后先预览", "工具", "sftp files two panes edit drag drop 双栏文件管理 编辑文件 文本编辑 分类筛选 拖放 同机复制 跨主机 免终端"),
         new("nav-containers", "容器", "查看本机或已登记服务的运行时和容器", "页面", "container containers remote 容器 远程容器 docker wslc k8s 运行时"),
         new("nav-snippets", "命令片段", "管理命令片段，选择单机或多主机预览", "页面", "snippet 片段 命令 多主机"),
-        new("nav-recording", "终端录制", "设置 → 终端录制与回放", "页面", "recording 录制 回放"),
+        new("nav-recording", "终端录制", "设置 → 录制与回放", "页面", "recording 录制 回放"),
         new("nav-registered-palette", "登记服务命令面板", "MCP 工具、操作表单与所选服务", "工具", "registered palette remote mcp tools 登记服务命令面板"),
         new("nav-registered-files", "登记服务文件", "所选服务的 SSH 文件、批处理与后台队列", "工具", "registered files remote sftp files 登记服务文件"),
         new("nav-registered-management", "登记服务管理", "选择服务，管理代理、策略、常驻会话和 WebDAV", "工具", "registered management remote management webdav 登记服务管理"),
@@ -139,9 +139,12 @@ internal static class CommandPaletteModel
         new("nav-registered-keys", "登记服务密钥", "查看对端受管密钥和引用主机", "工具", "registered keys remote key references 远程密钥 受管密钥引用"),
         new("nav-registered-settings", "登记服务设置", "选择服务后管理配置快照和终端录制", "设置", "remote registered service settings snapshots recordings 远程快照 远端录制"),
         new("nav-diagnostics", "诊断", "设置 → 诊断日志与 daemon 信息", "页面", "diagnostics 诊断 日志 控制台 健康"),
-        new("nav-help", "帮助", "设置 → 帮助与快捷键", "页面", "help 帮助 快捷 关于"),
+        new("nav-help", "帮助", "设置 → 关于与帮助", "页面", "help 帮助 快捷 关于"),
         new("nav-agent", "Agent 集成", "设置 → Agent 集成（MCP、Skill、CLI 路径）", "页面", "agent mcp skill cli 集成 注册 recommended_command"),
-        new("settings-config", "设置：配置与同步", "导出与导入团队配置、导入预览、配置快照与策略模板、SSH 配置差异与导出", "设置", "settings config sync 配置 导入 导出 同步 快照 模板 ssh"),
+        new("settings-mcp", "MCP 客户端", "设置 → Agent 集成 → MCP 客户端", "设置", "mcp 客户端 注册 配置"),
+        new("settings-cli", "CLI 命令行工具", "设置 → Agent 集成 → 命令行工具", "设置", "cli path shell"),
+        new("settings-skills", "Skills", "设置 → Agent 集成 → Skills", "设置", "技能 安装 skill"),
+        new("settings-config", "设置：同步与配置", "导出与导入团队配置、导入预览、配置快照与策略模板、SSH 配置差异与导出", "设置", "settings config sync 配置与同步 配置 导入 导出 同步 快照 模板 ssh"),
         new("settings-algo", "设置：SSH 算法", "查看、编辑与恢复 SSH 算法偏好", "设置", "settings algo 算法 ssh 密钥交换 加密 mac 压缩"),
         new("settings-redact", "设置：脱敏规则", "管理敏感数据脱敏规则与终端复制脱敏状态", "设置", "settings redact 脱敏 规则 敏感 替换 复制 剪贴板"),
         new("settings-webhook", "设置：Webhook 通知", "配置 Webhook URL、密钥与事件", "设置", "settings webhook 通知 推送 事件 url"),
@@ -305,7 +308,7 @@ internal static class CommandPaletteModel
         if (name.Contains("highlight_rule", StringComparison.Ordinal)) return new("settings-highlight", "终端高亮");
         if (name.Contains("webhook", StringComparison.Ordinal)) return new("settings-webhook", "Webhook 通知");
         if (name.Contains("config_export", StringComparison.Ordinal) || name.Contains("config_import", StringComparison.Ordinal) ||
-            name.Contains("sync_", StringComparison.Ordinal)) return new("settings-config", "配置与同步");
+            name.Contains("sync_", StringComparison.Ordinal)) return new("settings-config", "同步与配置");
         if (name.Contains("playbook", StringComparison.Ordinal)) return new("open-playbooks", "Playbooks");
         if (name.Contains("approval", StringComparison.Ordinal) || name.Contains("gate_status", StringComparison.Ordinal) ||
             name.Contains("risk_check", StringComparison.Ordinal)) return new("nav-approvals", "审批");

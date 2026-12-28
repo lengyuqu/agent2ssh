@@ -23,14 +23,14 @@ public static class SettingsNavigation
     [
         new("generalAppearance", "常规与外观",
         [
-            new("lifecycle", "窗口与后台", "Windows & Background", "\uE737", "窗口", "后台", "启动", "托盘", "退出", "window", "startup", "tray", "close", "exit"),
-            new("appearance", "外观", "Appearance", "\uE790", "主题", "终端字体", "终端字号", "字号", "字体", "字体大小", "终端配色", "配色", "theme", "terminal font", "font size", "typeface", "terminal palette", "terminal colors", "colours"),
+            new("lifecycle", "窗口与后台", "Windows & Background", "\uE737", "窗口", "后台", "关闭", "最小化", "任务栏", "退出", "window", "minimize", "taskbar", "close", "exit"),
+            new("appearance", "外观", "Appearance", "\uE790", "布局", "工作区", "layout", "workspace", "终端字体", "终端字号", "字号", "字体", "字体大小", "终端配色", "配色", "theme", "terminal font", "font size", "typeface", "terminal palette", "terminal colors", "colours"),
             new("terminal", "终端", "Terminal", "\uE756", "shell", "terminal rules"),
             new("notifications", "通知", "Notifications", "\uEA8F", "系统通知", "桌面通知", "Windows 通知", "system notifications", "desktop notifications", "alerts")
         ]),
         new("connectionSecurity", "连接与安全",
         [
-            new("connection", "连接", "Connect", "\uE8A7", "SSH 连接", "connection", "timeout", "超时", "keepalive", "保活"),
+            new("connection", "连接", "Connect", "\uE8A7", "SSH 连接", "connection"),
             new("security", "安全", "Security", "\uEA18", "凭据", "主密码", "密码", "credentials", "master password"),
             new("review", "审阅", "Review", "\uE9D5", "复核", "审计", "audit"),
             new("keys", "SSH 密钥", "SSH Keys", "\uE8D7", "密钥", "私钥", "公钥", "private key", "public key"),
@@ -49,7 +49,7 @@ public static class SettingsNavigation
         new("diagnosticsAbout", "诊断与关于",
         [
             new("diagnostics", "诊断", "Diagnostics", "\uE946", "日志", "排障", "故障", "logs", "troubleshoot"),
-            new("maintenance", "维护", "Maintenance", "\uE90F", "清理", "缓存", "cleanup", "cache"),
+            new("maintenance", "维护", "Maintenance", "\uE90F", "清理", "校验", "配对快照", "配置修复", "配置目录", "cleanup", "repair"),
             new("about", "关于与帮助", "About & Help", "\uE897", "关于", "帮助", "版本", "about", "help", "version")
         ])
     ];

@@ -853,7 +853,8 @@ internal static class FeatureTests
         foreach (var (query, id) in new[] { ("目录合并", "nav-files"), ("sftp merge", "nav-files"),
             ("文件标准输入", "open-execution-input"), ("stdin MiB", "open-execution-input"),
             ("登记服务设置", "nav-registered-settings"), ("remote recordings", "nav-registered-settings"),
-            ("终端录制", "nav-recording"), ("配置与同步", "settings-config") })
+            ("终端录制", "nav-recording"), ("配置与同步", "settings-config"), ("同步与配置", "settings-config"),
+            ("MCP 客户端", "settings-mcp"), ("Skills", "settings-skills"), ("CLI", "settings-cli") })
         {
             var entries = CommandPaletteModel.Filter(builtIn, query);
             Check(entries.Count > 0 && entries[0].Id == id, $"B9 palette route for {query}");

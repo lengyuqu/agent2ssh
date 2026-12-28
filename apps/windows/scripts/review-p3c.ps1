@@ -422,7 +422,7 @@ function Palette-Go([string]$Query) {
     Start-Sleep -Milliseconds 450
 }
 function Settings-Visible {
-    $o = Get-Ctl $script:app.Window 'SettingsOverlay'
+    $o = Get-Ctl $script:app.Window 'SettingsSearch'
     return ($o -and !$o.Current.IsOffscreen -and $o.Current.BoundingRectangle.Width -gt 100)
 }
 function Wait-SettingsVisible([string]$Case) {
@@ -822,13 +822,16 @@ try {
         if ($appProc.MainWindowHandle -ne [IntPtr]::Zero) {
             $script:hw = $appProc.MainWindowHandle
             $win = [System.Windows.Automation.AutomationElement]::FromHandle($script:hw)
-            if (Get-Ctl $win 'PreviewStatus') { break }
+            if (Get-Ctl $win 'WorkspaceWelcomeTitle') { break }
         }
     }
-    if ($script:hw -eq [IntPtr]::Zero -or !(Get-Ctl $win 'PreviewStatus')) { throw 'WinUI window not ready' }
+    if ($script:hw -eq [IntPtr]::Zero -or !(Get-Ctl $win 'WorkspaceWelcomeTitle')) { throw 'WinUI window not ready' }
     $script:app = @{ Process = $appProc; Window = $win; Hwnd = $script:hw; Name = 'main' }
     [void][P3CProbe]::SetWindowPos($script:hw, [IntPtr](-1), 0, 0, 0, 0, 0x0001 -bor 0x0002)
     Focus-App
+    Invoke-Ctl $win 'PageMenu'
+    Invoke-Ctl $win 'OpenOfflineDemo'
+    Wait-Until { Get-Ctl $win 'CloseOfflineDemo' } 'open demo before testing terminal focus'
     Focus-TerminalInput
     Wait-Until { (Get-CtlText $win 'FocusLabel') -like '*终端已聚焦*' } 'initial terminal focus' 15
     Pass 'WinUI started against isolated daemon via fault proxy (default 970x690)'
@@ -841,7 +844,7 @@ try {
         # Standard: Ctrl+, from terminal
         Send-Keys '^,'
         Wait-SettingsVisible 'Ctrl+, from terminal standard'
-        if ((Get-CtlText $win 'SettingsOverlay') -ne '设置') { throw 'settings overlay inaccessible' }
+        if ((Get-CtlText $win 'SettingsTitle') -ne '设置  /  窗口与后台') { throw 'settings overlay inaccessible' }
         Snap (Join-Path $shots '09-settings-standard-terminal.png')
         $tFirst = [Diagnostics.Stopwatch]::StartNew()
         Close-Settings
