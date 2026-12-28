@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RemoteWorkflowPicker: View {
     let local: Workspace
+    var showFileButton: Bool = true
     var onPresentationChange: (Bool) -> Void = { _ in }
     @Environment(\.scenePhase) private var scenePhase
     @State private var presented = false
@@ -9,6 +10,58 @@ struct RemoteWorkflowPicker: View {
     private var workflow: RemoteWorkflowStore { local.remoteWorkflow }
 
     var body: some View {
+        Group {
+            if showFileButton {
+                serviceBar
+            } else if workflow.hasRegisteredServices || workflow.error != nil {
+                inlineControls
+            } else {
+                Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
+            }
+        }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await workflow.refreshServiceAvailability() }
+        }
+        .onChange(of: workflow.hasRegisteredServices) { _, available in
+            if !available { presented = false }
+        }
+        .onChange(of: presented) { _, open in onPresentationChange(open) }
+        .onDisappear {
+            if presented { onPresentationChange(false) }
+        }
+    }
+
+    private var inlineControls: some View {
+        HStack(spacing: 4) {
+            if workflow.hasRegisteredServices {
+                let title = L("本地服务 · 切换服务…")
+                Button(action: toggleServices) {
+                    Image(systemName: "server.rack").frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help(title)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier("remote-workflow-picker")
+            }
+            if let error = workflow.error {
+                Button {
+                    presented.toggle()
+                } label: {
+                    Image(systemName: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .help(error)
+                .accessibilityLabel(error)
+                .accessibilityIdentifier("remote-workflow-error")
+            }
+        }
+        .fixedSize()
+        .popover(isPresented: $presented, arrowEdge: .bottom) { serviceList }
+    }
+
+    private var serviceBar: some View {
         HStack(spacing: 10) {
             if let alias = workflow.active?.remoteServiceName {
                 Label(L("远程服务 · \(alias)"), systemImage: "server.rack")
@@ -18,10 +71,7 @@ struct RemoteWorkflowPicker: View {
                     .accessibilityIdentifier("remote-workflow-service")
             }
             if workflow.hasRegisteredServices {
-                Button(L("切换服务…")) {
-                    presented.toggle()
-                    if presented { Task { await workflow.refreshRegistry() } }
-                }
+                Button(L("切换服务…"), action: toggleServices)
                 .accessibilityIdentifier("remote-workflow-picker")
                 .popover(isPresented: $presented, arrowEdge: .bottom) {
                     serviceList
@@ -58,13 +108,11 @@ struct RemoteWorkflowPicker: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(NativeAppColors.chrome)
-        .task(id: scenePhase) {
-            if scenePhase == .active { await workflow.refreshServiceAvailability() }
-        }
-        .onChange(of: workflow.hasRegisteredServices) { _, available in
-            if !available { presented = false }
-        }
-        .onChange(of: presented) { _, open in onPresentationChange(open) }
+    }
+
+    private func toggleServices() {
+        presented.toggle()
+        if presented { Task { await workflow.refreshRegistry() } }
     }
 
     private var serviceList: some View {
@@ -102,6 +150,8 @@ struct RemoteWorkflowPicker: View {
             }
             if let error = workflow.error {
                 Text(error).font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("remote-workflow-error-detail")
             }
         }
         .padding(12)

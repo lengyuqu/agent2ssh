@@ -83,7 +83,10 @@ struct DaemonManagementTests {
     @Test func servicePickerFollowsRegistrationWithoutChangingTheSelectionSnapshot() async throws {
         let fixture = try Fixture()
         let workflow = RemoteWorkflowStore(management: fixture.cli)
+        fixture.stub.setRegistryEmpty()
+        await workflow.refreshServiceAvailability()
         #expect(!workflow.hasRegisteredServices)
+        fixture.stub.setRegistryEmpty(false)
         await workflow.refreshServiceAvailability()
         #expect(workflow.hasRegisteredServices)
         #expect(workflow.registry == nil)
@@ -91,13 +94,103 @@ struct DaemonManagementTests {
 
         await workflow.refreshRegistry()
         let original = try #require(workflow.registry)
-        let empty = RemoteRegistrySnapshot(revision: "r2", entries: [])
-        workflow.updateServiceAvailability(empty)
+        fixture.stub.setRegistryEmpty()
+        await workflow.refreshServiceAvailability()
         #expect(!workflow.hasRegisteredServices)
         #expect(workflow.registry == original)
-        workflow.updateServiceAvailability(original)
-        #expect(workflow.hasRegisteredServices)
         #expect(fixture.stub.actions.isEmpty)
+    }
+
+    @Test func removedActiveServiceReturnsToLocalWhileAnOlderRegistryReplyIsPending() async throws {
+        let fixture = try Fixture()
+        let workflow = RemoteWorkflowStore(management: fixture.cli)
+        let local = Workspace()
+        let remote = Workspace()
+        remote.seedRegisteredPresentationForTest(alias: "example", workflow: workflow,
+                                                 settingsAllowed: false, trustedTransport: false)
+        await workflow.refreshRegistry()
+        #expect(workflow.hasRegisteredServices)
+
+        let oldRead = fixture.stub.pauseNextRegistryRead()
+        defer { oldRead.release() }
+        let oldRefresh = Task { await workflow.refreshServiceAvailability() }
+        try #require(await oldRead.waitUntilStarted())
+
+        fixture.stub.setRegistryEmpty()
+        let removedRead = fixture.stub.pauseNextRegistryRead()
+        defer { removedRead.release() }
+        let refresh = Task {
+            await workflow.refreshActive { active in
+                #expect(active === remote)
+                throw DaemonError(message: "fixture registration removed", code: "remote_registry_changed")
+            }
+        }
+        try #require(await removedRead.waitUntilStarted())
+        #expect(workflow.active === remote)
+        #expect(workflow.needsReselection)
+        #expect(workflow.error != nil)
+
+        workflow.returnToLocal(local, confirmLeaving: { $0 === remote })
+        #expect(workflow.active == nil)
+        #expect(workflow.error == nil)
+        #expect(!workflow.needsReselection)
+        #expect(!workflow.hasRegisteredServices)
+        #expect(local.tabs.displayed)
+
+        removedRead.release()
+        await refresh.value
+        oldRead.release()
+        await oldRefresh.value
+        #expect(!workflow.hasRegisteredServices)
+        #expect(workflow.registry == nil)
+    }
+
+    @Test func stalePickerReadCannotRestoreAnEntryAfterAConfigurationChange() async throws {
+        let fixture = try Fixture()
+        let workflow = RemoteWorkflowStore(management: fixture.cli)
+        let oldRead = fixture.stub.pauseNextRegistryRead()
+        defer { oldRead.release() }
+        let refresh = Task { await workflow.refreshRegistry() }
+        try #require(await oldRead.waitUntilStarted())
+        fixture.stub.setRegistryEmpty()
+        await workflow.refreshServiceAvailability(afterConfigurationChange: true)
+        oldRead.release()
+        await refresh.value
+        #expect(!workflow.hasRegisteredServices)
+        #expect(workflow.registry?.entries.isEmpty == true)
+        #expect(!workflow.busy)
+    }
+
+    @Test func sceneActivationDoesNotSupersedeAnExplicitPickerRead() async throws {
+        let fixture = try Fixture()
+        let workflow = RemoteWorkflowStore(management: fixture.cli)
+        let read = fixture.stub.pauseNextRegistryRead()
+        defer { read.release() }
+        let refresh = Task { await workflow.refreshRegistry() }
+        try #require(await read.waitUntilStarted())
+        await workflow.refreshServiceAvailability()
+        read.release()
+        await refresh.value
+        #expect(workflow.hasRegisteredServices)
+        #expect(workflow.registry?.entries.map(\.alias) == ["example"])
+    }
+
+    @Test func offlineRegisteredServiceKeepsTheSwitchAndReturnPaths() async throws {
+        let fixture = try Fixture()
+        let workflow = RemoteWorkflowStore(management: fixture.cli)
+        let local = Workspace()
+        let remote = Workspace()
+        remote.seedRegisteredPresentationForTest(alias: "example", workflow: workflow,
+                                                 settingsAllowed: false, trustedTransport: false)
+        await workflow.refreshServiceAvailability()
+        await workflow.refreshActive { _ in throw URLError(.cannotFindHost) }
+        #expect(workflow.active === remote)
+        #expect(workflow.hasRegisteredServices)
+        #expect(workflow.error != nil)
+        #expect(!workflow.needsReselection)
+        workflow.returnToLocal(local, confirmLeaving: { $0 === remote })
+        #expect(workflow.active == nil)
+        #expect(workflow.hasRegisteredServices)
     }
 
     @Test func emptyOrUnavailableRegistryDoesNotInterruptLocalUse() async throws {
@@ -190,6 +283,35 @@ struct DaemonManagementTests {
         }
     }
 
+    private final class RegistryReadGate: Sendable {
+        private let started = AsyncStream<Void>.makeStream()
+        private let completion = DispatchSemaphore(value: 0)
+
+        func waitUntilStarted() async -> Bool {
+            await withTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    for await _ in self.started.stream { return true }
+                    return false
+                }
+                group.addTask {
+                    try? await Task.sleep(for: .seconds(5))
+                    return false
+                }
+                let didStart = await group.next() ?? false
+                group.cancelAll()
+                return didStart
+            }
+        }
+
+        func release() { completion.signal() }
+
+        func pause() throws {
+            started.continuation.yield()
+            started.continuation.finish()
+            guard completion.wait(timeout: .now() + 10) == .success else { throw RemoteDaemonIssue.timedOut }
+        }
+    }
+
     private final class Stub: @unchecked Sendable {
         struct Call {
             let arguments: [String]
@@ -201,9 +323,16 @@ struct DaemonManagementTests {
         private var result: String?
         private var fails = false
         private var emptyRegistry = false
+        private var pendingRegistryRead: RegistryReadGate?
 
-        func setRegistryEmpty() {
-            lock.withLock { emptyRegistry = true }
+        func setRegistryEmpty(_ empty: Bool = true) {
+            lock.withLock { emptyRegistry = empty }
+        }
+
+        func pauseNextRegistryRead() -> RegistryReadGate {
+            let gate = RegistryReadGate()
+            lock.withLock { pendingRegistryRead = gate }
+            return gate
         }
 
         var actions: [Call] { lock.withLock { recorded.filter { ["restart", "stop", "apply"].contains($0.arguments.last ?? "") } } }
@@ -217,8 +346,10 @@ struct DaemonManagementTests {
         }
 
         func respond(_ arguments: [String], input: Data?) throws -> RemoteDaemonProcessResult {
-            try lock.withLock {
+            let (result, gate) = try lock.withLock { () -> (RemoteDaemonProcessResult, RegistryReadGate?) in
                 recorded.append(Call(arguments: arguments, input: input))
+                let gate = arguments.last == "list" ? pendingRegistryRead : nil
+                if gate != nil { pendingRegistryRead = nil }
                 let status = """
                     {"state":"ready","config_dir":"/private/tmp","address":"127.0.0.1:9812","pid":71,
                     "binding":{"pid":71,"instance_id":"instance","config_id":"profile",
@@ -240,8 +371,10 @@ struct DaemonManagementTests {
                     stdout = result ?? #"{"ok":true}"#
                 default: throw RemoteDaemonIssue.unsupportedCLI
                 }
-                return RemoteDaemonProcessResult(exitStatus: 0, stdout: Data(stdout.utf8), stderr: Data())
+                return (RemoteDaemonProcessResult(exitStatus: 0, stdout: Data(stdout.utf8), stderr: Data()), gate)
             }
+            try gate?.pause()
+            return result
         }
     }
 }

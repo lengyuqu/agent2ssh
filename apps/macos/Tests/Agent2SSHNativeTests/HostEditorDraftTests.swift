@@ -24,6 +24,58 @@ import Testing
         #expect(HostEditorWriteState.editable.closeAction(for: draft) == .close)
     }
 
+    @Test(arguments: ["", "0", "1", "65535", "65536", "22x", "-1", "+22", " 22", "999999999999999999999"])
+    func hostPortDistinguishesDefaultFromInvalidInput(_ input: String) {
+        var draft = HostDraft(nil)
+        draft.profile.name = "lab"
+        draft.profile.host = "127.0.0.1"
+        draft.profile.user = "fixture"
+        draft.port = input
+        let expected: PortFieldValue = switch input {
+        case "": .empty
+        case "1": .valid(1)
+        case "65535": .valid(65_535)
+        case "0", "65536", "999999999999999999999": .outOfRange
+        default: .invalidCharacters
+        }
+        #expect(draft.portValue == expected)
+        #expect(draft.valid == (expected == .empty || expected.number != nil))
+        #expect(draft.write.host.profile.port == expected.number)
+
+        draft.port = "22"
+        #expect(draft.valid)
+        #expect(draft.write.host.profile.port == 22)
+        #expect(draft.write.host.profile.user == "fixture")
+        #expect(draft.write.host.profile.host == "127.0.0.1")
+        #expect(draft.write.host.profile.name == "lab")
+    }
+
+    @Test func tunnelBindingAndTargetPortsUseDifferentDefaultsAndRanges() {
+        let empty = TunnelPortFields(bind: "", target: " ")
+        #expect(empty.binding == .empty)
+        #expect(empty.bindingPort == 0)
+        #expect(empty.target == .empty)
+        let automatic = TunnelPortFields(bind: " 0 ", target: "0")
+        #expect(automatic.binding == .valid(0))
+        #expect(automatic.bindingPort == 0)
+        #expect(automatic.target == .outOfRange)
+
+        for port in [1, 65_535] {
+            let value = TunnelPortFields(bind: String(port), target: String(port))
+            #expect(value.bindingPort == port)
+            #expect(value.target == .valid(port))
+        }
+        let invalidPorts: [(String, PortFieldValue)] = [
+            ("65536", .outOfRange), ("80x", .invalidCharacters), ("-1", .invalidCharacters),
+        ]
+        for (input, expected) in invalidPorts {
+            let invalid = TunnelPortFields(bind: input, target: input)
+            #expect(invalid.binding == expected)
+            #expect(invalid.bindingPort == nil)
+            #expect(invalid.target == expected)
+        }
+    }
+
     @Test func invalidDraftStillNeedsConfirmation() {
         var draft = HostDraft(nil)
         draft.port = "2x"

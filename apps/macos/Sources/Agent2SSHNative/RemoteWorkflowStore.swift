@@ -7,6 +7,7 @@ final class RemoteWorkflowStore {
     private(set) var registry: RemoteRegistrySnapshot?
     private(set) var hasRegisteredServices = false
     @ObservationIgnored private var availabilityRead: UUID?
+    @ObservationIgnored private var readingRegistry = false
     private(set) var active: Workspace?
     private var selectionError: String?
     private var connectionError: String?
@@ -25,30 +26,47 @@ final class RemoteWorkflowStore {
 
     // A background check must not block local commands or change the registry
     // revision used to bind an active remote workspace.
-    func refreshServiceAvailability() async {
+    func refreshServiceAvailability(afterConfigurationChange: Bool = false) async {
+        // Opening the picker owns its read. An observed configuration change
+        // can supersede it, and must then supply the list to the open picker.
+        guard !readingRegistry || afterConfigurationChange else { return }
+        let populatePicker = afterConfigurationChange && (readingRegistry || registry != nil)
         let id = UUID()
         availabilityRead = id
         guard let management, let snapshot = try? await management.registry(),
               !Task.isCancelled, availabilityRead == id else { return }
-        updateServiceAvailability(snapshot)
+        hasRegisteredServices = !snapshot.entries.isEmpty
+        if populatePicker {
+            registry = snapshot
+            selectionError = nil
+        }
     }
 
-    func updateServiceAvailability(_ snapshot: RemoteRegistrySnapshot) {
+    private func invalidateRegistryAvailability() {
         availabilityRead = nil
-        hasRegisteredServices = !snapshot.entries.isEmpty
+        registry = nil
+        hasRegisteredServices = false
     }
 
     func refreshRegistry() async {
         guard !busy else { return }
         busy = true
-        defer { busy = false }
+        readingRegistry = true
+        defer {
+            readingRegistry = false
+            busy = false
+        }
+        let id = UUID()
+        availabilityRead = id
         do {
             guard let management else { throw DaemonManagementIssue.missingHelper }
             let snapshot = try await management.registry()
+            guard !Task.isCancelled, availabilityRead == id else { return }
             registry = snapshot
-            updateServiceAvailability(snapshot)
+            hasRegisteredServices = !snapshot.entries.isEmpty
             selectionError = nil
         } catch {
+            guard !Task.isCancelled, availabilityRead == id else { return }
             selectionError = (error as? DaemonManagementIssue)?.message ?? error.localizedDescription
         }
     }
@@ -97,10 +115,14 @@ final class RemoteWorkflowStore {
             connectionError = nil
         } catch {
             selectionError = Self.message(error)
+            if (error as? DaemonError)?.code == "remote_registry_changed" {
+                invalidateRegistryAvailability()
+                await refreshServiceAvailability()
+            }
         }
     }
 
-    func refreshActive() async {
+    func refreshActive(refresh: (Workspace) async throws -> Void = { try await $0.refreshRemoteWorkflow() }) async {
         guard !busy, !refreshing, !needsReselection, let active else { return }
         refreshing = true
         defer { refreshing = false }
@@ -108,7 +130,7 @@ final class RemoteWorkflowStore {
         for attempt in 0...retryDelays.count {
             guard !Task.isCancelled, self.active === active else { return }
             do {
-                try await active.refreshRemoteWorkflow()
+                try await refresh(active)
                 guard !Task.isCancelled, self.active === active else { return }
                 connectionError = nil
                 active.refreshRemoteConnections()
@@ -123,6 +145,10 @@ final class RemoteWorkflowStore {
                 // loss during the brief recovery window.
                 active.markRemoteOffline(preserveTerminals: retry)
                 connectionError = Self.message(error)
+                if code == "remote_registry_changed" {
+                    invalidateRegistryAvailability()
+                    await refreshServiceAvailability()
+                }
                 guard retry else { return }
                 do { try await Task.sleep(for: retryDelays[attempt]) } catch { return }
             }

@@ -1,5 +1,26 @@
 import Foundation
 
+enum PortFieldValue: Equatable {
+    case empty, invalidCharacters, outOfRange, valid(Int)
+
+    init(_ text: String, range: ClosedRange<Int>) {
+        if text.isEmpty {
+            self = .empty
+        } else if !text.utf8.allSatisfy({ (48...57).contains($0) }) {
+            self = .invalidCharacters
+        } else if let value = Int(text), range.contains(value) {
+            self = .valid(value)
+        } else {
+            self = .outOfRange
+        }
+    }
+
+    var number: Int? {
+        if case let .valid(value) = self { return value }
+        return nil
+    }
+}
+
 struct HostDraft {
     enum CredentialChange: String, CaseIterable, Identifiable {
         case keep, replace, clear
@@ -36,6 +57,8 @@ struct HostDraft {
         port = profile.port.map(String.init) ?? ""
     }
 
+    var portValue: PortFieldValue { PortFieldValue(port, range: 1...65_535) }
+
     var credentialsChanged: Bool { passwordChange != .keep || passphraseChange != .keep }
 
     var hasUnsavedChanges: Bool {
@@ -47,7 +70,7 @@ struct HostDraft {
     // A number entered differently can encode the same port. Keep invalid text
     // in the comparison so an unfinished port never disappears without warning.
     private var comparablePort: String {
-        guard let value = UInt16(port), value > 0 else { return port }
+        guard let value = portValue.number else { return port }
         return String(value)
     }
 
@@ -68,14 +91,14 @@ struct HostDraft {
     var valid: Bool {
         !profile.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !profile.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (port.isEmpty || (UInt16(port) ?? 0) > 0)
+            && (portValue == .empty || portValue.number != nil)
             && (passwordChange != .replace || !password.isEmpty)
             && (passphraseChange != .replace || !passphrase.isEmpty)
     }
 
     var write: HostWrite {
         var target = profile
-        target.port = Int(port)
+        target.port = portValue.number
         return HostWrite(original: original, profile: target,
                          password: passwordChange.value(password), passphrase: passphraseChange.value(passphrase))
     }

@@ -1,5 +1,18 @@
 import SwiftUI
 
+struct TunnelPortFields {
+    let binding: PortFieldValue
+    let target: PortFieldValue
+
+    init(bind: String, target: String) {
+        binding = PortFieldValue(bind.trimmingCharacters(in: .whitespaces),
+                                 range: TunnelDraft.automaticPort...TunnelDraft.portRange.upperBound)
+        self.target = PortFieldValue(target.trimmingCharacters(in: .whitespaces), range: TunnelDraft.portRange)
+    }
+
+    var bindingPort: Int? { binding == .empty ? TunnelDraft.automaticPort : binding.number }
+}
+
 /// The tunnel form. One sheet for create, edit and copy, because the fields and
 /// the checks are identical; only the title and the destructive warning differ.
 struct TunnelEditor: View {
@@ -30,11 +43,28 @@ struct TunnelEditor: View {
     }
 
     private var store: TunnelStore { workspace.tunnels }
+    private var ports: TunnelPortFields { TunnelPortFields(bind: bindPort, target: targetPort) }
+
+    private var bindingPortError: String? {
+        switch ports.binding {
+        case .empty, .valid: nil
+        case .invalidCharacters: L("绑定端口只能包含数字（0–9）。请输入 0–65535。")
+        case .outOfRange: L("绑定端口需在 0–65535 之间。0 表示自动分配。")
+        }
+    }
+
+    private var targetPortError: String? {
+        switch ports.target {
+        case .empty: L("请输入目标端口（1–65535）。")
+        case .invalidCharacters: L("目标端口只能包含数字（0–9）。请输入 1–65535。")
+        case .outOfRange: L("目标端口需在 1–65535 之间。")
+        case .valid: nil
+        }
+    }
+
     private var request: ForwardAddRequest? {
-        let binding = bindPort.trimmingCharacters(in: .whitespaces)
-        guard let target = Int(targetPort.trimmingCharacters(in: .whitespaces)) else { return nil }
-        let port = binding.isEmpty ? 0 : Int(binding)
-        guard let port else { return nil }
+        let ports = ports
+        guard let port = ports.bindingPort, let target = ports.target.number else { return nil }
         return ForwardAddRequest(host: host, direction: direction, bindPort: port,
                                  targetHost: targetHost.trimmingCharacters(in: .whitespaces),
                                  targetPort: target)
@@ -92,12 +122,9 @@ struct TunnelEditor: View {
                     .accessibilityIdentifier("tunnel-cancel")
                 Button(draft.isEditing ? L("替换") : L("创建")) { attemptSave() }
                     .buttonStyle(.borderedProminent)
-                    // The condition reads the fields directly rather than
-                    // through a helper: a helper called from `disabled` is not
-                    // re-evaluated when `@State` changes on every macOS version.
-                    // `store.editing` is what stops a second click from starting
-                    // a second sequence.
-                    .disabled(!isReady || store.creating || store.editing)
+                    .disabled(validationError != nil || store.creating || store.editing)
+                    .help(validationError ?? "")
+                    .accessibilityHint(validationError ?? "")
                     .accessibilityIdentifier(draft.isEditing ? "tunnel-save-edit" : "tunnel-create")
             }
         }
@@ -149,11 +176,20 @@ struct TunnelEditor: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .frame(width: 130)
+                    .help(bindingPortError ?? L("绑定端口可留空或填 0，由服务自动分配。"))
+                    .accessibilityHint(bindingPortError ?? L("绑定端口可留空或填 0，由服务自动分配。"))
                     .accessibilityIdentifier("tunnel-bind-port")
-                if bindPort.trimmingCharacters(in: .whitespaces) == "0" || bindPort.isEmpty {
+                if ports.binding == .empty {
+                    Text(L("留空时自动分配端口")).font(.caption2).foregroundStyle(.secondary)
+                } else if ports.binding.number == TunnelDraft.automaticPort {
                     Text(L("自动分配")).font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
+            }
+            if let bindingPortError {
+                Text(bindingPortError).font(.caption).foregroundStyle(.red)
+                    .padding(.leading, 76)
+                    .accessibilityIdentifier("tunnel-bind-port-error")
             }
             HStack(spacing: 10) {
                 Text(L("目标")).font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
@@ -164,11 +200,19 @@ struct TunnelEditor: View {
                     .font(.system(.body, design: .monospaced))
                     .accessibilityIdentifier("tunnel-target-host")
                 Text(":").foregroundStyle(.secondary)
-                TextField(L("端口"), text: $targetPort)
+                TextField(L("目标端口"), text: $targetPort, prompt: Text(L("端口")))
                     .textFieldStyle(.roundedBorder)
                     .font(.system(.body, design: .monospaced))
                     .frame(width: 78)
+                    .help(targetPortError ?? L("目标端口需在 1–65535 之间。"))
+                    .accessibilityHint(targetPortError ?? L("目标端口需在 1–65535 之间。"))
                     .accessibilityIdentifier("tunnel-target-port")
+            }
+            if let targetPortError {
+                Text(targetPortError).font(.caption).foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.leading, 76)
+                    .accessibilityIdentifier("tunnel-target-port-error")
             }
             HStack(spacing: 10) {
                 Text(L("跳板")).font(.caption.weight(.medium)).frame(width: 66, alignment: .leading)
@@ -184,22 +228,13 @@ struct TunnelEditor: View {
         }
     }
 
-    /// Client-side checks that mirror the daemon's, so the form can disable the
-    /// button and name the field instead of round-tripping a 400.
-    /// Whether the form can be submitted, derived from the bound fields so the
-    /// button tracks every keystroke.
-    private var isReady: Bool {
-        guard let request else { return false }
-        return TunnelDraft.validate(request) == nil
-    }
-
-    private func validate() -> String? {
-        guard let request else { return L("请填写有效的目标端口。") }
-        return TunnelDraft.validate(request)
+    private var validationError: String? {
+        if let portError = bindingPortError ?? targetPortError { return portError }
+        return request.flatMap(TunnelDraft.validate)
     }
 
     private func attemptSave() {
-        guard let invalid = validate() else {
+        guard let invalid = validationError else {
             if draft.isEditing { confirmingEdit = true } else { save() }
             return
         }
@@ -207,8 +242,8 @@ struct TunnelEditor: View {
     }
 
     private func save() {
-        guard let request else {
-            error = L("请填写有效的目标端口。")
+        guard let request, validationError == nil else {
+            error = validationError
             return
         }
         error = nil
