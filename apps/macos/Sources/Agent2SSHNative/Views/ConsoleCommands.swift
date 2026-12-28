@@ -154,7 +154,7 @@ struct ConsoleCommands: Commands {
                 .keyboardShortcut("e", modifiers: [.command, .shift])
             // ⌘⇧P now belongs to the command palette (PM25); Playbooks moved
             // to the free ⌘⌥P combination.
-            Button("Playbooks…") { actions?.openPlaybooks() }
+            Button(L("剧本…")) { actions?.openPlaybooks() }
                 .keyboardShortcut("p", modifiers: [.command, .option])
                 .accessibilityIdentifier("menu-open-playbooks")
         }

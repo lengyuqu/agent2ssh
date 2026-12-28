@@ -430,19 +430,24 @@ import Testing
         var runResult: PlaybookRunResult?
         var runError: (any Error)?
         var saveError: (any Error)?
+        var savedResponse: PlaybookDocument?
+        var storedAfterSave: PlaybookDocument?
+        var failReadback = false
         var deleteResult = PlaybookDeleteResult(deleted: true)
 
         func listPlaybooks() async throws -> [PlaybookDocument] {
             listCalls += 1
+            if failReadback, !saveCalls.isEmpty { throw DaemonError(message: "list unavailable") }
             return documents
         }
 
         func savePlaybook(_ document: PlaybookDocument) async throws -> PlaybookDocument {
             if let saveError { throw saveError }
             saveCalls.append(document)
-            documents.removeAll { $0.name == document.name }
-            documents.append(document)
-            return document
+            let saved = savedResponse ?? document
+            documents.removeAll { $0.name == saved.name }
+            documents.append(storedAfterSave ?? saved)
+            return saved
         }
 
         func savePlaybook(_ document: PlaybookDocument, expected: PlaybookDocument?) async throws -> PlaybookDocument {
@@ -884,6 +889,77 @@ import Testing
         #expect(service.saveCalls.first?.detail == "edited")
         #expect(store.loadedName == "p")
         #expect(store.notice?.contains("已保存") == true)
+    }
+
+    @Test func theStoredVersionTracksReadbackAndNeverTheUnsavedDraft() async throws {
+        let service = FakeService()
+        let original = doc(#"{"name":"p","description":"original","steps":["echo hi"]}"#)
+        let stored = doc(#"{"name":"p","description":"normalized","steps":["echo hi"]}"#)
+        service.documents = [original]
+        service.storedAfterSave = stored
+        let store = await store(service)
+        #expect(store.select(name: "p"))
+        let originalVersion = try #require(store.storedVersion)
+        let reordered = doc(#"{"steps":["echo hi"],"description":"original","name":"p"}"#)
+        #expect(originalVersion == reordered.contentVersion)
+
+        await store.runDryRun()
+        #expect(store.previewIsCurrent)
+        store.setDetail("draft before normalization")
+        #expect(store.storedVersion == originalVersion)
+        store.requestSave()
+        await waitUntil { store.notice != nil }
+        #expect(service.saveCalls.count == 1)
+        #expect(store.draft?.original == stored)
+        let savedVersion = try #require(store.storedVersion)
+        #expect(savedVersion != originalVersion)
+        #expect(savedVersion == stored.contentVersion)
+        #expect(savedVersion != service.saveCalls.first?.contentVersion)
+        #expect(!store.previewIsCurrent)
+        #expect(service.runCalls.isEmpty)
+    }
+
+    @Test func aConfirmedNewSaveDisplaysItsReturnedVersionWhenTheListReadFails() async throws {
+        let service = FakeService()
+        service.failReadback = true
+        let saved = doc(#"{"name":"new","description":"normalized","steps":["echo hi"]}"#)
+        service.savedResponse = saved
+        let store = await store(service)
+        #expect(store.createNew())
+        #expect(store.storedVersion == nil)
+        store.setName("new")
+        let firstStep = try #require(store.draft?.steps.first)
+        store.setStepCommand(id: firstStep.id, value: "echo hi")
+        store.requestSave()
+        await waitUntil { store.notice != nil }
+
+        let version = try #require(store.storedVersion)
+        #expect(version == saved.contentVersion)
+        #expect(store.documents == [saved])
+        #expect(service.saveCalls.count == 1)
+    }
+
+    @Test func refreshingAChangedVersionInvalidatesAnOpenRunConfirmation() async {
+        let service = FakeService()
+        let original = doc(#"{"name":"p","steps":["echo hi"]}"#)
+        let changed = doc(#"{"name":"p","steps":["echo changed"]}"#)
+        service.documents = [original]
+        let store = await store(service)
+        #expect(store.select(name: "p"))
+        store.runHost = "server"
+        await store.runDryRun()
+        store.requestRun()
+        #expect(store.pending != nil)
+
+        service.documents = [changed]
+        await store.reload()
+        #expect(store.storedVersion != nil)
+        #expect(store.storedVersion == changed.contentVersion)
+        #expect(store.draft?.original == original)
+        #expect(!store.previewIsCurrent)
+        #expect(store.pending == nil)
+        await store.confirmRun()
+        #expect(service.runCalls.isEmpty)
     }
 
     // MARK: - PM14-R3: YAML edits are draft state
@@ -1648,15 +1724,16 @@ import Testing
 /// second editor". The render suite covers what it looks like.
 @Suite @MainActor struct PM14EntryPointTests {
     /// The menu and the host menu both exist, and neither adds a sidebar page.
-    @Test func theEntryPointsAreTheMenuAndTheHostContextMenu() throws {
+    @Test func theMenuKeepsItsLocalizedTitleAndShortcut() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let commands = try String(contentsOf: root.appending(path: "Sources/Agent2SSHNative/Views/ConsoleCommands.swift"),
                                   encoding: .utf8)
-        #expect(commands.contains("Playbooks…"), "系统菜单必须有 Playbooks 入口")
-        #expect(commands.contains("openPlaybooks"), "菜单必须接到 coordinator")
+        #expect(commands.contains(#"Button(L("剧本…")) { actions?.openPlaybooks() }"#))
+        #expect(commands.contains(#".keyboardShortcut("p", modifiers: [.command, .option])"#))
+        #expect(commands.contains(#".accessibilityIdentifier("menu-open-playbooks")"#))
         #expect(commands.contains("CommandMenu(L(\"工具\"))"), "入口属于「工具」菜单")
 
         let sidebar = try String(contentsOf: root.appending(path: "Sources/Agent2SSHNative/Views/HostSidebar.swift"),
@@ -1672,6 +1749,21 @@ import Testing
             #expect(app.contains(page) || app.contains("case " + page.dropFirst()),
                     "既有页面 \(page) 必须保留")
         }
+    }
+
+    @Test func theHistoryAlwaysOffersTheCurrentServicesEditor() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let source = try String(contentsOf: root.appending(path: "Sources/Agent2SSHNative/Views/SharedJobsView.swift"),
+                                encoding: .utf8)
+        let editorButton = try #require(source.range(of: #"Button(L("管理剧本…")"#))
+        let historyList = try #require(source.range(of: "@ViewBuilder private var historyList"))
+        let action = String(source[editorButton.lowerBound..<historyList.lowerBound])
+        #expect(action.contains("workspace.playbooks.launch()"))
+        #expect(action.contains(#".accessibilityIdentifier("playbook-run-history-editor")"#))
+        #expect(source.contains(#".accessibilityIdentifier("playbook-run-history-empty")"#))
     }
 
     /// Asking for the window twice focuses one window; it does not open two.
