@@ -48,10 +48,20 @@ struct IndependentFilesView: View {
                     workspace.sharedFiles.openTransferHistory(workspace: workspace)
                 }
                 .accessibilityIdentifier("independent-files-tasks")
-                transferButton(L("复制到左栏"), symbol: "arrow.left", id: "right-to-left", from: right, to: left)
-                transferButton(L("复制到右栏"), symbol: "arrow.right", id: "left-to-right", from: left, to: right)
+                swapButton
             }
             .padding(10)
+            Divider()
+            HStack(spacing: 12) {
+                transferDirection(L("复制到左栏"), symbol: "arrow.left", id: "independent-files-right-to-left",
+                                  from: right, to: left)
+                Divider().padding(.vertical, 3)
+                transferDirection(L("复制到右栏"), symbol: "arrow.right", id: "independent-files-left-to-right",
+                                  from: left, to: right)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             Divider()
             if let location = workspace.fileBrowser.paletteLocation {
                 paletteControls(location)
@@ -59,9 +69,9 @@ struct IndependentFilesView: View {
             }
             HSplitView {
                 IndependentFilePane(model: left, other: right, drag: drag,
-                                    title: L("左栏"), id: "independent-files-left")
+                                    title: L("左栏"), id: "independent-files-left", copyTitle: L("复制到右栏"))
                 IndependentFilePane(model: right, other: left, drag: drag,
-                                    title: L("右栏"), id: "independent-files-right")
+                                    title: L("右栏"), id: "independent-files-right", copyTitle: L("复制到左栏"))
             }
         }
         .frame(minWidth: 660, minHeight: 370)
@@ -112,14 +122,64 @@ struct IndependentFilesView: View {
         .accessibilityIdentifier("remote-mcp-file-target")
     }
 
-    private func transferButton(_ title: String, symbol: String, id: String,
-                                from: IndependentFilePaneModel, to: IndependentFilePaneModel) -> some View {
-        Button(title, systemImage: symbol) {
-            guard let intent = IndependentFileTransferIntent(from: from, to: to, includingAppended: true) else { return }
-            Task { await from.previewTransfer(to: to, intent: intent) }
+    private var swapButton: some View {
+        let issue = left.swapIssue(with: right)
+        let title = L("互换左右栏")
+        return Button(title, systemImage: "arrow.left.arrow.right") {
+            workspace.fileBrowser.swapEndpoints(left: left, right: right)
         }
-        .disabled(!from.canPreviewTransfer(to: to))
-        .accessibilityIdentifier("independent-files-" + id)
+        .disabled(issue != nil)
+        .help(issue?.message ?? title)
+        .accessibilityHint(issue?.message ?? L("交换两栏的端点和目录"))
+        .accessibilityIdentifier("independent-files-swap-endpoints")
+    }
+
+    private func transferDirection(_ title: String, symbol: String, id: String,
+                                   from: IndependentFilePaneModel, to: IndependentFilePaneModel) -> some View {
+        let availability = IndependentFileTransferIntent.availability(from: from, to: to, includingAppended: true)
+        let directory = to.currentLocation == nil ? nil : to.directory
+        let source = L("来源：\(from.endpointTitle)")
+        let target = L("目标：\(to.endpointTitle)")
+        let path = directory.map { L("目录：\($0)") }
+        let reason: String? = if case let .failure(issue) = availability { issue.message } else { nil }
+        let intent = try? availability.get()
+        let itemCount = intent?.source.entries.count ?? from.selectedEntries.count
+        let count = L("已选 \(itemCount) 项")
+        let summary = [source, count, target, path, reason].compactMap { $0 }.joined(separator: "\n")
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Button(title, systemImage: symbol) {
+                    guard let intent else { return }
+                    Task { await from.previewTransfer(to: to, intent: intent) }
+                }
+                .controlSize(.small)
+                .disabled(intent == nil)
+                .help(summary)
+                .accessibilityHint(summary)
+                .accessibilityIdentifier(id)
+                Text(count)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier(id + "-count")
+                Spacer(minLength: 0)
+            }
+            routeDetail(source, id: id + "-source")
+            HStack(spacing: 6) {
+                routeDetail(target, id: id + "-destination")
+                if let path { routeDetail(path, id: id + "-directory").layoutPriority(1) }
+            }
+            if let reason { routeDetail(reason, id: id + "-unavailable") }
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func routeDetail(_ text: String, id: String) -> some View {
+        Text(text)
+            .foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle)
+            .help(text)
+            .accessibilityIdentifier(id)
     }
 }
 
@@ -130,6 +190,7 @@ private struct IndependentFilePane: View {
     let drag: IndependentFileDragSession
     let title: String
     let id: String
+    let copyTitle: String
     @State private var pending: IndependentFilePaneModel.PendingChange?
     @State private var name = ""
     @State private var directoryChoice: IndependentRemoteDirectoryPicker.Target?
@@ -244,9 +305,10 @@ private struct IndependentFilePane: View {
     }
 
     private var navigation: some View {
-        @Bindable var browser = browser
+        let listedLocation = model.listedLocation
+        let ancestors = listedLocation == nil ? [] : browser.directoryAncestors
         return VStack(alignment: .leading, spacing: 5) {
-            TextField(L("目录路径"), text: $browser.draft)
+            TextField(L("目录路径"), text: Binding(get: { browser.draft }, set: model.setDraft))
                 .font(.system(.body, design: .monospaced))
                 .focused($focusedField, equals: .path)
                 .onSubmit { model.navigate(to: browser.draft) }
@@ -262,6 +324,10 @@ private struct IndependentFilePane: View {
                 Button(L("返回"), action: model.back)
                     .disabled(model.busy || (browser.history.isEmpty && !model.canReturnToListedDirectory))
                     .accessibilityIdentifier(id + "-back")
+                Button(L("前进"), action: model.forward)
+                    .disabled(model.busy || browser.loading || browser.forwardHistory.isEmpty
+                              || model.canReturnToListedDirectory)
+                    .accessibilityIdentifier(id + "-forward")
                 Button(L("上一级"), action: model.up)
                     .accessibilityLabel(L("返回上级目录"))
                     .disabled(!browser.hasListing || model.directory == "/" || model.busy)
@@ -269,6 +335,37 @@ private struct IndependentFilePane: View {
                 Button(L("刷新"), action: model.refresh)
                     .disabled(model.busy)
                     .accessibilityIdentifier(id + "-refresh")
+                Menu {
+                    ForEach(ancestors.indices, id: \.self) { index in
+                        Button(ancestors[index]) {
+                            guard model.listedLocation == listedLocation else { return }
+                            model.navigate(to: ancestors[index])
+                        }
+                        .accessibilityIdentifier(id + "-ancestor-\(index)")
+                    }
+                    if !ancestors.isEmpty { Divider() }
+                    Button(L("复制目录路径")) {
+                        guard model.listedLocation == listedLocation, let listedLocation,
+                              let path = String(data: listedLocation.directory, encoding: .utf8) else { return }
+                        NSPasteboard.general.clearContents()
+                        if NSPasteboard.general.setString(path, forType: .string) {
+                            model.workspace.noteAction(L("已复制"))
+                        }
+                    }
+                    .accessibilityIdentifier(id + "-copy-directory")
+                } label: {
+                    Label(L("目录层级"), systemImage: "folder")
+                        .labelStyle(.iconOnly)
+                }
+                .help(L("目录层级"))
+                .disabled(model.busy || browser.loading || listedLocation == nil)
+                .accessibilityIdentifier(id + "-ancestors")
+                if model.directoryFailure == nil, model.canReturnToListedDirectory {
+                    Button(L("返回已加载目录"), systemImage: "arrow.uturn.backward", action: model.returnToListedDirectory)
+                        .labelStyle(.iconOnly)
+                        .help(L("返回已加载目录"))
+                        .accessibilityIdentifier(id + "-return-directory")
+                }
                 Spacer(minLength: 0)
                 if model.busy || browser.loading {
                     ProgressView().controlSize(.small).accessibilityIdentifier(id + "-loading")
@@ -279,9 +376,8 @@ private struct IndependentFilePane: View {
     }
 
     private var filters: some View {
-        @Bindable var browser = browser
-        return VStack(alignment: .leading, spacing: 5) {
-            TextField(L("筛选文件"), text: $browser.filter)
+        VStack(alignment: .leading, spacing: 5) {
+            TextField(L("筛选文件"), text: Binding(get: { browser.filter }, set: model.setFilter))
                 .focused($focusedField, equals: .filter)
                 .onKeyPress(.escape) {
                     guard model.canClearFilters,
@@ -298,7 +394,7 @@ private struct IndependentFilePane: View {
                 }
                 .fixedSize()
                 .accessibilityIdentifier(id + "-type-filter")
-                Toggle(L("显示隐藏文件"), isOn: $browser.showHidden)
+                Toggle(L("显示隐藏文件"), isOn: Binding(get: { browser.showHidden }, set: model.setShowHidden))
                     .toggleStyle(.checkbox)
                     .fixedSize()
                     .accessibilityIdentifier(id + "-hidden")
@@ -344,7 +440,7 @@ private struct IndependentFilePane: View {
                 .accessibilityIdentifier(id + "-choose-directory")
             Menu(L("按\(browser.sort.key.label)排序") + " " + browser.sort.direction.indicator) {
                 ForEach(FileSortKey.allCases, id: \.self) { key in
-                    Button(key.label) { browser.sort = browser.sort.toggling(key) }
+                    Button(key.label) { model.setSort(browser.sort.toggling(key)) }
                 }
             }
             .accessibilityIdentifier(id + "-sort")
@@ -381,7 +477,7 @@ private struct IndependentFilePane: View {
     private var listing: some View {
         let entries = model.visibleEntries
         return IndependentFileTable(model: model, other: other, drag: drag, id: id,
-                                    entries: entries, selection: browser.selection, location: model.currentLocation)
+                                    entries: entries, selection: browser.selection, location: model.currentLocation, copyTitle: copyTitle)
             .overlay {
                 if entries.isEmpty, let empty = model.emptyListing {
                     VStack(spacing: 6) {
@@ -397,6 +493,33 @@ private struct IndependentFilePane: View {
                     .padding(8)
                 }
             }
+            .overlay { dropFeedback }
+    }
+
+    @ViewBuilder
+    private var dropFeedback: some View {
+        if let feedback = drag.feedback(from: other, to: model) {
+            let allowed = (try? feedback.get()) != nil
+            let message: String = switch feedback {
+            case let .success(intent):
+                L("放置后预览 \(intent.source.entries.count) 项到 \(model.endpointTitle) · \(intent.destinationDirectory)")
+            case let .failure(issue):
+                issue.message
+            }
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(allowed ? Color.accentColor : Color.secondary, lineWidth: 2)
+                .padding(3)
+                .overlay(alignment: .top) {
+                    Text(message)
+                        .font(.caption.weight(.medium))
+                        .lineLimit(2).truncationMode(.middle)
+                        .padding(7)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 5))
+                        .padding(6)
+                        .accessibilityIdentifier(id + "-drop-target")
+                }
+                .allowsHitTesting(false)
+        }
     }
 
     private var appendedFiles: some View {
