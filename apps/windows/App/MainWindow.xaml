@@ -559,7 +559,20 @@
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <Canvas x:Name="TerminalLayoutHost" Background="Transparent"/>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Border x:Name="SinglePaneHeader" Background="{StaticResource SidebarBrush}"
+                            BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
+                            Padding="12,5" Visibility="Collapsed">
+                        <TextBlock x:Name="PaneHeaderTarget" FontSize="11.5" FontFamily="Cascadia Mono"
+                                   Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"
+                                   AutomationProperties.AutomationId="SinglePaneTitle"/>
+                    </Border>
+                    <Canvas Grid.Row="1" x:Name="TerminalLayoutHost" Background="Transparent"/>
+                </Grid>
                 <Border x:Name="WorkspaceWelcome" HorizontalAlignment="Center" VerticalAlignment="Center"
                         Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource EdgeStrongBrush}" BorderThickness="1" CornerRadius="12"
                         Padding="24" Margin="18" MaxWidth="480" Visibility="Collapsed"
@@ -585,14 +598,6 @@
                                 AutomationProperties.AutomationId="WorkspaceRetry"/>
                     </StackPanel>
                 </Border>
-                <!-- headers: the split-pane title strip. Collapsing it leaves the active outline. -->
-                <Grid x:Name="PaneHeaderOverlay" VerticalAlignment="Top" HorizontalAlignment="Stretch"
-                      Height="28" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
-                      Visibility="Collapsed" IsHitTestVisible="False"
-                      AutomationProperties.Name="分屏标题栏">
-                    <TextBlock x:Name="PaneHeaderTarget" Margin="12,0" VerticalAlignment="Center" FontSize="11.5"
-                               FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
-                </Grid>
                 <Grid x:Name="FilesPanel" Grid.Row="1" Height="280" Visibility="Collapsed">
                     <views:TerminalFilesView x:Name="TerminalFilesViewHost"/>
                 </Grid>

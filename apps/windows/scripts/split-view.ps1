@@ -1,4 +1,6 @@
 # One WinUI tab with two independent shells on A and a nested shell on B.
+. "$PSScriptRoot/wux-terminal-headers.ps1"
+
 function Pane-Rectangle([int]$number) {
     $id = "TerminalPaneView$number"
     try {
@@ -50,6 +52,7 @@ function Test-SplitView {
     Open-FixtureHost 0
     $leftId = Read-PtyId 'w3-one'
     Invoke-Button TerminalTab
+    Test-WuxSingleTerminalHeader $leftId
     Send-PtyLine 'export W9_SLOT=left; echo $$ > w9-pid-left'
     Set-PtyText 'echo "$W9_SLOT"'
     Send-Keys '^+d'
@@ -62,6 +65,7 @@ function Test-SplitView {
     $left = Pane-Rectangle 1
     $right = Pane-Rectangle 2
     if ($right.Left -lt $left.Right -or [Math]::Abs($left.Top - $right.Top) -gt 2) { throw 'Right split was not laid out as two columns' }
+    Assert-WuxSplitTerminalHeaders @(1, 2)
     $dpiScale = [WindowProbe]::GetDpiForWindow($hw) / 96.0
     $x = [int]($left.Right + 18.5 * $dpiScale)
     $y = [int]($left.Y + $left.Height / 2)
@@ -90,6 +94,7 @@ function Test-SplitView {
     if ($bottom.Top -lt $right.Bottom -or [Math]::Abs($bottom.Left - $right.Left) -gt 2 -or (Get-Control TerminalSessionTab2)) {
         throw 'Vertical split did not nest in the right column of the existing tab'
     }
+    Assert-WuxSplitTerminalHeaders @(1, 2, 3)
     Send-PtyLine 'export W9_SLOT=bottom; echo "$W9_SLOT" > w9-bottom'
     Assert-RemoteMarker 'w9-bottom' 'bottom' 'w3-two'
     Click-PaneBody 1

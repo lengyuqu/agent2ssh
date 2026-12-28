@@ -76,6 +76,7 @@ public sealed partial class MainWindow
     private (PaneBranch Branch, uint Pointer, double Origin, double First)? dividerDrag;
     private readonly SolidColorBrush paneActive = new(ColorHelper.FromArgb(255, 23, 40, 54));
     private readonly SolidColorBrush paneIdle = new(ColorHelper.FromArgb(255, 17, 24, 38));
+    private readonly SolidColorBrush paneOutline = new(ColorHelper.FromArgb(255, 87, 171, 221));
 
     private void SplitCurrentHost(object sender, RoutedEventArgs e)
     {
@@ -124,10 +125,6 @@ public sealed partial class MainWindow
         mountedGroup = group;
         layoutDirty = false;
         demoSurface.Visibility = group == null ? Visibility.Visible : Visibility.Collapsed;
-        // The split-pane title strip is its own layout region. Collapsing it keeps the
-        // active outline and the real target, and returns the header height to the grid.
-        bool headers = ModePreferences.Shows(LayoutRegion.Headers);
-        PaneHeaderOverlay.Visibility = headers && group != null ? Visibility.Visible : Visibility.Collapsed;
         foreach (var pane in Panes)
         {
             var view = pane.View;
@@ -135,15 +132,28 @@ public sealed partial class MainWindow
             view.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             if (!visible) continue;
             bool split = pane.Group.Layout is PaneBranch;
-            view.Header.Visibility = split && headers ? Visibility.Visible : Visibility.Collapsed;
             view.Surface.Margin = split ? new Thickness(8, 4, 15, 4) : TerminalSurface.SingleMargin;
-            PaintPaneHeader(pane);
         }
+        SyncPaneHeaders();
         foreach (var divider in shownDividers) TerminalLayoutHost.Children.Remove(divider);
         shownDividers.Clear();
         dividerDrag = null;
         LayoutPaneSurfaces();
         RefreshVisiblePanes();
+    }
+
+    private void SyncPaneHeaders()
+    {
+        bool headers = !remotePage && ModePreferences.Shows(LayoutRegion.Headers);
+        bool split = mountedGroup?.Layout is PaneBranch;
+        SinglePaneHeader.Visibility = headers && mountedGroup != null && !split
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (mountedGroup == null) return;
+        foreach (var pane in mountedGroup.Layout.Panes)
+        {
+            pane.View.Header.Visibility = split && headers ? Visibility.Visible : Visibility.Collapsed;
+            PaintPaneHeader(pane);
+        }
     }
 
     private void LayoutPaneSurfaces()
@@ -259,16 +269,19 @@ public sealed partial class MainWindow
         var view = pane.View;
         bool selected = pane == currentPane;
         view.Header.Background = selected ? paneActive : paneIdle;
+        view.ActiveOutline.BorderBrush = paneOutline;
+        view.ActiveOutline.Visibility = selected && pane.Group.Layout is PaneBranch && view.Header.Visibility == Visibility.Collapsed
+            ? Visibility.Visible : Visibility.Collapsed;
         string prefix = selected ? "●  " : "";
         string title = prefix + pane.Label;
         if (pane.Session.State == PtyState.Closed) title += "（已关闭）";
         if (!Equals(view.SelectLabel.Text, title)) view.SelectLabel.Text = title;
         ToolTipService.SetToolTip(view.Select, $"{pane.Host.Address} · {TabStatus(pane)}");
         view.History.IsHitTestVisible = selected;
-        if (selected && PaneHeaderOverlay.Visibility == Visibility.Visible)
+        if (selected && SinglePaneHeader.Visibility == Visibility.Visible)
         {
             PaneHeaderTarget.Text = $"{pane.Label}   ·   {pane.Host.Address}   ·   {TabStatus(pane)}";
-            ToolTipService.SetToolTip(PaneHeaderOverlay, PaneHeaderTarget.Text);
+            ToolTipService.SetToolTip(SinglePaneHeader, PaneHeaderTarget.Text);
         }
     }
 
