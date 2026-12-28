@@ -343,6 +343,8 @@ final class FileDraftRecovery {
         reload()
     }
 
+    var hasStorage: Bool { writer != nil }
+
     func matchesProfile(_ path: String) -> Bool {
         guard let profile else { return false }
         return URL(fileURLWithPath: path).resolvingSymlinksInPath().path == profile.path

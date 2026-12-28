@@ -40,6 +40,8 @@ struct WorkRecoveryTests {
         big.command = String(repeating: "X", count: 1_100_000)
         first.checkpoint(.single(big), kind: .single)
         #expect(!first.flush())
+        #expect(first.activeKinds == [.single])
+        #expect(first.retainedExitPayloads.isEmpty)
         #expect(try localDisk.scan().records == [original])
         try Data([0]).write(to: file)
         #expect(try localDisk.scan().unreadable == 1)
@@ -78,8 +80,11 @@ struct WorkRecoveryTests {
         #expect(try disk(for: profile).scan().records.isEmpty)
     }
 
-    @Test func terminalRestoreRebuildsOfflineTreeAndChecksFrozenRoute() throws {
+    @Test func terminalRestoreRebuildsOfflineTreeAndChecksFrozenRoute() async throws {
+        let profile = try makeProfile()
+        defer { try? FileManager.default.removeItem(at: profile) }
         let source = Workspace()
+        source.configureWorkRecovery(profile: profile)
         let host = Agent2SSHNative.Host(name: "target", host: "127.0.0.1", port: 29999)
         source.seedForTest(hosts: [host])
         let route = try #require(source.sharedHostRoute(host.name))
@@ -96,19 +101,88 @@ struct WorkRecoveryTests {
         second.recoveryRouteDigest = digest
         let saved = try #require(source.tabs.workDraft())
 
+        #expect(source.workRecovery.flush())
+
         let restored = Workspace()
-        restored.seedForTest(hosts: [host])
-        #expect(restored.tabs.restoreWorkDraft(saved))
+        restored.seedForTest(hosts: [host], capabilities: ["terminal.bound_route"])
+        restored.configureWorkRecovery(profile: profile)
+        let records = try await waitForRecords(restored.workRecovery, count: 1)
+        let record = try #require(records.first)
+        #expect(record.payload == .terminal(saved))
+        #expect(restored.tabs.sessions.isEmpty)
+        #expect(restored.restoreWorkDraft(record, showWindows: false))
         #expect(restored.tabs.workDraft() == saved)
         #expect(restored.tabs.live.isEmpty)
         #expect(restored.tabs.sessions.allSatisfy { $0.isClosed && $0.terminalId == nil && $0.commandHistory.isEmpty })
         let pane = try #require(restored.tabs.current)
         #expect(pane.address == L("离线"))
-        #expect(!restored.canReconnectRestoredPane(pane)) // older daemon
-        restored.seedForTest(hosts: [host], capabilities: ["terminal.bound_route"])
         #expect(restored.canReconnectRestoredPane(pane))
+        restored.seedForTest(hosts: [host])
+        #expect(!restored.canReconnectRestoredPane(pane)) // older daemon
         restored.seedForTest(hosts: [.init(name: "target", host: "127.0.0.1", port: 29998)], capabilities: ["terminal.bound_route"])
         #expect(!restored.canReconnectRestoredPane(pane))
+    }
+
+    @Test func closeInventoryCountsRetainablePayloadsAndLeavesParkedCopiesOut() async throws {
+        let profile = try makeProfile()
+        defer { try? FileManager.default.removeItem(at: profile) }
+        let workspace = Workspace()
+        workspace.configureWorkRecovery(profile: profile)
+        let host = Host(name: "layout-target", host: "127.0.0.1")
+        let pane = workspace.tabs.insert(host)
+        workspace.tabs.viewport = .init(width: 1000, height: 800)
+        _ = try #require(workspace.tabs.split(host, direction: .right))
+        _ = workspace.tabs.insert(host)
+
+        let single = SingleWorkDraft(command: "printf single", targetHint: "layout-target",
+                                     timeout: "30", maxOutputMiB: "2")
+        let batch = BatchWorkDraft(command: "printf batch", targetHints: ["layout-target"],
+                                   timeout: "30", concurrency: "2", maxFailures: "1",
+                                   batchSize: "2", pause: "0")
+        let snippet = SnippetWorkDraft(name: "parked", command: "printf parked", detail: "",
+                                       favorite: nil, parameters: nil)
+        workspace.workRecovery.checkpoint(.single(single), kind: .single)
+        workspace.workRecovery.checkpoint(.batch(batch), kind: .batch)
+        workspace.workRecovery.checkpoint(.snippet(snippet), kind: .snippet)
+        workspace.workRecovery.park(.snippet)
+
+        let origin = profile.appending(path: "editor.txt")
+        try Data("original".utf8).write(to: origin)
+        let listing = try LocalFiles.list(profile.path)
+        let entry = try #require(listing.entries.first { $0.name == "editor.txt" })
+        let editor = try #require(workspace.remoteEditors.openLocalEditor(
+            session: pane, directory: listing.path, entry: entry))
+        await editor.waitForLoadForTest()
+        editor.updateText("pending changes")
+        #expect(workspace.workRecovery.flush())
+
+        let withoutStore = TerminalClosePrompt.summarize(workspace)
+        #expect(withoutStore.editorDirtyDrafts == 1)
+        #expect(withoutStore.retention.fileDrafts == 0)
+
+        workspace.remoteEditors.configureRecovery(directory: profile)
+        let summary = TerminalClosePrompt.summarize(workspace)
+        #expect(summary.retention.layouts == 1)
+        #expect(summary.retention.tabs == 2)
+        #expect(summary.retention.panes == 3)
+        #expect(summary.retention.executionDrafts == 2)
+        #expect(summary.retention.fileDrafts == 1)
+        #expect(summary.retention.snippetDrafts == 0)
+        #expect(try disk(for: profile).scan().records.contains { $0.payload.kind == .snippet })
+        let detail = TerminalClosePrompt.message(for: summary, quitting: true).detail
+        #expect(detail.contains(L("终端布局：\(1) 套（\(2) 个标签页，\(3) 个窗格）")))
+        #expect(detail.contains(L("执行命令草稿：\(2) 份")))
+        #expect(detail.contains(L("未保存的文件草稿：\(1) 份")))
+        #expect(detail.contains(L("保留的草稿和布局不包含运行中的进程。")))
+
+        #expect(TerminalClosePrompt.apply(.keep, to: workspace))
+        #expect(try disk(for: profile).scan().records.count == 4)
+        #expect(try FileDraftRecoveryDisk(profile: profile).scan().records.count == 1)
+        #expect(try Data(contentsOf: origin) == Data("original".utf8))
+
+        #expect(TerminalClosePrompt.apply(.discard, to: workspace))
+        #expect(try disk(for: profile).scan().records.map(\.payload.kind) == [.snippet])
+        #expect(try FileDraftRecoveryDisk(profile: profile).scan().records.isEmpty)
     }
 
     @Test func unappliedInvalidYAMLAndSuccessfulDiscardAcrossStores() async throws {
@@ -188,6 +262,7 @@ struct WorkRecoveryTests {
         #expect(reader.settingsSection == .review && restored.tab == .policies)
         let summary = TerminalClosePrompt.summarize(reader)
         #expect(summary.approvalPolicyDraft && summary.workDrafts == 1)
+        #expect(summary.retention.approvalPolicyDrafts == 1)
         await restored.reload(client)
         #expect(restored.canSave(target))
         #expect(restored.pending == nil)

@@ -8,12 +8,15 @@ struct WorkRecoveryArea: View {
 
     var body: some View {
         let recovery = workspace.workRecovery
+        let hasLayout = recovery.records.contains { $0.payload.kind == .terminal }
         VStack {
             if !recovery.records.isEmpty || recovery.unreadable > 0 || recovery.issue != nil {
                 HStack(spacing: 8) {
-                    Label(recovery.issue ?? L("有可复核的工作草稿"), systemImage: "clock.arrow.circlepath")
+                    Label(recovery.issue ?? (hasLayout ? L("上次的终端布局可离线恢复") : L("有可复核的工作草稿")),
+                          systemImage: "clock.arrow.circlepath")
+                        .accessibilityIdentifier("work-recovery-banner-title")
                     Spacer()
-                    Button(L("查看恢复项")) { recovery.presented = true }
+                    Button(hasLayout ? L("恢复终端布局") : L("查看恢复项")) { recovery.presented = true }
                         .accessibilityIdentifier("work-recovery-open")
                 }
                 .font(.callout)
@@ -62,12 +65,22 @@ private struct WorkRecoveryReview: View {
 
     private var recovery: WorkRecovery { workspace.workRecovery }
     private var selected: WorkRecoveryRecord? { recovery.records.first { $0.id == selection } }
+    private var restoringLayout: Bool { selected?.payload.kind == .terminal }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L("工作草稿恢复")).font(.headline)
-            Text(L("复核草稿、上次的目标和终端布局。执行时请重新选择目标。"))
-                .foregroundStyle(.secondary)
+            Text(restoringLayout ? L("恢复终端布局") : L("工作草稿恢复"))
+                .font(.headline)
+                .accessibilityIdentifier("work-recovery-title")
+            if restoringLayout {
+                Text(L("恢复只打开离线布局，不会自动连接、重放命令或恢复进程。点按「重新连接」可打开新会话。"))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("work-recovery-offline-notice")
+            } else {
+                Text(L("复核草稿、上次的目标和终端布局。执行时请重新选择目标。"))
+                    .foregroundStyle(.secondary)
+            }
             if let issue = recovery.issue {
                 Text(issue).foregroundStyle(.orange)
             }
@@ -114,7 +127,7 @@ private struct WorkRecoveryReview: View {
                 Button(L("放弃"), role: .destructive) { discarding = selected }
                     .disabled(selected == nil)
                     .accessibilityIdentifier("work-recovery-discard")
-                Button(L("恢复")) {
+                Button(restoringLayout ? L("恢复终端布局") : L("恢复")) {
                     guard let selected else { return }
                     if workspace.restoreWorkDraft(selected) {
                         restored(selected.payload.kind)
@@ -130,7 +143,9 @@ private struct WorkRecoveryReview: View {
         }
         .padding(18)
         .frame(minWidth: 660, idealHeight: 405)
-        .onAppear { selection = recovery.records.first?.id }
+        .onAppear {
+            selection = recovery.records.first { $0.payload.kind == .terminal }?.id ?? recovery.records.first?.id
+        }
         .onChange(of: selection) { _, _ in refusal = nil }
         .alert(L("永久放弃这份工作草稿？"), isPresented: Binding(
             get: { discarding != nil }, set: { if !$0 { discarding = nil } }
@@ -163,10 +178,9 @@ extension WorkRecoveryRecord.Payload {
             }
             return ([L("恢复后，核对原策略文件，再确认保存。")] + lines).joined(separator: "\n")
         case .terminal(let draft):
-            let tabs = draft.tabs.map { tab in
+            return draft.tabs.map { tab in
                 ([tab.nickname] + tab.panes.map(\.host)).filter { !$0.isEmpty }.joined(separator: " · ")
-            }
-            return ([L("上次的终端进程已结束。重新连接将打开一个新终端。")] + tabs).joined(separator: "\n")
+            }.joined(separator: "\n")
         }
     }
 }
