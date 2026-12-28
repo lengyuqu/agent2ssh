@@ -85,6 +85,35 @@ function P1-Request([string]$route, [hashtable]$body, [string]$method = 'Post') 
     Invoke-RestMethod @request
 }
 
+function P1-SettingsPage([string]$page, [string]$content) {
+    if (!(Get-Control SettingsSearch)) { Invoke-Button SettingsTab }
+    Wait-Review { Get-Control SettingsCategories } 'Settings navigation did not open'
+    $navigation = Get-Control SettingsCategories
+    $id = "SettingsNav_$page"
+    $scroll = $null
+    if (!(Get-Control $id) -and $navigation.TryGetCurrentPattern(
+        [System.Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll) -and $scroll.Current.VerticallyScrollable) {
+        $scroll.SetScrollPercent(-1, 0)
+        Wait-Ui
+        for ($step = 0; !(Get-Control $id) -and $scroll.Current.VerticalScrollPercent -lt 100 -and $step -lt 12; $step++) {
+            $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
+                [System.Windows.Automation.ScrollAmount]::LargeIncrement)
+            Wait-Ui
+        }
+    }
+    Wait-Review { Get-Control $id } "Settings destination $page is missing"
+    (Get-Control $id).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Wait-Review {
+        $view = Get-Control $content
+        $view -and !$view.Current.IsOffscreen -and $view.Current.BoundingRectangle.Height -gt 0
+    } "Settings destination $page did not show $content"
+}
+
+function P1-CloseSettings {
+    Invoke-Button SettingsClose
+    Wait-Review { !(Get-Control SettingsSearch) } 'Settings did not close'
+}
+
 # ---- PW02: snippets -------------------------------------------------------------
 
 function Test-P1Snippets {
@@ -93,23 +122,17 @@ function Test-P1Snippets {
     Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'PTY for snippets'
 
     # The store starts empty, so the page must say so rather than showing a blank list.
-    Invoke-Button ManagementTab
-    $pivot = Get-Control ManagementTabs
-    $items = $pivot.FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    $snippetTab = $items | Where-Object { $_.Current.Name -like '*命令片段*' } | Select-Object -First 1
-    Assert-View ($null -ne $snippetTab) 'Snippet page missing from management'
-    $snippetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Wait-Ui 500
-    Assert-View ((Get-Label SnippetStatus) -like '*暂无片段*') 'Empty snippet store did not say so'
+    P1-SettingsPage snippets SnippetSearch
+    Wait-Review { (Get-Label SnippetStatus) -like '*暂无片段*' } 'Empty snippet store did not say so'
 
     # A snippet with Chinese and quotes, inserted without a carriage return.
     $command = 'printf "%s\n" "你好 quote"'
     [void](P1-Request 'snippets' @{ name = '中文引号'; command = $command; description = 'P1 验证' })
-    Invoke-Button ManagementRefresh
+    Invoke-Button SettingsRefresh
     Wait-Review { (Get-Label SnippetStatus) -like '*1 条片段*' } 'Snippet did not load'
     P1-Snapshot '01-snippets'
 
+    P1-CloseSettings
     Invoke-Button TerminalTab
     Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'Terminal after snippet page'
     Invoke-Button SnippetButton
@@ -770,16 +793,9 @@ function Test-P2Surfaces {
 
 function Test-P3Surfaces {
     Assert-Fixture
-    Invoke-Button ManagementTab
-    Wait-Review { $null -ne (Get-Control ManagementTabs) } 'P3: management page'
-
     # PW20: the recording section reports the daemon's own opt-in switch.
-    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    $recordingTab = $items | Where-Object { $_.Current.Name -like '*录制*' } | Select-Object -First 1
-    Assert-View ($null -ne $recordingTab) 'PW20: recording section missing'
-    $recordingTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Wait-Ui 900
+    P1-SettingsPage recordings RecordingToggle
+    Wait-Review { (Get-Label SettingsStatus) -like 'daemon *' } 'PW20: recording state did not load'
     $recordingStatus = (P1-Control $window 'RecordingStatus').Current.HelpText +
         (P1-Control $window 'RecordingStatus').Current.Name
     Write-Host "PW20 status: [$recordingStatus]"
@@ -788,27 +804,13 @@ function Test-P3Surfaces {
     P1-Snapshot '11-recording'
 
     # PW23: diagnostics read the daemon's health and its own log.
-    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    $diagTab = $items | Where-Object { $_.Current.Name -like '*诊断*' } | Select-Object -First 1
-    Assert-View ($null -ne $diagTab) 'PW23: diagnostics tab missing'
-    $diagTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Wait-Ui 1800
-    Write-Host "PW23 tab selected=[$($diagTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected)] paneExists=[$($null -ne (P1-Control $window 'DiagnosticsPane'))] mgmtStatus=[$((P1-Control $window 'ManagementStatus').Current.Name)]"
-    # TextBlocks in this app do not always surface their text through Name or HelpText, so the
-    # assertion falls back to the pane's whole visible text.
-    $pane = P1-Control $window 'DiagnosticsPane'
-    $all = if ($pane) {
-        ($pane.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-            [System.Windows.Automation.Condition]::TrueCondition) |
-            ForEach-Object { "$($_.Current.Name)$($_.Current.HelpText)" }) -join ' '
-    } else { '' }
+    P1-SettingsPage diagnostics DiagnosticsRefresh
+    Wait-Review { (Get-Label SettingsStatus) -like 'daemon *' } 'PW23: diagnostics did not load'
+    # Diagnostics publishes each value as HelpText as well as the display text.
     $vBox = P1-Control $window 'DiagnosticsVersion'
     $sBox = P1-Control $window 'DiagnosticsState'
-    $version = if ($vBox) { "$($vBox.Current.Name)$($vBox.Current.HelpText)" } else { $all }
-    $state = if ($sBox) { "$($sBox.Current.Name)$($sBox.Current.HelpText)" } else { $all }
-    if ($version.Length -eq 0) { $version = $all }
-    if ($state.Length -eq 0) { $state = $all }
+    $version = "$($vBox.Current.Name)$($vBox.Current.HelpText)"
+    $state = "$($sBox.Current.Name)$($sBox.Current.HelpText)"
     $notice = P1-Control $window 'DiagnosticsNotice'
     Write-Host "PW23 version=[$version] state=[$state] notice=[$(if($notice){$notice.Current.Name})] logPath=[$(if(P1-Control $window 'DiagnosticsLogPath'){(P1-Control $window 'DiagnosticsLogPath').Current.Name})]"
     Assert-View ($version -like '*Agent2SSH*') 'PW23: version not reported'
@@ -819,58 +821,38 @@ function Test-P3Surfaces {
     P1-Snapshot '12-diagnostics'
 
     # PW23: the help page carries the checklist and the ownership statement.
-    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    ($items | Where-Object { $_.Current.Name -like '*帮助*' } | Select-Object -First 1).
-        GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    Wait-Ui 800
+    P1-SettingsPage about HelpVersion
+    Wait-Review { Get-Control HelpChecklist } 'PW23: help checklist missing'
     $helpBox = P1-Control $window 'HelpChecklist'
     $checklist = if ($helpBox) { "$($helpBox.Current.HelpText)$($helpBox.Current.Name)" } else { '' }
     Write-Host "PW23 checklist: [$($checklist -replace "`n",' | ')]"
     Assert-View ($checklist.Length -gt 0) 'PW23: help checklist empty'
     P1-Snapshot '13-help'
+    P1-CloseSettings
     Write-Host 'PASS PW20 recording section and PW23 diagnostics/help surfaces'
 }
 
 
-# Every management section must stay reachable when the window is narrow. The pivot header
-# scrolls, so the check is that each section can be selected and its content becomes visible.
-function Test-NarrowManagementSections {
+# Former management destinations are now split across the credentials rail and settings sidebar.
+function Test-NarrowSettingsSections {
     Assert-Fixture
     $scale = [WindowProbe]::GetDpiForWindow($hw) / 96.0
     # 970 logical pixels: the default size, and the narrowest this shell is designed for.
     [void][WindowProbe]::MoveWindow($hw, 40, 30, [int](970 * $scale), [int](690 * $scale), $true)
     Wait-Ui 1200
-    Invoke-Button ManagementTab
-    Wait-Review { $null -ne (Get-Control ManagementTabs) } 'NM: management page'
-    Wait-Ui 900
-
-    $items = (Get-Control ManagementTabs).FindAll([System.Windows.Automation.TreeScope]::Children,
-        [System.Windows.Automation.Condition]::TrueCondition) |
-        Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::TabItem }
-    $names = @($items | ForEach-Object { $_.Current.Name })
-    Write-Host "NM sections at 970px: $($names -join ' | ')"
-    Assert-View ($names.Count -ge 9) "NM: only $($names.Count) sections are reachable at 970px"
-
-    $reached = 0
-    foreach ($item in $items) {
-        $name = $item.Current.Name
-        try {
-            $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-            Wait-Ui 500
-            if ($item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
-                $reached++
-            } else {
-                Write-Host "NM: section '$name' could not be selected"
-            }
-        } catch {
-            Write-Host "NM: section '$name' threw: $($_.Exception.Message)"
-        }
+    Invoke-Button CredentialsTab
+    Wait-Review { (Get-Control VaultStatus) -and !(Get-Control VaultStatus).Current.IsOffscreen } 'NM: credentials unavailable'
+    $pages = [ordered]@{
+        keys='KeyGenerate'; groups='GroupCreate'; proxies='ProxyCreate'; trust='TrustImport'
+        snippets='SnippetSearch'; integrations='AgentMcpSearch'; recordings='RecordingToggle'
+        diagnostics='DiagnosticsRefresh'; about='HelpVersion'
     }
-    Write-Host "NM reachable: $reached / $($names.Count)"
-    Assert-View ($reached -eq $names.Count) "NM: only $reached of $($names.Count) sections were reachable"
+    foreach ($entry in $pages.GetEnumerator()) {
+        P1-SettingsPage $entry.Key $entry.Value
+    }
     P1-Snapshot '14-management-narrow'
-    Write-Host "NM PASS all $($names.Count) management sections are reachable at 970px"
+    P1-CloseSettings
+    Write-Host "NM PASS credentials and all $($pages.Count) migrated settings sections are reachable at 970px"
 }
 
 function Test-P1View {
@@ -885,7 +867,7 @@ function Test-P1View {
     # import path rebuilds the host list and can move focus.
     Test-P2Surfaces
     Test-P3Surfaces
-    Test-NarrowManagementSections
+    Test-NarrowSettingsSections
     Test-P1Contracts
     # Leave nothing live: the shared teardown then closes the window without a confirmation
     # it cannot reliably answer after the assertions have finished.

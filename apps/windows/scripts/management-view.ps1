@@ -63,26 +63,39 @@ function Select-Index([string]$id, [int]$index) {
     Send-Keys ('{HOME}' + ('{DOWN}' * $index) + '{ENTER}')
 }
 
-function Management-Pane([string]$header) {
-    Invoke-Button ManagementTab
-    # The rail also contains a Credentials label. Match only selectable items
-    # inside the navigation surface that is visible at the current width.
-    $compact = Wux-Visible ManagementSectionPicker
-    $navigation = if ($compact) { Get-Control ManagementSectionPicker } else { Get-Control ManagementTabs }
-    if ($compact) {
-        $expand = $navigation.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
-        $expand.Expand()
+function Close-ManagementSettings {
+    if (!(Get-Control SettingsSearch)) { return }
+    Invoke-Button SettingsClose
+    Wait-Review { !(Get-Control SettingsSearch) } 'Settings did not close'
+}
+
+function Management-Pane([ValidateSet('credentials','keys','groups','proxies','trust')][string]$page) {
+    if ($page -eq 'credentials') {
+        Close-ManagementSettings
+        Invoke-Button CredentialsTab
+        Wait-Review { (Wux-Visible VaultStatus) -and (Get-Label ManagementStatus) -like 'daemon *' } 'Credentials data unavailable'
+        return
     }
-    $matchItem = [System.Windows.Automation.AndCondition]::new(
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, $header),
-        [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::IsSelectionItemPatternAvailableProperty, $true))
-    $scope = [System.Windows.Automation.TreeScope]::Descendants
-    Wait-Review { $navigation.FindFirst($scope, $matchItem) } "Missing management destination $header"
-    $navigation.FindFirst($scope, $matchItem).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    if ($compact -and $expand.Current.ExpandCollapseState -eq 'Expanded') { $expand.Collapse() }
-    $firstControl = @{凭据='VaultStatus'; 'SSH 密钥'='KeyList'; 主机分组='GroupList'; 代理='ProxyList'; 'SSH 信任'='TrustImport'}[$header]
-    if ($firstControl) { Wait-Control $firstControl }
-    Wait-Review { (Get-Label ManagementStatus) -like 'daemon *' } "Management data unavailable on $header"
+
+    if (!(Get-Control SettingsSearch)) { Invoke-Button SettingsTab }
+    Wait-Review { Get-Control SettingsCategories } 'Settings navigation did not open'
+    $navigation = Get-Control SettingsCategories
+    $id = "SettingsNav_$page"
+    $scroll = $null
+    if (!(Get-Control $id) -and $navigation.TryGetCurrentPattern(
+        [System.Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll) -and $scroll.Current.VerticallyScrollable) {
+        $scroll.SetScrollPercent(-1, 0)
+        Wait-Ui
+        for ($step = 0; !(Get-Control $id) -and $scroll.Current.VerticalScrollPercent -lt 100 -and $step -lt 12; $step++) {
+            $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
+                [System.Windows.Automation.ScrollAmount]::LargeIncrement)
+            Wait-Ui
+        }
+    }
+    Wait-Review { Get-Control $id } "Missing settings destination $page"
+    (Get-Control $id).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $firstControl = @{keys='KeyGenerate'; groups='GroupCreate'; proxies='ProxyCreate'; trust='TrustImport'}[$page]
+    Wait-Review { (Wux-Visible $firstControl) -and (Get-Label SettingsStatus) -like 'daemon *' } "Settings data unavailable on $page"
 }
 
 function Select-Row([string]$list, [string]$label) {
@@ -121,6 +134,7 @@ function Management-Submit([string]$case) {
 }
 
 function Open-ManagementHost([string]$alias) {
+    Close-ManagementSettings
     Show-FixtureHosts
     Select-Row HostList "$alias *"
     Invoke-Button OpenHost
@@ -137,6 +151,7 @@ function Native-ExecProof([string]$alias, [string]$marker) {
 }
 
 function Add-ManagementHost([string]$alias, [int]$port, [string]$user, [string]$key) {
+    Close-ManagementSettings
     Open-ManagementNewHost
     Field HostAliasInput $alias
     Field HostAddressInput '127.0.0.1'
@@ -181,10 +196,10 @@ function Test-ManagementView {
     # Exercise both first-connection methods while the workspace tab is still
     # visible, before the proxy and trust cases fill the virtualized tab strip.
     Test-WuxPasswordHost $fixture.promptPort
-    Management-Pane '凭据'
+    Management-Pane credentials
     Wait-Review { (Get-Label VaultStatus) -like '凭据自动加密*' } 'Automatic credential storage unavailable'
 
-    Management-Pane 'SSH 密钥'
+    Management-Pane keys
     Invoke-Button KeyGenerate
     Field KeyName 'w6-generated'
     Management-Submit 'Generate managed key'
@@ -196,6 +211,7 @@ function Test-ManagementView {
     $managed = $keys | Where-Object name -EQ 'w6-encrypted'
     if (!$managed -or !$keys.Where({$_.name -eq 'w6-generated'}).Count) { throw 'Managed keys not read back' }
 
+    Close-ManagementSettings
     Show-FixtureHosts
     Select-Row HostList 'w6-direct *'
     Invoke-HostAction HostEdit
@@ -206,13 +222,13 @@ function Test-ManagementView {
     $renamed = @(Read-ManagementFixture 'hosts') | Where-Object name -EQ 'w6-locked-key'
     if (!$renamed -or $renamed.key_path -ne $managed.private_path) { throw 'The chosen managed key was not saved' }
 
-    Management-Pane '凭据'
+    Management-Pane credentials
     Select-Index PassphraseHost 0
     Invoke-Button PassphraseRemember
     Password TemporaryPassphrase 'fixture-key-pass'
     Management-Submit 'Remember temporary private-key passphrase'
     Native-ExecProof 'w6-locked-key' 'w6-temporary'
-    Management-Pane '凭据'
+    Management-Pane credentials
     Invoke-Button PassphraseForget
     Management-Submit 'Forget per-host passphrase'
     Invoke-Button PassphraseClear
@@ -228,17 +244,17 @@ function Test-ManagementView {
     Password HostPassphrase 'fixture-key-pass'
     Management-Submit 'Save persistent passphrase'
     Native-ExecProof 'w6-locked-key' 'w6-persistent'
-    Management-Pane '凭据'
+    Management-Pane credentials
     if (!(Test-Path -LiteralPath "$dir/secrets.enc")) { throw 'Missing encrypted credential store' }
     Wait-Review { (Get-Label VaultStatus) -like '凭据自动加密*' } 'Credentials not ready after save'
     Write-Host 'PASS managed key generation/copy, host rename, temporary and stored passphrases without master password'
 
-    Management-Pane '主机分组'
+    Management-Pane groups
     Invoke-Button GroupCreate
     Field GroupName 'w6-group'
     Field GroupSortOrder '4'
     Management-Submit 'Create host group'
-    Management-Pane '代理'
+    Management-Pane proxies
     Invoke-Button ProxyCreate
     Field ProxyName 'w6-proxy'
     Field ProxyHost '127.0.0.1'
@@ -256,6 +272,7 @@ Host w6-via
   Port $($fixture.sshPort)
   IdentityFile $($plain.Replace('\','/'))
 "@ | Set-Content -LiteralPath $sshConfig -Encoding utf8NoBOM
+    Close-ManagementSettings
     Show-FixtureHosts
     Invoke-HostAction HostImport
     Field HostImportPath $sshConfig
@@ -268,19 +285,20 @@ Host w6-via
     Management-Submit 'Bind proxy and group'
     Native-ExecProof 'w6-via' 'w6-http'
 
-    Management-Pane '代理'
+    Management-Pane proxies
     Select-Row ProxyList 'w6-proxy*'
     Invoke-Button ProxyEdit
     Select-Index ProxyProtocol 1
     Management-Submit 'Change to SOCKS5 while keeping proxy credentials'
     Native-ExecProof 'w6-via' 'w6-socks'
-    Management-Pane '代理'
+    Management-Pane proxies
     Select-Row ProxyList 'w6-proxy*'
     Invoke-Button ProxyDelete
     Management-Submit 'Delete proxy while keeping the unresolvable host reference'
     $via = @(Read-ManagementFixture 'hosts') | Where-Object name -EQ 'w6-via'
     if (!$via.proxy_id) { throw 'Deleting a proxy silently switched the host to a direct connection' }
 
+    Close-ManagementSettings
     Show-FixtureHosts
     Select-Row HostList 'w6-via *'
     Invoke-HostAction HostEdit
@@ -292,7 +310,7 @@ Host w6-via
     Native-ExecProof 'w6-via' 'w6-jump'
     Write-Host 'PASS SSH config import, host group, authenticated HTTP CONNECT, SOCKS5 and SSH jump'
 
-    Management-Pane '主机分组'
+    Management-Pane groups
     Select-Row GroupList 'w6-group'
     Invoke-Button GroupEdit
     Field GroupName 'w6-renamed-group'
@@ -305,7 +323,7 @@ Host w6-via
 
     Add-ManagementHost 'w6-prompt' $fixture.promptPort 'fixture-2fa' ''
     Open-ManagementHost 'w6-prompt'
-    Management-Pane '凭据'
+    Management-Pane credentials
     foreach ($pair in @(@('*Fixture password*','fixture-auth-pass'),@('*Fixture code*','fixture-code'),@('*Fixture backup*','fixture-backup'))) {
         Select-Row PromptList $pair[0]
         Invoke-Button PromptAnswer
@@ -353,7 +371,7 @@ Host w6-via
     $file = Join-Path $dir 'import-known-hosts'
     $key = (Get-Content -Raw -LiteralPath "$dir/fixture-host.pub").Trim()
     "trust-fixture.invalid $key" | Set-Content -LiteralPath $file -Encoding utf8NoBOM
-    Management-Pane 'SSH 信任'
+    Management-Pane trust
     Invoke-Button TrustImport
     Field TrustImportPath $file
     Invoke-Button PrimaryButton
@@ -362,11 +380,12 @@ Host w6-via
     if ((Get-Content -Raw -LiteralPath "$dir/known_hosts.json") -notlike '*trust-fixture.invalid*') {
         throw 'Imported trust was not recorded'
     }
+    Close-ManagementSettings
     Show-FixtureHosts
     Select-Row HostList 'w6-locked-key *'
     Invoke-HostAction HostDelete
     Management-Submit 'Delete the unreferenced host'
-    Management-Pane 'SSH 密钥'
+    Management-Pane keys
     Select-Row KeyList 'w6-encrypted*'
     Invoke-Button KeyDelete
     Management-Submit 'Delete the unreferenced managed key'
