@@ -40,24 +40,42 @@ struct ApprovalDecisionBanner: View {
     let open: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
+        let request = L("请求 ID \(entry.origin.requestID)")
+        let source = L("来源工具：\(entry.origin.source ?? L("未记录"))")
+        let referenceSummary = L("\(request) · \(source)")
+        HStack(alignment: .top, spacing: 6) {
             Image(systemName: entry.outcome == .accepted ? "checkmark.circle" : "exclamationmark.triangle")
                 .foregroundStyle(entry.outcome == .accepted ? Color.secondary : .orange)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(entry.heading).lineLimit(1)
+                Text(entry.heading).fontWeight(.medium).lineLimit(2)
                     .accessibilityIdentifier("approval-decision-feedback-heading")
                 Text(entry.origin.title).lineLimit(1).truncationMode(.middle)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("approval-decision-feedback-origin")
+                Text(referenceSummary).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("approval-decision-feedback-request")
+                if let note = entry.statusNote {
+                    Text(note).lineLimit(2).foregroundStyle(.secondary)
+                }
             }
-            .help([entry.heading, entry.origin.title, L("请求 ID \(entry.origin.requestID)"), entry.detail]
+            .help([entry.heading, entry.origin.title, request, source, entry.statusNote, entry.detail]
                 .compactMap { $0 }.joined(separator: "\n"))
             Spacer(minLength: 4)
-            Button(L("查看审批记录"), action: open)
-                .buttonStyle(.borderless)
-                .accessibilityHint(L("请求 ID \(entry.origin.requestID)"))
-                .accessibilityIdentifier("approval-decision-feedback-open")
+            AgentReferenceButton(reference: entry.origin.reference,
+                                 identifier: "approval-decision-feedback-copy-reference")
+            Button(action: open) {
+                ViewThatFits(in: .horizontal) {
+                    Text(L("查看审批记录")).fixedSize()
+                    Image(systemName: "list.bullet.rectangle")
+                }
+            }
+            .buttonStyle(.borderless)
+            .help(L("查看审批记录"))
+            .accessibilityLabel(L("查看审批记录"))
+            .accessibilityHint(request)
+            .accessibilityIdentifier("approval-decision-feedback-open")
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("approval-decision-feedback")

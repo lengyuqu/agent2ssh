@@ -1,40 +1,93 @@
 import SwiftUI
 
+enum ApprovalReviewTime: Equatable {
+    case remaining(Int)
+    case elapsed
+    case unavailable
+
+    init(request: Approval, now: Date) {
+        guard let expiry = request.expiresAt else {
+            self = .unavailable
+            return
+        }
+        let seconds = ceil(expiry.timeIntervalSince(now))
+        if seconds <= 0 {
+            self = .elapsed
+        } else {
+            self = .remaining(seconds < Double(Int.max) ? Int(seconds) : Int.max)
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .remaining(let seconds): L("剩余 \(seconds.formatted()) 秒")
+        case .elapsed: L("本地倒计时已结束")
+        case .unavailable: L("有效期未知")
+        }
+    }
+}
+
 struct ApprovalNotificationBanner: View {
     let request: Approval
     let shortcutsAvailable: Bool
     var busy: Bool
     let open: (ApprovalNotificationDecision?) -> Void
     let dismiss: () -> Void
+    var serviceName: String? = nil
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "bell.badge")
-                .foregroundStyle(.orange)
-                .accessibilityHidden(true)
-            Button {
-                open(nil)
-            } label: {
-                Text(L("待审批 · \(request.host)"))
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "bell.badge")
+                    .foregroundStyle(.orange)
+                    .accessibilityHidden(true)
+                Button {
+                    open(nil)
+                } label: {
+                    Text(L("待审批 · \(request.host)"))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+                .help(L("待审批 · \(request.host)"))
+                .accessibilityIdentifier("approval-notification-open")
+                Spacer(minLength: 4)
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .accessibilityLabel(L("关闭审批通知"))
+                }
+                .accessibilityIdentifier("approval-notification-dismiss")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                let origin = L("来源服务：\(serviceName ?? L("本机")) · 来源工具：\(request.context?.source ?? L("未记录"))")
+                Text(origin)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .help(origin)
+                let requestLabel = L("请求 ID \(request.id)")
+                Text(requestLabel)
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(requestLabel)
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(ApprovalReviewTime(request: request, now: context.date).title)
+                        .monospacedDigit()
+                }
             }
-            .accessibilityIdentifier("approval-notification-open")
+            .font(.caption)
+            .foregroundStyle(.secondary)
             if shortcutsAvailable {
-                Button(L("批准")) { open(.approve) }
-                    .disabled(busy)
-                    .accessibilityIdentifier("approval-notification-approve")
-                Button(L("拒绝"), role: .destructive) { open(.reject) }
-                    .disabled(busy)
-                    .accessibilityIdentifier("approval-notification-reject")
+                HStack(spacing: 10) {
+                    Button(ApprovalNotificationDecision.approve.reviewTitle) { open(.approve) }
+                        .accessibilityIdentifier("approval-notification-approve")
+                    Button(ApprovalNotificationDecision.reject.reviewTitle, role: .destructive) { open(.reject) }
+                        .accessibilityIdentifier("approval-notification-reject")
+                }
+                .disabled(busy)
             }
-            Button(action: dismiss) {
-                Image(systemName: "xmark")
-                    .accessibilityLabel(L("关闭审批通知"))
-            }
-            .accessibilityIdentifier("approval-notification-dismiss")
         }
         .buttonStyle(.borderless)
         .padding(9)
+        .frame(maxWidth: 325, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
         .overlay {
             RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary, lineWidth: 1)
@@ -47,22 +100,44 @@ struct ApprovalNotificationBanner: View {
 
 struct ApprovalNotificationConfirmation: View {
     let plan: ApprovalNotificationPlan
-    var serviceName: String? = nil
     let confirm: () -> Void
     let cancel: () -> Void
 
+    // Keep the existing initializer for callers that already pass the alias.
+    // The displayed and copied service comes from the frozen review plan.
+    init(plan: ApprovalNotificationPlan, serviceName _: String? = nil,
+         confirm: @escaping () -> Void, cancel: @escaping () -> Void) {
+        self.plan = plan
+        self.confirm = confirm
+        self.cancel = cancel
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(plan.decision.reviewTitle).font(.headline)
-            if let serviceName {
-                Text(L("远程服务 · \(serviceName)"))
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("remote-workflow-decision-service")
-            } else {
-                LabeledContent(L("来源服务"), value: L("本机"))
+            HStack(alignment: .firstTextBaseline) {
+                Text(plan.decision.reviewTitle).font(.headline)
+                Spacer()
+                AgentReferenceButton(reference: .approval(plan.request, service: plan.serviceName),
+                                     identifier: "approval-notification-copy-reference")
             }
-            Text(L("请核对请求内容，再提交决定。"))
-            ApprovalReviewDetails(request: plan.request, commandID: "approval-notification-command")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let serviceName = plan.serviceName {
+                        Text(L("远程服务 · \(serviceName)"))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("remote-workflow-decision-service")
+                    } else {
+                        LabeledContent(L("来源服务"), value: L("本机"))
+                    }
+                    Text(plan.decision.approve ? L("批准后，原请求可按现有执行规则继续处理。")
+                         : L("拒绝后，原请求将因未获批准而被拦截。"))
+                        .font(.callout)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ApprovalReviewDetails(request: plan.request, commandID: "approval-notification-command")
+                }
+            }
+            .frame(minHeight: 220, idealHeight: 350, maxHeight: 435)
             HStack {
                 Spacer()
                 Button(L("取消"), role: .cancel, action: cancel)
@@ -74,7 +149,7 @@ struct ApprovalNotificationConfirmation: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 390, idealWidth: 470)
+        .frame(minWidth: 320, idealWidth: 450)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("approval-notification-review")
     }
@@ -85,14 +160,24 @@ struct ApprovalReviewDetails: View {
     let commandID: String
 
     var body: some View {
-        LabeledContent(L("主机"), value: request.host)
+        field(L("请求 ID"), value: request.id)
+        field(L("主机"), value: request.host)
         if let address = request.context?.hostAddress {
-            LabeledContent(L("地址"), value: address)
+            field(L("地址"), value: address)
         }
-        if let source = request.context?.source {
-            LabeledContent(L("来源"), value: source)
+        field(L("来源工具"), value: request.context?.source ?? L("未记录"))
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let time = ApprovalReviewTime(request: request, now: context.date)
+            let expiration = request.expiresAt?.formatted(date: .abbreviated, time: .standard)
+            LabeledContent(L("有效期")) {
+                Text(time.title).monospacedDigit()
+                    .foregroundStyle(time == .elapsed ? Color.orange : .secondary)
+                    .help(expiration ?? time.title)
+                    .accessibilityHint(expiration ?? "")
+                    .accessibilityIdentifier("approval-review-expiration")
+            }
         }
-        LabeledContent(L("风险"), value: ReviewLabels.risk(request.riskLevel))
+        field(L("风险"), value: ReviewLabels.risk(request.riskLevel))
         if let policy = request.context?.riskDetails?.matchedPolicy {
             Text(L("策略  \(policy)"))
         }
@@ -100,17 +185,13 @@ struct ApprovalReviewDetails: View {
             Text(L("当前命令语言未经过风险分类"))
                 .foregroundStyle(.orange)
         }
-        if let expiry = request.expiresAt {
-            LabeledContent(L("有效期"), value: expiry.formatted(date: .abbreviated, time: .standard))
-        }
         if let reason = request.context?.reason {
-            LabeledContent(L("原因"), value: reason)
+            field(L("原因"), value: reason)
         }
         if let changeId = request.context?.changeId {
-            LabeledContent(L("变更编号"), value: changeId)
+            field(L("变更编号"), value: changeId)
         }
-        LabeledContent(L("请求 ID"), value: request.id)
-        Text(L("命令")).font(.caption)
+        Text(L("原始命令")).font(.caption)
         ScrollView([.vertical, .horizontal]) {
             Text(request.command)
                 .font(.system(.body, design: .monospaced))
@@ -118,5 +199,13 @@ struct ApprovalReviewDetails: View {
                 .accessibilityIdentifier(commandID)
         }
         .frame(minHeight: 48, idealHeight: 100, maxHeight: 180)
+    }
+
+    private func field(_ title: String, value: String) -> some View {
+        LabeledContent(title) {
+            Text(value)
+                .multilineTextAlignment(.trailing)
+                .textSelection(.enabled)
+        }
     }
 }
