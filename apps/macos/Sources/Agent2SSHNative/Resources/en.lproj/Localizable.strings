@@ -5324,3 +5324,14 @@
 "系统通知" = "System Notifications";
 "配置路径与备份" = "Configuration Path and Backup";
 "高级：SSH 算法" = "Advanced: SSH Algorithms";
+"从已有配置导入" = "Import an Existing Configuration";
+"准备要连接的主机" = "Set Up a Host";
+"可选帮助" = "Setup Help";
+"定位当前主机" = "Show Current Host";
+"当前终端 %@ 不在筛选结果中" = "Current terminal %@ is outside the filter results.";
+"恢复原筛选" = "Restore Previous Filters";
+"手动添加主机" = "Add a Host Manually";
+"无法打开所选主机的终端，请检查主机连接配置。" = "Couldn’t open a terminal for this host. Check its connection settings.";
+"选择已配置的主机" = "Choose an Existing Host";
+"选择要连接的主机" = "Choose a Host to Connect To";
+"配置一台主机后即可打开终端。" = "Add a host to open a terminal.";
