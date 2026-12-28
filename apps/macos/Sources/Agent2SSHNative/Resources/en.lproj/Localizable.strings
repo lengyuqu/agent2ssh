@@ -5502,3 +5502,7 @@
 "返回任务列表" = "Back to Jobs";
 "%@ 个在途传输" = "%@ transfers in progress";
 "这条传输已不在原窗格。" = "This transfer is no longer in its original pane.";
+"%@ → %@ · 复制 %@ 项" = "%@ → %@ · Items to copy: %@";
+"拖放已失效：文件或落点已变化，未发送传输。" = "Stale drop: the source items or destination changed. No transfer was sent.";
+"服务：%@ · 主机：%@" = "Service: %@ · Host: %@";
+"目标目录：%@" = "Destination directory: %@";
