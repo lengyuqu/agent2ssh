@@ -67,8 +67,12 @@ struct M071ConnectionFailureTests {
         workspace.seedForTest(hosts: [host], capabilities: ["hosts.write"])
         let route = try #require(workspace.sharedHostRoute(host.name))
         let digest = FileDraftRecord.routeSHA256(route)
-        let recovered = TerminalSession(recovery: .init(host: host.name, number: 1, route: digest, remoteInstance: nil))
-        workspace.tabs.adoptQuickTerminal(recovered)
+        let source = Workspace()
+        source.tabs.insert(host).recoveryRouteDigest = digest
+        let saved = try #require(source.tabs.workDraft())
+        try #require(workspace.tabs.restoreWorkDraft(saved))
+        let recovered = try #require(workspace.tabs.current)
+        #expect(recovered.recoveryIntent != nil)
         #expect(recovered.localTroubleshootingHost(in: workspace) == nil)
 
         let pane = workspace.tabs.insert(host)
