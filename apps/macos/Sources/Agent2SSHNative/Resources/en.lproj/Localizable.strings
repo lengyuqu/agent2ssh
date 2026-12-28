@@ -5291,3 +5291,4 @@
 "目录连接中断" = "Connection lost while reading the folder";
 "请输入有效的目录路径" = "Enter a valid folder path";
 "返回原目录" = "Return to Previous Folder";
+"放弃主机草稿？" = "Discard host draft?";
