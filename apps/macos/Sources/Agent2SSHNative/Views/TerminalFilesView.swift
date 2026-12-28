@@ -225,7 +225,10 @@ struct TerminalFilesView: View {
         .onChange(of: advancedScope) { _, current in
             if let frozen = advanced.scope, frozen != current { advanced.close() }
         }
-        .onDisappear { advanced.close() }
+        .onDisappear {
+            advanced.close()
+            files.cancelFileConflict()
+        }
         .onChange(of: workspace.remoteEditors.activeDraft?.fileSide) { old, new in
             if new == nil { focusedSide = old }
         }
@@ -342,7 +345,9 @@ struct TerminalFilesView: View {
             (entries.count <= 32 && entries.allSatisfy { $0.kind == .regular })
     }
 
-    private var hasPrompt: Bool { naming != nil || deleting != nil || replacing != nil || restarting != nil }
+    private var hasPrompt: Bool {
+        naming != nil || deleting != nil || replacing != nil || restarting != nil || files.fileConflict != nil
+    }
 
     private func scopeNavigation(inline: Bool) -> some View {
         let scope = ModuleNavigationScope(workspace, pane: session)
@@ -477,7 +482,9 @@ struct TerminalFilesView: View {
     }
 
     @ViewBuilder private var prompt: some View {
-        if let action = naming {
+        if let conflict = files.fileConflict {
+            fileConflictPrompt(conflict)
+        } else if let action = naming {
             HStack(spacing: 8) {
                 Text(action.entry == nil ? L("新建目录") : L("重命名")).fontWeight(.semibold)
                 TextField(L("名称"), text: $newName)
@@ -519,6 +526,76 @@ struct TerminalFilesView: View {
                 files.restartFile(file.id)
             }
         }
+    }
+
+    private func fileConflictPrompt(_ conflict: TerminalFileConflict) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(L("覆盖目标文件？"), systemImage: "exclamationmark.triangle")
+                .fontWeight(.semibold)
+            HStack(alignment: .top, spacing: 16) {
+                fileConflictEndpoint(L("来源"), endpoint: conflict.source,
+                                     entry: conflict.comparison?.source.entry, id: "file-conflict-source")
+                Divider()
+                fileConflictEndpoint(L("目标"), endpoint: conflict.destination,
+                                     entry: conflict.comparison?.destination.entry, id: "file-conflict-target")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if conflict.checking {
+                Label(L("正在核对文件内容…"), systemImage: "arrow.clockwise")
+                    .font(.caption)
+                    .accessibilityIdentifier("file-conflict-checking")
+            } else if let message = conflict.message {
+                Text(message)
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("file-conflict-message")
+            }
+            HStack(spacing: 8) {
+                Spacer()
+                Button(L("定位目标"), action: files.locateFileConflict)
+                    .disabled(!remoteEnabled)
+                    .accessibilityIdentifier("file-conflict-locate")
+                Button(L("取消"), action: files.cancelFileConflict)
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier("file-prompt-cancel")
+                Button(L("覆盖"), role: .destructive, action: files.confirmFileConflict)
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .disabled(!remoteEnabled || files.running || conflict.checking || conflict.comparison == nil)
+                    .accessibilityIdentifier("file-confirm-replace")
+            }
+        }
+        .padding(8)
+        .background(.orange.opacity(0.10))
+        .onExitCommand(perform: files.cancelFileConflict)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("file-conflict-comparison")
+    }
+
+    private func fileConflictEndpoint(_ title: String, endpoint: TerminalFileConflict.Endpoint,
+                                      entry verified: FileEntry?, id: String) -> some View {
+        let entry = verified ?? endpoint.entry
+        let size = entry.size.map { L("\($0.formatted()) 字节") } ?? L("未知")
+        let modified = entry.modifiedUnix.map {
+            Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .standard)
+        } ?? L("未知")
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("\(title) · \(endpoint.side.title)").fontWeight(.semibold)
+            LabeledContent(L("名称"), value: entry.name).accessibilityIdentifier("\(id)-name")
+            LabeledContent(L("路径")) {
+                Text(endpoint.path)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(endpoint.path)
+            }.accessibilityIdentifier("\(id)-path")
+            LabeledContent(L("大小"), value: size).accessibilityIdentifier("\(id)-size")
+            LabeledContent(L("修改时间"), value: modified).accessibilityIdentifier("\(id)-modified")
+        }
+        .font(.caption)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(id)
     }
 
     private func confirmation(title: String, detail: String, button: String, id: String, enabled: Bool,
@@ -1016,12 +1093,13 @@ struct TerminalFilesView: View {
                     .accessibilityLabel(L("失败原因"))
             }
         } else if task.state == .restartRequired, let file = task.files.first(where: { $0.state == .restartRequired }) {
-            Button(files.streamRequiresNewSelection ? L("刷新目录") : L("重新开始")) {
-                if files.streamRequiresNewSelection { files.restartFile(file.id) }
+            let requiresNewSelection = files.streamRequiresNewSelection || file.conflict != nil
+            Button(requiresNewSelection ? L("刷新目录") : L("重新开始")) {
+                if requiresNewSelection { files.restartFile(file.id) }
                 else { restarting = file }
             }
                 .buttonStyle(.borderless).font(.caption)
-                .help(files.streamRequiresNewSelection ? L("刷新目录后重新选择文件并确认目标。")
+                .help(requiresNewSelection ? L("刷新目录后重新选择文件并确认目标。")
                           : L("使用新的 transfer_id 从头复制。之前的部分文件会保留在磁盘上。"))
                 .accessibilityIdentifier("file-restart-transfer")
             Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
@@ -1315,9 +1393,8 @@ struct TerminalFilesView: View {
         if managed {
             if workspace.remoteServiceName == nil { prepareManaged(plan) }
             else { prepareBackground(plan) }
-        } else if files.canMergeDirectories, plan.entries.contains(where: \.isDirectory) {
-            files.transfer(plan, host: session.host)
-        } else if plan.replacing.isEmpty {
+        } else if plan.entries.count == 1 || plan.replacing.isEmpty ||
+                    (files.canMergeDirectories && plan.entries.contains(where: \.isDirectory)) {
             files.transfer(plan, host: session.host)
         } else {
             replacing = plan
