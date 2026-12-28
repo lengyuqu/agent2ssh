@@ -274,7 +274,10 @@ function Read-PtyId([string]$alias) {
     # Wait for a newly attached terminal to finish placing its input control.
     # Normal activity navigation may resume Audit or Jobs. Use the explicit
     # Events destination to read the session in every layout.
-    Wait-Review { (Get-Control Input) -or (Get-Control SessionInfo) } "No terminal or activity view for $alias"
+    Wait-Review {
+        (Get-Control Input) -or (Get-Control ReviewTabs) -or
+            (Get-Control ManagementTabs) -or (Get-Control RegisteredHubRefresh)
+    } "No workbench surface for $alias"
     if (!(Get-Control SessionInfo)) {
         Invoke-Button PageMenu
         Invoke-Button MenuActivityEvents
