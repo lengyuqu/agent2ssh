@@ -182,7 +182,7 @@ internal sealed class Renderer : IDisposable
 public sealed partial class MainWindow
 {
     private Renderer renderer => activeSurface.Renderer;
-    private int fontSize = 16;
+    private int fontSize = DefaultSettingsTerminalSize;
     private double scale = 1;
     private float cellWidth, cellHeight;
     private uint cellWidthPx, cellHeightPx;
@@ -191,13 +191,13 @@ public sealed partial class MainWindow
 
     private void Zoom(object sender, RoutedEventArgs e)
     {
-        ChangeFont(ReferenceEquals(sender, SizeLabel) ? 16 : fontSize + (ReferenceEquals(sender, Larger) ? 1 : -1));
+        ChangeFont(ReferenceEquals(sender, SizeLabel) ? settingsTerminalSize : fontSize + (ReferenceEquals(sender, Larger) ? 1 : -1));
         FocusTerminal();
     }
 
     private void ChangeFont(int size)
     {
-        fontSize = Math.Clamp(size, 11, 32);
+        fontSize = Math.Clamp(size, MinimumSettingsTerminalSize, MaximumSettingsTerminalSize);
         SizeLabel.Content = fontSize.ToString();
         LayoutTerminal(true);
         RefreshVisiblePanes();

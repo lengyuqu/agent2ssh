@@ -1,4 +1,3 @@
-
 using System;
 using System.Linq;
 using System.Threading;
@@ -9,50 +8,58 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Agent2SSHNative;
 
-/// <summary>
-/// PW11 / F48. The approval posture decides whether a request raises a card at all, so it is
-/// shown in the approval sidebar itself rather than buried in settings — the operator has to be
-/// able to see, at the moment a request arrives, which posture is in force.
-///
-/// `full` raises no cards. That is exactly why it gets a standing warning: silence must never be
-/// mistaken for "nothing needed approval". Blocked rules refuse in every posture.
-/// </summary>
+/// <summary>The review sidebar and settings read and update the same daemon approval posture.</summary>
 public sealed partial class MainWindow
 {
     private ApprovalMode? approvalMode;
-    private bool approvalModeBusy;
+    private bool approvalModeBusy, approvalModeReading, paintingApprovalMode;
+    private string? approvalModeNotice;
+    private int approvalModeRevision;
 
     private void ResetApprovalMode()
     {
+        approvalModeRevision++;
         approvalMode = null;
-        approvalModeBusy = false;
-        if (closed || ApprovalModeRow == null) return;
-        PaintApprovalMode();
+        approvalModeBusy = approvalModeReading = false;
+        approvalModeNotice = null;
+        if (!closed && ApprovalModeRow != null) PaintApprovalMode();
     }
 
-    /// <summary>
-    /// Loads the posture when the daemon advertises it. A daemon without the capability hides
-    /// the row entirely instead of showing a control that cannot work.
-    /// </summary>
     private async Task LoadApprovalMode(DaemonClient source)
     {
+        if (closed || client != source || approvalModeBusy || approvalModeReading) return;
         if (!source.Supports("approval.mode"))
         {
-            if (!closed && ApprovalModeRow != null) ApprovalModeRow.Visibility = Visibility.Collapsed;
             approvalMode = null;
+            PaintApprovalMode();
             return;
         }
+
+        int revision = approvalModeRevision;
+        approvalModeReading = true;
+        PaintApprovalMode();
         try
         {
-            var mode = await source.ReadApprovalMode(CancellationToken.None);
+            var mode = await source.ReadApprovalMode(review?.Token ?? CancellationToken.None);
             if (closed || client != source) return;
+            if (revision != approvalModeRevision) return;
             approvalMode = mode;
+            approvalModeNotice = null;
         }
         catch (Exception)
         {
-            // A read failure leaves the last known value alone; the picker stays usable.
+            if (closed || client != source) return;
+            if (revision == approvalModeRevision)
+                approvalModeNotice = "无法刷新审批姿态，请稍后重试。";
         }
-        if (!closed) PaintApprovalMode();
+        finally
+        {
+            if (!closed && client == source)
+            {
+                approvalModeReading = false;
+                PaintApprovalMode();
+            }
+        }
     }
 
     private void PaintApprovalMode()
@@ -60,65 +67,93 @@ public sealed partial class MainWindow
         if (ApprovalModeRow == null) return;
         bool capable = client?.Supports("approval.mode") == true;
         ApprovalModeRow.Visibility = capable ? Visibility.Visible : Visibility.Collapsed;
-        if (!capable) return;
-
-        // The picker is filled once from the three known postures.
-        if (ApprovalModePicker.ItemsSource == null)
+        if (capable)
         {
-            ApprovalModePicker.ItemsSource = ApprovalMode.Choices.Select(item => item.Title).ToArray();
+            paintingApprovalMode = true;
+            try
+            {
+                ApprovalModePicker.ItemsSource ??= ApprovalMode.Choices.Select(item => item.Title).ToArray();
+                int index = Array.FindIndex(ApprovalMode.Choices, item => item.Id == approvalMode?.Mode);
+                if (ApprovalModePicker.SelectedIndex != index) ApprovalModePicker.SelectedIndex = index;
+                ApprovalModeDetail.Text = approvalMode?.Detail ?? "等待 daemon 报告当前审批姿态。";
+                ApprovalModePicker.IsEnabled = index >= 0 && !approvalModeBusy;
+                ApprovalModeWarning.Visibility = approvalMode?.IsFull == true ? Visibility.Visible : Visibility.Collapsed;
+                AutomationProperties.SetName(ApprovalModeWarningText,
+                    ApprovalModeWarning.Visibility == Visibility.Visible ? ApprovalModeWarningText.Text : "");
+                AutomationProperties.SetHelpText(ApprovalModeDetail, ApprovalModeDetail.Text);
+            }
+            finally { paintingApprovalMode = false; }
         }
-        if (approvalMode is { } mode)
-        {
-            int index = Array.FindIndex(ApprovalMode.Choices, item => item.Id == mode.Mode);
-            if (index >= 0 && ApprovalModePicker.SelectedIndex != index && !approvalModeBusy)
-                ApprovalModePicker.SelectedIndex = index;
-            ApprovalModeDetail.Text = mode.Detail;
-        }
-        else if (ApprovalModeDetail.Text.Length == 0)
-        {
-            ApprovalModeDetail.Text = "读取审批姿态…";
-        }
-        ApprovalModePicker.IsEnabled = !approvalModeBusy && client != null;
-        ApprovalModeWarning.Visibility = approvalMode?.IsFull == true ? Visibility.Visible : Visibility.Collapsed;
-        // The border itself has no automation peer, so the warning text is what a test can read.
-        AutomationProperties.SetName(ApprovalModeWarningText,
-            ApprovalModeWarning.Visibility == Visibility.Visible ? ApprovalModeWarningText.Text : "");
-        AutomationProperties.SetHelpText(ApprovalModeDetail, ApprovalModeDetail.Text);
+        PaintReviewSettings();
     }
 
-    /// <summary>
-    /// Applies a newly chosen posture and reads it back. The daemon echoes what it persisted, so
-    /// the picker is set from that answer rather than from the click — a rejected write must not
-    /// leave the UI claiming a posture that is not in force.
-    /// </summary>
     internal async void ApprovalModeChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (approvalModeBusy || client is not { } source || ApprovalModePicker.SelectedIndex < 0) return;
-        string chosen = ApprovalMode.Choices[ApprovalModePicker.SelectedIndex].Id;
-        if (approvalMode?.Mode == chosen) return;
+        if (paintingApprovalMode || ApprovalModePicker.SelectedIndex < 0) return;
+        await ChangeApprovalModeAsync(ApprovalMode.Choices[ApprovalModePicker.SelectedIndex].Id);
+    }
+
+    private async Task ChangeApprovalModeAsync(string chosen)
+    {
+        if (approvalModeBusy || closed || exiting || closeDialog ||
+            approvalMode is not { } original ||
+            client is not { } source || !source.Supports("approval.mode") || original.Mode == chosen)
+        {
+            PaintApprovalMode();
+            return;
+        }
+
+        approvalModeRevision++;
         approvalModeBusy = true;
+        approvalModeNotice = null;
+        PaintApprovalMode();
+        var ct = review?.Token ?? CancellationToken.None;
         try
         {
-            var saved = await source.SetApprovalMode(chosen, CancellationToken.None);
+            if (chosen == "full")
+            {
+                bool confirmed = await ConfirmManagement("全部放行审批？", "切换到全部放行",
+                    "之后的命令请求会跳过审批卡。禁止规则、执行门禁、执行限额与审计仍然生效。已有待审批请求仍需处理。",
+                    () => Task.CompletedTask, ct);
+                if (!confirmed || closed || exiting || source != client) return;
+
+                var current = await source.ReadApprovalMode(ct);
+                if (closed || exiting || source != client) return;
+                if (current.Mode != original.Mode)
+                {
+                    approvalMode = current;
+                    approvalModeNotice = "审批姿态已变化，请核对当前状态后再切换。";
+                    GateNotice.Text = approvalModeNotice;
+                    return;
+                }
+            }
+
+            var saved = await source.SetApprovalMode(chosen, ct);
             if (closed || client != source) return;
             approvalMode = saved;
-            GateNotice.Text = $"审批姿态已切换为「{saved.Title}」";
+            approvalModeNotice = $"审批姿态已切换为「{saved.Title}」。";
+            GateNotice.Text = approvalModeNotice;
+        }
+        catch (ManagementResultUnknownException)
+        {
+            if (closed || client != source) return;
+            approvalMode = null;
+            approvalModeNotice = "切换结果待确认。请刷新读取 daemon 当前状态。";
+            GateNotice.Text = approvalModeNotice;
         }
         catch (Exception error)
         {
-            if (closed) return;
-            GateNotice.Text = $"切换审批姿态失败 · {error.Message}";
-            // Restore the picker to the posture that is actually in force.
-            if (approvalMode is { } current)
-            {
-                int index = Array.FindIndex(ApprovalMode.Choices, item => item.Id == current.Mode);
-                if (index >= 0) ApprovalModePicker.SelectedIndex = index;
-            }
+            if (closed || client != source) return;
+            approvalModeNotice = $"切换审批姿态失败 · {error.Message}";
+            GateNotice.Text = approvalModeNotice;
         }
         finally
         {
-            approvalModeBusy = false;
-            if (!closed) PaintApprovalMode();
+            if (!closed && client == source)
+            {
+                approvalModeBusy = false;
+                PaintApprovalMode();
+            }
         }
     }
 }

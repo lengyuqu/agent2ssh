@@ -297,13 +297,19 @@ public sealed partial class MainWindow
     {
         if (exiting || closed) return;
         args.Cancel = true;
-        if (closeFlowRunning) return;
+        await RequestMainWindowExitAsync(allowMinimize: true);
+    }
+
+    private async Task RequestMainWindowExitAsync(bool allowMinimize)
+    {
+        if (closed || exiting || closeFlowRunning) return;
         if (requestCloseHostDialog is { } closeHostDialog)
         {
             closeHostDialog();
             return;
         }
         if (ChildWriteBlocksExit()) return;
+        if (allowMinimize && TryMinimizeOnWindowClose()) return;
 
         closeFlowRunning = true;
         try
