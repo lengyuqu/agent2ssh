@@ -20,6 +20,10 @@ struct TerminalFilesView: View {
     @FocusState private var focusedSide: FileSide?
     @State private var restarting: TransferFile?
     @State private var fileDrop = FilePaneDrop()
+    @State private var paneFrames = TerminalPaneFrames()
+    @State private var draggingFrom: FileSide?
+    @State private var gestureID: UUID?
+    @GestureState private var dragging = false
     @State private var advanced = AdvancedSftpController()
 
     private struct NameAction: Identifiable {
@@ -224,6 +228,13 @@ struct TerminalFilesView: View {
         }
         .onChange(of: advancedScope) { _, current in
             if let frozen = advanced.scope, frozen != current { advanced.close() }
+        }
+        .onChange(of: dragging) { _, active in
+            if !active, draggingFrom != nil {
+                draggingFrom = nil
+                gestureID = nil
+                if fileDrop.confirmation == nil { fileDrop.cancel() }
+            }
         }
         .onChange(of: fileDropScope) { _, current in
             if fileDrop.invalidate(unless: current) { files.note(dropChangedMessage) }
@@ -744,7 +755,6 @@ struct TerminalFilesView: View {
     private func paneBody(_ side: FileSide, browser: FileBrowser, sideEnabled: Bool,
                           columns: FileColumnBudget) -> some View {
         @Bindable var browser = browser
-        let dropType = FileDragPayload.typeIdentifier(for: files.paneID)
         return VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(side.title).font(.subheadline.weight(.semibold))
@@ -849,13 +859,7 @@ struct TerminalFilesView: View {
                     .accessibilityIdentifier("file-\(side.rawValue)-drop-target")
             }
         }
-        .onDrop(of: [dropType], delegate: FilePaneDropDelegate(
-            typeIdentifier: dropType,
-            canDrop: { fileDrop.candidate(for: side, current: fileDropScope) != nil },
-            hover: { fileDrop.hover(side, current: fileDropScope) },
-            leave: { fileDrop.leave(side) },
-            beginDelivery: { fileDrop.beginDelivery(to: side, current: fileDropScope) },
-            onDrop: { data, id in handleDrop(data, id: id) }))
+        .background(TerminalPaneAnchor(side: side, frames: paneFrames))
     }
 
     private func pathToolbar(_ side: FileSide, browser: FileBrowser, sideEnabled: Bool) -> some View {
@@ -1062,10 +1066,31 @@ struct TerminalFilesView: View {
         .accessibilityIdentifier("file-\(side.rawValue)-entry-\(entry.name)")
         // Dragging an unselected row carries only that row; dragging a row
         // inside the current selection carries the whole selection.
-        .onDrag {
-            let dragged = browser.selection.contains(entry.id) ? browser.selected : [entry]
-            return startFileDrag(side, entries: dragged)
-        }
+        .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .updating($dragging) { _, active, _ in active = true }
+            .onChanged { value in
+                guard fileDrop.confirmation == nil else { return }
+                if draggingFrom == nil {
+                    draggingFrom = side
+                    let entries = browser.selection.contains(entry.id) ? browser.selected : [entry]
+                    startFileDrag(side, entries: entries)
+                }
+                guard draggingFrom == side else { return }
+                if paneFrames.contains(value.location, in: side.other) {
+                    fileDrop.hover(side.other, current: fileDropScope)
+                } else {
+                    fileDrop.leave(side.other)
+                }
+            }
+            .onEnded { value in
+                defer { draggingFrom = nil; gestureID = nil }
+                guard draggingFrom == side, let id = gestureID else { return }
+                guard paneFrames.contains(value.location, in: side.other) else {
+                    fileDrop.cancel()
+                    return
+                }
+                fileDrop.finish(id, to: side.other, current: fileDropScope)
+            })
         .onTapGesture(count: 2) {
             guard enabled else { return }
             // A directory still enters itself. A regular file now opens the
@@ -1609,32 +1634,17 @@ struct TerminalFilesView: View {
         L("拖放已失效：文件或落点已变化，未发送传输。")
     }
 
-    private func startFileDrag(_ side: FileSide, entries: [FileEntry]) -> NSItemProvider {
-        let provider = NSItemProvider()
-        guard fileDrop.confirmation == nil else { return provider }
+    private func startFileDrag(_ side: FileSide, entries: [FileEntry]) {
+        guard fileDrop.confirmation == nil else { return }
         fileDrop.cancel()
+        gestureID = nil
         guard let scope = fileDropScope,
-              let payload = files.dragPayload(side, entries: entries, host: session.host) else { return provider }
+              let payload = files.dragPayload(side, entries: entries, host: session.host) else { return }
         do {
             let plan = try files.planDrop(payload, targetSide: side.other, managedPreview: scope.managed)
-            guard let gesture = fileDrop.begin(payload, plan: plan, scope: scope) else { return provider }
-            let token = gesture.token
-            provider.registerDataRepresentation(forTypeIdentifier: FileDragPayload.typeIdentifier(for: scope.paneID),
-                                                 visibility: .ownProcess) { completion in
-                completion(token, nil)
-                return nil
-            }
+            gestureID = fileDrop.begin(payload, plan: plan, scope: scope)?.id
         } catch {
             files.note(error.localizedDescription)
-        }
-        return provider
-    }
-
-    private func handleDrop(_ data: Data?, id: UUID) {
-        // An old callback cannot clear or change the currently active drag.
-        guard fileDrop.isDelivering(id) else { return }
-        if fileDrop.receive(data, id: id, current: fileDropScope) == nil {
-            files.note(data == nil ? L("拖放已失效：无法识别的拖放内容，未发送传输。") : dropChangedMessage)
         }
     }
 
@@ -1749,45 +1759,33 @@ struct TerminalTransferDetailsButton: View {
     }
 }
 
-private struct FilePaneDropDelegate: DropDelegate {
-    let typeIdentifier: String
-    let canDrop: () -> Bool
-    let hover: () -> Void
-    let leave: () -> Void
-    let beginDelivery: () -> UUID?
-    let onDrop: @MainActor @Sendable (Data?, UUID) -> Void
 
-    func validateDrop(info: DropInfo) -> Bool {
-        info.hasItemsConforming(to: [typeIdentifier]) && canDrop()
+/// SwiftUI List rows and HSplitView columns can live in separate hosting
+/// views. Measure each target in the window at the time of the gesture.
+@MainActor private final class TerminalPaneFrames {
+    weak var local: NSView?
+    weak var remote: NSView?
+
+    func frame(_ side: FileSide) -> CGRect? {
+        guard let pane = side == .local ? local : remote, let content = pane.window?.contentView,
+              !pane.isHiddenOrHasHiddenAncestor else { return nil }
+        var rect = pane.convert(pane.visibleRect, to: content)
+        if !content.isFlipped { rect.origin.y = content.bounds.maxY - rect.maxY }
+        return rect
     }
 
-    func dropEntered(info: DropInfo) {
-        if validateDrop(info: info) { hover() }
+    func contains(_ point: CGPoint, in side: FileSide) -> Bool {
+        frame(side)?.contains(point) == true
     }
+}
 
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        guard validateDrop(info: info) else {
-            leave()
-            return DropProposal(operation: .forbidden)
-        }
-        hover()
-        return DropProposal(operation: .copy)
-    }
+private struct TerminalPaneAnchor: NSViewRepresentable {
+    let side: FileSide
+    let frames: TerminalPaneFrames
 
-    func dropExited(info: DropInfo) {
-        leave()
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        leave()
-        let providers = info.itemProviders(for: [typeIdentifier])
-        guard providers.count == 1, let provider = providers.first,
-              provider.registeredTypeIdentifiers.contains(typeIdentifier),
-              let id = beginDelivery() else { return false }
-        let deliver = onDrop
-        provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
-            Task { @MainActor in deliver(data, id) }
-        }
-        return true
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        if side == .local { frames.local = view }
+        else { frames.remote = view }
     }
 }

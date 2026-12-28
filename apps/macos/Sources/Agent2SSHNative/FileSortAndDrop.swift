@@ -112,12 +112,6 @@ enum FileEntrySort {
 struct FileDragPayload: Codable, Sendable {
     static let version = 2
 
-    // SwiftUI's String overload accepts this private pasteboard identifier
-    // without requiring a bundle-wide declaration for each open pane.
-    static func typeIdentifier(for paneID: UUID) -> String {
-        "org.agent2ssh.native.terminal-file-drag.\(paneID.uuidString.lowercased())"
-    }
-
     let version: Int
     let paneID: UUID
     let sessionID: UUID
@@ -152,9 +146,8 @@ struct FileDragPayload: Codable, Sendable {
     }
 }
 
-/// Owns an individual pane's gesture and pending confirmation. Only the
-/// random token travels through NSItemProvider. The paths and source entries
-/// stay in the pane, and delivery of a token can only stage a confirmation.
+/// Each file pane owns a gesture. Dropping on the opposite column only
+/// stages a confirmation. No file data or paths travel via the pasteboard.
 @MainActor @Observable
 final class FilePaneDrop {
     struct Scope: Equatable {
@@ -179,7 +172,6 @@ final class FilePaneDrop {
         let payload: FileDragPayload
         let entries: [FileEntry]
 
-        var token: Data { Data(id.uuidString.utf8) }
         var target: FileSide { payload.side.other }
 
         func matches(_ plan: FileTransferPlan) -> Bool {
@@ -196,12 +188,11 @@ final class FilePaneDrop {
 
     private enum Phase {
         case dragging(Gesture)
-        case delivering(Gesture)
         case confirming(Gesture)
 
         var gesture: Gesture {
             switch self {
-            case .dragging(let gesture), .delivering(let gesture), .confirming(let gesture): gesture
+            case .dragging(let gesture), .confirming(let gesture): gesture
             }
         }
     }
@@ -242,21 +233,11 @@ final class FilePaneDrop {
         if hoveredSide == side { hoveredSide = nil }
     }
 
-    func beginDelivery(to side: FileSide, current: Scope?) -> UUID? {
-        guard let gesture = candidate(for: side, current: current) else { return nil }
+    @discardableResult
+    func finish(_ id: UUID, to side: FileSide, current: Scope?) -> Gesture? {
+        guard case .dragging(let gesture) = phase, gesture.id == id else { return nil }
+        guard gesture.target == side, gesture.scope == current else { cancel(); return nil }
         hoveredSide = nil
-        phase = .delivering(gesture)
-        return gesture.id
-    }
-
-    func isDelivering(_ id: UUID) -> Bool {
-        if case .delivering(let gesture) = phase { return gesture.id == id }
-        return false
-    }
-
-    func receive(_ data: Data?, id: UUID, current: Scope?) -> Gesture? {
-        guard case .delivering(let gesture) = phase, gesture.id == id else { return nil }
-        guard data == gesture.token, gesture.scope == current else { cancel(); return nil }
         phase = .confirming(gesture)
         return gesture
     }
@@ -268,7 +249,7 @@ final class FilePaneDrop {
     }
 
     /// Return whether the pointer had already dropped, so only a cancelled
-    /// confirmation or provider read needs a status message.
+    /// confirmation needs a status message.
     func invalidate(unless current: Scope?) -> Bool {
         guard let phase, phase.gesture.scope != current else { return false }
         cancel()
