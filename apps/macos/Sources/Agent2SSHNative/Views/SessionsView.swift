@@ -270,6 +270,7 @@ struct SessionsView: View {
                         explanation: L("此服务记录的本机 Shell 会话。"), id: "resident")
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session-counts")
     }
 
@@ -280,7 +281,8 @@ struct SessionsView: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .help(explanation)
-        .accessibilityElement(children: .combine)
+        // Keep adjacent metrics in distinct AX groups on macOS.
+        .accessibilityElement(children: .contain)
         .accessibilityHint(Text(explanation))
         .accessibilityIdentifier("session-count-\(id)")
     }

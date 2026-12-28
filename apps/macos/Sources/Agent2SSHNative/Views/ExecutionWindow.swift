@@ -843,11 +843,12 @@ struct WorkbenchTechnicalDetails: View {
                     .accessibilityIdentifier("\(identifier)-copy")
                 }
                 .padding(.vertical, 4)
+                .accessibilityElement(children: .contain)
             } label: {
-                Text(L("技术详情"))
+                // An identifier on the entire group overrides the copy button on macOS.
+                Text(L("技术详情")).accessibilityIdentifier(identifier)
             }
             .font(.caption)
-            .accessibilityIdentifier(identifier)
         }
     }
 }
