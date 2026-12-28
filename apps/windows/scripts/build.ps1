@@ -1,6 +1,6 @@
 #requires -Version 7.3
 [CmdletBinding()]
-param([string]$OutputDirectory, [switch]$Archive)
+param([string]$OutputDirectory, [switch]$Installer, [switch]$Archive)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -9,8 +9,9 @@ $project = Join-Path $root 'App/Agent2SSHNative.csproj'
 $versionNode = ([xml](Get-Content -LiteralPath $project -Raw)).SelectSingleNode('/Project/PropertyGroup/Version')
 $appVersion = $versionNode.InnerText.Trim()
 if ($appVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a three-part Windows client version' }
+$makeInstaller = $Installer -or (!$OutputDirectory -and !$Archive)
 if (!$OutputDirectory) {
-    $OutputDirectory = Join-Path $root "artifacts/Agent2SSH Native $appVersion win-x64 $(Get-Date -Format yyyyMMdd-HHmmss)"
+    $OutputDirectory = Join-Path $root "artifacts/Agent2SSH Native $appVersion win-x64 $(Get-Date -Format yyyyMMdd-HHmmss)/app"
 }
 $out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if (Test-Path -LiteralPath $out) { throw "Choose a new output directory: $out" }
@@ -93,6 +94,9 @@ try {
         if ($info.FileVersion -cne "$appVersion.0" -or $info.ProductVersion -cne $buildVersion) {
             throw "Version mismatch in $name ($($info.FileVersion), $($info.ProductVersion))"
         }
+    }
+    if ($makeInstaller) {
+        & "$PSScriptRoot/package-installer.ps1" -Package $out
     }
     if ($Archive) {
         $zip = Join-Path (Split-Path $out) "Agent2SSH-Native-$appVersion-win-x64.zip"

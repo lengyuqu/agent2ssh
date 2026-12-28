@@ -4,6 +4,12 @@ Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 
 
 **Windows 原生客户端版本为 0.7.0。** 主机和凭据管理、终端文件管理均依据 daemon 在 `/health` 声明的能力启用。终端文件管理需要 `sftp.terminal`。旧进程也可能报告版本 0.6.0，复用时请核对其构建来源。
 
+## 安装与卸载
+
+在 Windows 11 x64 上运行 `Agent2SSH-Native-0.7.0-win-x64-Setup.exe`。安装向导默认写入当前用户的 `%LOCALAPPDATA%\Programs\Agent2SSH Native`，创建开始菜单快捷方式。需要桌面快捷方式时在向导中勾选。应用和工具均随包安装，无需单独安装 .NET。
+
+更新或卸载前先保存工作，关闭客户端。若安装目录中的工具或共享 daemon 仍在使用，先确认其他客户端已不再依赖它们，再手动停止相关进程。重新运行安装包可覆盖安装。可从 Windows「设置 → 应用 → 已安装的应用」卸载 Agent2SSH Native。卸载保留用户配置和凭据，不改动 PATH。
+
 ## 三种布局与 17 个可收放区域
 
 窗口右上角的模式名（或 Ctrl+Shift+L）打开「布局与工具栏」。三个模式各自保存一份布局，切换即时生效，更改后写入 `%LOCALAPPDATA%\Agent2SSH\layout.json`。
@@ -332,11 +338,12 @@ Windows 11 x64、Ghostty 1.1.0、CLI / daemon 0.6.0、WSL2 Ubuntu 26.04 OpenSSH 
 
 ```powershell
 $package = Join-Path $PWD "apps/windows/artifacts/Agent2SSH Native win-x64 $(Get-Date -Format yyyyMMdd-HHmmss)"
-./apps/windows/scripts/build.ps1 -OutputDirectory $package
+./apps/windows/scripts/build.ps1 -OutputDirectory $package -Installer
 ./apps/windows/scripts/smoke.ps1 -Package $package
 ```
 
-- 按需为 `build.ps1` 添加 `-Archive`，在输出目录的上一级生成 `Agent2SSH-Native-0.7.0-win-x64.zip` 及 SHA-256 文件。请使用新的归档目录。
+- 生成 EXE 需要 Inno Setup 6.3 或更高版本。直接运行 `./apps/windows/scripts/build.ps1` 会发布目录并生成安装包。显式指定 `-OutputDirectory` 时，添加 `-Installer` 生成安装包，添加 `-Archive` 生成可选便携 ZIP。两种包均在发布目录的上一级生成，附带各自的 SHA-256 文件。请使用新的输出目录。
+- 已有经过验证的发布目录时，可单独运行 `./apps/windows/scripts/package-installer.ps1 -Package $package -OutputDirectory ./apps/windows/artifacts/setup`。版本取自发布目录的 `versions.json`。必要时用 `-Compiler` 指定 ISCC.exe 的路径。
 - 发布到新目录，不覆盖旧版本。省略 `-OutputDirectory` 时使用带时间戳的默认目录。运行包包含 .NET 与 Windows App SDK。系统级组件仍需在独立机器上复验。
 - `prepare-ghostty.ps1` 在忽略的 `.build/` 下载并校验 Minisign，使用 [Ghostty 官方公钥](https://lib.ghostty.org/vt/installing.html) 验证发布清单签名，再按固定 SHA-256 校验 x64 压缩包。使用该包的 DLL、头文件和许可证。首次构建应用前可以单独运行此脚本。
 - `build.ps1` 按锁文件还原 NuGet 和 Cargo 依赖。Rust 构建输出隔离在 `.build/rust/`，不从 Tauri 的目标目录复用二进制。发布时显式包含应用 PRI 和两个 XBF 资源，缺失这些资源会导致窗口启动失败。
