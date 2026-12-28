@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Bottom status and feedback. Focus keeps actionable notices and moves
-/// the ordinary target status to the top strip.
+/// The footer takes status from the active pane and keeps transfer navigation
+/// tied to the session that started the work.
 struct FootChrome: View {
     @Environment(\.openSettings) private var openSettings
     let workspace: Workspace
@@ -13,18 +13,13 @@ struct FootChrome: View {
     let locate: (TerminalSession) -> Void
     let page: ConsolePage
     let revealApprovals: () -> Void
+    var showLayout: () -> Void = {}
+    var showTasks: () -> Void = {}
 
     private var approvalContext: ApprovalFeedbackContext {
         workspace.approvalFeedbackContext(page: page.rawValue,
                                           activity: page == .activity ? workspace.activitySection : nil)
     }
-
-    private var transfers: [(TerminalSession, TransferTask)] {
-        workspace.tabs.sessions.compactMap { session in
-            session.files.task.map { (session, $0) }
-        }
-    }
-    private var transferring: Int { transfers.filter { $0.1.isRunning }.count }
 
     private var focused: Bool { layout.mode == .focus }
     private var feedback: ApprovalDecisionFeedback.Entry? {
@@ -32,9 +27,6 @@ struct FootChrome: View {
     }
     private var failure: String? { workspace.actionError ?? workspace.refreshError }
     private var notice: String? { workspace.navigationBlock ?? (focused ? nil : workspace.actionNotice) }
-    private var serviceNeedsAttention: Bool {
-        (workspace.available && !workspace.eventStreamOnline) || workspace.systemConnectionNeedsCheck
-    }
     private var showsRecovery: Bool { workspace.recovery.latest != nil || workspace.recovery.runs.pending }
 
     var body: some View {
@@ -45,77 +37,116 @@ struct FootChrome: View {
             .onDisappear { workspace.approvalFeedback.leaveContext(approvalContext) }
     }
 
-    @ViewBuilder private var footer: some View {
-        if !focused || feedback != nil || failure != nil || notice != nil || transferring > 0 || serviceNeedsAttention {
-            VStack(alignment: .leading, spacing: 3) {
-                if let entry = feedback {
-                    ApprovalDecisionBanner(entry: entry) {
-                        revealApprovals()
-                        if entry.outcome == .accepted { workspace.locateApprovalFeedback(entry) }
-                    }
-                }
-                if let failure {
-                    Label(failure, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                        .lineLimit(2)
-                        .help(failure)
-                        .textSelection(.enabled)
-                        .accessibilityIdentifier("action-error")
-                } else if let notice {
-                    Text(notice).lineLimit(1).accessibilityIdentifier("action-notice")
-                }
-                if focused {
-                    if transferring > 0 || serviceNeedsAttention {
-                        HStack(spacing: 10) {
-                            if let (session, task) = transfers.first(where: { $0.1.isRunning }) {
-                                transferCount(session, task)
-                            }
-                            if serviceNeedsAttention { service }
-                        }
-                    }
-                } else {
-                    fullStatus
+    private var footer: some View {
+        let transfers = FooterTransfer.ordered(in: workspace.tabs)
+        let pending = workspace.approvals.count
+        return VStack(alignment: .leading, spacing: 3) {
+            if let entry = feedback {
+                ApprovalDecisionBanner(entry: entry) {
+                    revealApprovals()
+                    if entry.outcome == .accepted { workspace.locateApprovalFeedback(entry) }
                 }
             }
-            .font(.system(size: 11))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, focused ? 3 : 6)
-            .padding(.horizontal, 10)
-            .background(NativeAppColors.chrome)
-            .overlay(alignment: .top) { Divider() }
-            // Keep the strip and its children individually addressable in AX.
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("foot-chrome")
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+                    .help(failure)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("action-error")
+            } else if let notice {
+                Text(notice).lineLimit(1).accessibilityIdentifier("action-notice")
+            }
+            ViewThatFits(in: .horizontal) {
+                if !focused { status(compact: false, transfers: transfers, pending: pending) }
+                status(compact: true, transfers: transfers, pending: pending)
+            }
         }
+        .font(.system(size: 11))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, focused ? 3 : 6)
+        .padding(.horizontal, 10)
+        .background(NativeAppColors.chrome)
+        .overlay(alignment: .top) { Divider() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("foot-chrome")
     }
 
-    private var fullStatus: some View {
-        HStack(spacing: 10) {
+    private func status(compact: Bool, transfers: [FooterTransfer], pending: Int) -> some View {
+        HStack(spacing: compact ? 7 : 10) {
             target
             Spacer(minLength: 5)
-            if let (session, task) = transfers.first { transferCount(session, task) }
-            service
+            if let primary = transfers.first {
+                transferControl(primary, transfers: transfers, compact: compact)
+            }
+            approvalButton(pending: pending)
+            chromeButton(L("任务"), symbol: "list.bullet.rectangle", compact: compact,
+                         id: "foot-tasks", action: showTasks)
+            service(compact: compact)
             if showsRecovery {
-                Button {
+                chromeButton(L("恢复诊断"), symbol: "exclamationmark.circle", compact: compact,
+                             id: "open-recovery-diagnostics") {
                     workspace.settingsSection = .diagnostics
                     openSettings()
-                } label: {
-                    Label(L("恢复诊断"), systemImage: "exclamationmark.circle")
                 }
-                .buttonStyle(.plain)
                 .foregroundStyle(.orange)
                 .help(workspace.recovery.runs.pending ? L("上次运行异常中断")
                       : workspace.recovery.latest?.kind.title ?? L("恢复诊断"))
-                .accessibilityIdentifier("open-recovery-diagnostics")
             }
             if let gate = workspace.gate {
-                Label(gate.paused ? L("执行已暂停") : L("允许执行"),
-                      systemImage: gate.paused ? "pause.fill" : "play.fill")
+                let title = gate.paused ? L("执行已暂停") : L("允许执行")
+                Label(title, systemImage: gate.paused ? "pause.fill" : "play.fill")
+                    .labelStyleForFooter(compact: compact)
                     .foregroundStyle(gate.paused ? .orange : .secondary)
-                    .help([gate.updatedBy, gate.reason].compactMap { $0 }.joined(separator: " · "))
+                    .help(([title] + [gate.updatedBy, gate.reason].compactMap { $0 }).joined(separator: " · "))
+                    .accessibilityLabel(title)
                     .accessibilityIdentifier("gate-status")
             }
+            layoutButton(compact: compact)
         }
+    }
+
+    private func approvalButton(pending: Int) -> some View {
+        let title = pending > 0 ? L("审批，\(pending) 个待处理") : L("查看待审批")
+        return Button(action: revealApprovals) {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark.shield")
+                if pending > 0 { Text(pending.formatted()).monospacedDigit() }
+            }
+            .padding(.vertical, 2)
+            .padding(.horizontal, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .foregroundStyle(pending > 0 ? Color.orange : .secondary)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("foot-approvals")
+    }
+
+    private func layoutButton(compact: Bool) -> some View {
+        let title = L("布局与工具栏，当前\(layout.mode.title)")
+        return chromeButton(layout.mode.title, symbol: layout.mode.icon, compact: compact,
+                            id: "layout-button", action: showLayout)
+            .help(title + "  ⌥⌘L")
+            .accessibilityLabel(title)
+    }
+
+    private func chromeButton(_ title: String, symbol: String, compact: Bool, id: String,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .labelStyleForFooter(compact: compact)
+                .padding(.horizontal, 3)
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(id)
     }
 
     @ViewBuilder private var target: some View {
@@ -166,63 +197,151 @@ struct FootChrome: View {
         }
     }
 
-    /// The active transfer names its original target and returns to it. With
-    /// several running, the count leads and the menu lists each one.
-    private func transferCount(_ session: TerminalSession, _ task: TransferTask) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: "arrow.up.arrow.down").font(.system(size: 9))
+    /// The menu's summary follows the highest priority transfer. Every row
+    /// can return to its own pane, including another pane with the same name.
+    private func transferControl(_ primary: FooterTransfer, transfers: [FooterTransfer],
+                                 compact: Bool) -> some View {
+        let running = transfers.filter { $0.task.isRunning }.count
+        let help = primary.detail
+        return Group {
             if transfers.count > 1 {
                 Menu {
-                    ForEach(transfers, id: \.1.id) { item, itemTask in
-                        Button {
-                            locate(item)
-                        } label: {
-                            Label("\(itemTask.summary) · \(item.title)", systemImage: "arrow.turn.down.right")
+                    ForEach(transfers, id: \.task.id) { entry in
+                        Button(entry.menuTitle) {
+                            ModuleNavigationInput.afterMenuTracking { locateTransfer(entry) }
                         }
+                        .accessibilityIdentifier("foot-transfer-" + entry.task.id.uuidString)
                     }
                 } label: {
-                    Text(L("\(transferring) 个传输")).font(.system(size: 10.5))
+                    transferLabel(primary, running: running, compact: compact)
                 }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
             } else {
-                Button { locate(session) } label: {
-                    Text(task.summary).font(.system(size: 10.5)).lineLimit(1).truncationMode(.middle)
+                Button {
+                    locateTransfer(primary)
+                } label: {
+                    transferLabel(primary, running: running, compact: compact)
                 }
                 .buttonStyle(.plain)
-                .help(L("\(task.summary)\n目标 \(task.destinationPath)"))
             }
         }
-        .foregroundStyle(.secondary)
+        .fixedSize()
+        .foregroundStyle(primary.needsAttention ? Color.orange : .secondary)
+        .help(help)
+        .accessibilityLabel(running > 1 ? L("\(running) 个在途传输") + " · " + help : help)
         .accessibilityIdentifier("foot-transfers")
     }
 
-    private var service: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(workspace.available && workspace.eventStreamOnline ? Color.green : .orange)
-                .frame(width: 6, height: 6)
-            Text(workspace.available ? L("本地服务已连接") : workspace.status)
-                .lineLimit(1).help(workspace.status)
+    private func transferLabel(_ primary: FooterTransfer, running: Int, compact: Bool) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: primary.symbol)
+            if running > 1 {
+                Text(compact ? running.formatted() : L("\(running) 个在途传输"))
+                    .monospacedDigit()
+            } else {
+                if !compact {
+                    Text(primary.task.fileName).lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: 110)
+                }
+                Text(primary.task.stateLabel).lineLimit(1)
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+
+    private func locateTransfer(_ entry: FooterTransfer) {
+        guard workspace.isPresentedService else { return }
+        guard entry.isCurrent(in: workspace.tabs) else {
+            workspace.noteError(L("这条传输已不在原窗格。"))
+            return
+        }
+        locate(entry.session)
+    }
+
+    private func service(compact: Bool) -> some View {
+        let title = workspace.available ? L("本地服务已连接") : workspace.status
+        return HStack(spacing: 5) {
+            Label(title, systemImage: workspace.available ? "circle.fill" : "bolt.horizontal.circle")
+                .lineLimit(1)
+                .labelStyleForFooter(compact: compact)
+                .foregroundStyle(workspace.available && workspace.eventStreamOnline ? Color.green : .orange)
+                .help(workspace.status)
+                .accessibilityLabel(title)
                 .accessibilityIdentifier("daemon-status")
             if !workspace.eventStreamOnline {
                 Label(L("事件离线"), systemImage: "wifi.slash")
+                    .labelStyleForFooter(compact: compact)
                     .foregroundStyle(.orange)
                     .help(workspace.eventError ?? L("事件订阅正在重连"))
+                    .accessibilityLabel(L("事件离线"))
                     .accessibilityIdentifier("events-status")
             }
             if let recovery = workspace.systemConnectionRecoveryTitle {
-                Text(recovery)
+                Label(recovery, systemImage: "network")
                     .lineLimit(1)
+                    .labelStyleForFooter(compact: compact)
                     .foregroundStyle(workspace.systemConnectionNeedsCheck ? Color.orange : .secondary)
                     .help(workspace.refreshError ?? recovery)
+                    .accessibilityLabel(recovery)
                     .accessibilityIdentifier("system-connection-recovery")
             }
             if !workspace.eventStreamOnline || workspace.systemConnectionNeedsCheck {
-                Button(L("刷新"), action: retry)
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("refresh")
+                chromeButton(L("刷新"), symbol: "arrow.clockwise", compact: compact,
+                             id: "refresh", action: retry)
             }
         }
         .help(workspace.status + (workspace.syncedAt.map { L(" · 同步于 \($0.formatted(date: .omitted, time: .standard))") } ?? ""))
+    }
+}
+
+@MainActor
+struct FooterTransfer {
+    let session: TerminalSession
+    let task: TransferTask
+
+    static func ordered(in tabs: TerminalTabs) -> [Self] {
+        let entries = tabs.sessions.compactMap { session in
+            session.files.task.map { Self(session: session, task: $0) }
+        }
+        return entries.filter { $0.task.isRunning }
+            + entries.filter(\.needsAttention)
+            + entries.filter { !$0.task.isRunning && !$0.needsAttention }
+    }
+
+    func isCurrent(in tabs: TerminalTabs) -> Bool {
+        tabs.containing(session) != nil && session.files.task?.id == task.id
+    }
+
+    var needsAttention: Bool {
+        switch task.state {
+        case .failed, .resumable, .restartRequired, .unconfirmed: true
+        case .running, .cancelling, .cancelled, .finished: false
+        }
+    }
+
+    var symbol: String {
+        if needsAttention { return "exclamationmark.circle" }
+        if task.state == .finished { return "checkmark.circle" }
+        if task.state == .cancelled { return "xmark.circle" }
+        return task.direction == .local ? "square.and.arrow.up" : "square.and.arrow.down"
+    }
+
+    var menuTitle: String {
+        [session.title, task.summary, task.stateLabel].joined(separator: " · ")
+    }
+
+    var detail: String {
+        let reason = task.batchFailure ?? task.files.first { $0.reason != nil }?.reason
+        return [menuTitle, L("目标") + " " + task.destinationPath, reason]
+            .compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
+private extension View {
+    @ViewBuilder func labelStyleForFooter(compact: Bool) -> some View {
+        if compact { self.labelStyle(.iconOnly) }
+        else { self }
     }
 }
