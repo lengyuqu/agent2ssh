@@ -14,7 +14,7 @@ Linux 桌面端暂停构建和维护。如果用户认可 Linux 原生客户端�
 | Windows 原生客户端 | 0.7.0 | [WinUI 项目](../apps/windows/App/Agent2SSHNative.csproj) 的 `Version` |
 | CLI、daemon、MCP server | 0.6.0 | [Cargo.toml](../src-tauri/Cargo.toml) 的 `package.version` |
 
-两个应用各自管理版本号。只升级 Mac 客户端时，无需修改 Windows、Rust 包、Tauri 或前端版本。Mac 包使用完整提交历史确定递增构建号，并用 `Agent2SSHHelperVersion` 记录同一提交构建的 Rust 工具版本。Windows 的 [打包脚本](../apps/windows/scripts/build.ps1) 从 WinUI 项目读取版本。`versions.json` 的 `appVersion` 为客户端版本，`informationalVersion` 追加提交号和可选的 `.dirty` 标记。CLI、daemon、MCP 使用共享 Rust 版本。传入 `-Archive` 可生成带版本号的 Windows x64 验证 ZIP 与校验文件。
+两个应用各自管理版本号。只升级 Mac 客户端时，无需修改 Windows、Rust 包、Tauri 或前端版本。Mac 包使用完整提交历史确定递增构建号，并用 `Agent2SSHHelperVersion` 记录同一提交构建的 Rust 工具版本。Windows 的 [打包脚本](../apps/windows/scripts/build.ps1) 从 WinUI 项目读取版本。`versions.json` 的 `appVersion` 为客户端版本，`informationalVersion` 追加提交号和可选的 `.dirty` 标记。CLI、daemon、MCP 使用共享 Rust 版本。Windows x64 的交付物为 [EXE 安装包](../apps/windows/scripts/package-installer.ps1) 与校验文件。本机可另用 `-Archive` 生成便携 ZIP。
 
 daemon API 版本跟随共享 Rust 包，变更时同步核对 `docs/api.yaml` 和命令契约。MCP 协议版本独立。破坏性变更应在 CHANGELOG 中明确说明。
 
@@ -63,7 +63,7 @@ python3 scripts/check-docs.py --verbose
 | 平台 | 包与校验文件 |
 | --- | --- |
 | macOS arm64 | `Agent2SSH-Native-arm64.zip`、`Agent2SSH-Native-arm64.dmg`、`build-info.json`、`SHA256SUMS-macos-arm64.txt` |
-| Windows x86-64 | `Agent2SSH-Native-win-x64.zip`、`SHA256SUMS-windows-x64.txt` |
+| Windows x86-64 | `Agent2SSH-Native-0.7.0-win-x64-Setup.exe`、同名 `.exe.sha256` 校验文件 |
 
 ### 2.3 校验和验证
 
@@ -74,13 +74,16 @@ shasum -a 256 -c SHA256SUMS-macos-arm64.txt
 ```
 
 ```powershell
-$expected = (Get-Content ./SHA256SUMS-windows-x64.txt -Raw).Split(' ')[0]
-if ((Get-FileHash ./Agent2SSH-Native-win-x64.zip -Algorithm SHA256).Hash -ne $expected) {
-    throw 'Windows ZIP checksum mismatch'
+$setup = './Agent2SSH-Native-0.7.0-win-x64-Setup.exe'
+$expected = (Get-Content "$setup.sha256" -Raw).Split(' ')[0]
+if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne $expected) {
+    throw 'Windows installer checksum mismatch'
 }
 ```
 
 ### 2.4 本机验收
+
+- [ ] 在没有安装 Agent2SSH Native 的测试账户中运行 [安装测试](../apps/windows/scripts/test-installer.ps1)。传入 `-Package` 发布目录与 `-Setup` 安装包路径，验证安装、开始菜单、覆盖修复、逐文件哈希和卸载保留用户文件。使用已登录的桌面和 Docker OpenSSH 测试环境时，可在 `pwsh -STA` 下添加 `-Launch`，从安装目录启动 WinUI，复核帮助与诊断页的实际版本。
 
 - [ ] 对照构建提交，复核 Mac 的 `build-info.json`、Windows 包内的 `versions.json` 及两个校验清单。
 - [ ] 在对应平台验证应用启动、随包工具、更新与回退。保留已安装版本和用户配置的备份。

@@ -122,7 +122,7 @@ jobs:
           & './scripts/build.ps1' -OutputDirectory "$env:RUNNER_TEMP/win-x64"
           dotnet run --project Tests/VtTests.csproj --configuration Release
 
-      - name: Verify and archive the Windows x64 package
+      - name: Verify the Windows x64 package and build the EXE installer
         shell: pwsh
         run: |
           $app = Join-Path $env:RUNNER_TEMP 'win-x64'
@@ -139,13 +139,11 @@ jobs:
             } finally { $reader.Dispose() }
           }
           $out = Join-Path $env:RUNNER_TEMP 'windows-native'
-          New-Item -ItemType Directory -Path $out | Out-Null
-          $zip = Join-Path $out 'Agent2SSH-Native-win-x64.zip'
-          [IO.Compression.ZipFile]::CreateFromDirectory($app, $zip)
-          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          # Use LF so the checksum also works with macOS shasum.
-          $checksums = Join-Path $out 'SHA256SUMS-windows-x64.txt'
-          [IO.File]::WriteAllText($checksums, "$hash  Agent2SSH-Native-win-x64.zip`n", [Text.Encoding]::ASCII)
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install innosetup --yes --no-progress
+          & './apps/windows/scripts/package-installer.ps1' -Package $app -OutputDirectory $out
+          $setup = Join-Path $out "Agent2SSH-Native-$($manifest.appVersion)-win-x64-Setup.exe"
+          & './apps/windows/scripts/test-installer.ps1' -Package $app -Setup $setup
 
       - uses: actions/upload-artifact@v7
         with:
