@@ -92,13 +92,8 @@ struct ApprovalPanel: View {
     /// most-recent-25 list; "今日" is the whole of today's intake. Both are
     /// read-only history — neither can decide anything.
     @State private var historyScope = HistoryScope.recent
-    /// The card a tapped notification asked for, highlighted until the user acts.
-    @State private var revealed: String?
-    /// The filter that was in force before a reveal had to lift it, so it can be
-    /// put back. Never written to preferences.
+    @State private var locatePresentation: LocateRequest?
     @State private var filterBeforeReveal: ApprovalFilter?
-    /// Whether the filter bar was open before a reveal changed it.
-    @State private var filteringBeforeReveal: Bool?
     /// The posture change waiting for the user's answer, if any.
     @State private var modeConfirmation = ApprovalModeConfirmationModel()
     @State private var feedbackPanelID = UUID()
@@ -124,7 +119,26 @@ struct ApprovalPanel: View {
     /// `workspace.approvals.count`, so a filter can never make the window claim
     /// there are fewer pending requests than there are.
     private var filtered: [Approval] {
-        filter.isEmpty ? workspace.approvals : workspace.approvals.filter(filter.matches)
+        let pending = workspace.approvals
+        let search: ApprovalInboxSearch
+        if filterBeforeReveal != nil, let id = locatePresentation?.approvalID {
+            search = .requestID(id)
+        } else {
+            search = ApprovalInboxSearch(filter.search, pending: pending)
+        }
+        return pending.filter { filter.matchesInbox($0, search: search) }
+    }
+
+    private struct BindingScope: Equatable {
+        let service: String?
+        let instance: UUID
+        let revision: UUID?
+        let isPresented: Bool
+    }
+
+    private var bindingScope: BindingScope {
+        BindingScope(service: workspace.remoteServiceName, instance: workspace.instanceToken,
+                     revision: workspace.hostRevision, isPresented: workspace.isPresentedService)
     }
 
     private var risks: [String] {
@@ -151,6 +165,7 @@ struct ApprovalPanel: View {
                 }
                 Spacer()
                 Button {
+                    batchPlan = nil
                     filtering.toggle()
                 } label: {
                     Image(systemName: filter.isEmpty ? "line.3.horizontal.decrease.circle"
@@ -185,7 +200,16 @@ struct ApprovalPanel: View {
                 ApprovalDecisionBanner(entry: entry) { workspace.locateApprovalFeedback(entry) }
                     .font(.caption).padding(.horizontal, 11).padding(.vertical, 5)
             }
+            searchBar
             if filtering { filterBar }
+            if let id = locatePresentation?.approvalID {
+                Label(filterBeforeReveal == nil ? L("已定位请求 \(id)")
+                      : L("已定位筛选范围外的请求 \(id)"), systemImage: "scope")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .padding(.horizontal, 12).padding(.bottom, 4)
+                    .accessibilityIdentifier("approval-locate-result")
+            }
             if !filtered.isEmpty { keyboardListFocus }
             if let plan = batchPlan {
                 batchConfirm(plan)
@@ -227,15 +251,19 @@ struct ApprovalPanel: View {
                 .onChange(of: selectedApprovalID) { _, id in
                     if let id { proxy.scrollTo(id, anchor: .center) }
                 }
-                .onChange(of: revealed) { _, id in
-                    guard let id else { return }
-                    Task { @MainActor in
-                        await Task.yield()
-                        try? await Task.sleep(for: .milliseconds(30))
+                .task(id: locatePresentation?.id) {
+                    guard let locate = locatePresentation, let id = locate.approvalID else { return }
+                    let scope = bindingScope
+                    do {
+                        try await Task.sleep(for: .milliseconds(30))
+                        guard locatePresentation == locate, bindingScope == scope, inspectorTabVisible else { return }
                         withAnimation(.easeInOut(duration: 0.25)) {
                             proxy.scrollTo(id, anchor: .center)
                         }
-                    }
+                        try await Task.sleep(for: .seconds(2.5))
+                        guard locatePresentation == locate, bindingScope == scope else { return }
+                        clearLocatePresentation()
+                    } catch {}
                 }
             }
             // A container: applied to a plain scroll view the id propagates to
@@ -305,10 +333,15 @@ struct ApprovalPanel: View {
             }
         }
         .onChange(of: inspectorTabVisible) { _, visible in
-            if !visible { approvalListFocused = false }
+            if !visible {
+                approvalListFocused = false
+                batchPlan = nil
+                clearLocatePresentation()
+            }
         }
-        .onChange(of: workspace.instanceToken) { _, _ in
+        .onChange(of: bindingScope) { _, _ in
             clearApprovalReview()
+            clearLocatePresentation()
             batchPlan = nil
             gateMenu = false
             modeConfirmation.instanceDidChange()
@@ -318,6 +351,8 @@ struct ApprovalPanel: View {
         }
         .onDisappear {
             clearApprovalReview()
+            clearLocatePresentation()
+            batchPlan = nil
             if let context = remoteFeedbackContext { workspace.approvalFeedback.leaveContext(context) }
         }
         .onChange(of: inspectorTabVisible ? workspace.locateRequest : nil, initial: true) { _, request in
@@ -401,7 +436,7 @@ struct ApprovalPanel: View {
     /// The highlight behind a revealed card. Deliberately restrained: a border and
     /// a tint, not a colour change that could be mistaken for a decision.
     @ViewBuilder private func revealHighlight(_ id: String) -> some View {
-        if revealed == id {
+        if locatePresentation?.approvalID == id {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 2)
                 .accessibilityIdentifier("approval-revealed-\(id)")
@@ -427,40 +462,28 @@ struct ApprovalPanel: View {
         return nil
     }
 
-    /// Make one request visible, or report why it cannot be.
-    ///
-    /// The four things that can hide it are all handled, in the order that keeps
-    /// the user's own settings intact: a filter that excludes it is lifted (and
-    /// restored after), the decided-history disclosure is opened when the target
-    /// is a decided row, and the list scrolls to the card. A request that is no
-    /// longer pending is reported as gone rather than matched to a lookalike.
+    /// A hidden pending row gets a temporary exact-ID scope. History opens at
+    /// the scope that actually contains the requested ID.
     private func reveal(_ request: LocateRequest) {
         guard let id = request.approvalID else { return }
-        guard request.revision == nil || request.revision == workspace.hostRevision else {
+        guard workspace.isPresentedService,
+              request.revision == nil || request.revision == workspace.hostRevision else {
             workspace.finishLocate(.staleInstance)
             return
         }
+        clearLocatePresentation()
         let pendingMatch = workspace.approvals.contains { $0.id == id }
         let decidedMatch = workspace.review.resolved.contains { $0.id == id }
         guard pendingMatch || decidedMatch else {
             workspace.finishLocate(.gone)
             return
         }
-        var clearedFilter = false
         if pendingMatch {
-            // A filter is display-only, so lifting it for one reveal is not a
-            // preference change — but it is still the user's setting, so it is
-            // remembered and put back.
-            if !filter.matches(workspace.approvals.first { $0.id == id }!) {
+            if !filtered.contains(where: { $0.id == id }) {
                 filterBeforeReveal = filter
-                filteringBeforeReveal = filtering
-                filter = ApprovalFilter()
-                filtering = true
-                clearedFilter = true
+                filter = ApprovalFilter(search: id)
             }
         } else {
-            // A decided row lives under either recent (prefix 25) or today's
-            // full digest. Pick the scope that actually renders this id.
             let digest = workspace.review.digest()
             guard let targetScope = Self.resolveDecidedScope(
                 id: id, resolved: workspace.review.resolved,
@@ -471,22 +494,15 @@ struct ApprovalPanel: View {
             historyScope = targetScope
             if targetScope == .recent { resolvedExpanded = true }
         }
-        revealed = id
-        workspace.finishLocate(clearedFilter ? .revealedAfterClearingFilter : .revealed)
-        // The highlight is a glance, not a mode: it fades so the card is not left
-        // looking selected.
-        Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2.5))
-            if revealed == id { revealed = nil }
-            // Put the user's filter back, but only if this reveal was what changed
-            // it — the user may have edited it in the meantime.
-            if let previous = filterBeforeReveal, filter == ApprovalFilter() {
-                filter = previous
-                if let wasOpen = filteringBeforeReveal { filtering = wasOpen }
-            }
-            filterBeforeReveal = nil
-            filteringBeforeReveal = nil
-        }
+        batchPlan = nil
+        locatePresentation = request
+        workspace.finishLocate(filterBeforeReveal == nil ? .revealed : .revealedAfterClearingFilter)
+    }
+
+    private func clearLocatePresentation() {
+        if let prior = filterBeforeReveal { filter = prior }
+        filterBeforeReveal = nil
+        locatePresentation = nil
     }
 
     // MARK: - Filter
@@ -680,20 +696,44 @@ struct ApprovalPanel: View {
         .accessibilityIdentifier("approval-history")
     }
 
+    private func setFilter(_ value: ApprovalFilter) {
+        batchPlan = nil
+        clearLocatePresentation()
+        filter = value
+    }
+
+    private func filterField(_ field: WritableKeyPath<ApprovalFilter, String>) -> Binding<String> {
+        Binding(get: { filter[keyPath: field] }, set: { value in
+            var next = filterBeforeReveal ?? filter
+            next[keyPath: field] = value
+            setFilter(next)
+        })
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            TextField(L("搜索请求 ID 或关键词"), text: filterField(\.search))
+                .textFieldStyle(.roundedBorder).font(.caption)
+                .accessibilityIdentifier("approval-search")
+            if !filter.search.isEmpty {
+                Button {
+                    filterField(\.search).wrappedValue = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.borderless).font(.caption)
+                .accessibilityLabel(L("清除搜索"))
+                .help(L("清除搜索"))
+                .accessibilityIdentifier("approval-search-clear")
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 4)
+    }
+
     private var filterBar: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                TextField(L("搜索主机或命令"), text: $filter.search)
-                    .textFieldStyle(.roundedBorder).font(.caption)
-                    .accessibilityIdentifier("approval-search")
-                if !filter.isEmpty {
-                    Button(L("清除")) { filter = ApprovalFilter() }
-                        .buttonStyle(.link).font(.caption)
-                        .accessibilityIdentifier("approval-filter-clear")
-                }
-            }
-            HStack(spacing: 6) {
-                Picker("", selection: $filter.host) {
+                Picker("", selection: filterField(\.host)) {
                     Text(L("全部主机")).tag("")
                     ForEach(Array(Set(workspace.approvals.map(\.host))).sorted(), id: \.self) {
                         Text($0).tag($0)
@@ -701,13 +741,13 @@ struct ApprovalPanel: View {
                 }
                 .labelsHidden().font(.caption)
                 .accessibilityIdentifier("approval-filter-host")
-                Picker("", selection: $filter.risk) {
+                Picker("", selection: filterField(\.risk)) {
                     Text(L("全部风险")).tag("")
                     ForEach(risks, id: \.self) { Text(ReviewLabels.risk($0)).tag($0) }
                 }
                 .labelsHidden().font(.caption)
                 .accessibilityIdentifier("approval-filter-risk")
-                Picker("", selection: $filter.source) {
+                Picker("", selection: filterField(\.source)) {
                     Text(L("全部来源")).tag("")
                     ForEach(sources, id: \.self) { Text($0).tag($0) }
                 }
@@ -716,12 +756,16 @@ struct ApprovalPanel: View {
             }
             if embeddedInInspector {
                 VStack(alignment: .leading, spacing: 3) {
-                    batchFilterAction
+                    HStack {
+                        batchFilterAction
+                        clearFilters
+                    }
                     filterSummary
                 }
             } else {
                 HStack(spacing: 6) {
                     batchFilterAction
+                    clearFilters
                     Spacer()
                     filterSummary
                 }
@@ -731,13 +775,38 @@ struct ApprovalPanel: View {
         .background(.quinary)
     }
 
-    private var batchFilterAction: some View {
-        Button(L("拒绝筛选结果（\(filtered.count)）…")) {
-            batchPlan = batch.plan(filtered: filtered, revision: workspace.hostRevision ?? UUID())
+    @ViewBuilder private var clearFilters: some View {
+        if !filter.isEmpty {
+            Button(L("清除")) { setFilter(ApprovalFilter()) }
+                .buttonStyle(.link).font(.caption)
+                .accessibilityLabel(L("清除筛选"))
+                .accessibilityIdentifier("approval-filter-clear")
         }
-        .buttonStyle(.borderless).font(.caption)
-        .disabled(filtered.isEmpty || workspace.hostRevision == nil || batch.running)
-        .accessibilityIdentifier("approval-batch-reject")
+    }
+
+    private var batchFilterAction: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let candidate = makeBatchPlan()
+            Button(L("拒绝筛选结果（\(candidate?.count ?? 0)）…")) {
+                batchPlan = makeBatchPlan()
+            }
+            .buttonStyle(.borderless).font(.caption)
+            .disabled(candidate == nil)
+            .accessibilityIdentifier("approval-batch-reject")
+        }
+    }
+
+    private func makeBatchPlan() -> ApprovalBatchPlan? {
+        guard filtering, filterBeforeReveal == nil, !batch.running, workspace.available,
+              workspace.isPresentedService, let revision = workspace.hostRevision else { return nil }
+        let plan = batch.plan(filtered: filtered, revision: revision)
+        return plan.isEmpty ? nil : plan
+    }
+
+    private func canConfirmBatch(_ plan: ApprovalBatchPlan) -> Bool {
+        guard batchPlan?.id == plan.id, filtering, inspectorTabVisible, filterBeforeReveal == nil,
+              workspace.available, workspace.isPresentedService, workspace.hostRevision == plan.revision else { return false }
+        return !plan.includesHiddenPendingRequests(pending: workspace.approvals, visible: filtered)
     }
 
     private var filterSummary: some View {
@@ -765,10 +834,14 @@ struct ApprovalPanel: View {
                     .keyboardShortcut(inspectorTabVisible ? .cancelAction : nil)
                     .accessibilityIdentifier("approval-batch-cancel")
                 Button(L("拒绝 \(plan.count) 项"), role: .destructive) {
-                    let frozen = plan
+                    guard canConfirmBatch(plan) else {
+                        batchPlan = nil
+                        return
+                    }
                     batchPlan = nil
-                    Task { await runBatch(frozen) }
+                    Task { await runBatch(plan) }
                 }
+                .disabled(!canConfirmBatch(plan))
                 .accessibilityIdentifier("approval-batch-confirm")
             }
         }
@@ -853,8 +926,24 @@ struct ApprovalPanel: View {
         .padding(.horizontal, 12).padding(.bottom, 6)
     }
 
-    private func card(_ request: Approval, status: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    @ViewBuilder private func card(_ request: Approval, status: String) -> some View {
+        let presentation = ApprovalInboxPresentation(request: request, service: workspace.remoteServiceName)
+        if status == "pending" {
+            TimelineView(.periodic(from: .now, by: 1)) { timeline in
+                let remaining = presentation.remainingSeconds(at: timeline.date)
+                approvalCard(presentation, status: status, remaining: remaining)
+                    .onChange(of: remaining == 0, initial: true) {
+                        if remaining == 0 { workspace.refreshApprovals() }
+                    }
+            }
+        } else {
+            approvalCard(presentation, status: status, remaining: nil)
+        }
+    }
+
+    private func approvalCard(_ presentation: ApprovalInboxPresentation, status: String, remaining: Int?) -> some View {
+        let request = presentation.request
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 if status == "pending" {
                     Button {
@@ -862,6 +951,7 @@ struct ApprovalPanel: View {
                         approvalListFocused = true
                     } label: {
                         Text(request.host).font(.subheadline.weight(.semibold))
+                            .lineLimit(1).truncationMode(.middle).help(request.host)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("approval-select-\(request.id)")
@@ -873,15 +963,44 @@ struct ApprovalPanel: View {
                     }
                 } else {
                     Text(request.host).font(.subheadline.weight(.semibold))
+                        .lineLimit(1).truncationMode(.middle).help(request.host)
                 }
                 Spacer(minLength: 5)
                 Text(ReviewLabels.risk(request.riskLevel)).font(.caption)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(request.riskLevel == "high" ? .orange : .secondary)
+                AgentReferenceButton(reference: presentation.reference, identifier: "approval-reference-\(request.id)")
             }
-            if let context = request.context {
-                let info = [context.source, context.hostAddress].compactMap { $0 }.joined(separator: " · ")
-                if !info.isEmpty { Text(info).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(L("请求 ID \(presentation.shortID)"))
+                    .monospaced().lineLimit(1).truncationMode(.middle)
+                    .accessibilityLabel(L("请求 ID \(request.id)"))
+                    .help(L("请求 ID \(request.id)"))
+                let service = L("来源服务 \(presentation.service ?? L("本机"))")
+                let source = presentation.source.map { L("来源 \($0)") } ?? L("来源未记录")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        Text(service).fixedSize(horizontal: true, vertical: false)
+                        Text(source).fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(service).lineLimit(1).truncationMode(.middle).help(service)
+                        Text(source).lineLimit(1).truncationMode(.middle).help(source)
+                    }
+                }
+                if let address = request.context?.hostAddress, !address.isEmpty {
+                    Text(L("地址 \(address)"))
+                        .lineLimit(1).truncationMode(.middle).help(address)
+                }
+                if status == "pending" {
+                    Text(remaining.map { $0 > 0 ? L("剩余 \($0) 秒") : L("本地倒计时已结束，等待确认") } ?? L("有效期未知"))
+                        .monospacedDigit()
+                        .foregroundStyle(remaining == 0 ? Color.orange : .secondary)
+                        .accessibilityIdentifier("approval-time-remaining")
+                }
             }
+            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(L("请求原文")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
             Text(request.command)
                 .font(.system(.body, design: .monospaced))
                 .textSelection(.enabled)
@@ -907,7 +1026,7 @@ struct ApprovalPanel: View {
                 .disabled(!workspace.canOpenApprovalQuickTerminal(request))
                 .help(workspace.quickTerminalHelp(host: request.host))
                 .accessibilityIdentifier("approval-quick-terminal-\(request.id)")
-                decisionButtons(request)
+                decisionButtons(request, remaining: remaining)
                 approvalDraftActions(request)
             } else {
                 // Decision, delivery and execution result are three separate
@@ -1024,16 +1143,10 @@ struct ApprovalPanel: View {
         }
     }
 
-    private func decisionButtons(_ request: Approval) -> some View {
-        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-            let remaining = request.expiresAt.map { max(0, Int(ceil($0.timeIntervalSince(timeline.date)))) }
-            let busy = workspace.decisions.contains(request.id) || workspace.checkingApprovals.contains(request.id)
-            let uncertain = workspace.uncertainApprovals.contains(request.id)
-            Text(remaining.map { $0 > 0 ? L("剩余 \($0) 秒") : L("本地倒计时已结束，等待确认") } ?? L("有效期未知"))
-                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                .onChange(of: remaining == 0, initial: true) {
-                    if remaining == 0 { workspace.refreshApprovals() }
-                }
+    private func decisionButtons(_ request: Approval, remaining: Int?) -> some View {
+        let busy = workspace.decisions.contains(request.id) || workspace.checkingApprovals.contains(request.id)
+        let uncertain = workspace.uncertainApprovals.contains(request.id)
+        return VStack(alignment: .leading, spacing: 6) {
             if uncertain {
                 Button(L("结果待确认 · 重新核对")) { workspace.recheckApproval(request.id) }
                     .disabled(!workspace.available || busy)
