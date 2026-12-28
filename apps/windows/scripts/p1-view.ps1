@@ -228,6 +228,16 @@ function Test-P1Tunnels {
 
 # ---- PW03: execution window -----------------------------------------------------
 
+function Confirm-P1NewDraft($exec) {
+    P1-Wait $exec { $null -ne (P1-Control $exec 'ExecDraftTransition') } 'Missing execution draft confirmation'
+    Assert-View ((P1-Text $exec 'PrimaryButton') -eq '切换并新建') 'Unexpected draft action'
+    P1-Invoke $exec 'PrimaryButton'
+    P1-Wait $exec { $null -eq (P1-Control $exec 'ExecDraftTransition') } 'Draft confirmation did not close'
+    $command = (P1-Control $exec 'ExecutionCommand').GetCurrentPattern(
+        [System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+    Assert-View ($command -eq '') 'Starting a new draft preserved the old command'
+}
+
 function Test-P1Execution {
     Assert-Fixture
     Invoke-Button TerminalTab
@@ -245,7 +255,7 @@ function Test-P1Execution {
     $exec = P1-Window '执行 · Agent2SSH'
 
     # Single host: a plain command runs and shows its exit code.
-    P1-SetText $exec 'CommandInput' 'echo p1-single'
+    P1-SetText $exec 'ExecutionCommand' 'echo p1-single'
     P1-Invoke $exec 'RunSingle'
     P1-Wait $exec { (P1-Text $exec 'ResultStatus') -like '*成功*' } "Single: $(P1-Text $exec 'ResultStatus')"
     $output = (P1-Control $exec 'OutputBox').GetCurrentPattern(
@@ -259,6 +269,7 @@ function Test-P1Execution {
         GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Ui 400
     # A multi-select list needs AddToSelection: Select() on each row replaces the previous one.
+    Confirm-P1NewDraft $exec
     $targets = P1-Control $exec 'BatchTargets'
     $targets.FindAll([System.Windows.Automation.TreeScope]::Children,
         [System.Windows.Automation.Condition]::TrueCondition) |
@@ -271,7 +282,7 @@ function Test-P1Execution {
         Where-Object { $_.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected })
     Assert-View ($selected.Count -eq 2) "Batch targets selected: $($selected.Count)"
 
-    P1-SetText $exec 'CommandInput' "echo $HOSTNAME >> $counter"
+    P1-SetText $exec 'ExecutionCommand' "echo p1-run >> $counter"
     P1-Invoke $exec 'RunBatch'
     P1-Wait $exec { (P1-Text $exec 'ResultStatus') -like '*成功 2*' } "Batch: $(P1-Text $exec 'ResultStatus')"
 
@@ -316,7 +327,8 @@ function Test-P1Execution {
     ($modes | Where-Object { $_.Current.Name -like '*单机*' } | Select-Object -First 1).
         GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Wait-Ui 400
-    P1-SetText $exec 'CommandInput' 'rm -rf /'
+    Confirm-P1NewDraft $exec
+    P1-SetText $exec 'ExecutionCommand' 'rm -rf /'
     P1-Invoke $exec 'PreviewRisk'
     P1-Wait $exec { (P1-Text $exec 'RiskBadge') -like '*禁止*' -or (P1-Text $exec 'RiskBadge') -like '*高*' } "Risk badge: $(P1-Text $exec 'RiskBadge')"
 
