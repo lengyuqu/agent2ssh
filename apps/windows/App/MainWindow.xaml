@@ -11,9 +11,9 @@
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition x:Name="TitleRow" Height="40"/>
-            <RowDefinition x:Name="TabRow" Height="0"/>
+            <RowDefinition Height="0"/>
             <RowDefinition x:Name="ToolsRow" Height="38"/>
-            <RowDefinition x:Name="ResidentRow" Height="0"/>
+            <RowDefinition Height="0"/>
             <RowDefinition x:Name="ContentRow" Height="*"/>
             <RowDefinition x:Name="QueueRow" Height="36"/>
             <RowDefinition x:Name="FootRow" Height="28"/>
@@ -107,7 +107,8 @@
         </Grid>
 
         <!-- Single-row merged title bar + session tab strip (Windows Terminal / Edge style). -->
-        <Grid x:Name="TopChromeGrid" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2">
+        <Grid x:Name="TopChromeGrid" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2"
+              AutomationProperties.AutomationId="ResidentBar">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
@@ -119,7 +120,7 @@
                     IsHitTestVisible="False"/>
 
             <!-- Col 0: Host sidebar toggle + compact brand mark -->
-            <StackPanel Orientation="Horizontal" Spacing="4" Margin="8,0,4,0" VerticalAlignment="Center">
+            <StackPanel x:Name="TitleLeft" Orientation="Horizontal" Spacing="4" Margin="8,0,4,0" VerticalAlignment="Center">
                 <Button x:Name="HostsTab" Click="ToggleHostSidebar"
                         Style="{StaticResource GhostButtonStyle}" VerticalAlignment="Center"
                         MinHeight="28" Padding="8,4"
@@ -142,7 +143,7 @@
             <Grid Grid.Column="1">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*" MinWidth="56"/>
+                    <ColumnDefinition Width="*" MinWidth="36"/>
                 </Grid.ColumnDefinitions>
                 <TabView x:Name="SshTabs" Height="36" VerticalAlignment="Bottom" HorizontalAlignment="Left"
                          TabWidthMode="SizeToContent" CanDragTabs="False" CanReorderTabs="False"
@@ -184,6 +185,22 @@
                         </Button>
                     </TabView.TabStripFooter>
                 </TabView>
+                <Button x:Name="ResidentTarget" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center"
+                        Margin="4,0" Style="{StaticResource GhostButtonStyle}" MinHeight="28" Padding="6,3"
+                        AutomationProperties.AutomationId="ResidentTarget">
+                    <Grid ColumnSpacing="5">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ResidentTargetLabel" Text="离线终端" FontSize="12"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                        <FontIcon Grid.Column="1" Glyph="&#xE70D;" FontSize="9"/>
+                    </Grid>
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="ResidentTargetMenu" Opening="PopulateResidentTargets"/>
+                    </Button.Flyout>
+                </Button>
                 <Grid Grid.Column="1" x:Name="TitleRegion" Background="Transparent"
                       Padding="8,0,8,0" ColumnSpacing="6">
                     <Grid.ColumnDefinitions>
@@ -202,12 +219,13 @@
             </Grid>
 
             <!-- Col 2: Right utility actions (leaving room for native caption buttons) -->
-            <StackPanel Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
+            <StackPanel x:Name="TitleActions" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
                         Margin="0,0,144,0" Orientation="Horizontal" Spacing="4">
                 <TextBlock x:Name="LayoutNotice" VerticalAlignment="Center" IsHitTestVisible="False"
                            MaxWidth="160" Foreground="{StaticResource RiskMediumBrush}" FontSize="11.5" Visibility="Collapsed"
                            TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
-                <Button x:Name="LayoutButton" Click="OpenLayoutFlyout" Padding="9,3" MinHeight="26"
+                <Button x:Name="LayoutButton" Padding="9,3" MinHeight="26"
+                        AutomationProperties.AutomationId="LayoutButton"
                         Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource EdgeBrush}" BorderThickness="1"
                         CornerRadius="6" AutomationProperties.Name="布局与工具栏"
                         ToolTipService.ToolTip="布局与工具栏 · Ctrl+Shift+L">
@@ -217,7 +235,8 @@
                     <FontIcon Glyph="&#xE70D;" FontSize="9" Foreground="{StaticResource Text3Brush}"/>
                 </StackPanel>
                 <Button.Flyout>
-                    <Flyout x:Name="LayoutFlyout" Placement="Bottom">
+                    <Flyout x:Name="LayoutFlyout" Placement="Bottom" Opening="LayoutFlyoutOpening"
+                            Closed="LayoutFlyoutClosed">
                         <StackPanel Width="430" Spacing="10">
                             <Grid ColumnSpacing="8">
                                 <Grid.ColumnDefinitions>
@@ -239,26 +258,9 @@
                                 </StackPanel>
                             </Border>
                             <TextBlock Text="按模式单独记忆，更改立即生效。" FontSize="12" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"/>
-                            <ScrollViewer MaxHeight="330">
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="主机" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
-                                    <StackPanel Orientation="Horizontal" Spacing="10">
-                                        <ToggleButton x:Name="RegionSide" Tag="Side" Content="主机面板" Click="LayoutRegionClick"/>
-                                    </StackPanel>
-                                    <TextBlock Text="终端" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
-                                    <StackPanel Orientation="Horizontal" Spacing="10">
-                                        <ToggleButton x:Name="RegionHeaders" Tag="Headers" Content="分屏标题栏" Click="LayoutRegionClick"/>
-                                    </StackPanel>
-                                    <TextBlock Text="文件" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
-                                    <StackPanel Orientation="Horizontal" Spacing="10">
-                                        <ToggleButton x:Name="RegionFiles" Tag="Files" Content="文件面板" Click="LayoutRegionClick"/>
-                                        <ToggleButton x:Name="RegionQueue" Tag="Queue" Content="传输进度条" Click="LayoutRegionClick"/>
-                                    </StackPanel>
-                                    <TextBlock Text="审阅与管理" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
-                                    <StackPanel Orientation="Horizontal" Spacing="10">
-                                        <ToggleButton x:Name="RegionReview" Tag="Review" Content="审批侧栏" Click="LayoutRegionClick"/>
-                                    </StackPanel>
-                                </StackPanel>
+                            <ScrollViewer x:Name="LayoutRegionScroll" MaxHeight="330"
+                                          VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+                                <StackPanel x:Name="LayoutRegionList" Spacing="8"/>
                             </ScrollViewer>
                             <Grid ColumnSpacing="10">
                                 <Grid.ColumnDefinitions>
@@ -294,7 +296,22 @@
                     </Flyout>
                 </Button.Flyout>
             </Button>
+            <Button x:Name="ResidentPending" Click="OpenResidentApprovals" Visibility="Collapsed"
+                    Style="{StaticResource GhostButtonStyle}" Padding="6,3" MinHeight="26"
+                    Foreground="{StaticResource RiskMediumBrush}" FontSize="12"
+                    AutomationProperties.AutomationId="ResidentPending"/>
+            <Button x:Name="ResidentDismiss" Click="DismissAttention" Visibility="Collapsed"
+                    Style="{StaticResource GhostButtonStyle}" Padding="5,3" MinHeight="26"
+                    AutomationProperties.AutomationId="ResidentDismiss" AutomationProperties.Name="关闭提醒"
+                    ToolTipService.ToolTip="关闭审批提醒">
+                <FontIcon Glyph="&#xE711;" FontSize="10"/>
+            </Button>
+            <Button x:Name="ResidentTransfer" Click="OpenResidentTransfers" Visibility="Collapsed"
+                    Style="{StaticResource GhostButtonStyle}" Padding="6,3" MinHeight="26"
+                    Foreground="{StaticResource ActionBrush}" FontSize="12"
+                    AutomationProperties.AutomationId="ResidentTransfer"/>
             <Button x:Name="ExitFocus" Click="ExitFocusMode" Visibility="Collapsed"
+                    AutomationProperties.AutomationId="ExitFocus"
                     Style="{StaticResource GhostButtonStyle}" MinHeight="26" Padding="8,3"
                     AutomationProperties.Name="退出专注"
                     ToolTipService.ToolTip="退出专注并恢复进入前的布局">
@@ -525,29 +542,6 @@
             </StackPanel>
         </Grid>
 
-        <!-- Resident strip: the only chrome focus mode keeps besides the target. -->
-        <Grid x:Name="ResidentBar" Grid.Row="3" Grid.Column="2" Height="36" Background="{StaticResource Canvas2Brush}"
-              BorderThickness="0,0,0,1" BorderBrush="{StaticResource LineBrush}" Padding="12,0" ColumnSpacing="10"
-              Visibility="Collapsed" AutomationProperties.Name="专注常驻条">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <FontIcon Glyph="&#xE756;" FontSize="13" Foreground="{StaticResource ActionBrush}" VerticalAlignment="Center"/>
-            <TextBlock Grid.Column="1" x:Name="ResidentTarget" Text="离线终端" VerticalAlignment="Center"
-                       FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Text1Brush}"/>
-            <TextBlock Grid.Column="2" x:Name="ResidentPending" VerticalAlignment="Center" FontSize="12"
-                       Foreground="{StaticResource RiskMediumBrush}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
-            <TextBlock Grid.Column="3" x:Name="ResidentTransfer" VerticalAlignment="Center" FontSize="12"
-                       Foreground="{StaticResource ActionBrush}" Visibility="Collapsed"/>
-            <Button Grid.Column="4" Click="OpenLayoutFlyout" Padding="6,2" AutomationProperties.Name="布局">
-                <FontIcon Glyph="&#xE7C4;" FontSize="13"/>
-            </Button>
-        </Grid>
-
         <Grid Grid.Row="4" Grid.Column="2" x:Name="ContentArea">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -646,6 +640,7 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="BytesLabel" Text="输入字节" FontSize="11.5" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
             <TextBlock Grid.Column="1" x:Name="Bytes" FontFamily="Cascadia Mono" FontSize="13"
@@ -666,15 +661,44 @@
                     </Flyout>
                 </Button.Flyout>
             </Button>
+            <Button Grid.Column="3" x:Name="WorkspaceTransfersButton" Content="传输队列"
+                    Visibility="Collapsed" Padding="8,2" VerticalAlignment="Center"
+                    AutomationProperties.AutomationId="WorkspaceTransfersButton">
+                <Button.Flyout>
+                    <Flyout x:Name="WorkspaceTransferFlyout" Placement="TopEdgeAlignedRight"
+                            Opening="OpenWorkspaceTransfers" Closed="CloseWorkspaceTransfers">
+                        <Grid Width="460" RowSpacing="8" AutomationProperties.AutomationId="WorkspaceTransferQueue">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="传输队列" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <Button Grid.Column="1" x:Name="WorkspaceDaemonJobs" Content="后台传输…" Click="OpenWorkspaceDaemonJobs"
+                                        AutomationProperties.AutomationId="WorkspaceDaemonJobs"/>
+                            </Grid>
+                            <ScrollViewer Grid.Row="1" MaxHeight="260" VerticalScrollBarVisibility="Auto"
+                                          AutomationProperties.AutomationId="WorkspaceQueueScroll"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel Spacing="6">
+                                    <TextBlock x:Name="WorkspaceQueueEmpty" Text="暂无传输记录"/>
+                                    <StackPanel x:Name="WorkspaceSerialCards" Spacing="4"/>
+                                    <StackPanel x:Name="WorkspaceManagedCards" Spacing="4"/>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
         </Grid>
 
         <Grid Grid.Row="6" Grid.Column="2" x:Name="FootBar" Padding="14,0"
               Background="{StaticResource Canvas0Brush}"
-              BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
+              BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
             <Grid x:Name="FootStatus" ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
@@ -722,39 +746,6 @@
                     </Button>
                 </Grid>
             </Border>
-            <Button Grid.Column="1" x:Name="WorkspaceTransfersButton" Content="传输队列"
-                    Visibility="Collapsed" Padding="8,2" VerticalAlignment="Center"
-                    AutomationProperties.AutomationId="WorkspaceTransfersButton">
-                <Button.Flyout>
-                    <Flyout x:Name="WorkspaceTransferFlyout" Placement="TopEdgeAlignedRight"
-                            Opening="OpenWorkspaceTransfers" Closed="CloseWorkspaceTransfers">
-                        <Grid Width="460" RowSpacing="8" AutomationProperties.AutomationId="WorkspaceTransferQueue">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="Auto"/>
-                            </Grid.RowDefinitions>
-                            <Grid ColumnSpacing="8">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Text="传输队列" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <Button Grid.Column="1" x:Name="WorkspaceDaemonJobs" Content="后台传输…" Click="OpenWorkspaceDaemonJobs"
-                                        AutomationProperties.AutomationId="WorkspaceDaemonJobs"/>
-                            </Grid>
-                            <ScrollViewer Grid.Row="1" MaxHeight="260" VerticalScrollBarVisibility="Auto"
-                                          AutomationProperties.AutomationId="WorkspaceQueueScroll"
-                                          HorizontalScrollBarVisibility="Disabled">
-                                <StackPanel Spacing="6">
-                                    <TextBlock x:Name="WorkspaceQueueEmpty" Text="暂无传输记录"/>
-                                    <StackPanel x:Name="WorkspaceSerialCards" Spacing="4"/>
-                                    <StackPanel x:Name="WorkspaceManagedCards" Spacing="4"/>
-                                </StackPanel>
-                            </ScrollViewer>
-                        </Grid>
-                    </Flyout>
-                </Button.Flyout>
-            </Button>
         </Grid>
 
         <!-- Edge grips: the pointer resting near an edge previews a collapsed region;

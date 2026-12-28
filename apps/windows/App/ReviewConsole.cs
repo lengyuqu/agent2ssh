@@ -527,11 +527,8 @@ public sealed partial class MainWindow
         // approval-count assertions still read a number they understand.
         AutomationProperties.SetName(ApprovalsTab, tab);
         ToolTipService.SetToolTip(ApprovalsTab, pending == 0 ? "审批侧栏" : $"审批侧栏 · {pending} 项待处理");
-        if (ResidentPending != null)
-        {
-            ResidentPending.Text = pending == 0 ? "" : $"待审批 {pending}";
-            ResidentPending.Visibility = pending == 0 ? Visibility.Collapsed : Visibility.Visible;
-        }
+        residentApprovalCount = pending;
+        UpdateResidentApprovals();
         ApprovalHeading.Text = connection?.Snapshot == null ? "待审批" : pending == 0 ? "暂无待审批" : $"待审批 · {pending}";
 
     }

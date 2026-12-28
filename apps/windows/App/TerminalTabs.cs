@@ -406,6 +406,7 @@ public sealed partial class MainWindow
         ReplaceTerminalInput();
         SyncTerminalControls();
         SyncFiles();
+        SyncGrips();
         if (!remotePage)
         {
             LayoutTerminal(force: true);
@@ -420,7 +421,7 @@ public sealed partial class MainWindow
     private void SyncTerminalControls()
     {
         bool offline = currentPane == null;
-        TitleLabel.Text = currentPane?.TargetLabel ?? "离线终端";
+        UpdateResidentTarget();
         BytesLabel.Text = offline ? "输入字节" : "SSH";
         Reload.Visibility = Alternate.Visibility = Events.Visibility = offline ? Visibility.Visible : Visibility.Collapsed;
         SplitTerminal.Visibility = Disconnect.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;

@@ -131,6 +131,7 @@ $layoutDir = Join-Path $test 'layout'
 $start = [Diagnostics.ProcessStartInfo]::new($path)
 $start.UseShellExecute = $false
 $start.Environment['AGENT2SSH_LAYOUT_DIR'] = $layoutDir
+$start.Environment['AGENT2SSH_CONFIG_DIR'] = (New-Item -ItemType Directory -Path (Join-Path $test 'config')).FullName
 $app = [Diagnostics.Process]::Start($start)
 $again = $null
 for ($i=0; $i -lt 120 -and $app.MainWindowHandle -eq [IntPtr]::Zero -and !$app.HasExited; $i++) {
@@ -165,16 +166,25 @@ try {
     $compact = Terminal-Rect
     Assert-Grew 'compact mode' $standard $compact
 
-    # 3. Focus: only the 5 collapsible panels collapse; nav, tabs, tools and status stay visible.
+    # 3. Focus returns the remaining header space and keeps title actions reachable.
     Open-Layout
     Set-Mode LayoutFocus
     Close-Layout
     Save-Shot '03-focus'
     $focus = Terminal-Rect
     Assert-Grew 'focus mode' $standard $focus
-    if (!(Get-Control TerminalTab)) { throw 'Focus hid the navigation rail' }
-    if (!(Get-Control SshTabs)) { throw 'Focus hid the session tabs' }
-    if (!(Get-Control NewTerminalButton)) { throw 'Focus hid the new terminal menu' }
+    if ($focus.Height -le $compact.Height) { throw 'Focus did not grow the terminal beyond compact' }
+    if (Get-Control TerminalTab) { throw 'Focus did not collapse the navigation rail' }
+    if (Get-Control TerminalTabStrip) { throw 'Focus did not collapse session tabs' }
+    if ((Get-Control ResidentTarget).Current.IsOffscreen) { throw 'Focus hid the target chooser' }
+
+    Open-Layout
+    foreach ($region in @('Nav','Foot','Side','Hosts','Tabs','Tools','Headers','Files','FileBar','Local','Remote','Queue','Review','Gate','Activity','Audit','Creds')) {
+        $toggle = Get-Control "Region$region"
+        if (!$toggle -or $toggle.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne
+            [System.Windows.Automation.ToggleState]::Off) { throw "Missing or expanded focus-region preference: $region" }
+    }
+    Close-Layout
 
     # The exit control must be reachable without hovering anything.
     if (!(Get-Control ExitFocus)) { throw 'Focus has no exit control' }

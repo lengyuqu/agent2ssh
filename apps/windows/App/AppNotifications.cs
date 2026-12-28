@@ -244,6 +244,7 @@ public sealed partial class MainWindow
         AttentionBar.Visibility = Visibility.Visible;
         AutomationProperties.SetName(AttentionBar, $"{title} · {detail}");
         AutomationProperties.SetHelpText(AttentionBar, detail);
+        UpdateResidentApprovals();
     }
 
     private void ResetAttention()
@@ -252,6 +253,31 @@ public sealed partial class MainWindow
         if (AttentionBar == null) return;
         AttentionBar.Visibility = Visibility.Collapsed;
         FootStatus.Visibility = Visibility.Visible;
+        UpdateResidentApprovals();
+    }
+
+    private int residentApprovalCount;
+
+    private void UpdateResidentApprovals()
+    {
+        if (ResidentPending == null) return;
+        bool attention = AttentionBar.Visibility == Visibility.Visible;
+        bool title = !ModePreferences.Shows(LayoutRegion.Foot);
+        ResidentPending.Visibility = title && (attention || residentApprovalCount > 0)
+            ? Visibility.Visible : Visibility.Collapsed;
+        ResidentDismiss.Visibility = title && attention ? Visibility.Visible : Visibility.Collapsed;
+        string caption = residentApprovalCount > 0 ? $"待审批 {residentApprovalCount}" : "审批提醒";
+        string detail = attention ? $"{AttentionTitle.Text} · {AttentionDetail.Text}" : caption;
+        ResidentPending.Content = caption;
+        AutomationProperties.SetName(ResidentPending, $"查看审批，{caption}");
+        AutomationProperties.SetHelpText(ResidentPending, detail);
+        ToolTipService.SetToolTip(ResidentPending, detail);
+    }
+
+    private void OpenResidentApprovals(object sender, RoutedEventArgs e)
+    {
+        if (AttentionBar.Visibility == Visibility.Visible) OpenAttention(sender, e);
+        else ShowApprovals(sender, e);
     }
 
     private void DismissAttention(object sender, RoutedEventArgs e) => ResetAttention();

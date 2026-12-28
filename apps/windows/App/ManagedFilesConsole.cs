@@ -793,7 +793,7 @@ public sealed partial class MainWindow
         int workers = Math.Clamp(concurrency.SelectedIndex + 1, 1, 3);
         var run = managedBatches.CreateAndStart(selected, workers, host);
         PublishManagedBatchUi();
-        if (refresh != null) WorkspaceTransferFlyout.ShowAt(WorkspaceTransfersButton);
+        if (refresh != null) ShowWorkspaceTransfers();
         return $"已开始{plan.Title} · {run.Plan.Files.Length} 个文件 · {run.Plan.Directories.Length} 个目录 · 并发 {run.Concurrency}";
     }
 

@@ -126,7 +126,6 @@ public sealed partial class MainWindow
     private TextBlock WebDavPullText => SettingsOverlayViewHost.WebDavPullText;
 
     // TerminalFilesViewHost forwarders
-    private Grid FileHeaderRow => TerminalFilesViewHost.FileHeaderRow;
     private TextBlock FileTarget => TerminalFilesViewHost.FileTarget;
     private TextBox FileFilter => TerminalFilesViewHost.FileFilter;
     private CheckBox ShowHiddenFiles => TerminalFilesViewHost.ShowHiddenFiles;
@@ -137,7 +136,6 @@ public sealed partial class MainWindow
     private CheckBox FileParallelMode => TerminalFilesViewHost.FileParallelMode;
     private ComboBox FileParallelism => TerminalFilesViewHost.FileParallelism;
     private Button SharedFilesButton => TerminalFilesViewHost.SharedFilesButton;
-    private Grid LocalBrowserControls => TerminalFilesViewHost.LocalBrowserControls;
     private Button FileLocalUp => TerminalFilesViewHost.FileLocalUp;
     private TextBox FileLocalPath => TerminalFilesViewHost.FileLocalPath;
     private Button FileLocalGo => TerminalFilesViewHost.FileLocalGo;

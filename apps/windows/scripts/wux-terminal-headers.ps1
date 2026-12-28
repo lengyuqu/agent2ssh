@@ -19,6 +19,9 @@ function Set-WuxTerminalHeaders([string]$modeId, [bool]$visible) {
 }
 
 function Test-WuxSingleTerminalHeader([string]$ptyId) {
+    $shell = $null
+    $compactCanvas = $null
+    $compactRows = 0
     foreach ($modeId in @('LayoutStandard', 'LayoutCompact', 'LayoutFocus')) {
         $shown = $modeId -ne 'LayoutFocus'
         Set-WuxTerminalHeaders $modeId $shown
@@ -29,9 +32,32 @@ function Test-WuxSingleTerminalHeader([string]$ptyId) {
         }
         if (!$shown -and $title) { throw "$modeId unexpectedly shows the terminal title" }
         if ((Read-PtyId 'w3-one') -ne $ptyId) { throw "$modeId replaced the original PTY" }
-        # Read-PtyId opens Activity. Restore the real terminal before typing into its IME host.
-        Invoke-Button TerminalTab
-        Check-PaneSize 'w3-one' "wux-size-$modeId"
+        # Read-PtyId opens Activity. Restore the terminal through the title menu if the rail is collapsed.
+        if (Get-Control TerminalTab) { Invoke-Button TerminalTab }
+        else { Invoke-Button PageMenu; Invoke-Button MenuTerminal }
+
+        $marker = "wux-size-$modeId"
+        if ($modeId -eq 'LayoutStandard') { Check-PaneSize 'w3-one' $marker }
+        else { Send-PtyLine "stty size > $marker" }
+        Send-PtyLine ('echo $$ > wux-pid-' + $modeId)
+        $pidProbe = Fixture-Request 'exec' @{ host = 'w3-one'; command = "cat wux-pid-$modeId" }
+        $shellPid = $pidProbe.stdout.Trim()
+        if ($pidProbe.exit_code -ne 0 -or $shellPid -notmatch '^\d+$' -or ($shell -and $shellPid -ne $shell)) {
+            throw "$modeId did not preserve the original shell"
+        }
+        $shell = $shellPid
+        $sizeProbe = Fixture-Request 'exec' @{ host = 'w3-one'; command = "cat $marker" }
+        if ($sizeProbe.exit_code -ne 0 -or $sizeProbe.stdout.Trim() -notmatch '^(\d+)\s+\d+$') {
+            throw "$modeId did not report remote stty size"
+        }
+        $rows = [int]$Matches[1]
+        if ($modeId -eq 'LayoutCompact') {
+            $compactCanvas = $canvas
+            $compactRows = $rows
+        }
+        if ($modeId -eq 'LayoutFocus' -and ($canvas.Height -le $compactCanvas.Height -or $rows -le $compactRows)) {
+            throw "Focus did not grow the canvas and remote PTY: $compactCanvas / $canvas, rows $compactRows / $rows"
+        }
     }
 
     Set-WuxTerminalHeaders LayoutStandard $true
@@ -44,7 +70,7 @@ function Test-WuxSingleTerminalHeader([string]$ptyId) {
     }
     Check-PaneSize 'w3-one' 'wux-size-header-off'
     Set-WuxTerminalHeaders LayoutStandard $true
-    Write-Host 'PASS WUX-04 single title bounds, three modes, header collapse, unchanged PTY and stty size'
+    Write-Host 'PASS WUX-04/WUX-16 single title bounds, unchanged PTY and shell, focus adds actual remote rows'
 }
 
 function Assert-WuxSplitTerminalHeaders([int[]]$panes) {

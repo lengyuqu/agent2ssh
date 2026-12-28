@@ -73,7 +73,7 @@ function Set-PtyText([string]$text) {
     $input = Get-Control Input
     Activate-TestWindow
     $input.SetFocus()
-    Wait-Ui2 { (Get-Label FocusLabel) -eq '终端已聚焦' } 'Terminal did not take focus'
+    Wait-Ui2 { (Get-Control Input).Current.HasKeyboardFocus } 'Terminal did not take focus'
     $input.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text)
     Wait-Ui 150
 }
@@ -124,13 +124,13 @@ try {
 
     # U14: standard -> compact -> focus -> exit, checking the session each time.
     Open-Layout; Set-Mode LayoutCompact; Close-Layout; Wait-Ui 800
-    if (!(Get-Control ActivityTab)) { throw 'Compact hid the navigation rail' }
+    if (Get-Control ActivityTab) { throw 'Compact did not collapse the navigation rail' }
     Open-Menu; Invoke-Button MenuActivity; Wait-Ui 700
     $midInfo = Get-Label SessionInfo
     if ($midInfo -notmatch "PTY  $idBefore") { throw "Compact mode changed the PTY: $midInfo" }
     Open-Menu; Invoke-Button MenuTerminal; Wait-Ui 700
     Open-Layout; Set-Mode LayoutFocus; Close-Layout; Wait-Ui 900
-    if (!(Get-Control TerminalTab)) { throw 'Focus hid the navigation rail' }
+    if (Get-Control TerminalTab) { throw 'Focus did not collapse the navigation rail' }
     Open-Menu; Invoke-Button MenuActivity; Wait-Ui 700
     $focusInfo = Get-Label SessionInfo
     if ($focusInfo -notmatch "PTY  $idBefore") { throw "Focus mode changed the PTY: $focusInfo" }
@@ -144,9 +144,9 @@ try {
         throw "Switching modes changed the uncommitted input: [$bufferBefore] -> [$bufferAfter]"
     }
 
-    # U18: in focus mode, nav, tabs, new terminal entry and exit-focus stay reachable.
+    # U18: the target chooser, layout, and exit stay reachable while tabs are collapsed.
     Open-Layout; Set-Mode LayoutFocus; Close-Layout; Wait-Ui 900
-    if (!(Get-Control NewTerminalButton)) { throw 'New terminal entry is missing in focus mode' }
+    if ((Get-Control ResidentTarget).Current.IsOffscreen) { throw 'The target chooser is not reachable in focus mode' }
     if ((Get-Control ExitFocus).Current.IsOffscreen) { throw 'Exit focus is not reachable in focus mode' }
     if ((Get-Control LayoutButton).Current.IsOffscreen) { throw 'The layout entry is not reachable in focus mode' }
 

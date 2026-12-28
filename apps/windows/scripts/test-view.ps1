@@ -252,7 +252,8 @@ function Fixture-Request([string]$route, [hashtable]$body) {
     Invoke-RestMethod @request
 }
 function Read-PtyId([string]$alias) {
-    Invoke-Button ActivityTab
+    if (Get-Control ActivityTab) { Invoke-Button ActivityTab }
+    else { Invoke-Button PageMenu; Invoke-Button MenuActivity }
     Wait-Review { (Get-Label SessionInfo) -like "$alias*已收到远端输出*PTY  *" } "$alias connected"
     $info = Get-Label SessionInfo
     if ($info -notmatch 'PTY  ([a-f0-9-]{36})') { throw "$alias did not report a terminal ID / $($info -replace "\n",' | ')" }
