@@ -165,6 +165,25 @@ enum ExecutionPhase: Equatable, Sendable {
         }
     }
 
+    var workbenchDetail: String? {
+        switch self {
+        case .timedOut:
+            L("已超过等待时间。请核对审计和目标主机后再决定是否重试。")
+        case .rejected:
+            L("请求未获执行授权。")
+        case .serviceUnavailable:
+            L("请检查所选服务的连接和执行权限。")
+        case .failed:
+            L("请查看技术详情中的失败原因。")
+        case .unknown:
+            L("命令可能已在目标上执行。请先核对审计，应用不会自动重发。")
+        case .awaitingApproval:
+            L("请核对审批请求的目标和命令。批准后仍需等待执行结果。")
+        default:
+            detail
+        }
+    }
+
     var isFailure: Bool {
         switch self {
         case .timedOut, .rejected, .serviceUnavailable, .failed, .unknown, .nonZeroExit: true
@@ -186,6 +205,23 @@ struct RiskAssessment: Equatable {
     var localTarget = false
 
     var isEmpty: Bool { !checking && riskLevel == nil && error == nil }
+
+    func technicalDetails(isLocal: Bool) -> String? {
+        var lines = [String]()
+        if localTarget || isLocal {
+            lines.append("/risk/check · /local-exec")
+        } else if !isEmpty {
+            lines.append("/exec/preview")
+        }
+        if let matchedRule, !matchedRule.isEmpty {
+            lines.append(L("命中用户风险规则：\(matchedRule)"))
+        }
+        if let policies = policy?.policies, !policies.isEmpty {
+            lines.append(L("适用审批策略：\(policies.joined(separator: L("、")))"))
+        }
+        if let error { lines.append(error) }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
 }
 
 struct SingleRun: Identifiable, Equatable {
@@ -198,6 +234,13 @@ struct SingleRun: Identifiable, Equatable {
     var error: String?
     var predictedApproval: Bool
     var failureEvidence: ExecFailureEvidence? = nil
+    var userFailureMessage: String? = nil
+
+    var failureTechnicalDetails: String? {
+        guard result == nil, phase.isFailure, let error = error ?? phase.detail else { return nil }
+        return ExecutionModel.failureTechnicalDetails(targets: [request.host], error: error, evidence: failureEvidence)
+    }
+
     /// Set only when the protocol can prove a card belongs to this run. No such
     /// field exists today, so nothing sets it: a card on the same host is a
     /// host-level fact, not evidence about this run. Kept as the single place a
@@ -229,6 +272,12 @@ struct BatchRun: Identifiable, Equatable {
     var response: ExecMultiBatchResult?
     var error: String?
     var predictedApproval: Bool
+
+    var failureTechnicalDetails: String? {
+        guard response == nil, phase.isFailure, let error = error ?? phase.detail else { return nil }
+        return ExecutionModel.failureTechnicalDetails(targets: targets, error: error)
+    }
+
     /// Set only when the protocol can prove a card belongs to this run. No such
     /// field exists today, so nothing sets it: a card on the same host is a
     /// host-level fact, not evidence about this run. Kept as the single place a
@@ -1194,7 +1243,7 @@ final class ExecutionModel {
             }
         } catch {
             guard generation == previewGeneration, !Task.isCancelled else { return }
-            assessment.error = error.localizedDescription
+            assessment.error = Self.diagnosticText(error)
         }
         guard generation == previewGeneration, mode == .single,
               singleCommand == command, singleTarget == target else { return }
@@ -1217,7 +1266,7 @@ final class ExecutionModel {
                 || preview.targets.contains { $0.blocked }
         } catch {
             guard generation == previewGeneration, !Task.isCancelled else { return }
-            assessment.error = error.localizedDescription
+            assessment.error = Self.diagnosticText(error)
         }
         guard generation == previewGeneration, mode == .batch,
               batchCommand == command, selectedBatchTargets == targets else { return }
@@ -1459,7 +1508,8 @@ final class ExecutionModel {
             let refusal = request.containerTarget.flatMap { _ in ContainerCaptureTarget.refusalMessage(error) }
             singleRun?.phase = refusal.map(ExecutionPhase.failed) ?? Self.classifyFailure(error)
             singleRun?.failureEvidence = (error as? DaemonError)?.executionFailure
-            singleRun?.error = refusal ?? error.localizedDescription
+            singleRun?.userFailureMessage = refusal
+            singleRun?.error = Self.diagnosticText(error)
             singleRun?.finishedAt = Date()
         }
     }
@@ -1509,7 +1559,7 @@ final class ExecutionModel {
             guard !Task.isCancelled, batchRun?.id == id else { return }
             let phase = Self.classifyFailure(error)
             batchRun?.phase = phase
-            batchRun?.error = error.localizedDescription
+            batchRun?.error = Self.diagnosticText(error)
             batchRun?.finishedAt = Date()
         }
     }
@@ -1590,7 +1640,7 @@ final class ExecutionModel {
         guard let workspace = pingWorkspace, let inspection = pingInspection else { return nil }
         guard inspection.routesBound else { return L("此检查结果没有已核对的 SSH 路由。") }
         if let reason = pingTargetChange(host, inspection: inspection, workspace: workspace) { return reason }
-        guard workspace.available else { return L("daemon 未连接。") }
+        guard workspace.available else { return L("与执行服务的连接已断开。") }
         if openTerminal {
             guard workspace.remoteAllowsTerminal else {
                 return L("此服务的命令范围允许受控执行。交互终端需要允许交互的登记及令牌。")
@@ -1675,7 +1725,7 @@ final class ExecutionModel {
         } catch {
             guard !Task.isCancelled, pingRunID == runID else { return }
             pingPhase = Self.classifyFailure(error)
-            pingError = error.localizedDescription
+            pingError = Self.diagnosticText(error)
         }
     }
 
@@ -1748,13 +1798,13 @@ final class ExecutionModel {
         batchRisk.checking = false
         if var run = singleRun, run.phase.isActive {
             singleTask?.cancel(); singleTask = nil
-            run.phase = .unknown(L("窗口已关闭，本地等待已取消；请求可能已到达 daemon，远端进程是否仍在运行未知。未自动重试，请在审计中核对。"))
+            run.phase = .unknown(L("窗口已关闭，本地等待已取消；命令可能已在目标上执行。未自动重试，请在审计中核对。"))
             run.finishedAt = Date()
             singleRun = run
         } else { singleTask?.cancel(); singleTask = nil }
         if var run = batchRun, run.phase.isActive {
             batchTask?.cancel(); batchTask = nil
-            run.phase = .unknown(L("窗口已关闭，本地等待已取消；请求可能已到达 daemon，远端进程是否仍在运行未知。未自动重试，请在审计中核对。"))
+            run.phase = .unknown(L("窗口已关闭，本地等待已取消；命令可能已在目标上执行。未自动重试，请在审计中核对。"))
             run.finishedAt = Date()
             batchRun = run
         } else { batchTask?.cancel(); batchTask = nil }
@@ -1836,6 +1886,28 @@ final class ExecutionModel {
     }
 
     // MARK: Copy helpers
+
+    nonisolated static func diagnosticText(_ error: any Error) -> String {
+        let text = error.localizedDescription
+        guard let code = (error as? DaemonError)?.code else { return text }
+        return "\(text)\ncode: \(code)"
+    }
+
+    nonisolated static func failureTechnicalDetails(targets: [String], error: String,
+                                                    evidence: ExecFailureEvidence? = nil) -> String {
+        var lines = ["targets: \(targets.joined(separator: ", "))", error]
+        if let evidence {
+            if let dispatched = evidence.dispatched { lines.append("dispatched: \(dispatched)") }
+            if let unknown = evidence.outcomeUnknown { lines.append("outcome_unknown: \(unknown)") }
+            if let stopped = evidence.processStopped { lines.append("process_stopped: \(stopped)") }
+            if let complete = evidence.outputComplete { lines.append("output_complete: \(complete)") }
+            if let truncated = evidence.truncated { lines.append("truncated: \(truncated)") }
+            if let dropped = evidence.droppedBytes { lines.append("dropped_bytes: \(dropped)") }
+            if let stdout = evidence.stdout { lines += ["--- stdout ---", stdout] }
+            if let stderr = evidence.stderr { lines += ["--- stderr ---", stderr] }
+        }
+        return lines.joined(separator: "\n")
+    }
 
     static func copyText(for result: ExecResult) -> String {
         var lines = ["host: \(result.host)", "command: \(result.command)",
