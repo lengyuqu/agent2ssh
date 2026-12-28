@@ -264,7 +264,14 @@ try {
     # ---- Settings overlay Tab order + focus screenshot ----
     Focus-App
     Send-Keys '^,' 600
-    Wait-Until { $e = Get-Ctl 'SettingsOverlay'; $e -and !$e.Current.IsOffscreen -and $e.Current.BoundingRectangle.Width -gt 100 } 'settings visible' 10
+    Wait-Until { $e = Get-Ctl 'SettingsSearch'; $e -and !$e.Current.IsOffscreen } 'settings keyboard shortcut opens search' 10
+    Invoke-Ctl 'SettingsClose'
+    Wait-Until { !(Get-Ctl 'SettingsSearch') } 'settings shortcut overlay closes' 8
+    Invoke-Ctl 'SettingsTab'
+    Wait-Until {
+        $e = Get-Ctl 'SettingsSearch'
+        $e -and !$e.Current.IsOffscreen -and $e.Current.HasKeyboardFocus
+    } 'settings rail opens and focuses search' 10
     Wait-Until { $null -ne (Get-Ctl 'SettingsCategories') } 'settings categories present' 8
     Start-Sleep -Milliseconds 600
     Log "settings initial focus=$(Describe-Focus) focusLabel=[$(Get-CtlText 'FocusLabel')]"
@@ -327,6 +334,8 @@ try {
         } else { Log "high contrast GET failed: $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
     } catch { Log "high contrast probe error: $($_.Exception.Message)" }
 
+    Invoke-Ctl 'SettingsClose'
+    Wait-Until { !(Get-Ctl 'SettingsSearch') } 'settings overlay closes after audit' 8
     Log 'Narrator: no automated screen-reader speech check was run (cannot verify spoken output); UIA accessible-name/control-type audit above is the substitute and must be recorded as such.'
     Log 'real 200% system display scaling: not changed in this session (requires display setting change / sign-out); simulated 493x365 logical-equivalent layout captured separately.'
     Log 'INTERACTION PROBE PASS'

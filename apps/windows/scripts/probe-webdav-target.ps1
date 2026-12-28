@@ -201,15 +201,22 @@ try {
     [void][WebDavProbe]::SetForegroundWindow($script:hw)
     Wait-Until { (Get-CtlText $win 'FocusLabel') -like '*终端已聚焦*' } 'initial terminal focus' 12
 
-    # Open settings -> WebDAV through the management page button (this probe tests WebDAV target
-    # binding, not the settings entry path; the entry path is covered by review-p3c Settings).
-    Invoke-Ctl $win 'ManagementTab'
-    Wait-Ctl $win 'OpenSettingsButton' 8 | Out-Null
-    Invoke-Ctl $win 'OpenSettingsButton'
-    Wait-Until { $o = Get-Ctl $win 'SettingsOverlay'; $o -and !$o.Current.IsOffscreen -and $o.Current.BoundingRectangle.Width -gt 100 } 'settings overlay' 8
-    $catCond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty, 'WebDAV 备份')
-    $cat = (Wait-Ctl $win 'SettingsCategories').FindFirst([System.Windows.Automation.TreeScope]::Descendants, $catCond)
-    $cat.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Ctl $win 'SettingsTab'
+    $navigation = Wait-Ctl $win 'SettingsCategories' 8
+    $navId = 'SettingsNav_configSync'
+    $scroll = $null
+    if (!(Get-Ctl $win $navId) -and $navigation.TryGetCurrentPattern(
+        [System.Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll) -and $scroll.Current.VerticallyScrollable) {
+        $scroll.SetScrollPercent(-1, 0)
+        Start-Sleep -Milliseconds 250
+        for ($step = 0; !(Get-Ctl $win $navId) -and $scroll.Current.VerticalScrollPercent -lt 100 -and $step -lt 12; $step++) {
+            $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
+                [System.Windows.Automation.ScrollAmount]::LargeIncrement)
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    (Wait-Ctl $win $navId 8).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-Ctl $win 'SettingsWebDavTab'
     Wait-Until { (Get-CtlText $win 'WebDavStatusText') -like '*配置*' } 'webdav pane loaded' 10
     if ($health.capabilities -notcontains 'webdav.expected_target') { throw 'packaged daemon lacks target checks' }
     [void](Save-WebDav '/p3c/target-a.json' 'davpass' 'sync-secret-1')
