@@ -21,6 +21,7 @@ struct HostEditor: View {
     let workspace: Workspace
     let revision: UUID?
     private let instance: UUID
+    private let onSaved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var draft: HostDraft
     @State private var groups: [HostGroup] = []
@@ -38,8 +39,9 @@ struct HostEditor: View {
     @State private var unlock: UnlockIntent?
     @State private var confirmed = false
 
-    init(workspace: Workspace, original: Host?) {
+    init(workspace: Workspace, original: Host?, onSaved: @escaping () -> Void = {}) {
         self.workspace = workspace
+        self.onSaved = onSaved
         revision = workspace.hostRevision
         instance = workspace.instanceToken
         _draft = State(initialValue: HostDraft(original))
@@ -343,6 +345,7 @@ struct HostEditor: View {
             }
             do {
                 try await workspace.writeHost(write, revision: revision)
+                onSaved()
                 dismiss()
             } catch {
                 notice = error.localizedDescription
@@ -519,6 +522,7 @@ struct HostDeleteSheet: View {
 struct HostImportSheet: View {
     let workspace: Workspace
     let revision: UUID?
+    var onImported: ([Host]) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var source: URL?
     @State private var choosing = false
@@ -564,6 +568,7 @@ struct HostImportSheet: View {
                 let added = try await workspace.importHosts(selected, revision: revision)
                 message = added.isEmpty ? L("没有新别名。") : L("新增 \(added.count) 台主机 · \(added.map(\.name).joined(separator: L("、")))")
                 done = true
+                onImported(added)
             } catch {
                 message = error.localizedDescription
                 done = (error as? DaemonError)?.kind == .resultUnknown

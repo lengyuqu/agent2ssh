@@ -14,6 +14,7 @@ import UniformTypeIdentifiers
 struct NetcattyImportSheet: View {
     let workspace: Workspace
     let revision: UUID?
+    var onImported: (NetcattyImportReport) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
 
     @State private var stage: NetcattyImportStage = .choosing
@@ -453,6 +454,7 @@ struct NetcattyImportSheet: View {
                 selectedPreview = nil
                 selectedPreviewRequest = nil
                 stage = .imported(report)
+                onImported(report)
             } catch {
                 // A failed import may have written part of the backup.
                 invalidatePreview()
