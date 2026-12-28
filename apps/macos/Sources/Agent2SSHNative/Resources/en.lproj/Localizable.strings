@@ -5311,3 +5311,5 @@
 "请检查主机地址、端口和 SSH 服务。" = "Check the host address, port, and SSH service.";
 "请检查网络、VPN 或跳板机是否可达，再试一次。" = "Check that the network, VPN, or jump host is reachable, then try again.";
 "连接被拒绝" = "Connection refused";
+"展开导航与工具" = "Show navigation and tools";
+"收起导航与工具" = "Hide navigation and tools";
