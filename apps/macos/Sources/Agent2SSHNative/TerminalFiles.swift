@@ -170,6 +170,7 @@ struct TransferFile: Identifiable, Sendable {
     let knownSize: UInt64?
     var sourceVersion: FileVersionHint? = nil
     var destinationVersion: FileVersionHint? = nil
+    var conflict: TerminalFileConflict? = nil
 
     var state: State = .waiting
     /// The offset this attempt continued from, straight from the daemon.
@@ -360,6 +361,7 @@ final class TerminalFiles {
     private(set) var canResume = false
     private(set) var canPreview = false
     private(set) var directoryPreview: DirectoryTransferPreview?
+    private(set) var fileConflict: TerminalFileConflict?
     private(set) var directoryRun: DirectoryTransferRun?
     private(set) var directoryQueueStore: DirectoryQueueRecovery?
     private(set) var directoryQueueChecking: Set<UUID> = []
@@ -396,6 +398,8 @@ final class TerminalFiles {
     @ObservationIgnored private var api: (any TerminalFileTransport)?
     @ObservationIgnored private var transferIDs = Set<UUID>()
     @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var fileConflictWork: Task<Void, Never>?
+    @ObservationIgnored private var fileAttachment = UUID()
     @ObservationIgnored private var rateWaits: [UUID: Task<Void, any Error>] = [:]
     @ObservationIgnored private var backgroundTargetIsCurrent: (@MainActor () -> Bool)?
     @ObservationIgnored private var backgroundRefresh: (() -> Void)?
@@ -410,6 +414,8 @@ final class TerminalFiles {
     }
 
     func bind(_ api: any TerminalFileTransport, hostKey: String? = nil) {
+        cancelFileConflict()
+        fileAttachment = UUID()
         self.api = api
         self.hostKey = hostKey
         canMergeDirectories = api.supportsDirectoryCopy
@@ -423,6 +429,7 @@ final class TerminalFiles {
 
     func disconnect() {
         connected = false
+        cancelFileConflict()
         directoryPreview = nil
         directoryQueueChecked.removeAll()
         if directoryCheckpoint != nil {
@@ -677,11 +684,94 @@ final class TerminalFiles {
     }
 
     func transfer(_ plan: FileTransferPlan, host: String) {
-        guard let api, connected, !running, directoryPreview == nil else { return }
+        guard let api, connected, !running, directoryPreview == nil, fileConflict == nil else { return }
         if directoryRun?.remaining ?? 0 > 0 {
             note(L("请继续现有目录任务，或先清除它的摘要。"))
             return
         }
+        if plan.entries.count == 1, let source = plan.entries.first, plan.replacing.contains(source.id) {
+            guard source.kind == .regular, FilePath.validName(source.name),
+                  let target = browser(plan.direction.other).entries.first(where: { $0.id == source.id }),
+                  target.kind == .regular else {
+                report(TerminalFileConflict.changed)
+                return
+            }
+            let conflict = TerminalFileConflict(plan: plan, host: host, attachment: fileAttachment,
+                                                source: source, destination: target)
+            compareFileConflict(conflict, using: api)
+            return
+        }
+        startTransfer(plan, host: host, using: api)
+    }
+
+    func confirmFileConflict() {
+        guard let conflict = fileConflict, !conflict.checking, conflict.comparison != nil, let api else { return }
+        compareFileConflict(conflict, using: api)
+    }
+
+    func cancelFileConflict() {
+        fileConflictWork?.cancel()
+        fileConflictWork = nil
+        fileConflict = nil
+    }
+
+    func locateFileConflict() {
+        guard let conflict = fileConflict, conflict.attachment == fileAttachment else { return }
+        cancelFileConflict()
+        let target = conflict.destination
+        navigate(target.side, target.directory, reveal: target.entry.id)
+    }
+
+    private func compareFileConflict(_ conflict: TerminalFileConflict, using api: any TerminalFileTransport) {
+        var pending = conflict
+        pending.checking = true
+        pending.message = nil
+        fileConflict = pending
+        fileConflictWork = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try requireFileConflict(conflict, inCurrentDirectories: true)
+                let comparison = try await conflict.inspect(using: api)
+                guard fileConflict?.id == conflict.id, !Task.isCancelled else { return }
+                try requireFileConflict(conflict, inCurrentDirectories: true)
+                pending.checking = false
+                pending.comparison = comparison
+                if let previous = conflict.comparison {
+                    if previous == comparison {
+                        fileConflictWork = nil
+                        fileConflict = nil
+                        startTransfer(conflict.plan, host: conflict.host, using: api, conflict: pending)
+                        return
+                    }
+                    pending.message = TerminalFileConflict.changed.message
+                }
+            } catch {
+                guard fileConflict?.id == conflict.id, !Task.isCancelled else { return }
+                pending.checking = false
+                pending.comparison = nil
+                pending.message = error.localizedDescription
+            }
+            fileConflict = pending
+            fileConflictWork = nil
+        }
+    }
+
+    private func requireFileConflict(_ conflict: TerminalFileConflict, inCurrentDirectories: Bool) throws {
+        try Task.checkCancellation()
+        try requireTransfer()
+        guard conflict.attachment == fileAttachment else { throw TerminalFileConflict.changed }
+        if inCurrentDirectories {
+            guard !running, directoryPreview == nil,
+                  (directoryRun?.remaining ?? 0) == 0,
+                  browser(conflict.source.side).isSettled(at: conflict.source.directory),
+                  browser(conflict.destination.side).isSettled(at: conflict.destination.directory) else {
+                throw TerminalFileConflict.changed
+            }
+        }
+    }
+
+    private func startTransfer(_ plan: FileTransferPlan, host: String, using api: any TerminalFileTransport,
+                               conflict: TerminalFileConflict? = nil) {
         if canMergeDirectories && plan.entries.contains(where: \.isDirectory) {
             prepareDirectory(plan, host: host, api: api)
             return
@@ -701,8 +791,10 @@ final class TerminalFiles {
                 fileName: entry.name, resumeCapable: api.supportsResume,
                 replace: plan.replacing.contains(entry.id),
                 revision: api.revision, terminal: api.terminal,
-                knownSize: entry.size, sourceVersion: FileVersionHint(entry),
-                destinationVersion: plan.destinationVersions[entry.id])
+                knownSize: conflict?.comparison?.source.entry.size ?? entry.size,
+                sourceVersion: conflict?.comparison?.source.version ?? FileVersionHint(entry),
+                destinationVersion: conflict?.comparison?.destination.version ?? plan.destinationVersions[entry.id],
+                conflict: conflict)
         }
         task = TransferTask(
             id: taskID, direction: plan.direction, host: host,
@@ -868,7 +960,7 @@ final class TerminalFiles {
               let index = current.files.firstIndex(where: { $0.id == fileID }),
               current.files[index].canRestart else { return }
         let record = current.files[index]
-        if api.supportsClientStream {
+        if api.supportsClientStream || record.conflict != nil {
             navigate(record.direction, FilePath.parent(record.source))
             navigate(record.direction.other, FilePath.parent(record.destination))
             note(L("请重新选择文件并确认目标。"))
@@ -1436,6 +1528,24 @@ final class TerminalFiles {
                           restoring: StreamCheckpoint? = nil, directoryCopy: DirectoryCopyCondition? = nil) async throws {
         let id = reuse ?? UUID()
         let upload = direction == .local
+        let row = task?.files.first(where: { $0.id == id })
+        if let conflict = row?.conflict {
+            do {
+                guard let previous = conflict.comparison else { throw TerminalFileConflict.unverified }
+                try requireFileConflict(conflict, inCurrentDirectories: false)
+                if row?.state == .resuming {
+                    let current = try await conflict.inspect(using: api)
+                    try requireFileConflict(conflict, inCurrentDirectories: false)
+                    guard current == previous else { throw TerminalFileConflict.changed }
+                }
+            } catch {
+                recordFailure(error, id: id, fileName: fileName)
+                if let index = task?.files.firstIndex(where: { $0.id == id }) {
+                    task?.files[index].state = .restartRequired
+                }
+                throw error
+            }
+        }
         transferIDs.insert(id)
         progress = nil
         if var current = task {
@@ -1483,11 +1593,12 @@ final class TerminalFiles {
         var request = FileRequest(operation: upload ? .upload : .download,
                                   path: upload ? destination : source,
                                   localPath: upload ? source : destination,
-                                  transferId: id, replace: replace, directoryCopy: directoryCopy)
+                                  transferId: id, replace: replace,
+                                  directoryCopy: directoryCopy ?? row?.conflict?.comparison?.condition)
         // A resume-capable copy says so from its very first request: only that
         // makes the daemon keep an owned partial for a later continue.
         if resumeCapable { request.resume = true }
-        if api.supportsClientStream, let row = task?.files.first(where: { $0.id == id }) {
+        if api.supportsClientStream, let row {
             request.sourceVersion = row.sourceVersion
             request.destinationVersion = row.destinationVersion
         }
@@ -1528,7 +1639,10 @@ final class TerminalFiles {
 
     /// Test seams: the state machine is exercised without a daemon or a socket.
     /// Await the current operation, including error classification and cleanup.
-    func waitForWorkForTest() async { await work?.value }
+    func waitForWorkForTest() async {
+        await fileConflictWork?.value
+        await work?.value
+    }
 
     func seedForTest(task: TransferTask) { self.task = task }
 
