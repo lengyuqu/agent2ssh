@@ -19,6 +19,7 @@ struct TerminalFilesView: View {
     /// input method's composition all keep their own space bar.
     @FocusState private var focusedSide: FileSide?
     @State private var restarting: TransferFile?
+    @State private var transferIssueToLocate: UUID?
     @State private var dropTargetSide: FileSide?
     @State private var advanced = AdvancedSftpController()
 
@@ -1006,129 +1007,185 @@ struct TerminalFilesView: View {
     }
 
     private func queueBar(_ task: TransferTask) -> some View {
-        HStack(spacing: 9) {
-            Image(systemName: task.direction == .local ? "square.and.arrow.up" : "square.and.arrow.down")
-                .font(.caption).foregroundStyle(.secondary)
-            Button {
-                session.focus()
-            } label: {
-                Text(task.summary).font(.caption).lineLimit(1).truncationMode(.middle)
+        let queue = TransferQueuePresentation(task: task, directoryRun: files.directoryRun)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                queueTarget(queue, identifier: "queue-target")
+                Spacer(minLength: 4)
+                queueDetails(queue, identifier: "queue-details")
+                RegionFoldButton(region: .queue, shown: true) { layout.set(.queue, shown: false) }
             }
-            .buttonStyle(.plain)
-            .help(L("\(task.summary)\n目标 \(task.destinationPath)"))
-            .accessibilityIdentifier("queue-target")
-            progressOrState(task)
-            TerminalTransferDetailsButton(task: task, identifier: "queue-details")
-            Spacer(minLength: 4)
-            resumeControls(task)
-            if files.transferring {
-                Button(files.stopping ? L("正在取消…") : L("取消")) { files.cancelTransfer() }
-                    .buttonStyle(.borderless).font(.caption)
-                    .disabled(files.stopping)
-                    .accessibilityIdentifier("file-cancel-transfer")
-            } else {
-                Button { files.dismissTask(task.id) } label: {
-                    Image(systemName: "xmark").font(.system(size: 9))
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    queueMetrics(queue, folded: false)
+                    Spacer(minLength: 4)
+                    queueActions(task)
                 }
-                .buttonStyle(.plain).foregroundStyle(.secondary)
-                .accessibilityLabel(L("清除这条传输摘要"))
-                .accessibilityIdentifier("queue-dismiss")
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) { queueMetrics(queue, folded: false) }
+                    HStack(spacing: 8) { queueActions(task) }
+                }
             }
-            RegionFoldButton(region: .queue, shown: true) { layout.set(.queue, shown: false) }
         }
+        .font(.caption)
         .padding(.horizontal, 8).padding(.vertical, 5)
+        .id(task.id)
         .accessibilityIdentifier("queue-bar")
     }
 
-    /// Progress shows the offset the daemon resumed from alongside the byte
-    /// count, so a continue is visibly a continue and never looks like a copy
-    /// that restarted at zero.
-    @ViewBuilder private func progressOrState(_ task: TransferTask) -> some View {
+    private func queueTarget(_ queue: TransferQueuePresentation, identifier: String) -> some View {
+        Button {
+            guard files.task?.id == queue.task.id else { return }
+            session.focus()
+        } label: {
+            Label {
+                Text(queue.task.summary).lineLimit(1).truncationMode(.middle)
+            } icon: {
+                Image(systemName: queue.task.direction == .local ? "square.and.arrow.up" : "square.and.arrow.down")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption)
+        }
+        .buttonStyle(.plain)
+        .help(queue.help)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func queueDetails(_ queue: TransferQueuePresentation, identifier: String) -> some View {
+        let task = queue.task
+        return TerminalTransferDetailsButton(task: task, identifier: identifier, queue: queue,
+            stopping: files.stopping, locatingIssue: Binding(
+                get: { transferIssueToLocate == task.id },
+                set: { if !$0 && transferIssueToLocate == task.id { transferIssueToLocate = nil } }
+            ))
+    }
+
+    @ViewBuilder private func queueMetrics(_ queue: TransferQueuePresentation, folded: Bool) -> some View {
+        let task = queue.task
+        progressOrState(task, folded: folded)
+        Text(queue.completedLabel).monospacedDigit()
+            .accessibilityIdentifier(folded ? "queue-completed-folded" : "queue-completed")
+        if queue.attentionCount > 0 {
+            Button(queue.attentionLabel) { locateTransfer(task) }
+                .buttonStyle(.borderless).foregroundStyle(.orange)
+                .help(L("定位问题"))
+                .accessibilityIdentifier(folded ? "queue-locate-problem-folded" : "queue-locate-problem")
+        } else {
+            Text(queue.attentionLabel).foregroundStyle(.secondary)
+                .accessibilityIdentifier(folded ? "queue-attention-folded" : "queue-attention")
+        }
+    }
+
+    @ViewBuilder private func queueActions(_ task: TransferTask) -> some View {
+        resumeControls(task)
+        if files.transferring {
+            Button(files.stopping ? L("正在取消…") : L("取消")) {
+                if files.task?.id == task.id { files.cancelTransfer() }
+            }
+            .buttonStyle(.borderless).font(.caption)
+            .disabled(files.stopping)
+            .accessibilityIdentifier("file-cancel-transfer")
+        } else {
+            Button { files.dismissTask(task.id) } label: {
+                Image(systemName: "xmark").font(.system(size: 9))
+            }
+            .buttonStyle(.plain).foregroundStyle(.secondary)
+            .accessibilityLabel(L("清除这条传输摘要"))
+            .accessibilityIdentifier("queue-dismiss")
+        }
+    }
+
+    @ViewBuilder private func progressOrState(_ task: TransferTask, folded: Bool) -> some View {
         let file = task.progressFile
+        Text(files.stopping ? L("正在取消…") : task.stateLabel)
+            .foregroundStyle(task.state == .failed || task.state == .restartRequired || task.state == .unconfirmed
+                             ? .orange : .secondary)
+            .accessibilityIdentifier(folded ? "queue-state-folded" : "queue-state")
         if task.isRunning {
-            if let bytes = file?.bytes, let total = file?.total, total > 0 {
-                ProgressView(value: Double(min(bytes, total)), total: Double(total))
-                    .frame(width: 80)
-                Text("\(Self.bytes(bytes)) / \(Self.bytes(total))")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("queue-bytes")
-                if let offset = file?.resumedFrom, offset > 0 {
-                    Text(L("自 \(Self.bytes(offset)) 继续"))
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("queue-resumed-from")
+            if let progress = TransferQueueByteProgress(file) {
+                if folded {
+                    Text(progress.fraction.formatted(.percent.precision(.fractionLength(0))))
+                        .accessibilityIdentifier("queue-percent-folded")
+                } else {
+                    ProgressView(value: progress.fraction).frame(width: 56)
+                    Text(progress.label).accessibilityIdentifier("queue-bytes")
                 }
             } else {
                 ProgressView().controlSize(.mini)
             }
-        } else {
-            Text(task.stateLabel)
-                .font(.caption)
-                .foregroundStyle(task.state == .failed || task.state == .restartRequired
-                                 ? .orange : .secondary)
-                .accessibilityIdentifier("queue-state")
-            if let offset = file?.resumedFrom, offset > 0 {
-                Text(L("自 \(Self.bytes(offset)) 继续"))
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("queue-resumed-from")
-            }
+        }
+        if !folded, let offset = file?.resumedFrom, offset > 0 {
+            Text(L("自 \(Self.bytes(offset)) 继续"))
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("queue-resumed-from")
         }
     }
 
-    /// Continue / restart / explain. Only offered for a record that really can
-    /// be continued, and never while something is already running on this pane.
     @ViewBuilder private func resumeControls(_ task: TransferTask) -> some View {
         if let remaining = task.directoryRemaining {
-            directoryResumeControls(remaining)
-        } else if !files.transferring, task.continuableCount > 0,
-           let file = task.files.first(where: { $0.canContinue || $0.state == .waiting }) {
-            Button(task.continuableCount > 1 ? L("继续传输 \(task.continuableCount) 项") : L("继续传输")) {
-                files.continueResumable()
-            }
-            .buttonStyle(.borderless).font(.caption)
-            .help(L("用原来的 transfer_id 从已写入的位置继续，不重新复制已完成的字节"))
-            .accessibilityIdentifier("file-continue-transfer")
-            if let reason = file.reason {
-                Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary)
-                    .help(reason)
-                    .accessibilityLabel(L("失败原因"))
-            }
-        } else if task.state == .restartRequired, let file = task.files.first(where: { $0.state == .restartRequired }) {
-            let requiresNewSelection = files.streamRequiresNewSelection || file.conflict != nil
-            Button(requiresNewSelection ? L("刷新目录") : L("重新开始")) {
-                if requiresNewSelection { files.restartFile(file.id) }
-                else { restarting = file }
-            }
+            directoryResumeControls(task, remaining: remaining)
+        } else if task.state == .unconfirmed {
+            verifyTransferButton(task, identifier: "file-verify-transfer")
+        } else {
+            if task.state == .restartRequired, let file = task.files.first(where: { $0.state == .restartRequired }) {
+                let requiresNewSelection = files.streamRequiresNewSelection || file.conflict != nil
+                Button(requiresNewSelection ? L("刷新目录") : L("重新开始")) {
+                    guard files.task?.id == task.id, !files.running else { return }
+                    if requiresNewSelection { files.restartFile(file.id) }
+                    else { restarting = file }
+                }
                 .buttonStyle(.borderless).font(.caption)
                 .help(requiresNewSelection ? L("刷新目录后重新选择文件并确认目标。")
                           : L("使用新的 transfer_id 从头复制。之前的部分文件会保留在磁盘上。"))
                 .accessibilityIdentifier("file-restart-transfer")
-            Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-                .help(file.reason ?? L("daemon 拒绝继续这个部分文件。"))
-                .accessibilityLabel(L("需要重新开始"))
-                .accessibilityIdentifier("file-restart-reason")
-        } else if task.state == .unconfirmed {
-            Button(L("刷新核对")) { files.verifyTransfer() }
+                Image(systemName: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                    .help(file.reason ?? L("daemon 拒绝继续这个部分文件。"))
+                    .accessibilityLabel(L("需要重新开始"))
+                    .accessibilityIdentifier("file-restart-reason")
+            }
+            if !files.transferring, task.continuableCount > 0,
+                      let file = task.files.first(where: { $0.canContinue || $0.state == .waiting }) {
+                Button(task.continuableCount > 1 ? L("继续传输 \(task.continuableCount) 项") : L("继续传输")) {
+                    if files.task?.id == task.id { files.continueResumable() }
+                }
                 .buttonStyle(.borderless).font(.caption)
-                .help(L("上一次请求的结果未知。先刷新目录核对目标，不会自动重发。"))
-                .accessibilityIdentifier("file-verify-transfer")
+                .help(L("用原来的 transfer_id 从已写入的位置继续，不重新复制已完成的字节"))
+                .accessibilityIdentifier("file-continue-transfer")
+                if let reason = file.reason {
+                    Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary)
+                        .help(reason)
+                        .accessibilityLabel(L("失败原因"))
+                }
+            }
         }
     }
 
-    /// The folded strip's continue entry. A separate helper so the bar itself
-    /// stays a short, readable row — the cancel and fold controls must remain
-    /// easy to see and to audit.
     @ViewBuilder private func foldedResumeButton(_ task: TransferTask) -> some View {
         if let remaining = task.directoryRemaining {
-            directoryResumeControls(remaining)
+            directoryResumeControls(task, remaining: remaining)
+        } else if task.state == .unconfirmed {
+            verifyTransferButton(task, identifier: "file-verify-transfer-folded")
         } else if !files.transferring, task.continuableCount > 0 {
-            Button(L("继续")) { files.continueResumable() }
-                .buttonStyle(.borderless).font(.caption2)
-                .help(L("用原来的 transfer_id 继续传输"))
-                .accessibilityIdentifier("file-continue-transfer-folded")
+            Button(L("继续")) {
+                if files.task?.id == task.id { files.continueResumable() }
+            }
+            .buttonStyle(.borderless).font(.caption2)
+            .help(L("用原来的 transfer_id 继续传输"))
+            .accessibilityIdentifier("file-continue-transfer-folded")
         }
     }
 
-    @ViewBuilder private func directoryResumeControls(_ remaining: Int) -> some View {
+    private func verifyTransferButton(_ task: TransferTask, identifier: String) -> some View {
+        Button(L("刷新核对")) {
+            if files.task?.id == task.id { files.verifyTransfer() }
+        }
+        .buttonStyle(.borderless).font(.caption)
+        .disabled(files.running)
+        .help(L("上一次请求的结果未知。先刷新目录核对目标，不会自动重发。"))
+        .accessibilityIdentifier(identifier)
+    }
+
+    @ViewBuilder private func directoryResumeControls(_ task: TransferTask, remaining: Int) -> some View {
         Text(L("剩余 \(remaining) 项"))
             .font(.caption).foregroundStyle(.secondary)
             .accessibilityIdentifier("file-directory-remaining")
@@ -1138,50 +1195,68 @@ struct TerminalFilesView: View {
                 .accessibilityIdentifier("file-directory-status")
         }
         if files.canContinueDirectory, remoteEnabled {
-            Button(L("核对并继续")) { files.continueDirectoryTransfer() }
-                .buttonStyle(.borderless).font(.caption)
-                .accessibilityIdentifier("file-directory-continue")
+            Button(L("核对并继续")) {
+                if files.task?.id == task.id { files.continueDirectoryTransfer() }
+            }
+            .buttonStyle(.borderless).font(.caption)
+            .accessibilityIdentifier("file-directory-continue")
         }
     }
 
-    /// The folded transfer strip: one line with the frozen target and the
-    /// percentage, plus the restore entry. A running transfer stays cancellable
-    /// from here, because folding the strip must not take away the only way to
-    /// stop the work.
     private func foldedQueueBar(_ task: TransferTask) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: task.direction == .local ? "square.and.arrow.up" : "square.and.arrow.down")
-                .font(.caption2).foregroundStyle(.secondary)
-            Button { locateTransfer(task) } label: {
-                Text(task.summary).font(.caption).lineLimit(1).truncationMode(.middle)
+        let queue = TransferQueuePresentation(task: task, directoryRun: files.directoryRun)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                queueTarget(queue, identifier: "queue-target-folded")
+                Spacer(minLength: 4)
+                queueMetrics(queue, folded: true)
+                queueDetails(queue, identifier: "queue-details-folded")
+                foldedQueueActions(task)
             }
-            .buttonStyle(.plain)
-            .help(L("\(task.summary)\n目标 \(task.destinationPath)"))
-            .accessibilityIdentifier("queue-target-folded")
-            if task.isRunning, let file = task.progressFile,
-               let bytes = file.bytes, let total = file.total, total > 0 {
-                Text("\(Int((Double(min(bytes, total)) / Double(total) * 100).rounded()))%")
-                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-            } else {
-                Text(task.stateLabel).font(.caption2).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    queueTarget(queue, identifier: "queue-target-folded")
+                    Spacer(minLength: 4)
+                    queueDetails(queue, identifier: "queue-details-folded")
+                    RegionFoldButton(region: .queue, shown: false) { layout.set(.queue, shown: true) }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        queueMetrics(queue, folded: true)
+                        Spacer(minLength: 4)
+                        foldedQueueActions(task, includeFold: false)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) { queueMetrics(queue, folded: true) }
+                        HStack(spacing: 8) { foldedQueueActions(task, includeFold: false) }
+                    }
+                }
             }
-            TerminalTransferDetailsButton(task: task, identifier: "queue-details-folded")
-            Spacer(minLength: 4)
-            foldedResumeButton(task)
-            if files.transferring {
-                Button(files.stopping ? L("正在取消…") : L("取消")) { files.cancelTransfer() }
-                    .buttonStyle(.borderless).font(.caption2)
-                    .disabled(files.stopping)
-                    .accessibilityIdentifier("file-cancel-transfer-folded")
-            }
-            RegionFoldButton(region: .queue, shown: false) { layout.set(.queue, shown: true) }
         }
+        .font(.caption2)
         .padding(.horizontal, 8).padding(.vertical, 3)
+        .id(task.id)
         .accessibilityIdentifier("queue-bar-folded")
     }
 
+    @ViewBuilder private func foldedQueueActions(_ task: TransferTask, includeFold: Bool = true) -> some View {
+        foldedResumeButton(task)
+        if files.transferring {
+            Button(files.stopping ? L("正在取消…") : L("取消")) {
+                if files.task?.id == task.id { files.cancelTransfer() }
+            }
+            .buttonStyle(.borderless)
+            .disabled(files.stopping)
+            .accessibilityIdentifier("file-cancel-transfer-folded")
+        }
+        if includeFold {
+            RegionFoldButton(region: .queue, shown: false) { layout.set(.queue, shown: true) }
+        }
+    }
+
     private func locateTransfer(_ task: TransferTask) {
-        session.focus()
+        guard files.task?.id == task.id, workspace.terminal?.id == session.id else { return }
+        transferIssueToLocate = task.id
     }
 
     private var statusBar: some View {
@@ -1436,16 +1511,28 @@ struct TerminalFilesView: View {
 struct TerminalTransferDetailsButton: View {
     let task: TransferTask
     let identifier: String
+    var queue: TransferQueuePresentation? = nil
+    var stopping = false
+    var locatingIssue: Binding<Bool> = .constant(false)
     @State private var showingDetails = false
 
     var body: some View {
+        let presentation = queue ?? TransferQueuePresentation(task: task)
         HStack(spacing: 5) {
             Button(L("详情"), systemImage: "info.circle") { showingDetails.toggle() }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
-                .help(L("\(task.summary)\n目标 \(task.destinationPath)"))
+                .help(presentation.help)
                 .accessibilityIdentifier(identifier)
-                .popover(isPresented: $showingDetails) { details }
+                .popover(isPresented: Binding(
+                    get: { showingDetails || locatingIssue.wrappedValue },
+                    set: {
+                        if !$0 {
+                            showingDetails = false
+                            locatingIssue.wrappedValue = false
+                        }
+                    }
+                )) { details(presentation).id(task.id) }
             if let url = task.localDestinationURL {
                 Button(L("在 Finder 中显示"), systemImage: "folder") {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -1459,18 +1546,25 @@ struct TerminalTransferDetailsButton: View {
         .font(.caption)
     }
 
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 7) {
+    private func details(_ presentation: TransferQueuePresentation) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             Text(task.fileName).font(.headline).textSelection(.enabled)
+                .lineLimit(2).truncationMode(.middle).help(task.fileName)
                 .accessibilityIdentifier(identifier + "-file")
-            Text(task.label + " · " + task.endpointRoute)
+            Text(L("\(task.label) · \(task.endpointRoute)"))
+                .lineLimit(1).truncationMode(.middle).help(task.endpointRoute)
                 .accessibilityIdentifier(identifier + "-route")
-            Text(task.stateLabel).foregroundStyle(.secondary)
+            let state = stopping ? L("正在取消…") : task.stateLabel
+            Text(L("\(state) · \(presentation.completedLabel) · \(presentation.attentionLabel)"))
+                .foregroundStyle(.secondary)
             Text(L("目标")).font(.caption).foregroundStyle(.secondary)
             Text(task.destinationPath).font(.system(.body, design: .monospaced)).textSelection(.enabled)
+                .lineLimit(2).truncationMode(.middle).help(task.destinationPath)
                 .accessibilityIdentifier(identifier + "-destination-path")
+            TransferQueueRows(queue: presentation, identifier: identifier, locatingIssue: locatingIssue.wrappedValue)
+                .frame(maxHeight: 295, alignment: .topLeading)
         }
-        .frame(width: 350, alignment: .leading)
+        .frame(width: 375, alignment: .leading)
         .padding(12)
     }
 }
