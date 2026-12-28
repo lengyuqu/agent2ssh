@@ -434,21 +434,21 @@ struct MainWindow: View {
         lifecycle?.showMainWindow()
         if request.openTerminal, let session = source.terminal {
             session.focus()
-            // Closing the wizard can reset the main window's responder after
-            // the terminal view mounts. Wait for activation and the first layout
-            // to settle, without taking focus back from another field or pane.
+            // AppKit may close the presenting window after the terminal mounts.
+            // Register the intended responder even if the app is still activating.
             Task { @MainActor [weak source, weak session] in
-                for _ in 0..<12 {
+                for _ in 0..<10 {
                     do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
                     guard let source, let session, source.isPresentedService,
                           source.hostReveal?.id == request.id, source.tabs.displayed,
                           source.terminal === session, !session.isClosed,
                           !source.isCommandPaletteOpen else { return }
-                    guard let window = session.view.window, window.isKeyWindow else { continue }
+                    guard let window = session.view.window, window.isVisible else { continue }
                     guard window.attachedSheet == nil, NSApp.modalWindow == nil else { return }
                     let responder = window.firstResponder
                     if responder === session.view { continue }
-                    guard responder == nil || responder === window || responder === window.contentView else { return }
+                    guard !(responder is NSTextInputClient), !(responder is NSControl),
+                          !(responder is TerminalInputView) else { return }
                     session.focus()
                 }
             }
