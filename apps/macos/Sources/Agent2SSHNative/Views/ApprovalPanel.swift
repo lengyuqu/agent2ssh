@@ -1162,11 +1162,10 @@ struct ApprovalPanel: View {
             let scope = SharedTaskServiceScope(workspace)
             Button(L("查看相关审计")) {
                 let origin = entry.origin
-                let reference = AgentOperationReference(kind: .approval, id: origin.requestID,
-                    service: origin.service, host: origin.host, source: origin.source)
-                openAudit(AuditPrefill(host: origin.host, source: origin.source, origin: reference, originScope: scope))
+                openAudit(AuditPrefill(host: origin.host, source: origin.source,
+                                       origin: origin.reference, originScope: scope))
             }
-                .accessibilityIdentifier("approval-decision-issue-audit")
+            .accessibilityIdentifier("approval-decision-issue-audit")
         }
         switch entry.outcome {
         case .unknown:
