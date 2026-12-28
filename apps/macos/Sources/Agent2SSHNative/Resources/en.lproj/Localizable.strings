@@ -5537,3 +5537,7 @@
 "行号" = "Line Number";
 "请输入 1 至 %@ 之间的行号。" = "Enter a line number from 1 to %@.";
 "跳转到行" = "Go to Line";
+"前进" = "Forward";
+"复制目录路径" = "Copy Folder Path";
+"目录层级" = "Parent Folders";
+"返回已加载目录" = "Return to Listed Folder";
