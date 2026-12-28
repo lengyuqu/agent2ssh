@@ -132,9 +132,11 @@ import Testing
 
 @MainActor @Test func macFix05SplitHeaderHoverNeverResizesPaneOrPTY() throws {
     let source = try repairSource("Views/TerminalSplitView.swift")
-    #expect(source.contains("grouped && layout.headerShown(for: session.id)"),
-            "headerShown 必须移除 || hovering，避免悬停改变终端高度")
-    #expect(!source.contains("layout.headerShown(for: session.id) || hovering"))
+    let declaration = try #require(source.range(of: "private var headerShown: Bool {"))
+    let condition = source[declaration.upperBound...].prefix(while: { $0 != "}" })
+    #expect(condition.contains("grouped") && condition.contains("layout.mode != .focus"))
+    #expect(condition.contains("layout.headerShown(for: session.id)"))
+    #expect(!condition.contains("hovering"), "悬停不能改变分屏标题及终端高度")
     #expect(source.contains(".overlay(alignment: .topTrailing)"))
     #expect(source.contains("pane-hover-capsule-"))
     #expect(source.contains("close-pane-\\(session.host)-\\(session.number)"))
