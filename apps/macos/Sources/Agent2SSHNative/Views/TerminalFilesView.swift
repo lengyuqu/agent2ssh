@@ -14,6 +14,7 @@ struct TerminalFilesView: View {
     @State private var deleting: DeleteAction?
     @State private var replacing: FileTransferPlan?
     @State private var newName = ""
+    @State private var roomyPathToolbars: Set<FileSide> = []
     /// Which side's list last took keyboard focus. Space only previews while a
     /// list holds focus, so the terminal, a path box, the filter field and an
     /// input method's composition all keep their own space bar.
@@ -652,29 +653,7 @@ struct TerminalFilesView: View {
             }
             .buttonStyle(.borderless)
             .padding(.horizontal, 8).padding(.vertical, 4)
-            HStack(spacing: 6) {
-                Button(L("后退"), systemImage: "chevron.left") {
-                    if let previous = browser.history.last { files.navigate(side, previous, back: true) }
-                }.disabled(browser.history.isEmpty || !sideEnabled)
-                Button(L("上一级"), systemImage: "arrow.up") {
-                    files.navigate(side, FilePath.parent(browser.path))
-                }.disabled(browser.path == "/" || !browser.hasListing || !sideEnabled)
-                    .accessibilityIdentifier("file-\(side.rawValue)-up")
-                TextField(side == .local ? L("本机绝对路径") : L("远端绝对路径"), text: $browser.draft)
-                    .font(.system(.caption, design: .monospaced))
-                    .accessibilityIdentifier("file-\(side.rawValue)-path")
-                    .onSubmit { if !hasPrompt { files.navigate(side, browser.draft) } }
-                    .disabled(!sideEnabled || hasPrompt)
-                Button(L("前往目录"), systemImage: "arrow.right") { files.navigate(side, browser.draft) }
-                    .disabled(!sideEnabled || hasPrompt).accessibilityIdentifier("file-\(side.rawValue)-go")
-                Button(L("刷新"), systemImage: "arrow.clockwise") { files.navigate(side, browser.path) }
-                    .disabled(!sideEnabled)
-                    .accessibilityIdentifier("file-\(side.rawValue)-refresh")
-                actions(side, browser: browser, enabled: sideEnabled && browser.settled)
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .padding(.horizontal, 8).padding(.bottom, 4)
+            pathToolbar(side, browser: browser, sideEnabled: sideEnabled)
             if let error = browser.error {
                 // A policy refusal is explained once, in the empty state below,
                 // with no retry button — retrying cannot change it. An I/O
@@ -732,6 +711,10 @@ struct TerminalFilesView: View {
                 }
             }
         }
+        .onGeometryChange(for: Bool.self, of: { $0.size.width >= 350 }) { roomy in
+            if roomy { roomyPathToolbars.insert(side) }
+            else { roomyPathToolbars.remove(side) }
+        }
         .overlay {
             if dropTargetSide == side {
                 RoundedRectangle(cornerRadius: 4)
@@ -750,6 +733,51 @@ struct TerminalFilesView: View {
                     else if dropTargetSide == side { dropTargetSide = nil }
                 }),
             onDrop: { data in handleDrop(data, targetSide: side) }))
+    }
+
+    private func pathToolbar(_ side: FileSide, browser: FileBrowser, sideEnabled: Bool) -> some View {
+        @Bindable var browser = browser
+        let roomyToolbar = roomyPathToolbars.contains(side)
+        let canNavigate = sideEnabled && !hasPrompt
+        let parent = browser.directoryAncestors.last
+        return HStack(spacing: 6) {
+            Button(L("后退"), systemImage: "chevron.left") { files.goBack(side) }
+                .disabled(browser.history.isEmpty || !canNavigate)
+                .help(L("后退"))
+                .accessibilityIdentifier("file-\(side.rawValue)-back")
+            if roomyToolbar { forwardButton(side, browser: browser, enabled: canNavigate) }
+            Button(L("上一级"), systemImage: "arrow.up") {
+                if let parent { files.navigate(side, parent) }
+            }
+            .disabled(parent == nil || !canNavigate)
+            .help(L("上一级"))
+            .accessibilityIdentifier("file-\(side.rawValue)-up")
+            TextField(side == .local ? L("本机绝对路径") : L("远端绝对路径"), text: $browser.draft)
+                .font(.system(.caption, design: .monospaced))
+                .help(browser.loadedAbsolutePath.map { L("列表目录 \($0)") } ?? L("目录路径"))
+                .accessibilityIdentifier("file-\(side.rawValue)-path")
+                .onSubmit { if canNavigate { files.submitPath(side) } }
+                .onKeyPress(.escape) {
+                    guard canNavigate, browser.hasListing, browser.hasPathDraft,
+                          !NativeKeyboardInput.hasMarkedText(NSApp.keyWindow?.firstResponder) else { return .ignored }
+                    browser.returnToListedDirectory()
+                    return .handled
+                }
+                .disabled(!canNavigate)
+            if roomyToolbar && browser.hasListing && browser.hasPathDraft {
+                returnToDirectoryButton(side, browser: browser, enabled: canNavigate)
+            }
+            Button(L("前往目录"), systemImage: "arrow.right") { files.submitPath(side) }
+                .disabled(!canNavigate).accessibilityIdentifier("file-\(side.rawValue)-go")
+            Button(L("刷新"), systemImage: "arrow.clockwise") { files.refresh(side) }
+                .disabled(!canNavigate || browser.loading)
+                .accessibilityIdentifier("file-\(side.rawValue)-refresh")
+            actions(side, browser: browser, enabled: sideEnabled && browser.settled,
+                    canNavigate: canNavigate, compactToolbar: !roomyToolbar)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 8).padding(.bottom, 4)
     }
 
     private func unavailableState(_ side: FileSide, error: String, browser: FileBrowser) -> some View {
@@ -794,8 +822,48 @@ struct TerminalFilesView: View {
         .accessibilityIdentifier("file-\(side.rawValue)-empty")
     }
 
-    private func actions(_ side: FileSide, browser: FileBrowser, enabled: Bool) -> some View {
-        Menu {
+    private func forwardButton(_ side: FileSide, browser: FileBrowser, enabled: Bool) -> some View {
+        Button(L("前进"), systemImage: "chevron.right") { files.goForward(side) }
+            .disabled(!enabled || browser.forwardHistory.isEmpty)
+            .help(L("前进"))
+            .accessibilityIdentifier("file-\(side.rawValue)-forward")
+    }
+
+    private func returnToDirectoryButton(_ side: FileSide, browser: FileBrowser, enabled: Bool) -> some View {
+        Button(L("返回已加载目录"), systemImage: "arrow.uturn.backward") { browser.returnToListedDirectory() }
+            .disabled(!enabled || !browser.hasListing || !browser.hasPathDraft)
+            .help(L("返回已加载目录"))
+            .accessibilityIdentifier("file-\(side.rawValue)-return-to-directory")
+    }
+
+    private func actions(_ side: FileSide, browser: FileBrowser, enabled: Bool,
+                         canNavigate: Bool, compactToolbar: Bool) -> some View {
+        let listedPath = browser.loadedAbsolutePath
+        let ancestors = browser.directoryAncestors
+        return Menu {
+            if compactToolbar {
+                forwardButton(side, browser: browser, enabled: canNavigate)
+                returnToDirectoryButton(side, browser: browser, enabled: canNavigate)
+            }
+            Menu(L("目录层级")) {
+                ForEach(Array(ancestors.enumerated()), id: \.offset) { depth, destination in
+                    Button(destination) {
+                        guard let listedPath, browser.loadedAbsolutePath?.utf8.elementsEqual(listedPath.utf8) == true else { return }
+                        files.navigate(side, destination)
+                    }
+                    .accessibilityIdentifier("file-\(side.rawValue)-ancestor-\(depth)")
+                }
+            }
+            .disabled(!canNavigate || ancestors.isEmpty)
+            .accessibilityIdentifier("file-\(side.rawValue)-ancestors")
+            Button(L("复制目录路径"), systemImage: "doc.on.doc") {
+                guard let path = browser.loadedAbsolutePath else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(path, forType: .string)
+            }
+            .disabled(listedPath == nil)
+            .accessibilityIdentifier("file-\(side.rawValue)-copy-directory-path")
+            Divider()
             Button(L("新建目录…"), systemImage: "folder.badge.plus") { name(side, browser: browser) }
                 .disabled(!enabled || !browser.hasListing || hasPrompt || files.running)
                 .accessibilityIdentifier("file-\(side.rawValue)-mkdir")
