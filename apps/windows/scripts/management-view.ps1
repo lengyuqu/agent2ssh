@@ -35,9 +35,15 @@ function Password([string]$id, [string]$value) {
     $field = @{}
     Wait-Review {
         $field.Editor = Get-Control $id
-        $field.Editor -and $field.Editor.Current.IsEnabled -and !$field.Editor.Current.IsOffscreen
+        $field.Editor -and $field.Editor.Current.IsEnabled
     } "Password editor unavailable: $id"
     $editor = $field.Editor
+    # Expanding key options can place the editor below the fold. Focus it
+    # first, then require that WinUI actually brought the field into view.
+    if ($editor.Current.IsOffscreen) {
+        $editor.SetFocus()
+        Wait-Review { !$editor.Current.IsOffscreen } "Password editor outside the form viewport: $id"
+    }
     $pattern = $null
     if ($editor.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
         try { $pattern.SetValue($value); return } catch {}
@@ -213,7 +219,9 @@ function Test-ManagementView {
     Select-Row HostList 'w6-locked-key *'
     Invoke-HostAction HostEdit
     Open-WuxHostExpander HostKeyOptions
+    Wait-Control HostPassphraseAction
     Select-Index HostPassphraseAction 1
+    Wait-Review { (Get-Control HostPassphrase).Current.IsEnabled } 'Private-key replacement editor did not open'
     Password HostPassphrase 'fixture-key-pass'
     Management-Submit 'Save persistent passphrase'
     Native-ExecProof 'w6-locked-key' 'w6-persistent'
