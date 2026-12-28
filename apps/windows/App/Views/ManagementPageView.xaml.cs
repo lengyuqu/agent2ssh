@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 
@@ -59,6 +60,18 @@ public sealed partial class ManagementPageView : UserControl
 
     internal void Bind(MainWindow main) => owner = main;
 
+    private void AgentSectionClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is ToggleButton { Tag: string target }) owner?.AgentSectionClick(target);
+    }
+
+    private void AgentRefreshClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string target }) owner?.AgentRefreshClick(target);
+    }
+
+    private void AgentMcpSearchChanged(object sender, TextChangedEventArgs e) => owner?.AgentMcpSearchChanged(sender, e);
+    private void AgentMcpUndetectedClick(object sender, RoutedEventArgs e) => owner?.AgentMcpUndetectedClick(sender, e);
     private void AgentMcpSelectionChanged(object sender, SelectionChangedEventArgs e) => owner?.AgentMcpSelectionChanged(sender, e);
     private void AgentPaneLoaded(object sender, RoutedEventArgs e) => owner?.AgentPaneLoaded(sender, e);
     private void AgentSkillSelectionChanged(object sender, SelectionChangedEventArgs e) => owner?.AgentSkillSelectionChanged(sender, e);
@@ -103,6 +116,7 @@ public sealed partial class ManagementPageView : UserControl
     private void RefreshRecordings(object sender, RoutedEventArgs e) => owner?.RefreshRecordings(sender, e);
     private void RememberPassphrase(object sender, RoutedEventArgs e) => owner?.RememberPassphrase(sender, e);
     private void RemoveCli(object sender, RoutedEventArgs e) => owner?.RemoveCli(sender, e);
+    private void RebindMcp(object sender, RoutedEventArgs e) => owner?.RebindMcp(sender, e);
     private void RemoveMcp(object sender, RoutedEventArgs e) => owner?.RemoveMcp(sender, e);
     private void RemoveSkill(object sender, RoutedEventArgs e) => owner?.RemoveSkill(sender, e);
     private void ReplayRecording(object sender, RoutedEventArgs e) => owner?.ReplayRecording(sender, e);

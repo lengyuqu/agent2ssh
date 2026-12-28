@@ -398,75 +398,162 @@
                         </ScrollViewer>
                     </PivotItem>
                     <PivotItem x:Name="AgentPane" x:FieldModifier="internal" Header="Agent 集成" Loaded="AgentPaneLoaded">
-                        <ScrollViewer>
-                            <StackPanel Margin="12,8,16,20" Spacing="12" MaxWidth="860" HorizontalAlignment="Stretch">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <Grid Margin="12,8,16,8" ColumnSpacing="8" MaxWidth="860">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <ToggleButton x:Name="AgentMcpTab" x:FieldModifier="internal" Tag="mcp" Click="AgentSectionClick"
+                                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,8" IsChecked="True"
+                                              AutomationProperties.AutomationId="AgentMcpTab" AutomationProperties.Name="MCP 客户端">
+                                    <TextBlock Text="MCP 客户端" TextWrapping="Wrap" TextAlignment="Center"/>
+                                </ToggleButton>
+                                <ToggleButton Grid.Column="1" x:Name="AgentCliTab" x:FieldModifier="internal" Tag="cli" Click="AgentSectionClick"
+                                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,8"
+                                              AutomationProperties.AutomationId="AgentCliTab" AutomationProperties.Name="命令行工具">
+                                    <TextBlock Text="命令行工具" TextWrapping="Wrap" TextAlignment="Center"/>
+                                </ToggleButton>
+                                <ToggleButton Grid.Column="2" x:Name="AgentSkillTab" x:FieldModifier="internal" Tag="skills" Click="AgentSectionClick"
+                                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Padding="6,8"
+                                              AutomationProperties.AutomationId="AgentSkillTab" AutomationProperties.Name="Skills">
+                                    <TextBlock Text="Skills" TextWrapping="Wrap" TextAlignment="Center"/>
+                                </ToggleButton>
+                            </Grid>
+                            <ScrollViewer Grid.Row="1" x:Name="AgentSectionScroll" x:FieldModifier="internal"
+                                          HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+                              <StackPanel Margin="12,4,16,20" Spacing="12" MaxWidth="860" HorizontalAlignment="Stretch">
                                 <TextBlock x:Name="AgentStatus" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
                                            AutomationProperties.AutomationId="AgentStatus"
                                            AutomationProperties.LiveSetting="Polite"/>
-                                <Border Style="{StaticResource SectionCardStyle}">
+                                <Border x:Name="AgentMcpCard" x:FieldModifier="internal" Style="{StaticResource SectionCardStyle}">
                                     <StackPanel x:Name="AgentMcpBlock" x:FieldModifier="internal" Spacing="8">
-                                        <TextBlock Text="MCP 客户端" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="MCP 客户端" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"
+                                                       VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                            <Button Grid.Column="1" x:Name="AgentMcpRefresh" x:FieldModifier="internal" Content="刷新" Tag="mcp" Click="AgentRefreshClick"
+                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentMcpRefresh" AutomationProperties.Name="刷新 MCP 客户端"/>
+                                        </Grid>
                                         <TextBlock Text="把 agent2ssh 注册进本机 AI 客户端。写入前会备份，重复配置不会重复写入。"
                                                    FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
-                                        <ListView x:Name="AgentMcpList" x:FieldModifier="internal" SelectionMode="Single" MaxHeight="140"
+                                        <TextBox x:Name="AgentMcpSearch" x:FieldModifier="internal" PlaceholderText="搜索客户端名称或 ID"
+                                                 TextChanged="AgentMcpSearchChanged" AutomationProperties.AutomationId="AgentMcpSearch"
+                                                 AutomationProperties.Name="搜索 MCP 客户端"/>
+                                        <ToggleButton x:Name="AgentMcpUndetected" x:FieldModifier="internal" Click="AgentMcpUndetectedClick"
+                                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Visibility="Collapsed"
+                                                      AutomationProperties.AutomationId="AgentMcpUndetected">
+                                            <TextBlock x:Name="AgentMcpUndetectedLabel" x:FieldModifier="internal" TextWrapping="Wrap"/>
+                                        </ToggleButton>
+                                        <TextBlock x:Name="AgentMcpEmpty" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}"
+                                                   TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="AgentMcpEmpty"/>
+                                        <ListView x:Name="AgentMcpList" x:FieldModifier="internal" SelectionMode="Single" MinHeight="40" MaxHeight="320"
+                                                  ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                   SelectionChanged="AgentMcpSelectionChanged"
                                                   AutomationProperties.AutomationId="AgentMcpList"
                                                   AutomationProperties.Name="MCP 客户端列表"/>
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <Button x:Name="AgentMcpInstall" x:FieldModifier="internal" Content="配置…" Style="{StaticResource PrimaryButtonStyle}" Click="InstallMcp"
-                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentMcpInstall"/>
+                                        <TextBlock x:Name="AgentMcpTarget" x:FieldModifier="internal" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <VariableSizedWrapGrid Orientation="Horizontal">
+                                            <Button x:Name="AgentMcpInstall" x:FieldModifier="internal" Content="配置 MCP…" Style="{StaticResource PrimaryButtonStyle}" Click="InstallMcp"
+                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpInstall"/>
+                                            <Button x:Name="AgentMcpRebind" x:FieldModifier="internal" Content="重新绑定…" Click="RebindMcp"
+                                                    IsEnabled="False" Visibility="Collapsed" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpRebind"/>
                                             <Button x:Name="AgentMcpRemove" x:FieldModifier="internal" Content="移除…" Style="{StaticResource DangerButtonStyle}" Click="RemoveMcp"
-                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentMcpRemove"/>
+                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpRemove"/>
                                             <Button x:Name="AgentMcpCopyCommand" x:FieldModifier="internal" Content="复制注册命令" Click="CopyMcpCommandClick"
-                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentMcpCopyCommand"
-                                                    ToolTipService.ToolTip="复制随包 CLI 的 integrate add 命令，不执行、不夹带密钥"/>
-                                        </StackPanel>
-                                        <TextBlock x:Name="AgentMcpDetail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11"
-                                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                                   AutomationProperties.AutomationId="AgentMcpDetail"/>
-                                        <TextBlock x:Name="AgentMcpRecommended" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11"
-                                                   Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
-                                                   AutomationProperties.AutomationId="AgentMcpRecommended"/>
+                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentMcpCopyCommand"
+                                                    ToolTipService.ToolTip="复制随包 CLI 的 MCP 注册命令"/>
+                                        </VariableSizedWrapGrid>
+                                        <TextBlock x:Name="AgentMcpDetail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text2Brush}"
+                                                   TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="AgentMcpDetail"/>
+                                        <TextBlock x:Name="AgentMcpRecommended" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text3Brush}"
+                                                   TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="AgentMcpRecommended"/>
                                     </StackPanel>
                                 </Border>
-                                <Border Style="{StaticResource SectionCardStyle}">
+                                <Border x:Name="AgentMcpTools" x:FieldModifier="internal" Style="{StaticResource SectionCardStyle}"
+                                        AutomationProperties.AutomationId="AgentMcpToolGroups">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="MCP 工具组" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                        <TextBlock FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True">
+                                            <Run Text="客户端的 tools/list 默认列出 core 组的 35 项工具。"/><LineBreak/>
+                                            <Run Text="core · 执行、文件、会话和连接"/><LineBreak/>
+                                            <Run Text="ops · 转发、剧本、片段和高级文件操作"/><LineBreak/>
+                                            <Run Text="admin · 主机、服务、审批、Webhook 和团队配置"/><LineBreak/>
+                                            <Run Text="rules · 脱敏、高亮和 SSH 算法偏好"/><LineBreak/>
+                                            <Run Text="diagnostics · 诊断、指标、健康状态和审计导出"/>
+                                        </TextBlock>
+                                        <TextBlock FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                                   Text="调用 ssh_load_tools 可在当前 MCP 会话中列出或加载可选组。用 AGENT2SSH_MCP_TOOLS=all 启动 MCP 服务可列出全部工具。每次调用仍受当前服务的授权策略约束。"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border x:Name="AgentSkillCard" x:FieldModifier="internal" Style="{StaticResource SectionCardStyle}" Visibility="Collapsed">
                                     <StackPanel x:Name="AgentSkillBlock" x:FieldModifier="internal" Spacing="8">
-                                        <TextBlock Text="Agent Skill" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="Skills" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="1" x:Name="AgentSkillRefresh" x:FieldModifier="internal" Content="刷新" Tag="skills" Click="AgentRefreshClick"
+                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentSkillRefresh" AutomationProperties.Name="刷新 Skills"/>
+                                        </Grid>
                                         <TextBlock Text="安装 agent2ssh skill 到各 harness。安装包含 SKILL.md 与全部 references。"
                                                    FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
-                                        <ListView x:Name="AgentSkillList" x:FieldModifier="internal" SelectionMode="Single" MaxHeight="140"
+                                        <ListView x:Name="AgentSkillList" x:FieldModifier="internal" SelectionMode="Single" MinHeight="40" MaxHeight="320"
+                                                  ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                   SelectionChanged="AgentSkillSelectionChanged"
                                                   AutomationProperties.AutomationId="AgentSkillList"
                                                   AutomationProperties.Name="Agent Skill harness 列表"/>
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <TextBlock x:Name="AgentSkillTarget" x:FieldModifier="internal" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <VariableSizedWrapGrid Orientation="Horizontal">
                                             <Button x:Name="AgentSkillInstall" x:FieldModifier="internal" Content="安装 / 更新" Style="{StaticResource PrimaryButtonStyle}" Click="InstallSkill"
-                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentSkillInstall"/>
+                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentSkillInstall"/>
                                             <Button x:Name="AgentSkillRemove" x:FieldModifier="internal" Content="卸载…" Style="{StaticResource DangerButtonStyle}" Click="RemoveSkill"
-                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentSkillRemove"/>
-                                        </StackPanel>
+                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentSkillRemove"/>
+                                        </VariableSizedWrapGrid>
                                         <TextBlock x:Name="AgentSkillDetail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11"
-                                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                                    AutomationProperties.AutomationId="AgentSkillDetail"/>
                                     </StackPanel>
                                 </Border>
-                                <Border Style="{StaticResource SectionCardStyle}">
+                                <Border x:Name="AgentCliCard" x:FieldModifier="internal" Style="{StaticResource SectionCardStyle}" Visibility="Collapsed">
                                     <StackPanel x:Name="AgentCliBlock" x:FieldModifier="internal" Spacing="8">
-                                        <TextBlock Text="CLI 路径" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="命令行工具" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"
+                                                       TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="1" x:Name="AgentCliRefresh" x:FieldModifier="internal" Content="刷新" Tag="cli" Click="AgentRefreshClick"
+                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentCliRefresh" AutomationProperties.Name="刷新命令行工具状态"/>
+                                        </Grid>
+                                        <TextBlock Text="把随包的 agent2ssh 加入当前用户的 PATH，即可在新打开的终端中直接运行。"
+                                                   FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
                                         <TextBlock x:Name="AgentCliState" x:FieldModifier="internal" FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
                                                    AutomationProperties.AutomationId="AgentCliState"/>
                                         <TextBlock x:Name="AgentCliPath" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11"
-                                                   Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                                   Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                                    AutomationProperties.AutomationId="AgentCliPath"/>
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <VariableSizedWrapGrid Orientation="Horizontal">
                                             <Button x:Name="AgentCliInstall" x:FieldModifier="internal" Content="加入 PATH…" Style="{StaticResource PrimaryButtonStyle}" Click="InstallCli"
-                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentCliInstall"/>
+                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentCliInstall"/>
                                             <Button x:Name="AgentCliRemove" x:FieldModifier="internal" Content="从 PATH 移除…" Style="{StaticResource DangerButtonStyle}" Click="RemoveCli"
-                                                    IsEnabled="False" AutomationProperties.AutomationId="AgentCliRemove"/>
-                                        </StackPanel>
+                                                    IsEnabled="False" Margin="0,0,8,6" AutomationProperties.AutomationId="AgentCliRemove"/>
+                                        </VariableSizedWrapGrid>
                                     </StackPanel>
                                 </Border>
-                            </StackPanel>
-                        </ScrollViewer>
+                              </StackPanel>
+                            </ScrollViewer>
+                        </Grid>
                     </PivotItem>
                 </Pivot>
     </Grid>

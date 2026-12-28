@@ -8,143 +8,299 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace Agent2SSHNative;
 
-/// <summary>
-/// PW12 / PW13. The Agent integration section: MCP client registration, the embedded skill for
-/// each harness, and the CLI PATH toggle.
-///
-/// Three separate capabilities gate the three blocks independently — `integrations.mcp`,
-/// `integrations.skills`, `cli.path` — so a daemon that has one shows that one and hides the rest
-/// rather than presenting controls that cannot work.
-/// </summary>
 public sealed partial class MainWindow
 {
-    private McpIntegration[] mcpIntegrations = [];
-    private SkillIntegration[] skillIntegrations = [];
-    private CliPathStatus? cliPath;
-    private bool agentBusy;
-    private string? agentNotice;
+    private sealed class AgentSection<T> where T : class?
+    {
+        private readonly T empty;
+        internal string Capability { get; }
+        internal T Value { get; set; }
+        internal bool Loaded { get; set; }
+        internal bool Loading { get; set; }
+        internal bool Writing { get; set; }
+        internal string? ReadError { get; set; }
+        internal string? Notice { get; set; }
+        internal string? RefreshReason { get; set; }
+        internal bool Busy => Loading || Writing;
+        internal bool CanWrite => Loaded && !Busy && RefreshReason == null && ReadError == null;
+
+        internal AgentSection(string capability, T empty)
+        {
+            this.empty = empty;
+            Capability = capability;
+            Value = empty;
+        }
+
+        internal void Reset()
+        {
+            Value = empty;
+            Loaded = Loading = Writing = false;
+            ReadError = Notice = RefreshReason = null;
+        }
+    }
+
+    private readonly AgentSection<McpIntegration[]> agentMcp = new("integrations.mcp", []);
+    private readonly AgentSection<SkillIntegration[]> agentSkills = new("integrations.skills", []);
+    private readonly AgentSection<CliPathStatus?> agentCli = new("cli.path", null);
+    private DaemonClient? agentSource;
+    private string agentSection = "mcp";
+    private bool paintingAgentIntegration;
 
     private void ResetAgentIntegration()
     {
-        mcpIntegrations = [];
-        skillIntegrations = [];
-        cliPath = null;
-        agentBusy = false;
-        agentNotice = null;
+        agentSource = null;
+        agentMcp.Reset();
+        agentSkills.Reset();
+        agentCli.Reset();
         if (closed || AgentStatus == null) return;
-        AgentMcpList.ItemsSource = null;
-        AgentSkillList.ItemsSource = null;
+        AgentMcpList.SelectedItem = null;
+        AgentSkillList.SelectedItem = null;
         PaintAgentIntegration();
     }
 
+    private bool IsCurrentAgentSource(DaemonClient source) =>
+        !closed && client == source && agentSource == source;
+
+    private void SelectAgentSection(string target)
+    {
+        if (target is not ("mcp" or "cli" or "skills")) return;
+        bool changed = agentSection != target;
+        agentSection = target;
+        PaintAgentIntegration();
+        if (changed && ManagementPageViewHost.AgentSectionScroll.IsLoaded)
+            ManagementPageViewHost.AgentSectionScroll.ChangeView(null, 0, null, true);
+    }
+
+    internal void AgentSectionClick(string target) => SelectAgentSection(target);
     internal void AgentPaneLoaded(object sender, RoutedEventArgs e) => PaintAgentIntegration();
+    internal void AgentMcpSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintAgentIntegration();
+    internal void AgentSkillSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintAgentIntegration();
+    internal void AgentMcpSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        var view = ManagementPageViewHost;
+        if (view.AgentMcpList != null) view.AgentMcpList.SelectedItem = null;
+        PaintAgentIntegration();
+    }
+    internal void AgentMcpUndetectedClick(object sender, RoutedEventArgs e) => PaintAgentIntegration();
+
+    private void PrepareAgentSource(DaemonClient source)
+    {
+        if (agentSource == source) return;
+        ResetAgentIntegration();
+        agentSource = source;
+    }
 
     private async Task LoadAgentIntegration(DaemonClient source)
     {
+        if (closed || client != source) return;
+        PrepareAgentSource(source);
+        await Task.WhenAll(RefreshAgentSection(source, "mcp"), RefreshAgentSection(source, "cli"),
+            RefreshAgentSection(source, "skills"));
+        if (IsCurrentAgentSource(source)) PaintAgentIntegration();
+    }
+
+    internal async void AgentRefreshClick(string target)
+    {
+        if (closed || client is not { } source) return;
+        PrepareAgentSource(source);
+        await RefreshAgentSection(source, target);
+    }
+
+    private Task RefreshAgentSection(DaemonClient source, string target) => target switch
+    {
+        "mcp" => ReadAgentSection(source, agentMcp, source.McpIntegrations),
+        "cli" => ReadAgentSection<CliPathStatus?>(source, agentCli, async ct => await source.CliPath(ct)),
+        "skills" => ReadAgentSection(source, agentSkills, source.Skills),
+        _ => Task.CompletedTask,
+    };
+
+    private async Task ReadAgentSection<T>(DaemonClient source, AgentSection<T> section, Func<CancellationToken, Task<T>> read)
+        where T : class?
+    {
+        if (!IsCurrentAgentSource(source) || !source.Supports(section.Capability) || section.Busy) return;
+        section.Loading = true;
+        section.ReadError = null;
+        PaintAgentIntegration();
         try
         {
-            if (source.Supports("integrations.mcp"))
-                mcpIntegrations = await source.McpIntegrations(CancellationToken.None);
-            if (source.Supports("integrations.skills"))
-                skillIntegrations = await source.Skills(CancellationToken.None);
-            if (source.Supports("cli.path"))
-                cliPath = await source.CliPath(CancellationToken.None);
-            if (closed || client != source) return;
-            agentNotice = null;
+            var result = await read(CancellationToken.None);
+            if (!IsCurrentAgentSource(source)) return;
+            section.Value = result;
+            section.Loaded = true;
+            section.Notice = null;
+            section.RefreshReason = null;
         }
         catch (Exception error)
         {
-            if (!closed && client == source) agentNotice = $"读取 Agent 集成失败 · {error.Message}";
+            if (IsCurrentAgentSource(source)) section.ReadError = $"读取失败 · {error.Message}";
         }
-        if (!closed) PaintAgentIntegration();
+        finally
+        {
+            if (IsCurrentAgentSource(source))
+            {
+                section.Loading = false;
+                PaintAgentIntegration();
+            }
+        }
+    }
+
+    private static string DescribeAgentSection<T>(DaemonClient? source, AgentSection<T> section, string state) where T : class?
+    {
+        if (source == null) return "尚未连接本地 daemon";
+        if (!source.Supports(section.Capability)) return $"当前 daemon 不支持此功能（{section.Capability}）";
+        if (section.Loading) return "正在读取…";
+        if (section.Writing) return "正在应用更改…";
+        return section.ReadError ?? section.RefreshReason ?? section.Notice ??
+            (section.Loaded ? state : "等待获取状态，可点击刷新。");
     }
 
     private void PaintAgentIntegration()
     {
-        if (AgentStatus == null) return;
-        bool mcp = client?.Supports("integrations.mcp") == true;
-        bool skills = client?.Supports("integrations.skills") == true;
-        bool cli = client?.Supports("cli.path") == true;
-
-        AgentMcpBlock.Visibility = mcp ? Visibility.Visible : Visibility.Collapsed;
-        AgentSkillBlock.Visibility = skills ? Visibility.Visible : Visibility.Collapsed;
-        AgentCliBlock.Visibility = cli ? Visibility.Visible : Visibility.Collapsed;
-
-        var selectedMcpId = (AgentMcpList.SelectedItem as McpIntegration)?.Id;
-        var orderedMcp = mcpIntegrations.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
-        if (AgentMcpList.ItemsSource is not McpIntegration[] currentMcp || !currentMcp.SequenceEqual(orderedMcp))
+        if (closed || AgentStatus == null || paintingAgentIntegration) return;
+        paintingAgentIntegration = true;
+        try
         {
-            AgentMcpList.ItemsSource = orderedMcp;
-            if (selectedMcpId != null)
-                AgentMcpList.SelectedItem = orderedMcp.FirstOrDefault(item => item.Id == selectedMcpId);
+            var view = ManagementPageViewHost;
+            bool mcp = agentSection == "mcp", skills = agentSection == "skills", cli = agentSection == "cli";
+            view.AgentMcpTab.IsChecked = mcp;
+            view.AgentSkillTab.IsChecked = skills;
+            view.AgentCliTab.IsChecked = cli;
+            view.AgentMcpCard.Visibility = mcp ? Visibility.Visible : Visibility.Collapsed;
+            view.AgentMcpTools.Visibility = mcp ? Visibility.Visible : Visibility.Collapsed;
+            view.AgentSkillCard.Visibility = skills ? Visibility.Visible : Visibility.Collapsed;
+            view.AgentCliCard.Visibility = cli ? Visibility.Visible : Visibility.Collapsed;
+            var source = client;
+            view.AgentMcpRefresh.IsEnabled = source?.Supports(agentMcp.Capability) == true && !agentMcp.Busy;
+            view.AgentSkillRefresh.IsEnabled = source?.Supports(agentSkills.Capability) == true && !agentSkills.Busy;
+            view.AgentCliRefresh.IsEnabled = source?.Supports(agentCli.Capability) == true && !agentCli.Busy;
+            int mcpCount = agentMcp.Value.Length;
+            int skillCount = agentSkills.Value.Length;
+            ShowText(AgentStatus, agentSection switch
+            {
+                "cli" => DescribeAgentSection(source, agentCli, "命令行工具状态已读取"),
+                "skills" => DescribeAgentSection(source, agentSkills,
+                    skillCount == 0 ? "daemon 没有返回任何 Skill 目标。" : $"{skillCount} 个 Skill 目标"),
+                _ => DescribeAgentSection(source, agentMcp,
+                    mcpCount == 0 ? "daemon 没有返回任何 MCP 客户端。" : $"{mcpCount} 个 MCP 客户端"),
+            });
+            PaintAgentMcp(source);
+            PaintAgentSkills(source);
+            PaintAgentCli(source);
         }
-        if (AgentSkillList.ItemsSource is not SkillIntegration[] currentSkill || !currentSkill.SequenceEqual(skillIntegrations))
-            AgentSkillList.ItemsSource = skillIntegrations.OrderBy(item => item.Name, StringComparer.Ordinal).ToArray();
-
-        AgentMcpInstall.IsEnabled = mcp && !agentBusy && AgentMcpList.SelectedItem is McpIntegration;
-        AgentMcpRemove.IsEnabled = mcp && !agentBusy && AgentMcpList.SelectedItem is McpIntegration { Configured: true };
-        AgentMcpCopyCommand.IsEnabled = mcp && !agentBusy && AgentMcpList.SelectedItem is McpIntegration;
-        AgentSkillInstall.IsEnabled = skills && !agentBusy && AgentSkillList.SelectedItem is SkillIntegration { Detected: true };
-        AgentSkillRemove.IsEnabled = skills && !agentBusy && AgentSkillList.SelectedItem is SkillIntegration { Installed: true };
-        AgentCliInstall.IsEnabled = cli && !agentBusy && cliPath?.Installed != true;
-        AgentCliRemove.IsEnabled = cli && !agentBusy && cliPath?.Installed == true;
-
-        AgentCliState.Text = cliPath == null
-            ? (cli ? "读取 CLI 状态…" : "当前 daemon 没有 CLI 路径接口")
-            : $"{cliPath.State}{(cliPath.NeedsRestart ? " · 需重开终端" : "")}";
-        AgentCliPath.Text = cliPath == null ? "" : $"{cliPath.ShellConfigPath}  ←  {cliPath.PathEntry}";
-
-        var missing = new[] { ("MCP 客户端", mcp), ("Agent Skill", skills), ("CLI 路径", cli) }
-            .Where(item => !item.Item2).Select(item => item.Item1).ToArray();
-        AgentStatus.Text = agentNotice ?? (missing.Length == 3
-            ? "当前 daemon 没有 Agent 集成接口"
-            : missing.Length > 0
-                ? $"不可用：{string.Join("、", missing)}（daemon 未声明对应能力）"
-                : $"{mcpIntegrations.Length} 个 MCP 客户端 · {skillIntegrations.Length} 个 harness · CLI {cliPath?.State ?? "未知"}");
-        AgentMcpDetail.Text = AgentMcpList.SelectedItem is McpIntegration mcpItem
-            ? $"配置文件 {mcpItem.ConfigPath}" + Environment.NewLine + $"状态 {mcpItem.State}" + Environment.NewLine + $"备份 {(mcpItem.BackupPath ?? "（原文件不存在，无原始备份；卸载只移除 agent2ssh 条目）")}"
-            : "";
-        if (AgentMcpList.SelectedItem is McpIntegration selectedMcp)
+        finally
         {
-            string cliPath = System.IO.Path.Combine(AppContext.BaseDirectory, "tools", "agent2ssh.exe");
-            string command = McpRegistrationModel.RegistrationCommand(cliPath, selectedMcp.Id);
-            AgentMcpRecommended.Text = McpRegistrationModel.DescribeRecommended(selectedMcp.RecommendedCommand) + Environment.NewLine +
-                $"注册命令（随包 CLI，PowerShell 引用；仅复制，不自动执行，不含密钥）：{command}";
+            paintingAgentIntegration = false;
         }
-        else
-        {
-            AgentMcpRecommended.Text = "";
-        }
-        ShowText(AgentMcpRecommended, AgentMcpRecommended.Text);
-        AutomationProperties.SetHelpText(AgentMcpDetail, AgentMcpDetail.Text);
-        AgentSkillDetail.Text = AgentSkillList.SelectedItem is SkillIntegration skill
-            ? $"版本 {skill.Version}\n安装路径 {skill.InstallPath ?? "（尚未安装）"}"
-            : "";
-        AutomationProperties.SetHelpText(AgentStatus, AgentStatus.Text);
-        AutomationProperties.SetHelpText(AgentCliState, AgentCliState.Text);
     }
 
-    internal void AgentMcpSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintAgentIntegration();
+    private void PaintAgentMcp(DaemonClient? source)
+    {
+        var view = ManagementPageViewHost;
+        bool expanded = view.AgentMcpUndetected.IsChecked == true;
+        var presentation = McpClientPresentation.Create(agentMcp.Value, view.AgentMcpSearch.Text, expanded);
+        var rows = presentation.Rows;
+        if (AgentMcpList.ItemsSource is not AgentMcpRow[] current || !current.SequenceEqual(rows))
+        {
+            string? selectedId = SelectedAgentMcp?.Id;
+            AgentMcpList.ItemsSource = rows;
+            AgentMcpList.SelectedItem = rows.FirstOrDefault(row => row.Client.Id == selectedId);
+        }
 
-    internal void AgentSkillSelectionChanged(object sender, SelectionChangedEventArgs e) => PaintAgentIntegration();
+        view.AgentMcpUndetected.Visibility = !presentation.IsSearching && presentation.UndetectedCount > 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        string foldText = $"{(expanded ? "收起" : "显示")}未检测到安装的客户端（{presentation.UndetectedCount}）";
+        view.AgentMcpUndetectedLabel.Text = foldText;
+        AutomationProperties.SetName(view.AgentMcpUndetected, foldText);
+        var empty = view.AgentMcpEmpty;
+        empty.Visibility = rows.Length == 0 && agentMcp.Value.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowText(empty, presentation.IsSearching ? "没有匹配的 MCP 客户端。" : "当前没有检测到安装或已配置的 MCP 客户端。");
+
+        var chosen = SelectedAgentMcp;
+        bool canWrite = CanWriteAgentSection(source, agentMcp);
+        bool canRebind = chosen is { Configured: true, NeedsRebind: false };
+        AgentMcpInstall.Content = chosen is { NeedsRebind: true } ? "重新绑定…"
+            : chosen is { Configured: true } ? "更新配置…" : "配置 MCP…";
+        AgentMcpInstall.IsEnabled = canWrite && chosen != null;
+        AgentMcpRemove.IsEnabled = canWrite && chosen is { Configured: true };
+        view.AgentMcpRebind.Visibility = canRebind ? Visibility.Visible : Visibility.Collapsed;
+        view.AgentMcpRebind.IsEnabled = canWrite && canRebind;
+        AgentMcpCopyCommand.IsEnabled = chosen != null && source != null && IsCurrentAgentSource(source) && !agentMcp.Busy;
+        ShowText(view.AgentMcpTarget, chosen is { } mcp ? $"{mcp.Name}（{mcp.Id}）" : "选择客户端以查看配置和操作");
+        ShowText(AgentMcpDetail, chosen == null ? "" : $"配置文件 {chosen.ConfigPath}\n" +
+            $"状态 {AgentMcpRow.Status(chosen)}\n备份 {chosen.BackupPath ?? "（原文件不存在，卸载只移除 agent2ssh 条目）"}");
+        ShowText(AgentMcpRecommended, chosen == null ? "" :
+            McpRegistrationModel.DescribeRecommended(chosen.RecommendedCommand) + "\n" +
+            $"注册命令（随包 CLI，PowerShell）\n{AgentMcpCommand(chosen)}");
+        AgentMcpDetail.Visibility = chosen != null ? Visibility.Visible : Visibility.Collapsed;
+        AgentMcpRecommended.Visibility = AgentMcpDetail.Visibility;
+    }
+
+    private McpIntegration? SelectedAgentMcp => (AgentMcpList.SelectedItem as AgentMcpRow)?.Client;
+
+    private void PaintAgentSkills(DaemonClient? source)
+    {
+        var ordered = agentSkills.Value.OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(item => item.HarnessId, StringComparer.Ordinal).ToArray();
+        if (AgentSkillList.ItemsSource is not SkillIntegration[] current || !current.SequenceEqual(ordered))
+        {
+            var selectedId = (AgentSkillList.SelectedItem as SkillIntegration)?.HarnessId;
+            AgentSkillList.ItemsSource = ordered;
+            AgentSkillList.SelectedItem = ordered.FirstOrDefault(item => item.HarnessId == selectedId);
+        }
+        var chosen = AgentSkillList.SelectedItem as SkillIntegration;
+        bool canWrite = CanWriteAgentSection(source, agentSkills);
+        AgentSkillInstall.Content = chosen is { Updatable: true } ? "更新 Skill…"
+            : chosen is { Installed: true } ? "重新安装…" : "安装 Skill…";
+        AgentSkillInstall.IsEnabled = canWrite && chosen is { Detected: true };
+        AgentSkillRemove.IsEnabled = canWrite && chosen is { Installed: true };
+        ShowText(ManagementPageViewHost.AgentSkillTarget, chosen is { } skill
+            ? $"{skill.Name}（{skill.HarnessId}）" : "选择 Agent 以查看 Skill 版本和操作");
+        ShowText(AgentSkillDetail, chosen == null ? "" : $"内置版本 {chosen.BundledVersion}\n" +
+            $"已安装版本 {chosen.InstalledVersion ?? "未安装"}\n安装路径 {chosen.InstallPath ?? "（daemon 未提供）"}");
+        AgentSkillDetail.Visibility = chosen != null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void PaintAgentCli(DaemonClient? source)
+    {
+        var status = agentCli.Value;
+        bool canWrite = CanWriteAgentSection(source, agentCli);
+        AgentCliInstall.IsEnabled = canWrite && status is { Installed: false };
+        AgentCliRemove.IsEnabled = canWrite && status is { Installed: true };
+        ShowText(AgentCliState, status == null ? "" : status.State +
+            (status.NeedsRestart ? " · 请重新打开终端以应用 PATH 更改" : ""));
+        ShowText(AgentCliPath, status == null ? "" : $"目录 {status.PathEntry}\nPATH 位置 {status.ShellConfigPath}" +
+            (status.BackupPath is { } backup ? $"\n备份 {backup}" : ""));
+        AgentCliState.Visibility = status != null ? Visibility.Visible : Visibility.Collapsed;
+        AgentCliPath.Visibility = AgentCliState.Visibility;
+    }
+
+    private bool CanWriteAgentSection<T>(DaemonClient? source, AgentSection<T> section) where T : class? =>
+        source != null && IsCurrentAgentSource(source) && source.Supports(section.Capability) && section.CanWrite;
 
     internal async void InstallMcp(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || agentBusy || AgentMcpList.SelectedItem is not McpIntegration chosen) return;
-        // Configure writes into the client's own config file, so the target path is shown first.
-        if (!await ConfirmAgent($"配置 {chosen.Name} 的 MCP？", "配置",
-                $"将写入 {chosen.ConfigPath}\n\n原文件会先备份。写入后需要重启该客户端才会生效。")) return;
-        await RunAgentAction(source, async () =>
-        {
-            await source.ConfigureMcp(chosen.Id, chosen.NeedsRebind ? "rebind" : "configure", CancellationToken.None);
-            mcpIntegrations = await source.McpIntegrations(CancellationToken.None);
-            agentNotice = $"已配置 {chosen.Name}";
-        });
+        if (SelectedAgentMcp is { } chosen) await ConfigureAgentMcp(chosen, chosen.NeedsRebind);
+    }
+
+    internal async void RebindMcp(object sender, RoutedEventArgs e)
+    {
+        if (SelectedAgentMcp is { Configured: true } chosen) await ConfigureAgentMcp(chosen, true);
+    }
+
+    private Task ConfigureAgentMcp(McpIntegration chosen, bool rebind)
+    {
+        string label = rebind ? "重新绑定" : chosen.Configured ? "更新配置" : "配置";
+        string detail = $"将写入 {chosen.ConfigPath}\n\n首次写入前会备份已有文件。写入后请重新加载客户端配置。" +
+            (rebind ? "\n\n此操作会替换旧绑定。" : "") +
+            (!chosen.Detected ? "\n\n当前未检测到此客户端。配置可供之后安装的客户端使用。" : "");
+        return ApplyAgentMcp(chosen, $"{label} {chosen.Name} 的 MCP？", label, detail,
+            rebind ? $"已重新绑定 {chosen.Name}" : $"已配置 {chosen.Name}",
+            (source, ct) => source.ConfigureMcp(chosen.Id, rebind ? "rebind" : "configure", ct));
     }
 
     internal async void RemoveMcp(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || agentBusy || AgentMcpList.SelectedItem is not McpIntegration chosen) return;
+        if (SelectedAgentMcp is not { Configured: true } chosen) return;
         string detail = chosen.BackupPath is { } backup
             ? $"配置文件：{chosen.ConfigPath}\n\n" +
               $"daemon 保存有首次写入前的原始备份：{backup}\n" +
@@ -152,102 +308,136 @@ public sealed partial class MainWindow
               "如需保留安装后新增的内容，请先备份该文件，或取消后手动移除 agent2ssh 条目。取消不会修改配置。"
             : $"配置文件：{chosen.ConfigPath}\n\n" +
               "安装前该文件不存在（没有原始备份），卸载只移除 agent2ssh 自己的条目；文件中的其他服务与键会保留，空文件才删除。";
-        if (!await ConfirmAgent($"移除 {chosen.Name} 的 MCP 注册？", "移除", detail)) return;
-        await RunAgentAction(source, async () =>
-        {
-            await source.UninstallMcp(chosen.Id, CancellationToken.None);
-            mcpIntegrations = await source.McpIntegrations(CancellationToken.None);
-            agentNotice = $"已移除 {chosen.Name}";
-        });
+        await ApplyAgentMcp(chosen, $"移除 {chosen.Name} 的 MCP 注册？", "移除", detail,
+            $"已移除 {chosen.Name}", (source, ct) => source.UninstallMcp(chosen.Id, ct));
+    }
+
+    private Task ApplyAgentMcp(McpIntegration chosen, string title, string label, string detail, string notice,
+        Func<DaemonClient, CancellationToken, Task<McpIntegration>> write)
+    {
+        if (client is not { } source) return Task.CompletedTask;
+        return ApplyAgentChange(source, agentMcp, title, label, detail, notice, source.McpIntegrations,
+            items => items.Any(item => item == chosen), async (items, ct) =>
+            {
+                var updated = await write(source, ct);
+                return items.Select(item => item.Id == chosen.Id ? updated : item).ToArray();
+            });
     }
 
     internal void CopyMcpCommandClick(object sender, RoutedEventArgs e)
     {
-        if (agentBusy || AgentMcpList.SelectedItem is not McpIntegration chosen) return;
-        string cliPath = System.IO.Path.Combine(AppContext.BaseDirectory, "tools", "agent2ssh.exe");
-        string command = McpRegistrationModel.RegistrationCommand(cliPath, chosen.Id);
+        if (client is not { } source || !IsCurrentAgentSource(source) || agentMcp.Busy || SelectedAgentMcp is not { } chosen)
+            return;
         try
         {
             var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
-            data.SetText(command);
+            data.SetText(AgentMcpCommand(chosen));
             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
-            agentNotice = $"已复制 {chosen.Id} 的注册命令（未执行；请在终端手动运行，不含密钥）。";
+            agentMcp.Notice = $"已复制 {chosen.Id} 的注册命令。可在 PowerShell 中运行，命令不含密钥。";
         }
         catch (Exception error)
         {
-            agentNotice = $"复制注册命令失败 · {error.Message}";
+            agentMcp.Notice = $"复制注册命令失败 · {error.Message}";
         }
         PaintAgentIntegration();
     }
 
+    private static string AgentMcpCommand(McpIntegration chosen) =>
+        McpRegistrationModel.RegistrationCommand(
+            System.IO.Path.Combine(AppContext.BaseDirectory, "tools", "agent2ssh.exe"), chosen.Id);
+
     internal async void InstallSkill(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || agentBusy || AgentSkillList.SelectedItem is not SkillIntegration chosen) return;
-        await RunAgentAction(source, async () =>
-        {
-            await source.InstallSkill(chosen.HarnessId, CancellationToken.None);
-            skillIntegrations = await source.Skills(CancellationToken.None);
-            agentNotice = $"已安装 {chosen.Name} 的 skill";
-        });
+        if (AgentSkillList.SelectedItem is not SkillIntegration { Detected: true } chosen) return;
+        string label = chosen.Updatable ? "更新" : chosen.Installed ? "重新安装" : "安装";
+        string path = chosen.InstallPath is { } installedPath ? $"\n安装目录 {installedPath}" : "";
+        await ApplyAgentSkill(chosen, $"{label} {chosen.Name} 的 Skill？", label,
+            $"将为 {chosen.Name} 写入 Agent2SSH 内置 Skill（版本 {chosen.BundledVersion}）。{path}",
+            $"已安装 {chosen.Name} 的 skill", (source, ct) => source.InstallSkill(chosen.HarnessId, ct));
     }
 
     internal async void RemoveSkill(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || agentBusy || AgentSkillList.SelectedItem is not SkillIntegration chosen) return;
-        if (!await ConfirmAgent($"卸载 {chosen.Name} 的 skill？", "卸载",
-                $"将删除 {chosen.InstallPath}\n只删除 agent2ssh 自己的文件，目录内其他内容保留。")) return;
-        await RunAgentAction(source, async () =>
-        {
-            await source.UninstallSkill(chosen.HarnessId, CancellationToken.None);
-            skillIntegrations = await source.Skills(CancellationToken.None);
-            agentNotice = $"已卸载 {chosen.Name} 的 skill";
-        });
+        if (AgentSkillList.SelectedItem is not SkillIntegration { Installed: true } chosen) return;
+        await ApplyAgentSkill(chosen, $"卸载 {chosen.Name} 的 Skill？", "卸载",
+            $"将卸载 {chosen.InstallPath ?? chosen.Name} 的 Agent2SSH Skill。目录内其他内容会保留。",
+            $"已卸载 {chosen.Name} 的 skill", (source, ct) => source.UninstallSkill(chosen.HarnessId, ct));
+    }
+
+    private Task ApplyAgentSkill(SkillIntegration chosen, string title, string label, string detail, string notice,
+        Func<DaemonClient, CancellationToken, Task<SkillIntegration>> write)
+    {
+        if (client is not { } source) return Task.CompletedTask;
+        return ApplyAgentChange(source, agentSkills, title, label, detail, notice, source.Skills,
+            items => items.Any(item => item == chosen), async (items, ct) =>
+            {
+                var updated = await write(source, ct);
+                return items.Select(item => item.HarnessId == chosen.HarnessId ? updated : item).ToArray();
+            });
     }
 
     internal async void InstallCli(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || agentBusy) return;
-        if (!await ConfirmAgent("把 agent2ssh 加入 PATH？", "加入",
-                $"将写入 {cliPath?.ShellConfigPath}" + Environment.NewLine + "修改前会备份，重复执行不会重复写入。加入后需要重开终端。")) return;
-        await RunAgentAction(source, async () =>
-        {
-            cliPath = await source.InstallCliPath(CancellationToken.None);
-            agentNotice = "已加入 PATH，请重开终端";
-        });
+        if (agentCli.Value is not { Installed: false } chosen || client is not { } source) return;
+        await ApplyAgentChange<CliPathStatus?>(source, agentCli, "把 agent2ssh 加入 PATH？", "加入",
+            $"目录 {chosen.PathEntry}\nPATH 位置 {chosen.ShellConfigPath}\n先备份，再写入。请重新打开终端以应用更改。",
+            "已加入 PATH，请重开终端", async ct => await source.CliPath(ct),
+            status => status == chosen, async (_, ct) => await source.InstallCliPath(ct));
     }
 
     internal async void RemoveCli(object sender, RoutedEventArgs e)
     {
-        if (client is not { } source || agentBusy) return;
-        if (!await ConfirmAgent("从 PATH 移除 agent2ssh？", "移除",
-                "只移除自己添加的条目，用户 PATH 中的其他内容不受影响。")) return;
-        await RunAgentAction(source, async () =>
-        {
-            cliPath = await source.RemoveCliPath(CancellationToken.None);
-            agentNotice = "已从 PATH 移除";
-        });
+        if (agentCli.Value is not { Installed: true } chosen || client is not { } source) return;
+        await ApplyAgentChange<CliPathStatus?>(source, agentCli, "从 PATH 移除 agent2ssh？", "移除",
+            $"目录 {chosen.PathEntry}\nPATH 位置 {chosen.ShellConfigPath}\n只移除由 Agent2SSH 添加的条目。",
+            "已从 PATH 移除", async ct => await source.CliPath(ct),
+            status => status == chosen, async (_, ct) => await source.RemoveCliPath(ct));
     }
 
-    private async Task RunAgentAction(DaemonClient source, Func<Task> action)
+    private async Task ApplyAgentChange<T>(DaemonClient source, AgentSection<T> section,
+        string title, string label, string detail, string notice, Func<CancellationToken, Task<T>> read,
+        Func<T, bool> matchesTarget, Func<T, CancellationToken, Task<T>> write) where T : class?
     {
-        agentBusy = true;
-        PaintAgentIntegration();
-        try
+        if (!CanWriteAgentSection(source, section) || !matchesTarget(section.Value)) return;
+        await ConfirmManagement(title, label, detail, async () =>
         {
-            await action();
-        }
-        catch (Exception error)
-        {
-            if (!closed) agentNotice = $"操作失败 · {error.Message}";
-        }
-        finally
-        {
-            agentBusy = false;
-            if (!closed) PaintAgentIntegration();
-        }
+            if (!IsCurrentAgentSource(source)) throw new DaemonInstanceChangedException();
+            if (!CanWriteAgentSection(source, section) || !matchesTarget(section.Value))
+                throw new InvalidOperationException("状态已变更，请关闭窗口并刷新后重新选择。");
+
+            section.Writing = true;
+            PaintAgentIntegration();
+            bool writeStarted = false;
+            var cancellation = DaemonClient.DialogCancellation.Value;
+            try
+            {
+                var current = await read(cancellation);
+                if (!IsCurrentAgentSource(source)) throw new DaemonInstanceChangedException();
+                if (!matchesTarget(current))
+                {
+                    section.RefreshReason = "目标状态已变更，请刷新后核对。";
+                    throw new InvalidOperationException(section.RefreshReason);
+                }
+                writeStarted = true;
+                var updated = await write(current, cancellation);
+                if (!IsCurrentAgentSource(source)) throw new DaemonInstanceChangedException();
+                section.Value = updated;
+                section.Notice = notice;
+            }
+            catch (Exception error) when (writeStarted && error is (ManagementResultUnknownException or OperationCanceledException))
+            {
+                if (IsCurrentAgentSource(source))
+                    section.RefreshReason = "操作结果未确认，请刷新核对。";
+                throw;
+            }
+            finally
+            {
+                if (IsCurrentAgentSource(source))
+                {
+                    section.Writing = false;
+                    PaintAgentIntegration();
+                }
+            }
+        }, CancellationToken.None);
     }
-
-    private Task<bool> ConfirmAgent(string title, string confirm, string detail) =>
-        ConfirmManagement(title, confirm, detail, () => Task.CompletedTask, CancellationToken.None);
-
 }
