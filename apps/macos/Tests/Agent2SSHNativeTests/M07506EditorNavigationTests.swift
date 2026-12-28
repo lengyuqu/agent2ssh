@@ -75,6 +75,8 @@ struct M07506EditorNavigationTests {
         #expect(!document.handleKey(find))
         #expect(!document.findIsOpen)
         try #require(window.makeFirstResponder(document.textView))
+        let originalCaret = NSRange(location: 1, length: 0)
+        document.textView.setSelectedRange(originalCaret)
         #expect(document.handleKey(find))
         #expect(document.findIsOpen)
         #expect(window.firstResponder === document.searchField.currentEditor())
@@ -88,7 +90,7 @@ struct M07506EditorNavigationTests {
         #expect(document.handleKey(previous))
         #expect(document.matches.current == 1)
         #expect(document.textView.string.utf8.elementsEqual(original.utf8))
-        #expect(document.textView.selectedRange() == NSRange(location: 0, length: 0))
+        #expect(document.textView.selectedRange() == originalCaret)
 
         setQuery("missing", in: document)
         await document.waitForSearchForTest()

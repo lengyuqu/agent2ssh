@@ -41,9 +41,17 @@ struct RemoteEditorLineIndex {
         let offset = max(0, min(location, text.length))
         let line = upperBound(offset)
         let lineStart = starts[line - 1]
-        let contentOffset = offset < text.length
-            ? max(lineStart, text.rangeOfComposedCharacterSequence(at: offset).location)
-            : offset
+        // NSString may treat the LF as its own composed sequence. A caret
+        // inside CRLF still belongs at the end of the preceding line.
+        let contentOffset: Int
+        if offset > lineStart, offset < text.length,
+           text.character(at: offset - 1) == 13, text.character(at: offset) == 10 {
+            contentOffset = offset - 1
+        } else if offset < text.length {
+            contentOffset = max(lineStart, text.rangeOfComposedCharacterSequence(at: offset).location)
+        } else {
+            contentOffset = offset
+        }
         var anchor = (lineStart: lineStart, offset: lineStart, column: 1)
         if let columnAnchor, columnAnchor.lineStart == lineStart, columnAnchor.offset <= contentOffset {
             anchor = columnAnchor
