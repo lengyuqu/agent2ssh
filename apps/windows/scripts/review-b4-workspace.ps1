@@ -384,11 +384,17 @@ ttl_secs = 45
     Dialog '取消'
     Click ManagementDialogDiscardDraft
     Click WorkspaceImport
+    Wait-For { (Visible WorkspaceImportOpenSsh) -and (Visible WorkspaceImportNetcatty) } 'both first-use import routes'
+    Click WorkspaceImportOpenSsh
     Wait-For { Visible HostImportPath } 'real OpenSSH import form'
+    Dialog '取消'
+    Click WorkspaceImport
+    Click WorkspaceImportNetcatty
+    Wait-For { Visible NetcattyPath } 'real Netcatty import form'
     Dialog '取消'
     Assert-Workspace (@(Api hosts).Count -eq 0 -and (Sha (Join-Path $config 'hosts.json')) -eq $hostsBefore) 'Cancelled onboarding changed hosts'
     Assert-Workspace (@(Proxy-Trace | Where-Object {
-        ($_.path -eq '/hosts' -and $_.method -in 'POST','PUT','DELETE') -or $_.path -eq '/hosts/import'
+        ($_.path -eq '/hosts' -and $_.method -in 'POST','PUT','DELETE') -or $_.path -in '/hosts/import','/hosts/import-netcatty'
     }).Count -eq 0) 'Cancelled onboarding sent a host mutation'
     Pass 'Host-list failure, loading, empty onboarding and cancellation' @{ hosts_sha256 = $hostsBefore }
 
