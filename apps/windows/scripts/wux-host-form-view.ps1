@@ -18,6 +18,15 @@ function Wux-Visible([string]$id) {
     $control -and !$control.Current.IsOffscreen -and $control.Current.BoundingRectangle.Height -gt 0
 }
 
+function Wux-HostAliasLabel([string]$alias) {
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'SidebarHostAlias')
+    $row = (Get-Control HostList).FindAll([System.Windows.Automation.TreeScope]::Children,
+        [System.Windows.Automation.Condition]::TrueCondition) |
+        Where-Object { $_.Current.Name -like "$alias *" } | Select-Object -First 1
+    if ($row) { $row.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition) }
+}
+
 function Open-WuxHostExpander([string]$id) {
     Wait-Control $id
     (Get-Control $id).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
@@ -64,6 +73,14 @@ function Test-WuxNewHostForm {
     Select-Index HostAuthenticationMethod 1
     Invoke-Button PrimaryButton
     Assert-WuxFieldError HostKeyPathInput '请选择私钥文件'
+    Assert-View (Wux-Visible HostKeyPathInputBrowse) 'Browse is visible before typing a key path'
+    $browseBefore = (Get-Control HostKeyPathInputBrowse).Current.BoundingRectangle
+    $separator = [IO.Path]::DirectorySeparatorChar
+    $longPath = 'C:' + $separator + (('large-directory-name' + $separator) * 20) + 'fixture-key'
+    Field HostKeyPathInput $longPath
+    $browseAfter = (Get-Control HostKeyPathInputBrowse).Current.BoundingRectangle
+    Assert-View ((Read-WuxHostField HostKeyPathInput) -eq $longPath) 'Long key path is retained in a single field'
+    Assert-View ((Wux-Visible HostKeyPathInputBrowse) -and [Math]::Abs($browseBefore.Right - $browseAfter.Right) -lt 2) 'Long key path leaves Browse visible in the same column'
     Select-Index HostAuthenticationMethod 2
     Invoke-Button PrimaryButton
     Assert-WuxFieldError HostPassword '请输入SSH 密码'
@@ -94,6 +111,10 @@ function Test-WuxNewHostForm {
 function Test-WuxEditHostForm([string]$alias) {
     Show-FixtureHosts
     Select-Row HostList "$alias *"
+    Wait-Review {
+        $label = Wux-HostAliasLabel $alias
+        $label -and !$label.Current.IsOffscreen -and $label.Current.Name -eq $alias
+    } 'A short host alias fits without being shortened'
     Invoke-HostAction HostEdit
     Wait-Control HostUserInput
     $original = Read-WuxHostField HostUserInput
@@ -146,12 +167,7 @@ function Test-WuxLongHostAliases([int]$port, [string]$user) {
             (Get-Label HostSelectionAlias) -eq $alias -and
                 (Get-Label HostSelectionAddress) -eq ('{0}@127.0.0.1:{1}' -f $user, $port)
         } "Full alias and address for $alias"
-        $condition = [System.Windows.Automation.PropertyCondition]::new(
-            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'SidebarHostAlias')
-        $row = (Get-Control HostList).FindAll([System.Windows.Automation.TreeScope]::Children,
-            [System.Windows.Automation.Condition]::TrueCondition) |
-            Where-Object { $_.Current.Name -like "$alias *" } | Select-Object -First 1
-        $label = $row.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        $label = Wux-HostAliasLabel $alias
         Assert-View ($label.Current.Name -like "*$suffix" -and !$label.Current.IsOffscreen) "Visible differing alias suffix $suffix"
     }
     Field Search ''
