@@ -53,6 +53,17 @@ struct M07403TitleBarTests {
         }
     }
 
+    @Test func layoutDismissalLeavesMarkedTextAndModifiedKeysToTheResponder() {
+        let terminal = TerminalInputView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        #expect(LayoutPalette.dismissesFromTerminal(53, modifiers: [], responder: terminal))
+        #expect(!LayoutPalette.dismissesFromTerminal(53, modifiers: .option, responder: terminal))
+        #expect(!LayoutPalette.dismissesFromTerminal(36, modifiers: [], responder: terminal))
+        #expect(!LayoutPalette.dismissesFromTerminal(53, modifiers: [], responder: NSTextView()))
+        terminal.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(!LayoutPalette.dismissesFromTerminal(53, modifiers: [], responder: terminal))
+    }
+
     @Test func placementAndMenusRetainTheirDistinctActions() throws {
         let chrome = try repairSource("Views/TopChrome.swift")
         let terminal = try repairSource("Views/TerminalPage.swift")

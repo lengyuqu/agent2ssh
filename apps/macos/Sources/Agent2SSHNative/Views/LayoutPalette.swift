@@ -7,6 +7,8 @@ struct LayoutPalette: View {
     @Bindable var layout: LayoutPreferences
     @Environment(\.dismiss) private var dismiss
 
+    @State private var escapeMonitor: Any?
+
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -46,6 +48,30 @@ struct LayoutPalette: View {
         // is declared as a container of accessible children.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("layout-palette")
+        .onAppear(perform: installEscapeMonitor)
+        .onDisappear {
+            if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+            escapeMonitor = nil
+        }
+    }
+
+    // A transient popover can leave the SSH input view as first responder.
+    // Its keyDown would send Escape to the PTY before cancelAction can run.
+    private func installEscapeMonitor() {
+        guard escapeMonitor == nil, let host = NSApp.mainWindow else { return }
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak host] event in
+            guard let host, event.window === host, host.attachedSheet == nil, NSApp.modalWindow == nil,
+                  Self.dismissesFromTerminal(event.keyCode, modifiers: event.modifierFlags,
+                                             responder: host.firstResponder) else { return event }
+            dismiss()
+            return nil
+        }
+    }
+
+    static func dismissesFromTerminal(_ code: UInt16, modifiers: NSEvent.ModifierFlags,
+                                      responder: NSResponder?) -> Bool {
+        PaletteEventRouter.paletteKey(forKeyCode: code, modifiers: modifiers) == .escape
+            && responder is TerminalInputView && !NativeKeyboardInput.hasMarkedText(responder)
     }
 
     private var header: some View {
