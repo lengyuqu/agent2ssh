@@ -5489,3 +5489,5 @@
 "重连中 %@ 台" = "%@ hosts reconnecting";
 "关闭终端文件面板" = "Close Terminal File Panel";
 "更多终端操作" = "More Terminal Actions";
+"在主机列表中使用终端按钮。" = "Use the terminal button in the host list.";
+"打开 %@ 的终端" = "Open Terminal for %@";
