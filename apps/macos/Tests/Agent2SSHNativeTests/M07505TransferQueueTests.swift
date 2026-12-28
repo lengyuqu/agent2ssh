@@ -4,6 +4,31 @@ import Testing
 
 @MainActor
 struct M07505TransferQueueTests {
+    @Test func successfulSummariesDoNotRepeatCompletionOrShowEmptyWarnings() {
+        let done = file("saved", state: .done)
+        var transfer = task([done])
+        let single = TransferQueuePresentation(task: transfer)
+        #expect(single.statusSummary(stopping: false) == single.completedLabel)
+        transfer.directoryRemaining = 0
+        let run = DirectoryTransferRun(taskID: transfer.id, direction: .remote, destination: "/tmp",
+            steps: [step(for: done)], skipped: 2, hostKey: nil, terminal: done.terminal, next: 1)
+        let directory = TransferQueuePresentation(task: transfer, directoryRun: run)
+        #expect(directory.statusSummary(stopping: false) == directory.completedLabel)
+        #expect(directory.completedLabel.contains(L("跳过 \(2) 项")))
+        #expect(TransferQueuePresentation(task: task([done]), directoryRun: run).skipped == 0)
+    }
+
+    @Test func newFileNoticeDoesNotChangeAnEarlierTransferResult() {
+        let files = TerminalFiles()
+        let finished = task([file("saved", state: .done)])
+        files.seedForTest(task: finished)
+        files.note("Skipped")
+        #expect(files.showsFileNotice && !files.failed)
+        files.report(DaemonError(message: "A different operation failed"))
+        #expect(files.showsFileNotice && files.failed)
+        #expect(files.task?.id == finished.id && files.task?.state == .finished)
+    }
+
     @Test func mixedStatesKeepSeparateRecoveryAndFilterSemantics() {
         let done = file("done", state: .done)
         let cancelling = file("stopping", state: .cancelling)

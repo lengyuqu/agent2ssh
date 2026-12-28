@@ -172,6 +172,9 @@ struct TerminalFilesView: View {
                 managedBatchStrip(run)
             }
             TerminalDirectoryRecoveryView(files: files)
+            if files.task != nil, files.showsFileNotice, !hasPrompt, !files.transferring {
+                statusBar
+            }
             if let task = files.task, layout.shown(.queue) {
                 Divider()
                 queueBar(task)
@@ -1278,9 +1281,6 @@ struct TerminalFilesView: View {
                 .buttonStyle(.borderless).foregroundStyle(.orange)
                 .help(L("定位问题"))
                 .accessibilityIdentifier(folded ? "queue-locate-problem-folded" : "queue-locate-problem")
-        } else {
-            Text(queue.attentionLabel).foregroundStyle(.secondary)
-                .accessibilityIdentifier(folded ? "queue-attention-folded" : "queue-attention")
         }
     }
 
@@ -1305,10 +1305,12 @@ struct TerminalFilesView: View {
 
     @ViewBuilder private func progressOrState(_ task: TransferTask, folded: Bool) -> some View {
         let file = task.progressFile
-        Text(files.stopping ? L("正在取消…") : task.stateLabel)
-            .foregroundStyle(task.state == .failed || task.state == .restartRequired || task.state == .unconfirmed
-                             ? .orange : .secondary)
-            .accessibilityIdentifier(folded ? "queue-state-folded" : "queue-state")
+        if files.stopping || task.state != .finished {
+            Text(files.stopping ? L("正在取消…") : task.stateLabel)
+                .foregroundStyle(task.state == .failed || task.state == .restartRequired || task.state == .unconfirmed
+                                 ? .orange : .secondary)
+                .accessibilityIdentifier(folded ? "queue-state-folded" : "queue-state")
+        }
         if task.isRunning {
             if let progress = TransferQueueByteProgress(file) {
                 if folded {
@@ -1394,10 +1396,12 @@ struct TerminalFilesView: View {
     }
 
     @ViewBuilder private func directoryResumeControls(_ task: TransferTask, remaining: Int) -> some View {
-        Text(L("剩余 \(remaining) 项"))
-            .font(.caption).foregroundStyle(.secondary)
-            .accessibilityIdentifier("file-directory-remaining")
-        if let status = files.status, !files.transferring {
+        if remaining > 0 {
+            Text(L("剩余 \(remaining) 项"))
+                .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("file-directory-remaining")
+        }
+        if let status = files.status, !files.transferring, !files.showsFileNotice, task.state != .finished {
             Text(status)
                 .font(.caption).lineLimit(1).truncationMode(.middle).help(status)
                 .accessibilityIdentifier("file-directory-status")
@@ -1838,8 +1842,7 @@ struct TerminalTransferDetailsButton: View {
             Text(L("\(task.label) · \(task.endpointRoute)"))
                 .lineLimit(1).truncationMode(.middle).help(task.endpointRoute)
                 .accessibilityIdentifier(identifier + "-route")
-            let state = stopping ? L("正在取消…") : task.stateLabel
-            Text(L("\(state) · \(presentation.completedLabel) · \(presentation.attentionLabel)"))
+            Text(presentation.statusSummary(stopping: stopping))
                 .foregroundStyle(.secondary)
             Text(L("目标")).font(.caption).foregroundStyle(.secondary)
             Text(task.destinationPath).font(.system(.body, design: .monospaced)).textSelection(.enabled)

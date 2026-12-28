@@ -165,8 +165,7 @@ struct TransferQueueHeading: View {
         VStack(alignment: .leading, spacing: 3) {
             Text(L("\(task.label) · \(task.endpointRoute)"))
                 .lineLimit(1).truncationMode(.middle).help(task.endpointRoute)
-            let state = stopping ? L("正在取消…") : task.stateLabel
-            Text(L("\(state) · \(queue.completedLabel) · \(queue.attentionLabel)"))
+            Text(queue.statusSummary(stopping: stopping))
                 .font(.caption).monospacedDigit()
                 .accessibilityIdentifier(identifier)
         }

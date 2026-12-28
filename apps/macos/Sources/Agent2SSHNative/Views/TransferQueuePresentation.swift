@@ -5,6 +5,7 @@ import Foundation
 struct TransferQueuePresentation {
     let task: TransferTask
     private let batchRow: TransferQueueRow?
+    let skipped: Int
     let attentionCount: Int
     let completed: Int
     let total: Int
@@ -15,6 +16,7 @@ struct TransferQueuePresentation {
         self.task = task
         let run = directoryRun.flatMap { $0.taskID == task.id ? $0 : nil }
 
+        skipped = run?.skipped ?? 0
         if task.batchUnconfirmed || task.batchFailure != nil || task.batchCancelled {
             let step = run.flatMap { $0.steps.indices.contains($0.next) ? $0.steps[$0.next] : nil }
             // A recheck can fail on an earlier directory. Use the current
@@ -59,7 +61,25 @@ struct TransferQueuePresentation {
         }
     }
 
+    func statusSummary(stopping: Bool) -> String {
+        var parts = [String]()
+        if stopping || task.state != .finished {
+            parts.append(stopping ? L("正在取消…") : task.stateLabel)
+        }
+        parts.append(completedLabel)
+        if attentionCount > 0 { parts.append(attentionLabel) }
+        return parts.joined(separator: " · ")
+    }
+
     var completedLabel: String {
+        if skipped > 0 {
+            let note = L("跳过 \(skipped) 项")
+            return total == 0 ? note : progressLabel + " · " + note
+        }
+        return progressLabel
+    }
+
+    private var progressLabel: String {
         if countsKnownFilesOnly { return L("已记录文件：已完成 \(completed)/\(total)") }
         if hasPartialDirectoryCount { return L("已确认完成 \(completed)/\(total) 项") }
         return L("已完成 \(completed)/\(total) 项")

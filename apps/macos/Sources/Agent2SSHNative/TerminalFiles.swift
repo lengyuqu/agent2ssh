@@ -420,7 +420,12 @@ final class TerminalFiles {
     private(set) var transferring = false
     private(set) var stopping = false
     private(set) var progress: FileProgress?
-    private(set) var status: String?
+    // An unrelated notice (for example, skipping an identical file) must
+    // remain visible even if the previous transfer still owns its queue.
+    private(set) var showsFileNotice = false
+    private(set) var status: String? {
+        didSet { showsFileNotice = false }
+    }
     private(set) var failed = false
     /// The transfer this pane is running or last ran. Kept after completion so
     /// the summary can explain what happened, not just disappear.
@@ -663,11 +668,13 @@ final class TerminalFiles {
     /// as "that row cannot be previewed".
     func note(_ message: String) {
         status = message
+        showsFileNotice = true
         failed = false
     }
 
     func report(_ error: any Error) {
         status = error.localizedDescription
+        showsFileNotice = !transferring
         // The file's own state was already decided where the failure happened;
         // only an attempt that never reached that point is classified here.
         if transferring {
@@ -697,7 +704,7 @@ final class TerminalFiles {
             }
         }
         // A cancel the user asked for is not a failure of the batch.
-        failed = task.map { $0.state == .failed || $0.state == .restartRequired } ?? true
+        failed = showsFileNotice || (task.map { $0.state == .failed || $0.state == .restartRequired } ?? true)
     }
 
     func showSavedTransfers() {
