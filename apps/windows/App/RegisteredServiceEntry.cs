@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 
@@ -29,6 +30,25 @@ public sealed partial class MainWindow
     internal void OpenRegisteredConnections()
     {
         if (MayOpenServiceTools) ConnectionsWindow().Activate();
+    }
+
+    internal string RegisteredRegistryDirectory => RegisteredBroker?.BackupConfigDirectory ??
+        Environment.GetEnvironmentVariable("AGENT2SSH_CONFIG_DIR") ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".agent2ssh");
+
+    internal Task RefreshRegisteredHubBroker() => RegisteredBroker == null && MayOpenServiceTools
+        ? DiscoverHosts() : Task.CompletedTask;
+
+    internal void ShowRegisteredHub() => ShowServices(this, new RoutedEventArgs());
+
+    internal async Task<string?> OpenRegisteredConnectionsForAlias(string alias, string registryRevision)
+    {
+        if (!MayOpenServiceTools || RegisteredSettingsSource == null)
+            return "请先连接本机服务。";
+        var window = ConnectionsWindow();
+        var browse = window.BrowseService(alias, registryRevision);
+        window.Activate();
+        return await browse;
     }
 
     internal void OpenRegisteredKeys()

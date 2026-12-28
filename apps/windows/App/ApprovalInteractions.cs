@@ -124,7 +124,7 @@ public sealed partial class MainWindow
             selected = visible.FirstOrDefault();
             keyboardApprovalId = selected?.Id;
         }
-        string description = selected == null ? "" : $"复核选中 · {selected.Host} · {Shorten(selected.Command)}";
+        string description = selected == null ? "" : $"复核选中 · 本机 · {selected.Host} · {Shorten(selected.Command)}";
         ShowApprovalActionStatus(ApprovalKeyboardSelected, description);
         ApprovalKeyboardSelected.Visibility = description.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (bringIntoView && selected != null && cards.TryGetValue(selected.Id, out var card))
@@ -184,7 +184,7 @@ public sealed partial class MainWindow
             return;
         }
 
-        var summary = Label($"请求 ID · {request.Id:D}\n{request.Host} · {request.Context?.HostAddress}\n" +
+        var summary = Label($"请求 ID · {request.Id:D}\n本机 · {request.Host} · {request.Context?.HostAddress}\n" +
             $"有效期至 {request.ExpiresAt.ToLocalTime():HH:mm:ss}\n\n{request.Command}", command: true);
         reviewingApprovalKeyboard = true;
         UpdateCardActions(connection);

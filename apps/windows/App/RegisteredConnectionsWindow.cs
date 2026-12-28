@@ -230,7 +230,15 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         }
     }
 
-    private async Task ListServices()
+    internal async Task<string?> BrowseService(string selectedAlias, string registryRevision)
+    {
+        if (closed || loading || Busy || HasUnknown)
+            return "登记服务连接窗口有操作进行中或结果待核对。";
+        await ListServices(selectedAlias, registryRevision);
+        return null;
+    }
+
+    private async Task ListServices(string? requestedAlias = null, string? registryRevision = null)
     {
         if (closed || loading || Busy || HasUnknown) return;
         if (owner.RegisteredSettingsSource is not { } source)
@@ -243,12 +251,26 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         loading = true;
         ClearSnapshot("正在读取本机登记服务…");
         Paint();
+        MonitorRegistry registry;
         try
         {
             using var deadline = Deadline(15);
-            var registry = await DaemonClient.ReadMonitorRegistry(deadline.Token);
+            registry = await DaemonClient.ReadMonitorRegistry(deadline.Token);
             if (closed || owner.RegisteredBroker != source) throw new DaemonInstanceChangedException();
-            if (!registry.Entries.Any(entry => entry.Alias == alias)) SetAlias(null);
+            if ((requestedAlias ?? alias) is { } selectedAlias &&
+                !registry.Entries.Any(entry => entry.Alias == selectedAlias))
+            {
+                SetServices(registry);
+                SetText(status, $"登记服务「{selectedAlias}」已移除。请刷新列表或重新选择来源。");
+                return;
+            }
+            if (registryRevision != null && registry.Revision != registryRevision)
+            {
+                SetServices(registry);
+                SetText(status, "登记配置已变化。请返回工作台刷新并重新选择来源。");
+                return;
+            }
+            if (requestedAlias != null) SetAlias(requestedAlias);
             SetServices(registry);
             if (alias == null)
                 SetText(status, registry.Entries.Length == 0 ? "本机没有登记服务。" : "请选择登记服务。");
@@ -264,10 +286,10 @@ internal sealed partial class RegisteredConnectionsWindow : Window
             Paint();
         }
 
-        if (alias != null) await RefreshView();
+        if (alias != null) await RefreshView(registryRevision: registry.Revision);
     }
 
-    private async Task RefreshView(RegisteredConnectionBinding? expected = null)
+    private async Task RefreshView(RegisteredConnectionBinding? expected = null, string? registryRevision = null)
     {
         if (closed || Busy || loading || alias is not { } selectedAlias) return;
         var pending = inDoubt;
@@ -281,7 +303,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
             var source = owner.RegisteredSettingsSource ?? throw new DaemonInstanceChangedException();
             using var deadline = Deadline(75);
             var contents = await source.ReadRegisteredConnections(selectedAlias, deadline.Token,
-                expected?.Registry.Revision, expected?.Local.InstanceId, expected?.Peer.InstanceId, includeDirectory: true);
+                expected?.Registry.Revision ?? registryRevision, expected?.Local.InstanceId, expected?.Peer.InstanceId, includeDirectory: true);
             if (closed || owner.RegisteredBroker != source) throw new DaemonInstanceChangedException();
             if (expected != null && !expected.SameTarget(contents.Binding))
                 throw new DaemonInstanceChangedException();
@@ -418,6 +440,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         // the cross-window return action belongs to the current navigation.
         returnToOrigin = null;
         alias = value;
+        AutomationProperties.SetName(hosts, value == null ? "登记服务主机列表" : $"登记服务「{value}」的主机列表");
         directory = null;
         if (value != null)
         {
@@ -537,7 +560,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
                     if (!group.Expanded) continue;
                     foreach (var row in group.Rows)
                     {
-                        var item = HostRow(row, fields);
+                        var item = HostRow(contents.Binding.Alias, row, fields);
                         hosts.Items.Add(item);
                         if (row.Host.Name == state.SelectedHost) hosts.SelectedItem = item;
                     }
@@ -585,9 +608,9 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         Paint();
     }
 
-    private HostItem HostRow(RegisteredConnectionRow row, HostAttribute[] fields)
+    private HostItem HostRow(string service, RegisteredConnectionRow row, HostAttribute[] fields)
     {
-        var line = row.ToString();
+        var line = $"「{service}」 · {row}";
         var attributes = HostAttributes.Display(row.Host, fields);
         var item = Id(new HostItem(row)
         {

@@ -323,6 +323,8 @@ function Set-Text([string]$id, [string]$text) {
 }
 function Show-ServiceWindow([string]$name) {
     Click PageMenu
+    $entry = Await { if ($item = Control "MenuRegistered$name") { $item } else { Control MenuRegisteredActions } } 'Registered service menu unavailable.'
+    if ($entry.Current.AutomationId -eq 'MenuRegisteredActions') { Expand-RegisteredActions $entry }
     Click "MenuRegistered$name"
     $null = Await { Control "Registered${name}Service" } "Registered $name did not open."
 }
@@ -465,6 +467,20 @@ public static class B18TerminalDesktop
         $null = Await {
             (Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue) -match 'event stream client connected'
         } 'WinUI did not connect to the isolated broker.'
+        Click PageMenu
+        Click MenuRegisteredHub
+        foreach ($card in @('Connections', 'Palette', 'Files', 'Activity', 'Credentials', 'Notifications',
+                'Keys', 'Tunnels', 'Management', 'Team', 'Sync', 'Settings')) {
+            $cardName = Await { Label "RegisteredHub$card" } "Registered service card $card has no accessible name."
+            Check (![string]::IsNullOrWhiteSpace($cardName)) "Registered service card $card has an empty name."
+        }
+        $aliasButton = Await { Control "RegisteredHubSource-$east" } 'The hub did not expose an entry for the selected registration.'
+        Check ($aliasButton.Current.Name -like "*$east*") 'The service source entry omitted the registration alias.'
+        Click "RegisteredHubSource-$east"
+        $eastHost = Await { Control "RegisteredConnectionsHost-$hostAlias" } 'The registration entry did not open its host list.'
+        Check ($eastHost.Current.Name -like "*$east*$hostAlias*") 'The registered host row did not name its service.'
+        Same-State $before (State) 'Browsing a registered source opened a connection.'
+        Pass 'The service hub gave each of the 12 cards an accessible name and the alias opened its host list without SSH.'
         Show-ServiceWindow Palette
         Select-Service RegisteredPalette $east
         Search-Host 'b18-does-not-exist'

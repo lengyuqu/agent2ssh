@@ -29,8 +29,22 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="HostToolbarTitle" x:FieldModifier="internal" Text="SSH 主机" FontSize="13" FontWeight="SemiBold"
-                           Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
+                <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                    <TextBlock x:Name="HostToolbarTitle" x:FieldModifier="internal" Text="主机" FontSize="13" FontWeight="SemiBold"
+                               Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
+                    <Button Content="本机 ▾" Style="{StaticResource GhostButtonStyle}" MinHeight="26" Padding="5,2" FontSize="11"
+                            AutomationProperties.Name="浏览来源：本机" AutomationProperties.AutomationId="HostBrowseSource"
+                            ToolTipService.ToolTip="此列表浏览本机主机。可打开登记服务的主机目录。">
+                        <Button.Flyout>
+                            <MenuFlyout>
+                                <MenuFlyoutItem Text="浏览登记服务主机…" Click="BrowseRegisteredHosts"
+                                                AutomationProperties.AutomationId="HostBrowseRegistered"/>
+                                <MenuFlyoutItem Text="登记服务工作台" Click="OpenRegisteredHub"
+                                                AutomationProperties.AutomationId="HostBrowseRegisteredHub"/>
+                            </MenuFlyout>
+                        </Button.Flyout>
+                    </Button>
+                </StackPanel>
                 <Button Grid.Column="1" x:Name="Discover" x:FieldModifier="internal" Content="刷新" Style="{StaticResource GhostButtonStyle}"
                         MinHeight="26" Padding="6,3" FontSize="12" Click="DiscoverClick"/>
                 <Button Grid.Column="2" x:Name="HostCreate" x:FieldModifier="internal" Content="+" Style="{StaticResource GhostButtonStyle}"
@@ -113,7 +127,7 @@
                            AutomationProperties.AutomationId="HostEmpty"/>
                 <ListView Grid.Row="1" x:Name="HostList" x:FieldModifier="internal" SelectionMode="Single" DoubleTapped="DoubleOpen"
                           SelectionChanged="ChooseHost" ItemTemplate="{StaticResource SidebarHostTemplate}"
-                          ContainerContentChanging="HostRowChanged" AutomationProperties.Name="SSH 主机列表"/>
+                          ContainerContentChanging="HostRowChanged" AutomationProperties.Name="本机 SSH 主机列表"/>
             </Grid>
             <!-- PW04: the batch bar replaces the single-host actions while multi-select is on,
                  so a batch delete is never one click away from an accidental single open. -->

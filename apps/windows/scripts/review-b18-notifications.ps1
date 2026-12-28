@@ -20,7 +20,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (!$FixtureOnly) {
     if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'Use pwsh -STA for the WinUI check.' }
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
     . (Join-Path $PSScriptRoot 'registered-selection.ps1')
 }
 $packageRoot = (Resolve-Path -LiteralPath $Package).Path
@@ -325,6 +325,11 @@ function Click-Notice([string]$id, [string]$expected) {
 }
 function Open-Activity($main) {
     Invoke-Control $main PageMenu
+    $entry = Await {
+        if ($item = Windows | ForEach-Object { Find $_ MenuRegisteredActivity } | Select-Object -First 1) { $item }
+        else { Windows | ForEach-Object { Find $_ MenuRegisteredActions } | Select-Object -First 1 }
+    } 'Registered service menu unavailable.'
+    if ($entry.Current.AutomationId -eq 'MenuRegisteredActions') { Expand-RegisteredActions $entry }
     $menu = Await { Windows | ForEach-Object { Find $_ MenuRegisteredActivity } | Select-Object -First 1 } 'Registered activity menu is unavailable.'
     $menu.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     $script:activity = Await { Windows | Where-Object { Find $_ RegisteredActivityService } | Select-Object -First 1 } 'Registered activity window did not appear.'
