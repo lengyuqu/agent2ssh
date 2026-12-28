@@ -174,6 +174,7 @@ struct MainWindow: View {
     @State private var hostAction: HostAction?
     @State private var operationDetails: OperationDetailsDestination?
     @State private var paletteOpen = false
+    @State private var focusToolsOpen = false
     /// PM25 command palette. A separate boolean from the layout palette: the
     /// two overlays have different shortcuts and different lifetimes.
     @State private var commandPaletteOpen = false
@@ -268,7 +269,7 @@ struct MainWindow: View {
                 // dismissed so this window (and its approval sidebar) stays
                 // usable; the compact banner re-opens the progress/result.
                 BroadcastStatusBanner(workspace: workspace, model: workspace.broadcast)
-                    .padding(.top, 52)
+                    .padding(.top, 6)
             }
     }
 
@@ -339,7 +340,8 @@ struct MainWindow: View {
             .onChange(of: workspace.approvals.map(\.id), initial: true) { previous, pending in
                 // A new request only updates the count. It never takes the first
                 // responder, and it never writes the user's review preference.
-                guard !pending.isEmpty, !Set(pending).isSubset(of: previous) else { return }
+                guard layout.mode != .focus, !pending.isEmpty,
+                      !Set(pending).isSubset(of: previous) else { return }
                 // Auto-expand only when the approval panel can dock without
                 // covering the terminal. In narrow or 1190 pt sidebar-open windows
                 // it only updates the badge count.
@@ -367,7 +369,7 @@ struct MainWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            RemoteWorkflowPicker(local: workspace, onPresentationChange: { servicePickerOpen = $0 })
+            windowTopBar
             WorkRecoveryArea(workspace: workspace.remoteWorkflow.active ?? workspace)
                 .id(ObjectIdentifier(workspace.remoteWorkflow.active ?? workspace))
             if let remote = workspace.remoteWorkflow.active {
@@ -445,19 +447,45 @@ struct MainWindow: View {
                 workspace.tabs.displayed = current == .terminal
                 if current == .terminal { workspace.terminal?.focus() }
             }
-            .onChange(of: layout.mode) { _, _ in
-                // A mode change must not recreate sessions or move the caret into
-                // another pane; it only re-lays out the chrome.
-                workspace.tabs.displayed = page == .terminal
+            .onChange(of: layout.mode) { _, mode in
+                focusToolsOpen = false
+                if mode == .focus {
+                    navigationHosts = false
+                    navigationApprovals = false
+                    overlays.autoOpened = false
+                }
             }
+    }
+
+    private var windowTopBar: some View {
+        let remote = workspace.remoteWorkflow.active != nil
+        let hideServiceControls = !remote && layout.mode == .focus && !focusToolsOpen && !servicePickerOpen
+        return HStack(spacing: 0) {
+            if !remote {
+                TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
+                          toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
+                          leaveFocus: layout.toggleFocus,
+                          openMcpOperations: { openCommandPalette(mcpDirectory: true) },
+                          relatedNavigation: relatedNavigation,
+                          focusToolsOpen: focusToolsOpen,
+                          toggleFocusTools: { focusToolsOpen.toggle() })
+            }
+
+            // Keep the picker mounted across layout changes so its scene-phase
+            // task can discover newly registered services while tools are hidden.
+            RemoteWorkflowPicker(local: workspace, showFileButton: remote,
+                                 onPresentationChange: { servicePickerOpen = $0 })
+                .fixedSize(horizontal: !remote, vertical: false)
+                .frame(width: hideServiceControls ? 0 : nil)
+                .clipped()
+                .disabled(hideServiceControls)
+                .accessibilityHidden(hideServiceControls)
+        }
+        .background(NativeAppColors.chrome)
     }
 
     private var chrome: some View {
         VStack(spacing: 0) {
-            TopChrome(workspace: workspace, layout: layout, page: $page, paletteOpen: $paletteOpen,
-                      toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
-                      leaveFocus: leaveFocus, openMcpOperations: { openCommandPalette(mcpDirectory: true) })
-            relatedNavigationBar
             FileDraftRecoveryBanner(store: workspace.remoteEditors)
             content
                 .overlay(alignment: .topTrailing) { approvalNotificationBanner }
@@ -471,9 +499,12 @@ struct MainWindow: View {
         .overlay(alignment: .topLeading) { peeks }
     }
 
-    private var relatedNavigationBar: some View {
+    private var relatedNavigation: RelatedNavigation {
         let scope = navigationScope
-        return RelatedNavigation(source: navigationSource, workspace: workspace) { module in
+        var primaryDestinations: Set<NavigationModule> = [.terminal, .audit, .activity, .approvals]
+        if scope.host == nil { primaryDestinations.insert(.files) }
+        return RelatedNavigation(source: navigationSource, workspace: workspace, inline: true,
+                                 excluding: primaryDestinations) { module in
             navigateModule(ModuleNavigationRequest(module: module, scope: scope))
         }
     }
@@ -705,7 +736,7 @@ struct MainWindow: View {
             cyclePane: { workspace.selectPane($0) },
             paneCount: page == .terminal ? workspace.tabs.currentTab?.visibleSessions.count ?? 0 : 0,
             count: workspace.tabs.tabs.count,
-            setMode: { layout.select($0) }, leaveFocus: leaveFocus,
+            setMode: { layout.select($0) }, toggleFocus: layout.toggleFocus,
             togglePalette: { paletteOpen.toggle() }, mode: layout.mode
             , showTunnels: { page = .activity },
             newTunnel: {
@@ -1054,11 +1085,6 @@ struct MainWindow: View {
             guard workspace.isPresentedService else { return }
             showSettings(.proxies)
         }
-    }
-
-    private func leaveFocus() {
-        layout.leaveFocus()
-        workspace.terminal?.focus()
     }
 
     private func retry() { workspace.retry() }

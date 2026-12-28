@@ -113,8 +113,7 @@ enum TerminalClosePrompt {
             L("远程服务 · \(alias)") + "\n" +
                 L("已提交的任务可能继续运行。请在原服务核对任务和文件。") + "\n" + content.detail
         } else { content.detail }
-        let cancel = alert.addButton(withTitle: L("取消"))
-        cancel.keyEquivalent = "\r"
+        let cancel = addCancel(to: alert)
         let hasFileDrafts = workspace.remoteEditors.recovery != nil &&
             (summary.editorDirtyDrafts > 0 || summary.editorSaving > 0)
         if quitting && (summary.workDrafts > 0 || hasFileDrafts) {
@@ -126,7 +125,7 @@ enum TerminalClosePrompt {
             let discard = alert.addButton(withTitle: discardTitle)
             discard.keyEquivalent = ""
             discard.setAccessibilityIdentifier(summary.workDrafts > 0 ? "work-quit-discard" : "editor-quit-discard")
-            switch alert.runModal() {
+            switch run(alert, cancel: cancel) {
             case .alertSecondButtonReturn: return .keep
             case .alertThirdButtonReturn: return .discard
             default: return nil
@@ -137,7 +136,33 @@ enum TerminalClosePrompt {
             : (quitting ? L("关闭并退出") : L("关闭窗口"))
         let close = alert.addButton(withTitle: closeLabel ?? defaultClose)
         close.keyEquivalent = ""
-        return alert.runModal() == .alertSecondButtonReturn ? .proceed : nil
+        close.setAccessibilityIdentifier("terminal-close-confirm")
+        return run(alert, cancel: cancel) == .alertSecondButtonReturn ? .proceed : nil
+    }
+
+    private static func addCancel(to alert: NSAlert) -> NSButton {
+        let cancel = alert.addButton(withTitle: L("取消"))
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.setAccessibilityIdentifier("terminal-close-cancel")
+        return cancel
+    }
+
+    static func isSafeCancelKey(_ keyCode: UInt16) -> Bool {
+        // Escape, Return and keypad Enter have stable AppKit key codes.
+        keyCode == 53 || keyCode == 36 || keyCode == 76
+    }
+
+    private static func run(_ alert: NSAlert, cancel: NSButton) -> NSApplication.ModalResponse {
+        let window = alert.window
+        window.defaultButtonCell = cancel.cell as? NSButtonCell
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard NSApp.modalWindow === window, (event.window ?? NSApp.keyWindow) === window,
+                  isSafeCancelKey(event.keyCode) else { return event }
+            NSApp.stopModal(withCode: .alertFirstButtonReturn)
+            return nil
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+        return alert.runModal()
     }
 
     static func apply(_ decision: DraftDecision, to workspace: Workspace) -> Bool {
@@ -168,11 +193,11 @@ enum TerminalClosePrompt {
         let alert = NSAlert()
         alert.messageText = content.title
         alert.informativeText = content.detail
-        let cancel = alert.addButton(withTitle: L("取消"))
-        cancel.keyEquivalent = "\r"
+        let cancel = addCancel(to: alert)
         let close = alert.addButton(withTitle: closeLabel ?? (quitting ? L("关闭并退出") : L("关闭窗口")))
         close.keyEquivalent = ""
-        return alert.runModal() == .alertSecondButtonReturn
+        close.setAccessibilityIdentifier("terminal-close-confirm")
+        return run(alert, cancel: cancel) == .alertSecondButtonReturn
     }
 }
 

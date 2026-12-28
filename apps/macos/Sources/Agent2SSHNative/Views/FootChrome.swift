@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The always-visible bottom status strip naming the active input target,
-/// transfers, service health and execution gate state.
+/// Bottom status and feedback. Focus keeps actionable notices and moves
+/// the ordinary target status to the top strip.
 struct FootChrome: View {
     @Environment(\.openSettings) private var openSettings
     let workspace: Workspace
@@ -26,66 +26,96 @@ struct FootChrome: View {
     }
     private var transferring: Int { transfers.filter { $0.1.isRunning }.count }
 
+    private var focused: Bool { layout.mode == .focus }
+    private var feedback: ApprovalDecisionFeedback.Entry? {
+        workspace.approvalFeedback.visible(in: approvalContext)
+    }
+    private var failure: String? { workspace.actionError ?? workspace.refreshError }
+    private var notice: String? { workspace.navigationBlock ?? (focused ? nil : workspace.actionNotice) }
+    private var serviceNeedsAttention: Bool {
+        (workspace.available && !workspace.eventStreamOnline) || workspace.systemConnectionNeedsCheck
+    }
+    private var showsRecovery: Bool { workspace.recovery.latest != nil || workspace.recovery.runs.pending }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if let entry = workspace.approvalFeedback.visible(in: approvalContext) {
-                ApprovalDecisionBanner(entry: entry) {
-                    revealApprovals()
-                    if entry.outcome == .accepted { workspace.locateApprovalFeedback(entry) }
-                }
+        footer
+            .onChange(of: approvalContext, initial: true) { _, context in
+                workspace.approvalFeedback.updateContext(context)
             }
-            if let failure = workspace.actionError ?? workspace.refreshError {
-                Label(failure, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-                    .lineLimit(2)
-                    .help(failure)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("action-error")
-            } else if let notice = workspace.navigationBlock ?? workspace.actionNotice {
-                Text(notice).lineLimit(1).accessibilityIdentifier("action-notice")
-            }
-            HStack(spacing: 10) {
-                target
-                Spacer(minLength: 5)
-                if let (session, task) = transfers.first { transferCount(session, task) }
-                service
-                if workspace.recovery.latest != nil || workspace.recovery.runs.pending {
-                    Button {
-                        workspace.settingsSection = .diagnostics
-                        openSettings()
-                    } label: {
-                        Label(L("恢复诊断"), systemImage: "exclamationmark.circle")
+            .onDisappear { workspace.approvalFeedback.leaveContext(approvalContext) }
+    }
+
+    @ViewBuilder private var footer: some View {
+        if !focused || feedback != nil || failure != nil || notice != nil || transferring > 0 || serviceNeedsAttention {
+            VStack(alignment: .leading, spacing: 3) {
+                if let entry = feedback {
+                    ApprovalDecisionBanner(entry: entry) {
+                        revealApprovals()
+                        if entry.outcome == .accepted { workspace.locateApprovalFeedback(entry) }
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.orange)
-                    .help(workspace.recovery.runs.pending ? L("上次运行异常中断")
-                          : workspace.recovery.latest?.kind.title ?? L("恢复诊断"))
-                    .accessibilityIdentifier("open-recovery-diagnostics")
                 }
-                if let gate = workspace.gate {
-                    Label(gate.paused ? L("执行已暂停") : L("允许执行"),
-                          systemImage: gate.paused ? "pause.fill" : "play.fill")
-                        .foregroundStyle(gate.paused ? .orange : .secondary)
-                        .help([gate.updatedBy, gate.reason].compactMap { $0 }.joined(separator: " · "))
-                        .accessibilityIdentifier("gate-status")
+                if let failure {
+                    Label(failure, systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .help(failure)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("action-error")
+                } else if let notice {
+                    Text(notice).lineLimit(1).accessibilityIdentifier("action-notice")
+                }
+                if focused {
+                    if transferring > 0 || serviceNeedsAttention {
+                        HStack(spacing: 10) {
+                            if let (session, task) = transfers.first(where: { $0.1.isRunning }) {
+                                transferCount(session, task)
+                            }
+                            if serviceNeedsAttention { service }
+                        }
+                    }
+                } else {
+                    fullStatus
                 }
             }
+            .font(.system(size: 11))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, focused ? 3 : 6)
+            .padding(.horizontal, 10)
+            .background(NativeAppColors.chrome)
+            .overlay(alignment: .top) { Divider() }
+            // Keep the strip and its children individually addressable in AX.
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("foot-chrome")
         }
-        .font(.system(size: 11))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 6)
-        .padding(.horizontal, 10)
-        .background(NativeAppColors.chrome)
-        .overlay(alignment: .top) { Divider() }
-        // A container, not a leaf: without this the strip's identifier is
-        // inherited by every child, so `terminal-host`, `terminal-status`,
-        // `daemon-status` and the transfer summary all read as `foot-chrome`.
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("foot-chrome")
-        .onChange(of: approvalContext, initial: true) { _, context in
-            workspace.approvalFeedback.updateContext(context)
+    }
+
+    private var fullStatus: some View {
+        HStack(spacing: 10) {
+            target
+            Spacer(minLength: 5)
+            if let (session, task) = transfers.first { transferCount(session, task) }
+            service
+            if showsRecovery {
+                Button {
+                    workspace.settingsSection = .diagnostics
+                    openSettings()
+                } label: {
+                    Label(L("恢复诊断"), systemImage: "exclamationmark.circle")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.orange)
+                .help(workspace.recovery.runs.pending ? L("上次运行异常中断")
+                      : workspace.recovery.latest?.kind.title ?? L("恢复诊断"))
+                .accessibilityIdentifier("open-recovery-diagnostics")
+            }
+            if let gate = workspace.gate {
+                Label(gate.paused ? L("执行已暂停") : L("允许执行"),
+                      systemImage: gate.paused ? "pause.fill" : "play.fill")
+                    .foregroundStyle(gate.paused ? .orange : .secondary)
+                    .help([gate.updatedBy, gate.reason].compactMap { $0 }.joined(separator: " · "))
+                    .accessibilityIdentifier("gate-status")
+            }
         }
-        .onDisappear { workspace.approvalFeedback.leaveContext(approvalContext) }
     }
 
     @ViewBuilder private var target: some View {

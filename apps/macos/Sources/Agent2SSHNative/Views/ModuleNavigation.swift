@@ -291,6 +291,8 @@ struct RelatedNavigation: View {
     let source: NavigationModule
     let workspace: Workspace
     var identifier = "related-navigation"
+    var inline = false
+    var excluding: Set<NavigationModule> = []
     let open: (NavigationModule) -> Void
 
     private var links: [NavigationModule] {
@@ -306,24 +308,37 @@ struct RelatedNavigation: View {
         }
     }
 
+    var modules: [NavigationModule] {
+        links.filter { !excluding.contains($0) && $0.isAvailable(in: workspace) }
+    }
+
     var body: some View {
-        let modules = links.filter { $0.isAvailable(in: workspace) }
+        let modules = self.modules
         if !modules.isEmpty, workspace.remoteServiceName != nil || workspace.remoteWorkflow.active == nil {
-            HStack(spacing: 10) {
-                Text(L("关联导航")).foregroundStyle(.secondary)
+            HStack(spacing: inline ? 3 : 10) {
+                if !inline { Text(L("关联导航")).foregroundStyle(.secondary) }
                 ForEach(modules) { module in
-                    Button(module.title, systemImage: module.icon) { open(module) }
-                        .buttonStyle(.borderless)
-                        .help(module.shortcutHint.map { "\(module.title)  \($0)" } ?? module.title)
-                        .accessibilityIdentifier("\(identifier)-\(module.id)")
+                    Button { open(module) } label: {
+                        if inline {
+                            Image(systemName: module.icon)
+                                .frame(width: 22, height: 24)
+                                .contentShape(Rectangle())
+                        } else {
+                            Label(module.title, systemImage: module.icon)
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .help(module.shortcutHint.map { "\(module.title)  \($0)" } ?? module.title)
+                    .accessibilityLabel(module.title)
+                    .accessibilityIdentifier("\(identifier)-\(module.id)")
                 }
-                Spacer(minLength: 0)
+                if !inline { Spacer(minLength: 0) }
             }
             .controlSize(.small)
-            .font(.callout)
-            .padding(.vertical, 4)
-            .padding(.horizontal, 12)
-            .background(NativeAppColors.chrome)
+            .font(inline ? .system(size: 12) : .callout)
+            .padding(.vertical, inline ? 0 : 4)
+            .padding(.horizontal, inline ? 0 : 12)
+            .background(inline ? AnyShapeStyle(Color.clear) : NativeAppColors.chrome)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(L("关联导航"))
             .accessibilityIdentifier(identifier)

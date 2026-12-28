@@ -52,7 +52,6 @@ struct LayoutPalette: View {
         HStack {
             Text(L("布局与工具栏")).font(.headline)
             Spacer()
-            Text("macOS").font(.caption).foregroundStyle(.secondary)
             Button { dismiss() } label: {
                 Image(systemName: "xmark").frame(width: 22, height: 22)
             }
@@ -67,10 +66,13 @@ struct LayoutPalette: View {
         HStack(spacing: 6) {
             ForEach(LayoutMode.allCases) { mode in
                 Button {
-                    layout.select(mode)
+                    if mode == .focus { layout.toggleFocus() }
+                    else { layout.select(mode) }
                 } label: {
                     VStack(spacing: 3) {
-                        Label(mode.title, systemImage: mode.icon).font(.callout.weight(.medium))
+                        Label(mode == .focus && layout.mode == .focus ? L("退出专注") : mode.title,
+                              systemImage: mode.icon)
+                            .font(.callout.weight(.medium))
                         Text(mode.shortcut).font(.caption2).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)
