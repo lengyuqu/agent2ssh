@@ -5668,3 +5668,7 @@
 "来源工具" = "Source tool";
 "来源工具：%@" = "Source tool: %@";
 "来源服务：%@ · 来源工具：%@" = "Service: %@ · Source tool: %@";
+"切换到标签页" = "Switch to Tab";
+"恢复默认终端字号" = "Reset Terminal Text Size";
+"放大终端文字" = "Increase Terminal Text Size";
+"缩小终端文字" = "Decrease Terminal Text Size";

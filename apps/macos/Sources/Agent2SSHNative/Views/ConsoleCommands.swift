@@ -83,6 +83,21 @@ final class ConsoleMenuWindowFocus: NSObject {
 
     @objc private func keyWindowChanged(_ notification: Notification) { revision += 1 }
 
+    // A text field can become first responder without changing the key window.
+    // Never retain a terminal view in the application's long-lived menu.
+    private(set) var zoomAvailable = false
+
+    var zoomTarget: TerminalInputView? {
+        guard let input = NSApp.keyWindow?.firstResponder as? TerminalInputView,
+              input.canZoomTerminal else { return nil }
+        return input
+    }
+
+    func updateZoomAvailability() {
+        let enabled = zoomTarget != nil
+        if zoomAvailable != enabled { zoomAvailable = enabled }
+    }
+
     var keyWindow: NSWindow? {
         _ = revision
         return NSApp.keyWindow
@@ -182,6 +197,19 @@ struct ConsoleCommands: Commands {
                     }
                 }
             }
+            Divider()
+            Group {
+                Button(L("放大终端文字")) { ConsoleMenuWindowFocus.shared.zoomTarget?.zoomTerminal(.increase) }
+                    .keyboardShortcut("=")
+                    .accessibilityIdentifier("menu-terminal-zoom-in")
+                Button(L("缩小终端文字")) { ConsoleMenuWindowFocus.shared.zoomTarget?.zoomTerminal(.decrease) }
+                    .keyboardShortcut("-")
+                    .accessibilityIdentifier("menu-terminal-zoom-out")
+                Button(L("恢复默认终端字号")) { ConsoleMenuWindowFocus.shared.zoomTarget?.zoomTerminal(.reset) }
+                    .keyboardShortcut("0")
+                    .accessibilityIdentifier("menu-terminal-zoom-reset")
+            }
+            .disabled(!ConsoleMenuWindowFocus.shared.zoomAvailable)
             Divider()
             Button(L("向右分屏")) { actions?.split(.right) }
                 .keyboardShortcut("d")
