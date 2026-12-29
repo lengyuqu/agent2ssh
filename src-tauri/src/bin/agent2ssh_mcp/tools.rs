@@ -29,6 +29,7 @@ pub(super) enum McpTool {
     SshSftpBatch,
     SshSftpWrite,
     SshSftpFile,
+    SshSftpChmod,
     SshSftpLs,
     SshSftpStat,
     SshSftpMkdir,
@@ -142,7 +143,7 @@ pub(super) fn load_tools(args: &Value) -> Result<(Value, bool), McpError> {
         .map_err(|error| McpError::invalid_args(&error))
 }
 
-pub(super) fn resolve_tool_call(name: &str, args: Value) -> Result<ToolCall, McpError> {
+pub(super) fn resolve_tool_call(name: &str, mut args: Value) -> Result<ToolCall, McpError> {
     let definitions = tool_definitions();
     let definition = definitions
         .iter()
@@ -150,6 +151,23 @@ pub(super) fn resolve_tool_call(name: &str, args: Value) -> Result<ToolCall, Mcp
         .ok_or_else(|| McpError::unknown_tool(name))?;
     validate_required_args(definition, &args)?;
     let tool = tool_kind(name).ok_or_else(|| McpError::unknown_tool(name))?;
+    if tool == McpTool::SshSftpChmod {
+        // The dedicated tool uses familiar octal notation. The shared file
+        // operation and daemon use the numeric permission bits.
+        let mode = args["mode"]
+            .as_str()
+            .filter(|value| {
+                (3..=4).contains(&value.len()) && value.bytes().all(|b| matches!(b, b'0'..=b'7'))
+            })
+            .ok_or_else(|| {
+                McpError::invalid_args(
+                    "mode must be a 3 or 4 digit octal string such as 600 or 0755",
+                )
+            })?;
+        let bits = u32::from_str_radix(mode, 8).map_err(McpError::internal)?;
+        args["mode"] = json!(bits);
+        args["action"] = json!("chmod");
+    }
     Ok(ToolCall { tool, args })
 }
 
@@ -179,6 +197,7 @@ fn tool_kind(name: &str) -> Option<McpTool> {
         "ssh_sftp_read" => Some(McpTool::SshSftpRead),
         "ssh_sftp_write" => Some(McpTool::SshSftpWrite),
         "ssh_sftp_file" => Some(McpTool::SshSftpFile),
+        "ssh_sftp_chmod" => Some(McpTool::SshSftpChmod),
         "ssh_sftp_ls" => Some(McpTool::SshSftpLs),
         "ssh_sftp_stat" => Some(McpTool::SshSftpStat),
         "ssh_sftp_mkdir" => Some(McpTool::SshSftpMkdir),
@@ -332,8 +351,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_load_tools",
-                    "description": "List available tool groups and load optional groups into this MCP session. Omit groups for discovery; repeat loads are idempotent. Does not change permissions.",
-                    "inputSchema": {"type":"object","properties":{"groups":{"type":"array","items":{"type":"string","enum":["core","ops","admin","rules","diagnostics"]}}}}
+                    "description": "List available tool groups and load optional groups into this MCP session. Omit groups for discovery or use all for every group; repeat loads are idempotent. Does not change permissions.",
+                    "inputSchema": {"type":"object","properties":{"groups":{"type":"array","items":{"type":"string","enum":["core","ops","admin","rules","diagnostics","all"]}}}}
                 },
                 {
                     "name": "ssh_task_start_multi","description":"Preflight every target and start independent daemon SSH tasks. Poll each returned task_id for incremental progress; no automatic retries.",
@@ -545,6 +564,13 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "timeout_secs": { "type": "integer", "minimum": 1 }
                         }
                     }
+                },
+                {
+                    "name": "ssh_sftp_chmod",
+                    "description": "Set file or directory permissions over SFTP using an octal string, e.g. 600 or 0755. Returns updated metadata.",
+                    "inputSchema":{"type":"object","required":["host","path","mode"],"properties":{
+                        "host":{"type":"string"},"path":{"type":"string"},"mode":{"type":"string","pattern":"^[0-7]{3,4}$"},"timeout_secs":{"type":"integer","minimum":1}
+                    }}
                 },
                 {
                     "name": "ssh_sftp_file",

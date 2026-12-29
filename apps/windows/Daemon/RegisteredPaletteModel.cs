@@ -68,6 +68,7 @@ internal static class RegisteredPaletteModel
         new("ssh_session_usage", "会话占用与配额", "ops", RegisteredPaletteAccess.NonFile, Capabilities: "sessions.usage"),
         new("ssh_sftp_batch", "有序 SFTP 批处理", "ops", RegisteredPaletteAccess.Advanced, RegisteredPaletteArgument.Host, "sftp.batch.bound_route sftp.batch.stop_on_error"),
         new("ssh_sftp_file", "高级文件操作与校验", "ops", RegisteredPaletteAccess.Advanced, RegisteredPaletteArgument.File, "sftp.batch.bound_route"),
+        new("ssh_sftp_chmod", "修改权限", "ops", RegisteredPaletteAccess.Advanced, RegisteredPaletteArgument.File, "sftp.batch.bound_route"),
         new("ssh_sftp_rmdir", "删除空目录", "ops", RegisteredPaletteAccess.Advanced, RegisteredPaletteArgument.File, "sftp.batch.bound_route"),
         new("ssh_sftp_rm_rf", "递归删除目录", "ops", RegisteredPaletteAccess.Advanced, RegisteredPaletteArgument.File, "sftp.batch.bound_route"),
         new("ssh_forward_control", "控制隧道或检查健康", "ops", RegisteredPaletteAccess.NonFile, RegisteredPaletteArgument.Id, "forwards.control"),

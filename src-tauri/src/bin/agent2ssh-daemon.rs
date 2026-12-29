@@ -41,7 +41,9 @@ use agent2ssh::keys::{
     list_keys_with_references_core, KeyAlgorithm, KeyDeleteError, KeyNameConflict,
     ManagedKeyInventoryEntry, SshKeyInfo,
 };
-use agent2ssh::limits::{load_execution_limits, ExecutionLimitRejection, ExecutionLimiter};
+use agent2ssh::limits::{
+    load_execution_limits, ExecutionClass, ExecutionLimitRejection, ExecutionLimiter,
+};
 use agent2ssh::netcatty_import::{import_netcatty_core, ImportOptions, ImportReport};
 use agent2ssh::notify::{
     fire_webhook, load_webhook_config, notify_approval_pending, save_webhook_config,
@@ -767,6 +769,7 @@ struct PreflightResult {
 #[allow(clippy::too_many_arguments)]
 async fn preflight_guarded_request(
     state: &AppState,
+    class: ExecutionClass,
     auth: &AuthContext,
     host: &str,
     tags: Vec<String>,
@@ -779,6 +782,7 @@ async fn preflight_guarded_request(
 ) -> Result<PreflightResult, (StatusCode, Json<ErrorBody>)> {
     let preflight = preflight_guarded_request_inner(
         state,
+        class,
         auth,
         host,
         tags,
@@ -824,6 +828,7 @@ async fn preflight_rewritable_request(
 ) -> Result<PreflightResult, (StatusCode, Json<ErrorBody>)> {
     preflight_guarded_request_inner(
         state,
+        ExecutionClass::Exec,
         auth,
         host,
         tags,
@@ -841,6 +846,7 @@ async fn preflight_rewritable_request(
 #[allow(clippy::too_many_arguments)]
 async fn preflight_guarded_request_inner(
     state: &AppState,
+    class: ExecutionClass,
     auth: &AuthContext,
     host: &str,
     tags: Vec<String>,
@@ -854,7 +860,7 @@ async fn preflight_guarded_request_inner(
 ) -> Result<PreflightResult, (StatusCode, Json<ErrorBody>)> {
     reject_if_gate_paused(&source, host, command)?;
     let targets = vec![(host.to_string(), tags)];
-    reject_if_rate_limited(state, &source, &targets, command).await?;
+    reject_if_rate_limited_for_class(state, class, &source, &targets, command).await?;
     let authorization = authorize_command_inner(
         &auth.scope,
         &source,
@@ -1449,22 +1455,37 @@ async fn reject_if_rate_limited(
     targets: &[(String, Vec<String>)],
     command: &str,
 ) -> Result<(), (StatusCode, Json<ErrorBody>)> {
+    reject_if_rate_limited_for_class(state, ExecutionClass::Exec, source, targets, command).await
+}
+
+async fn reject_if_rate_limited_for_class(
+    state: &AppState,
+    class: ExecutionClass,
+    source: &str,
+    targets: &[(String, Vec<String>)],
+    command: &str,
+) -> Result<(), (StatusCode, Json<ErrorBody>)> {
     let mut limiter = state.limiter.lock().await;
     refresh_execution_limits(&mut limiter);
-    if let Err(rejection) = limiter.check_execution_batch(source, targets) {
+    if let Err(rejection) = limiter.check_batch(class, source, targets) {
         let host = targets
             .iter()
             .map(|(host, _)| host.as_str())
             .collect::<Vec<_>>()
             .join(",");
         write_limit_rejection_audit(&rejection, source, &host, command);
-        return Err(err(
-            too_many_requests_status(),
+        let mut body = ErrorBody::coded(
+            "rate_limited",
             format!(
                 "execution limit exceeded: {} current={} limit={}",
                 rejection.scope, rejection.current, rejection.limit
             ),
-        ));
+        );
+        body.details = Some(Box::new(serde_json::json!({
+            "class": class, "scope": rejection.scope, "current": rejection.current,
+            "limit": rejection.limit, "retry_after_secs": rejection.retry_after_secs
+        })));
+        return Err((too_many_requests_status(), Json(body)));
     }
     Ok(())
 }
@@ -3585,6 +3606,7 @@ async fn local_exec(
     ensure_command_length(&req.command)?;
     let pf = preflight_guarded_request(
         &s,
+        ExecutionClass::Exec,
         &auth,
         &req.host,
         host_tags(&req.host),
@@ -3904,6 +3926,7 @@ async fn terminal_sftp_operation(
     let reservation = attachment.reserve(body.transfer_id())?;
     let preflight = preflight_guarded_request(
         &s,
+        body.rate_class(),
         &auth,
         &host,
         host_tags(&host),
@@ -3920,9 +3943,10 @@ async fn terminal_sftp_operation(
         // approval or the spawn_blocking call below. Do not mark any later
         // SFTP result as safe to send again.
         if status == too_many_requests_status() {
-            body.sftp_retry_after_secs = load_execution_limits()
-                .ok()
-                .map(|limits| limits.window_secs.max(1));
+            body.sftp_retry_after_secs = body
+                .details
+                .as_ref()
+                .and_then(|details| details["retry_after_secs"].as_u64());
         }
         (status, body)
     })?;
@@ -4092,6 +4116,7 @@ async fn sftp_entries(
         let command = format!("sftp ls {}", req.path);
         let pf = preflight_guarded_request(
             &s,
+            ExecutionClass::SftpRead,
             &auth,
             &req.host,
             host_tags(&req.host),
@@ -4120,6 +4145,7 @@ async fn sftp_metadata(
     let command = format!("sftp stat {}", req.path);
     let pf = preflight_guarded_request(
         &s,
+        ExecutionClass::SftpRead,
         &auth,
         &req.host,
         host_tags(&req.host),
@@ -4172,6 +4198,7 @@ async fn sftp_read_content(
     }
     let pf = preflight_guarded_request(
         &s,
+        ExecutionClass::SftpRead,
         &auth,
         &req.host,
         host_tags(&req.host),
@@ -4277,6 +4304,7 @@ async fn sftp_write_content(
     }
     let pf = preflight_guarded_request(
         &s,
+        ExecutionClass::SftpWrite,
         &auth,
         &req.host,
         host_tags(&req.host),
@@ -4358,6 +4386,11 @@ async fn sftp_file_operation(
     sftp_batch::with_bound_route(&bind_host, body.expected_route, async {
         let pf = preflight_guarded_request(
             &s,
+            match req.action {
+                agent2ssh::types::SftpFileAction::Chmod
+                | agent2ssh::types::SftpFileAction::Copy => ExecutionClass::SftpWrite,
+                _ => ExecutionClass::SftpRead,
+            },
             &auth,
             &req.host,
             host_tags(&req.host),
@@ -4387,6 +4420,7 @@ async fn sftp_upload(
     let command = format!("sftp upload {} -> {}", req.local_path, req.remote_path);
     let pf = preflight_guarded_request(
         &s,
+        ExecutionClass::SftpWrite,
         &auth,
         &req.host,
         host_tags(&req.host),
@@ -4414,6 +4448,7 @@ async fn sftp_download(
     let command = format!("sftp download {} -> {}", req.remote_path, req.local_path);
     let pf = preflight_guarded_request(
         &s,
+        ExecutionClass::SftpRead,
         &auth,
         &req.host,
         host_tags(&req.host),
@@ -4440,6 +4475,7 @@ async fn sftp_ls(
     let command = format!("sftp ls {}", body.path);
     let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
+        ExecutionClass::SftpRead,
         &auth,
         &body.host,
         host_tags(&body.host),
@@ -4464,6 +4500,7 @@ async fn sftp_stat(
     let command = format!("sftp stat {}", body.path);
     let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
+        ExecutionClass::SftpRead,
         &auth,
         &body.host,
         host_tags(&body.host),
@@ -4503,6 +4540,7 @@ async fn sftp_mkdir(
         let command = format!("sftp mkdir {}", body.path);
         let PreflightResult { source, .. } = preflight_guarded_request(
             &s,
+            ExecutionClass::SftpWrite,
             &auth,
             &body.host,
             host_tags(&body.host),
@@ -4549,6 +4587,7 @@ async fn sftp_rename(
     let command = format!("sftp rename {} -> {}", body.old_path, body.new_path);
     let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
+        ExecutionClass::SftpWrite,
         &auth,
         &body.host,
         host_tags(&body.host),
@@ -4580,6 +4619,7 @@ async fn sftp_rm(
     let command = format!("sftp rm {}", body.path);
     let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
+        ExecutionClass::SftpWrite,
         &auth,
         &body.host,
         host_tags(&body.host),
@@ -4610,6 +4650,7 @@ async fn sftp_rmdir(
     let command = format!("sftp rmdir {}", body.path);
     let PreflightResult { source, .. } = preflight_guarded_request(
         &s,
+        ExecutionClass::SftpWrite,
         &auth,
         &body.host,
         host_tags(&body.host),
@@ -4658,6 +4699,7 @@ async fn preflight_sftp_rm_rf(
     let command = format!("sftp rm-rf {}", body.path);
     let preflight = preflight_guarded_request(
         state,
+        ExecutionClass::SftpWrite,
         auth,
         &body.host,
         host_tags(&body.host),
@@ -5158,6 +5200,7 @@ async fn resident_session_open(
     let source = source_or_env_for_request(req.source.clone(), "daemon")?;
     let PreflightResult { source, risk, .. } = preflight_guarded_request(
         &s,
+        ExecutionClass::Exec,
         &auth,
         &req.host,
         host_tags(&req.host),
@@ -5228,6 +5271,7 @@ async fn resident_session_exec(
     ensure_command_length(&req.command)?;
     let PreflightResult { source, risk, .. } = preflight_guarded_request(
         &s,
+        ExecutionClass::Exec,
         &auth,
         &host,
         host_tags(&host),
@@ -5325,6 +5369,7 @@ async fn resident_session_close(
         })?;
     let PreflightResult { source, risk, .. } = preflight_guarded_request(
         &s,
+        ExecutionClass::Exec,
         &auth,
         &host,
         host_tags(&host),
@@ -5391,6 +5436,7 @@ async fn forward_add(
     );
     let PreflightResult { source, risk, .. } = preflight_guarded_request(
         &s,
+        ExecutionClass::Exec,
         &auth,
         &req.host,
         host_tags(&req.host),
@@ -5493,6 +5539,7 @@ async fn forward_control(
         );
         let pf = preflight_guarded_request(
             &s,
+            ExecutionClass::Exec,
             &auth,
             &rule.host,
             host_tags(&rule.host),
@@ -5566,6 +5613,7 @@ async fn forward_control(
                     );
                     let pf = preflight_guarded_request(
                         &s,
+                        ExecutionClass::Exec,
                         &auth,
                         &rule.host,
                         host_tags(&rule.host),
@@ -5612,6 +5660,7 @@ async fn forward_control(
                         format!("forward probe {}:{}", rule.target_host, rule.target_port);
                     let pf = preflight_guarded_request(
                         &s,
+                        ExecutionClass::Exec,
                         &auth,
                         &rule.host,
                         host_tags(&rule.host),
@@ -5848,6 +5897,7 @@ async fn forward_add_multi(
     );
     let PreflightResult { source, risk, .. } = preflight_guarded_request(
         &s,
+        ExecutionClass::Exec,
         &auth,
         &req.host,
         host_tags(&req.host),
@@ -6403,6 +6453,7 @@ async fn control_connection(
     let risk = if reconnect {
         preflight_guarded_request(
             &s,
+            ExecutionClass::Exec,
             &auth,
             &host,
             tags,
@@ -7739,6 +7790,7 @@ async fn proxy_exec(
     if alias == "localhost" {
         let pf = preflight_guarded_request(
             &s,
+            ExecutionClass::Exec,
             &auth,
             &req.host,
             host_tags(&req.host),
@@ -10025,6 +10077,7 @@ async fn main() -> anyhow::Result<()> {
                     let result = async {
                         let pf = preflight_guarded_request(
                             &state,
+                            ExecutionClass::Exec,
                             &auth,
                             &rule.host,
                             host_tags(&rule.host),

@@ -45,6 +45,17 @@ pub struct ExecutionLimitRejection {
     pub scope: String,
     pub limit: usize,
     pub current: usize,
+    /// None for a session cap or a batch that could never fit the window.
+    pub retry_after_secs: Option<u64>,
+}
+
+/// Selected by the daemon handler, never by inspecting user command text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionClass {
+    Exec,
+    SftpRead,
+    SftpWrite,
 }
 
 #[derive(Debug, Clone)]
@@ -84,7 +95,7 @@ pub struct SessionUsage {
 #[derive(Debug, Clone)]
 pub struct ExecutionLimiter {
     config: ExecutionLimitConfig,
-    events: Vec<ExecutionEvent>,
+    events: HashMap<ExecutionClass, Vec<ExecutionEvent>>,
     sessions: HashMap<Uuid, SessionLimitRecord>,
 }
 
@@ -114,7 +125,7 @@ impl ExecutionLimiter {
     pub fn new(config: ExecutionLimitConfig) -> Self {
         Self {
             config,
-            events: Vec::new(),
+            events: HashMap::new(),
             sessions: HashMap::new(),
         }
     }
@@ -124,22 +135,89 @@ impl ExecutionLimiter {
         source: &str,
         targets: &[(String, Vec<String>)],
     ) -> std::result::Result<(), ExecutionLimitRejection> {
+        self.check_batch(ExecutionClass::Exec, source, targets)
+    }
+
+    pub fn check_batch(
+        &mut self,
+        class: ExecutionClass,
+        source: &str,
+        targets: &[(String, Vec<String>)],
+    ) -> std::result::Result<(), ExecutionLimitRejection> {
         if !self.config.enabled || targets.is_empty() {
             return Ok(());
         }
-        self.prune_old_events();
-        let mut proposed = self.events.clone();
         let now = Instant::now();
-        for (host, tags) in targets {
-            proposed.push(ExecutionEvent {
+        let window = Duration::from_secs(self.config.window_secs.max(1));
+        let events = self.events.entry(class).or_default();
+        events.retain(|event| now.duration_since(event.at) < window);
+        let source_key = normalize_key(source);
+        let pending: Vec<_> = targets
+            .iter()
+            .map(|(host, tags)| ExecutionEvent {
                 at: now,
-                source: normalize_key(source),
+                source: source_key.clone(),
                 host: normalize_key(host),
                 tags: normalize_keys(tags),
+            })
+            .collect();
+
+        // Existing events are chronological. For an entire batch to fit, the
+        // excess oldest events must expire. Rejections never extend the wait.
+        let check = |scope: String, limit: usize, matches: &dyn Fn(&ExecutionEvent) -> bool| {
+            if limit == 0 {
+                return Ok(());
+            }
+            let new = pending.iter().filter(|e| matches(e)).count();
+            let mut previous = events.iter().filter(|e| matches(e));
+            let current = previous.clone().count();
+            if current + new <= limit {
+                return Ok(());
+            }
+            let retry_after_secs = previous.nth(current + new - limit - 1).map(|event| {
+                let remaining = window.saturating_sub(now.duration_since(event.at));
+                remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0)
             });
+            Err(ExecutionLimitRejection {
+                scope,
+                limit,
+                current,
+                retry_after_secs,
+            })
+        };
+        let config = &self.config;
+        check(
+            format!("source:{source} rate"),
+            config
+                .source
+                .get(&source_key)
+                .and_then(|rule| rule.per_minute)
+                .unwrap_or(config.default_source_per_minute),
+            &|event| event.source == source_key,
+        )?;
+        for (host, request) in targets.iter().map(|(host, _)| host).zip(&pending) {
+            check(
+                format!("host:{host} rate"),
+                config
+                    .host
+                    .get(&request.host)
+                    .and_then(|rule| rule.per_minute)
+                    .unwrap_or(config.default_host_per_minute),
+                &|event| event.host == request.host,
+            )?;
+            for tag in &request.tags {
+                check(
+                    format!("tag:{tag} rate"),
+                    config
+                        .tag
+                        .get(tag)
+                        .and_then(|rule| rule.per_minute)
+                        .unwrap_or(config.default_tag_per_minute),
+                    &|event| event.tags.contains(tag),
+                )?;
+            }
         }
-        self.check_event_limits(source, targets, &proposed)?;
-        self.events = proposed;
+        events.extend(pending);
         Ok(())
     }
 
@@ -170,6 +248,7 @@ impl ExecutionLimiter {
                 scope: format!("source:{source} sessions"),
                 limit: source_limit,
                 current: source_current,
+                retry_after_secs: None,
             });
         }
 
@@ -187,6 +266,7 @@ impl ExecutionLimiter {
                 scope: format!("host:{host} sessions"),
                 limit: host_limit,
                 current: host_current,
+                retry_after_secs: None,
             });
         }
 
@@ -205,6 +285,7 @@ impl ExecutionLimiter {
                     scope: format!("tag:{tag} sessions"),
                     limit: tag_limit,
                     current: tag_current,
+                    retry_after_secs: None,
                 });
             }
         }
@@ -306,70 +387,6 @@ impl ExecutionLimiter {
             .map(|session| (session.display_host.clone(), session.tags.clone()))
     }
 
-    fn check_event_limits(
-        &self,
-        source: &str,
-        targets: &[(String, Vec<String>)],
-        events: &[ExecutionEvent],
-    ) -> std::result::Result<(), ExecutionLimitRejection> {
-        let source_key = normalize_key(source);
-        let source_limit = self
-            .source_rule(&source_key)
-            .per_minute
-            .unwrap_or(self.config.default_source_per_minute);
-        let source_count = events.iter().filter(|e| e.source == source_key).count();
-        if source_limit > 0 && source_count > source_limit {
-            return Err(ExecutionLimitRejection {
-                scope: format!("source:{source} rate"),
-                limit: source_limit,
-                current: source_count - 1,
-            });
-        }
-
-        for (host, tags) in targets {
-            let host_key = normalize_key(host);
-            let host_limit = self
-                .host_rule(&host_key)
-                .per_minute
-                .unwrap_or(self.config.default_host_per_minute);
-            let host_count = events.iter().filter(|e| e.host == host_key).count();
-            if host_limit > 0 && host_count > host_limit {
-                return Err(ExecutionLimitRejection {
-                    scope: format!("host:{host} rate"),
-                    limit: host_limit,
-                    current: host_count - 1,
-                });
-            }
-
-            for tag in normalize_keys(tags) {
-                let tag_limit = self
-                    .tag_rule(&tag)
-                    .per_minute
-                    .unwrap_or(self.config.default_tag_per_minute);
-                let tag_count = events
-                    .iter()
-                    .filter(|e| e.tags.iter().any(|t| t == &tag))
-                    .count();
-                if tag_limit > 0 && tag_count > tag_limit {
-                    return Err(ExecutionLimitRejection {
-                        scope: format!("tag:{tag} rate"),
-                        limit: tag_limit,
-                        current: tag_count - 1,
-                    });
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    fn prune_old_events(&mut self) {
-        let window = Duration::from_secs(self.config.window_secs.max(1));
-        let now = Instant::now();
-        self.events
-            .retain(|event| now.duration_since(event.at) <= window);
-    }
-
     fn source_rule(&self, source: &str) -> ExecutionLimitRule {
         self.config.source.get(source).cloned().unwrap_or_default()
     }
@@ -454,13 +471,13 @@ fn default_window_secs() -> u64 {
     60
 }
 fn default_source_per_minute() -> usize {
-    30
+    600
 }
 fn default_host_per_minute() -> usize {
-    20
+    300
 }
 fn default_tag_per_minute() -> usize {
-    60
+    900
 }
 fn default_source_max_sessions() -> usize {
     4
@@ -480,31 +497,34 @@ mod tests {
         ExecutionLimiter::new(config)
     }
 
-    // V4-3: same rationale as the policy.rs template tests — parse the desktop's
-    // built-in execution_limits.toml template content against the real schema.
     #[test]
-    fn baseline_template_limits_parses() {
-        let raw = "enabled = true\nwindow_secs = 60\ndefault_source_per_minute = 30\ndefault_host_per_minute = 20\ndefault_tag_per_minute = 20\ndefault_source_max_sessions = 5\ndefault_host_max_sessions = 3\ndefault_tag_max_sessions = 3\n";
-        let config: ExecutionLimitConfig = toml::from_str(raw).unwrap();
-        assert!(config.enabled);
-        assert_eq!(config.default_source_per_minute, 30);
-        assert_eq!(config.default_host_max_sessions, 3);
-    }
-
-    #[test]
-    fn development_template_limits_parses() {
-        let raw = "enabled = true\nwindow_secs = 60\ndefault_source_per_minute = 120\ndefault_host_per_minute = 60\ndefault_tag_per_minute = 60\ndefault_source_max_sessions = 10\ndefault_host_max_sessions = 6\ndefault_tag_max_sessions = 6\n";
-        let config: ExecutionLimitConfig = toml::from_str(raw).unwrap();
-        assert_eq!(config.default_source_per_minute, 120);
-        assert_eq!(config.default_source_max_sessions, 10);
-    }
-
-    #[test]
-    fn production_template_limits_parses() {
-        let raw = "enabled = true\nwindow_secs = 60\ndefault_source_per_minute = 10\ndefault_host_per_minute = 8\ndefault_tag_per_minute = 8\ndefault_source_max_sessions = 2\ndefault_host_max_sessions = 2\ndefault_tag_max_sessions = 2\n";
-        let config: ExecutionLimitConfig = toml::from_str(raw).unwrap();
-        assert_eq!(config.default_source_per_minute, 10);
-        assert_eq!(config.default_tag_max_sessions, 2);
+    fn shared_templates_parse_and_baseline_rates_match_defaults() {
+        let templates: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/lib/config-templates.json")).unwrap();
+        let defaults = ExecutionLimitConfig::default();
+        for template in templates.as_array().unwrap() {
+            let config: ExecutionLimitConfig =
+                toml::from_str(template["limitsToml"].as_str().unwrap()).unwrap();
+            assert!(config.enabled);
+            let rates = (
+                config.default_source_per_minute,
+                config.default_host_per_minute,
+                config.default_tag_per_minute,
+            );
+            match template["id"].as_str().unwrap() {
+                "baseline" => assert_eq!(
+                    rates,
+                    (
+                        defaults.default_source_per_minute,
+                        defaults.default_host_per_minute,
+                        defaults.default_tag_per_minute
+                    )
+                ),
+                "development" => assert_eq!(rates, (1200, 600, 1800)),
+                "production" => assert_eq!(rates, (10, 8, 8)),
+                unexpected => panic!("unexpected template {unexpected}"),
+            }
+        }
     }
 
     #[test]
@@ -632,6 +652,54 @@ mod tests {
         assert!(limiter.check_execution_batch("mcp", &targets).is_ok());
         let err = limiter.check_execution_batch("cli", &targets).unwrap_err();
         assert_eq!(err.scope, "host:web rate");
+    }
+
+    #[test]
+    fn default_buckets_allow_mixed_work_then_refuse_only_the_full_class() {
+        use ExecutionClass::*;
+        let mut limiter = ExecutionLimiter::new(Default::default());
+        let target = [("web".into(), vec!["prod".into()])];
+        for _ in 0..300 {
+            limiter.check_batch(SftpRead, "mcp", &target).unwrap();
+        }
+        let denied = limiter.check_batch(SftpRead, "cli", &target).unwrap_err();
+        assert_eq!(
+            (denied.scope.as_str(), denied.current, denied.limit),
+            ("host:web rate", 300, 300)
+        );
+        assert!(matches!(denied.retry_after_secs, Some(1..=60)));
+        for class in [Exec, SftpWrite] {
+            limiter.check_batch(class, "mcp", &target).unwrap();
+        }
+    }
+
+    #[test]
+    fn source_and_tag_are_partitioned_and_failed_batches_spend_nothing() {
+        use ExecutionClass::*;
+        let mut limiter = ExecutionLimiter::new(ExecutionLimitConfig {
+            default_source_per_minute: 1,
+            default_tag_per_minute: 1,
+            ..Default::default()
+        });
+        let target = ("web".into(), vec!["prod".into()]);
+        let other = [("db".into(), vec!["prod".into()])];
+        for class in [Exec, SftpRead, SftpWrite] {
+            let too_many = limiter
+                .check_batch(class, "a", &[target.clone(), target.clone()])
+                .unwrap_err();
+            assert_eq!((too_many.current, too_many.retry_after_secs), (0, None));
+            limiter
+                .check_batch(class, "a", std::slice::from_ref(&target))
+                .unwrap();
+            assert_eq!(
+                limiter.check_batch(class, "a", &other).unwrap_err().scope,
+                "source:a rate"
+            );
+            assert_eq!(
+                limiter.check_batch(class, "b", &other).unwrap_err().scope,
+                "tag:prod rate"
+            );
+        }
     }
 
     #[test]

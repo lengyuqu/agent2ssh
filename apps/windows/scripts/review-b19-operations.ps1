@@ -1,7 +1,7 @@
 #requires -Version 7.3
 <#
 .SYNOPSIS
-Verify the 95-row registered operations matrix and exercise isolated daemon and SSH workflows.
+Verify the 96-row registered operations matrix and exercise isolated daemon and SSH workflows.
 .DESCRIPTION
 Use pwsh -STA on the test desktop for WinUI and pass -FixtureOnly for headless verification.
 The packaged app is used for desktop tests. The packaged Rust tools are used for both modes.
@@ -42,10 +42,10 @@ $rows = [regex]::Matches($matrix, '(?m)^\| `(\w+)` \| (\w+) \| ([^|]+) \| ([^|]+
             entry = $_.Groups[4].Value; evidence = $_.Groups[5].Value; limits = $_.Groups[6].Value }
     }
 $matrixTools = $rows | ForEach-Object { "$($_.tool) $($_.group)" }
-if ($expected.Count -ne 95 -or @($expected | Sort-Object -Unique).Count -ne 95 -or
+if ($expected.Count -ne 96 -or @($expected | Sort-Object -Unique).Count -ne 96 -or
     ($expected -join "`n") -cne ($windows -join "`n") -or ($expected -join "`n") -cne ($macTools -join "`n") -or
     ($expected -join "`n") -cne ($matrixTools -join "`n")) {
-    throw 'The Rust, Windows, macOS and review matrix catalogs must have the same 95 ordered names and groups.'
+    throw 'The Rust, Windows, macOS and review matrix catalogs must have the same 96 ordered names and groups.'
 }
 $protocol = @($rows | Where-Object { $_.classification -ceq '协议说明' } | ForEach-Object tool)
 if (($protocol -join ',') -cne 'ssh_load_tools,ssh_events_subscribe') { throw 'Unexpected protocol entries.' }
@@ -59,7 +59,7 @@ foreach ($relative in 'Agent2SSHNative.exe', 'Agent2SSHNative.dll', 'tools/agent
     $hashes[$relative] = (Get-FileHash -LiteralPath (Join-Path $packageRoot $relative) -Algorithm SHA256).Hash
 }
 Save-Evidence 'catalog.json' ([ordered]@{
-    entries = 95; operations = 93; protocols = $protocol; matrix_sha256 = (Get-FileHash -LiteralPath $matrixPath).Hash
+    entries = 96; operations = 94; protocols = $protocol; matrix_sha256 = (Get-FileHash -LiteralPath $matrixPath).Hash
     groups = @($rows | ForEach-Object group | Group-Object | ForEach-Object { @{ name = $_.Name; count = $_.Count } })
     package_sha256 = $hashes; rows = $rows
 })

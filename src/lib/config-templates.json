@@ -4,14 +4,14 @@
     "name": "Baseline security",
     "description": "A sane default for most setups: escalates common service/package removal commands to high risk and requires approval above that.",
     "policyToml": "[risk.high]\npatterns = [\"systemctl stop *\", \"systemctl disable *\", \"docker rm *\", \"docker rmi *\", \"kill -9 *\"]\n\n[risk.medium]\npatterns = [\"apt-get remove *\", \"npm uninstall -g *\", \"pip uninstall *\"]\n\n[[approval.policies]]\nname = \"Baseline: approve high risk and above\"\nhosts = []\ntags = []\nmin_risk = \"high\"\ncommand_pattern = \"*\"\nrequires_approval = true\nttl_secs = 600\n",
-    "limitsToml": "enabled = true\nwindow_secs = 60\ndefault_source_per_minute = 30\ndefault_host_per_minute = 20\ndefault_tag_per_minute = 20\ndefault_source_max_sessions = 5\ndefault_host_max_sessions = 3\ndefault_tag_max_sessions = 3\n"
+    "limitsToml": "enabled = true\nwindow_secs = 60\ndefault_source_per_minute = 600\ndefault_host_per_minute = 300\ndefault_tag_per_minute = 900\ndefault_source_max_sessions = 5\ndefault_host_max_sessions = 3\ndefault_tag_max_sessions = 3\n"
   },
   {
     "id": "development",
     "name": "Development",
     "description": "Minimal extra rules on top of the built-in classifier, no mandatory approval, generous rate limits — for a sandbox/dev fleet.",
     "policyToml": "[risk.high]\npatterns = []\n\n[risk.medium]\npatterns = []\n",
-    "limitsToml": "enabled = true\nwindow_secs = 60\ndefault_source_per_minute = 120\ndefault_host_per_minute = 60\ndefault_tag_per_minute = 60\ndefault_source_max_sessions = 10\ndefault_host_max_sessions = 6\ndefault_tag_max_sessions = 6\n"
+    "limitsToml": "enabled = true\nwindow_secs = 60\ndefault_source_per_minute = 1200\ndefault_host_per_minute = 600\ndefault_tag_per_minute = 1800\ndefault_source_max_sessions = 10\ndefault_host_max_sessions = 6\ndefault_tag_max_sessions = 6\n"
   },
   {
     "id": "production",

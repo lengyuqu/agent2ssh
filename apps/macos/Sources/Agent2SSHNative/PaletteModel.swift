@@ -62,6 +62,7 @@ enum PaletteDestination: Equatable {
     case independentFiles
     case openFiles
     case binaryFile(BinaryFileEntry, host: String?, path: String? = nil)
+    case filePermissions(host: String?, path: String?)
     case orderedSFTPBatch(host: String?, checksumPath: String? = nil)
     case executionForm(ExecutionMode, host: String?)
     case jobs(SharedJobsSection, taskID: String? = nil)
@@ -510,7 +511,7 @@ enum McpPaletteDirectory {
     }
 
     /// Mirrors the full `CATALOG` in `src-tauri/src/bin/agent2ssh_mcp/catalog.rs`
-    /// (95 tools), not the 35-tool default `core` profile. The consistency test
+    /// (96 tools), not the 35-tool default `core` profile. The consistency test
     /// reads that Rust table and compares both directions with these entries.
     // These strings are resolved at runtime. Do not freeze the first locale.
     static var entries: [McpPaletteEntry] {
@@ -600,7 +601,7 @@ enum McpPaletteDirectory {
             host("ssh_daemons_view", L("远程服务"), L("查看本地与远程服务的健康摘要"),
                  .remoteServices, L("打开远程服务面板，随后可手动刷新。"), ["daemon", "remote"]),
             host("ssh_events_subscribe", L("活动事件流"), L("查看实时活动事件"), .activity(.events), L("原生界面自动订阅事件流，无需手动调用。"), ["events"]),
-            // M03 · remaining 19 catalog tools (full 95, not the 35-tool core default)
+            // M03 · remaining 19 catalog tools (full 96, not the 35-tool core default)
             host("ssh_task_start", L("启动后台 SSH 任务"),
                  L("在 daemon 中启动可轮询的 SSH 任务并立即返回 task_id；需至少一台已配置主机"),
                  .executionForm(.single),
@@ -653,6 +654,11 @@ enum McpPaletteDirectory {
                  .binaryFile(.write), "",
                  ["base64", "sftp", "file", "write", "写入", "文件", "编辑", "上传"],
                  .binaryFiles),
+            host("ssh_sftp_chmod", L("修改权限"),
+                 L("修改远端文件或目录的权限"),
+                 .fileOperations,
+                 L("在文件面板或有序批次中查看路径和权限、按通配符搜索或校验 SHA-256。"),
+                 ["sftp", "file", "chmod", "permissions", "权限"], .remoteFileOperations),
             host("ssh_sftp_file", L("远端文件附加操作"),
                  L("主目录、路径解析、chmod、软链读取、校验和或 glob 搜索"),
                  .fileOperations,
@@ -708,7 +714,7 @@ enum McpPaletteDirectory {
             host("ssh_load_tools", L("加载 MCP 工具组"),
                  L("列出并在当前 MCP 会话中动态加载可选工具组"),
                  .settings(.integrations),
-                 L("仅作用于当前 MCP 会话：默认列出 core 组 35 项，调用该工具或设置 AGENT2SSH_MCP_TOOLS=all 后可列出其余 60 项；不改变权限，也不改变面板的 95 项目录。"),
+                 L("仅作用于当前 MCP 会话：默认列出 core 组 35 项，调用该工具或设置 AGENT2SSH_MCP_TOOLS=all 后可列出其余 61 项；不改变权限，也不改变面板的 96 项目录。"),
                  ["load_tools", "mcp", "tools", "groups", "工具组", "动态加载"],
                  .enabled),
         ].sorted { $0.tool < $1.tool }
@@ -1158,6 +1164,9 @@ enum PaletteModel {
         case .orderedSFTPBatch:
             return .orderedSFTPBatch(host: host)
         case .fileOperations:
+            if tool == "ssh_sftp_chmod", McpPaletteCondition.orderedSFTP.availability(in: workspace).isEnabled {
+                return .filePermissions(host: host, path: argument)
+            }
             if McpPaletteCondition.orderedSFTP.availability(in: workspace).isEnabled,
                argument != nil || workspace?.terminal?.canUseFiles != true {
                 return .orderedSFTPBatch(host: host, checksumPath: argument)

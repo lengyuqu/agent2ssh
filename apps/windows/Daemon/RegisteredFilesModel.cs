@@ -64,7 +64,7 @@ internal sealed record RegisteredFilesPrefill(string? Host, string? Directory, s
             return new(host, RegisteredFilesPath.Parent(paths[0]), paths);
         }
 
-        if (tool is not ("ssh_sftp_batch" or "ssh_sftp_stat" or "ssh_sftp_read" or "ssh_sftp_file" or
+        if (tool is not ("ssh_sftp_batch" or "ssh_sftp_stat" or "ssh_sftp_read" or "ssh_sftp_file" or "ssh_sftp_chmod" or
             "ssh_sftp_upload" or "ssh_sftp_download" or "ssh_sftp_rename" or "ssh_sftp_mkdir" or
             "ssh_sftp_rm" or "ssh_sftp_rmdir" or "ssh_sftp_rm_rf"))
             throw new IOException("此操作没有登记文件窗口入口。");

@@ -14,15 +14,15 @@ info:
     operation whose 403 description names a *scope* or an *approval* instead is a
     per-host permission denial or a rejected approval, not an admin gate.
 
-    Two different mechanisms answer 429, and only the response text tells them
-    apart. `reject_if_rate_limited` counts executions in a rolling window and
-    refuses with `execution limit exceeded: source:<id> rate current=… limit=…`,
-    where the scope suffix is `rate`; the session cap counts *live* sessions
-    instead and refuses with the same template and the scope suffix `sessions`.
-    Both are 429 with an identical `{"error": …}` body, so a client that retries
-    on 429 has to read the suffix to know what it is waiting for: a `rate`
-    rejection clears when the window slides, while a `sessions` rejection clears
-    only when a session is closed. The two families are configured independently
+    Two different mechanisms answer 429. The rate limiter counts exec,
+    sftp_read and sftp_write independently in a rolling window. Each class
+    has separate source, host and tag counters. A rate refusal carries
+    code rate_limited and details with class, scope, current, limit and
+    retry_after_secs. The delay is rounded up for the reported scope. A null
+    delay means the batch itself exceeds that quota and must be split.
+    Older daemons use the message suffix in the scope to distinguish rate
+    (wait for events to expire) from sessions (close a live session).
+    The two families are configured independently
     in `execution_limits.toml` — `*_per_minute` for the first,
     `*_max_sessions` for the second — and an operation can be subject to one, the
     other, both, or neither. Most of the 429s below say only "Execution limit
@@ -7085,7 +7085,7 @@ paths:
                       sftp_retry_after_secs:
                         type: integer
                         minimum: 1
-                        description: Current daemon rate window in seconds. This marker confirms the step never ran and may be sent again after the delay.
+                        description: Seconds until the reported rate bucket has room. This marker confirms the step never ran and may be sent again after the delay.
         "500":
           description: Internal error; the caller must verify the actual destination state
           content:

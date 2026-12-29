@@ -423,12 +423,14 @@ daemon 会在进程内维护滑动窗口限额和 session 并发计数。配置�
 
 缺省配置启用限额；如需覆盖，可写入：
 
+执行请求按命令与控制操作（exec）、SFTP 读取（sftp_read，含下载）和 SFTP 写入（sftp_write，含上传与权限修改）分别计数。每类独立应用相同的来源、主机和标签额度，包括自定义 per_minute。批量操作按目标计数。超限请求不会延长滑动窗口。HTTP 429 的 details 包含 class、scope、current、limit 和 retry_after_secs，MCP 在 structuredContent 中提供这些字段。单批已超过额度时等待无效，retry_after_secs 为空，需拆分请求。会话并发上限保持共享。
+
 ```toml
 enabled = true
 window_secs = 60
-default_source_per_minute = 30
-default_host_per_minute = 20
-default_tag_per_minute = 60
+default_source_per_minute = 600
+default_host_per_minute = 300
+default_tag_per_minute = 900
 default_source_max_sessions = 4
 default_host_max_sessions = 4
 default_tag_max_sessions = 8

@@ -226,6 +226,17 @@ pub(super) struct ExchangeDestinationHint {
 }
 
 impl Operation {
+    pub(super) fn rate_class(&self) -> super::ExecutionClass {
+        match self {
+            Self::List { .. }
+            | Self::Read { .. }
+            | Self::Download { .. }
+            | Self::Exchange { .. }
+            | Self::DirectoryFingerprint { .. } => super::ExecutionClass::SftpRead,
+            _ => super::ExecutionClass::SftpWrite,
+        }
+    }
+
     pub(super) fn command(&self) -> Result<String> {
         Ok(match self {
             Self::List { path } => {
@@ -1019,9 +1030,10 @@ pub(super) struct ManagedTransferBody {
 
 pub(super) fn managed_preflight_error((status, mut body): Failure) -> Failure {
     if status == StatusCode::TOO_MANY_REQUESTS {
-        body.sftp_retry_after_secs = agent2ssh::limits::load_execution_limits()
-            .ok()
-            .map(|limits| limits.window_secs.max(1));
+        body.sftp_retry_after_secs = body
+            .details
+            .as_ref()
+            .and_then(|details| details["retry_after_secs"].as_u64());
     }
     (status, body)
 }
@@ -1103,6 +1115,7 @@ async fn start_managed_on_route(
     let source = super::source_or_env_for_request(body.source, "daemon")?;
     let pf = super::preflight_guarded_request(
         &s,
+        operation.rate_class(),
         &auth,
         &host,
         super::host_tags(&host),
@@ -1126,6 +1139,7 @@ async fn start_managed_on_route(
         Some(
             super::preflight_guarded_request(
                 &s,
+                super::ExecutionClass::SftpWrite,
                 &auth,
                 destination_host,
                 super::host_tags(destination_host),
@@ -2973,6 +2987,13 @@ enum ClientByteOperation {
 }
 
 impl ClientBytes {
+    pub(super) fn rate_class(&self) -> super::ExecutionClass {
+        match self.operation {
+            ClientByteOperation::Download => super::ExecutionClass::SftpRead,
+            ClientByteOperation::Upload => super::ExecutionClass::SftpWrite,
+        }
+    }
+
     pub(super) fn command(&self) -> Result<String> {
         validate_entry(&self.path)?;
         let operation = match self.operation {

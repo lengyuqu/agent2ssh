@@ -52,7 +52,7 @@ struct RemotePaletteRequest: Equatable {
     enum HostTerminalAction: Equatable { case open, focus(UUID) }
 
     enum FileAction: Equatable {
-        case properties, read, write, advanced, batch, list, upload, download, mkdir, rename, remove, rmdir, removeTree
+        case properties, read, write, advanced, chmod, batch, list, upload, download, mkdir, rename, remove, rmdir, removeTree
     }
 
     enum PlaybookSection: Hashable { case list, edit, preview, run, delete }
@@ -203,7 +203,7 @@ enum RemotePaletteModel {
                       workspace.browserRecoveryScope != nil else { return unavailable }
                 return McpPaletteCondition.all([.daemonCapability("sftp.browser.attach"),
                     .daemonCapability("sftp.terminal.client_directory")]).availability(in: workspace)
-            case .advanced, .batch, .mkdir, .rename, .remove, .rmdir, .removeTree:
+            case .advanced, .chmod, .batch, .mkdir, .rename, .remove, .rmdir, .removeTree:
                 return McpPaletteCondition.orderedSFTP.availability(in: workspace)
             }
         case .playbooks(let section, let name):
@@ -612,7 +612,7 @@ enum RemotePaletteModel {
             default: action = .execute
             }
             return (.host(action, target), nil)
-        case "ssh_sftp_stat", "ssh_sftp_read", "ssh_sftp_write", "ssh_sftp_file", "ssh_sftp_batch",
+        case "ssh_sftp_stat", "ssh_sftp_read", "ssh_sftp_write", "ssh_sftp_file", "ssh_sftp_chmod", "ssh_sftp_batch",
              "ssh_sftp_ls", "ssh_sftp_upload", "ssh_sftp_download", "ssh_sftp_mkdir", "ssh_sftp_rename",
              "ssh_sftp_rm", "ssh_sftp_rmdir", "ssh_sftp_rm_rf":
             guard let (host, path) = fileArgument(argument, workspace: workspace) else {
@@ -627,6 +627,7 @@ enum RemotePaletteModel {
             case "ssh_sftp_read": action = .read
             case "ssh_sftp_write": action = .write
             case "ssh_sftp_file": action = .advanced
+            case "ssh_sftp_chmod": action = .chmod
             case "ssh_sftp_ls": action = .list
             case "ssh_sftp_upload": action = .upload
             case "ssh_sftp_download": action = .download

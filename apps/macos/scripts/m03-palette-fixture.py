@@ -32,7 +32,7 @@ DEFAULT_APP = PROJECT / "apps/macos/.build/Agent2SSH Native.app"
 TOOLS = [
     "ssh_task_start", "ssh_task_start_multi", "ssh_task_poll", "ssh_task_status",
     "ssh_task_stop", "ssh_task_list", "ssh_task_result",
-    "ssh_sftp_read", "ssh_sftp_write", "ssh_sftp_file", "ssh_sftp_batch", "ssh_transfer",
+    "ssh_sftp_read", "ssh_sftp_write", "ssh_sftp_file", "ssh_sftp_chmod", "ssh_sftp_batch", "ssh_transfer",
     "ssh_forward_control", "ssh_session_usage", "ssh_snippet_run",
     "ssh_playbook_save", "ssh_playbook_delete", "ssh_playbook_status", "ssh_load_tools",
     "containers_start_service", "ssh_daemons_view",

@@ -653,6 +653,7 @@ struct RemoteWorkflowView: View {
             let operation: OrderedSFTPAction? = switch action {
             case .properties: .stat
             case .advanced: .checksum
+            case .chmod: .chmod
             case .mkdir: .mkdir
             case .rename: .rename
             case .remove: .rm

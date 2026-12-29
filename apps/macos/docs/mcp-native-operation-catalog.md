@@ -4,7 +4,7 @@
 
 登记服务的命令面板只提供当前服务可用的原生入口。可按主机预填执行、连通性检查和 SFTP 表单，按完整 ID 定位任务、审批、剧本运行或会话，也可进入片段预览、审计、隧道、传输记录和容器管理。读写、关闭、停止和运行工具只进入相应页面或表单，后续操作由用户确认。没有映射的工具不会回到本机代为执行。
 
-登记服务可按名称路由到 93 项操作。输入 `>ssh_connect 别名` 核对连接状态或准备保持连接，`>ssh_exec_multi 别名` 打开批量表单，`>ssh_sftp_write 别名 /绝对路径` 预填写入窗口，`>ssh_import_config` 打开服务机器上的配置路径表单。常驻环境和会话占用也以所选服务为准。
+登记服务可按名称路由到 94 项操作。输入 `>ssh_connect 别名` 核对连接状态或准备保持连接，`>ssh_exec_multi 别名` 打开批量表单，`>ssh_sftp_write 别名 /绝对路径` 预填写入窗口，`>ssh_import_config` 打开服务机器上的配置路径表单。常驻环境和会话占用也以所选服务为准。
 
 在支持扩展设置的登记服务中，`ssh_config_export`、`ssh_config_import`、`ssh_config_import_preview` 打开团队配置页，`ssh_sync_diff` 和 `ssh_sync_export` 打开 SSH 同步页，`ssh_doctor` 打开所选服务的只读诊断。具体能力取决于服务版本、授权与连接方式。命令面板不会自动上传、导入或覆盖文件。
 
@@ -60,6 +60,7 @@ Base64 走当前服务 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_session_usage` | `ops` | 专用 | M5-04 活动 → 会话 → 占用。 |
 | `ssh_sftp_batch` | `ops` | 专用 | 有序混合批次的预览、执行、遇错停止与回执查询。 |
 | `ssh_sftp_file` | `ops` | 专用 | 文件面板和有序批次提供权限、路径、链接、搜索及 SHA-256 校验。 |
+| `ssh_sftp_chmod` | `ops` | 专用 | 打开文件操作，选择 chmod 并确认权限。 |
 | `ssh_sftp_rmdir` | `ops` | 专用 | 文件面板空目录删除确认。 |
 | `ssh_sftp_rm_rf` | `ops` | 专用 | 文件面板目录递归删除确认。 |
 | `ssh_forward_control` | `ops` | 专用 | 活动 → 隧道，选中规则手动启停和检查健康。 |

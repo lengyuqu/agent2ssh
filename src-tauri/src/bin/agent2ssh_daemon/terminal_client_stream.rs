@@ -355,6 +355,11 @@ pub(crate) async fn handle(
             let command = format!("sftp {verb} {path}");
             let preflight = preflight_guarded_request(
                 &state,
+                if direction == Direction::Upload {
+                    agent2ssh::limits::ExecutionClass::SftpWrite
+                } else {
+                    agent2ssh::limits::ExecutionClass::SftpRead
+                },
                 &auth,
                 host,
                 host_tags(host),
@@ -521,6 +526,7 @@ pub(crate) async fn handle(
             Some(
                 preflight_guarded_request(
                     &state,
+                    agent2ssh::limits::ExecutionClass::SftpWrite,
                     &auth,
                     host,
                     host_tags(host),

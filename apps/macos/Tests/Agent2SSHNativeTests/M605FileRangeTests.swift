@@ -22,6 +22,8 @@ struct M605FileRangeTests {
         let pathSearch = PaletteModel.mcpCommands(query: ">ssh_sftp_file /tmp/中文", workspace: workspace)
         #expect(pathSearch.first?.destination == .orderedSFTPBatch(host: nil, checksumPath: "/tmp/中文"))
         #expect(pathSearch.first?.isEnabled == true)
+        let permissions = PaletteModel.mcpCommands(query: ">ssh_sftp_chmod /tmp/中文", workspace: workspace)
+        #expect(permissions.first?.destination == .filePermissions(host: nil, path: "/tmp/中文"))
         workspace.seedForTest(hosts: [host], capabilities: caps)
         await model.submit()
         #expect(model.batchID == nil)

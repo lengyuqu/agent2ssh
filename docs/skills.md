@@ -1,15 +1,15 @@
 # Agent2SSH MCP Tools Reference
 
-Agent2SSH exposes 95 tools via the Model Context Protocol (MCP) stdio server. By default `tools/list` offers the 35 **core** tools and leaves the rest unlisted — see [Which tools are listed](#which-tools-are-listed).
+Agent2SSH exposes 96 tools via the Model Context Protocol (MCP) stdio server. By default `tools/list` offers the 35 **core** tools and leaves the rest unlisted — see [Which tools are listed](#which-tools-are-listed).
 
 ## Which tools are listed
 
-Every tool in a `tools/list` answer contributes to context usage. The server lists core by default, reports hidden groups at initialize, and supports `ssh_load_tools` to reveal groups within the existing session.
+Every tool in a `tools/list` answer contributes to context usage. The server lists core by default, reports hidden groups at initialize, and supports `ssh_load_tools` to reveal groups within the existing session. Pass `{"groups":["all"]}` to load all groups once.
 
 | Group | Tools | What is in it |
 |-------|-------|---------------|
 | `core` (always listed) | 35 | `ssh_list_hosts`, `ssh_add_host`, `ssh_exec`, `ssh_load_tools`, `ssh_task_*` (6), `ssh_exec_multi`, `ssh_ping`, `ssh_risk_check`, `ssh_audit`, `ssh_sftp_read`/`write`/`ls`/`stat`/`mkdir`/`rename`/`rm`/`upload`/`download`, `ssh_session_*` (5), `ssh_connect`, `ssh_disconnect`, `ssh_connection_status`, `local_exec`, `resident_session_*` (3) |
-| `ops` | 24 | `ssh_exec_compare`, `ssh_preview_exec`, `ssh_task_start_multi`, `ssh_transfer`, `ssh_session_usage`, `ssh_sftp_batch`, `ssh_sftp_file`, `ssh_sftp_rmdir`, `ssh_sftp_rm_rf`, `ssh_forward_*`, `ssh_playbook_*`, `ssh_snippet_*`, `containers_start_service` |
+| `ops` | 25 | `ssh_exec_compare`, `ssh_preview_exec`, `ssh_task_start_multi`, `ssh_transfer`, `ssh_session_usage`, `ssh_sftp_batch`, `ssh_sftp_file`, `ssh_sftp_chmod`, `ssh_sftp_rmdir`, `ssh_sftp_rm_rf`, `ssh_forward_*`, `ssh_playbook_*`, `ssh_snippet_*`, `containers_start_service` |
 | `admin` | 14 | `ssh_list_daemons`, `ssh_import_config`, `ssh_remove_host`, `ssh_gate_status`, `ssh_approval_*`, `ssh_webhook_config`, `ssh_config_*`, `ssh_sync_*` |
 | `rules` | 13 | `ssh_redact_rule_*`, `ssh_highlight_rule_*`, `ssh_algo_prefs_*` |
 | `diagnostics` | 9 | `ssh_audit_export`, `ssh_doctor`, `ssh_metrics`, `ssh_metrics_trend`, `ssh_health_snapshot`, `ssh_daemon_diagnose`, `ssh_daemon_version_check`, `ssh_daemons_view`, `ssh_events_subscribe` |
@@ -63,8 +63,8 @@ the `mcp_tools_match_skills_md_documentation` integration test.
 | 22 | `ssh_sftp_read` | Read a byte range directly. Base64, offset, next_offset, truncated, size, modified_unix and range SHA-256; max 5 MiB. |
 | 23 | `ssh_sftp_write` | Create a file exclusively, or replace a regular file with its expected full-content SHA-256. Base64, max 5 MiB; replacement preserves known ownership and permission bits. |
 | 24 | `ssh_sftp_file` | Resolve remote home/path, chmod, readlink, exclusive verified copy, checksum or bounded filename search. |
-| 25 | `ssh_sftp_ls` | List a remote directory via embedded SFTP. |
-| 26 | `ssh_sftp_stat` | Stat a remote file or directory via embedded SFTP. |
+| 25 | `ssh_sftp_ls` | List a remote directory via embedded SFTP. Text rows include available symlink targets. JSON entries also report dangling links. |
+| 26 | `ssh_sftp_stat` | Inspect the entry itself via SFTP, including a symlink and its target even when dangling. |
 | 27 | `ssh_sftp_mkdir` | Create a remote directory recursively via embedded SFTP. |
 | 28 | `ssh_sftp_rename` | Rename or move a remote file or directory via embedded SFTP. Rated medium risk. |
 | 29 | `ssh_sftp_rm` | Delete a single remote file via embedded SFTP. Rated low risk, but host approval policies may still require approval. |
@@ -134,6 +134,7 @@ the `mcp_tools_match_skills_md_documentation` integration test.
 | 93 | `resident_session_exec` | Run one command inside a resident session opened by `resident_session_open`. Authorized against the session's own host id, so it pays the same gate chain as a one-shot exec. Output is bounded by the session's rolling window. A command that outlives its timeout kills the session — long-running work belongs in `local_exec`. |
 | 94 | `containers_start_service` | Start the local container runtime's background service — the step a stopped runtime needs before discovery or exec can work. Apple container is the runtime with one; Docker and wslc have none and are refused rather than silently accepted. Reports `started`: `false` means the service was already up, so nothing was spawned. Local to the caller, like the CLI command: the service it starts is on this machine, so it does not need a daemon. |
 | 95 | `resident_session_close` | Close a resident session and kill its shell. Authorized as `resident-session close` against the session's own host through scope, execution gate, limits, risk and approval. Closing an already-dead session still reclaims it. To read a session's buffered output without running a command, use `GET /resident-sessions/{id}` on the daemon, authorized as `resident-session read`. |
+| 96 | `ssh_sftp_chmod` | Set permissions via SFTP with `host`, `path` and an octal string such as `"600"` or `"0755"`. Returns updated metadata. |
 
 The local-execution tools above wait for the daemon's execution, shell-warmup and approval deadlines, rather than imposing a separate 30-second HTTP timeout. Connecting to the daemon is limited to 10 seconds in every case; command `timeout_secs` still applies. The session, forward and gate tools (`ssh_session_*`, `ssh_forward_*`, `ssh_gate_status`) use a second client that also caps the whole request at 30 seconds, so a daemon which accepts the connection and then stalls fails them at that cap rather than at any command deadline.
 
@@ -330,11 +331,11 @@ Review notes for ordinary file operations: conditional writes canonicalize the r
 
 `ssh_task_start` requires the daemon (`exec.tasks` capability). It returns a task ID immediately, even if preflight approval is pending; `request_id` deduplicates an identical start from the same source and bearer while the task is retained and for 24 hours from reservation, across daemon restarts. A retained receipt with no available task returns a conflict instead of dispatching again. `ssh_task_poll` takes stdout_offset/stderr_offset, returns Base64 pages, text when valid UTF-8, next_offset, retained_from, gap and total_bytes. Offsets are independent per stream. Polling and listing consume nothing. `ssh_task_stop` requests TERM on that SSH channel. Only confirmed remote exit or cancellation before dispatch is reported as cancelled; otherwise the state can be unknown. Results expire after one hour or bounded retention eviction. An ID from a previous daemon is rejected as task_daemon_restarted. Do not replay unknown outcomes.
 
-`ssh_load_tools` accepts optional `groups` (core, ops, admin, rules, diagnostics). It reports groups and counts; a successful addition sends notifications/tools/list_changed. A static client can restart with AGENT2SSH_MCP_TOOLS=all or group names.
+`ssh_load_tools` accepts optional `groups` (core, ops, admin, rules, diagnostics, all). It reports groups and counts; a successful addition sends notifications/tools/list_changed. A static client can restart with AGENT2SSH_MCP_TOOLS=all or group names.
 
 Exec output_format supports text (default), json, compact, summary. StructuredContent remains the same; if core capture lost bytes, spill references explicitly describe captured partial output. SFTP list/stat retain their default text output and optionally accept output_format for rich metadata (sftp.metadata capability). List supports offset/limit pagination (default 100, max 1000); stat uses lstat, and symlink target data and dangling state are separate from entry type.
 
-CLI `sftp ls --metadata --offset 0 --limit 100` and `sftp stat --metadata` emit the same structured metadata as MCP. The original `--json` result of ls/stat remains an ExecResult; ordinary text is unchanged. Unknown owner names are null because SFTP v3 provides numeric IDs. Listing pagination reflects the live directory on each request.
+CLI `sftp ls --metadata --offset 0 --limit 100` and `sftp stat --metadata` emit the same structured metadata as MCP. The original `--json` result of ls/stat remains an ExecResult. Text listings show available link targets with ` -> `, and stat reports the link itself. Unknown owner names are null because SFTP v3 provides numeric IDs. Listing pagination reflects the live directory on each request.
 
 Multi-host exec responses retain each host’s original error string and include optional `error_details` for typed SSH failures and timeouts, including dispatch and partial-output evidence.
 

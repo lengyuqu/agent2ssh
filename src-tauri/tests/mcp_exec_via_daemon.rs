@@ -740,11 +740,6 @@ fn forward_loopback_first_connection_measurement() {
     let Some(rig) = Rig::new("forward-first") else {
         return;
     };
-    std::fs::write(
-        rig.daemon.dir.join("execution_limits.toml"),
-        "enabled = false\n",
-    )
-    .unwrap();
     let target = TcpListener::bind("127.0.0.1:0").unwrap();
     target.set_nonblocking(true).unwrap();
     let target_port = target.local_addr().unwrap().port();
@@ -872,6 +867,13 @@ fn forward_loopback_first_connection_measurement() {
     );
     assert!(removed.status().is_success());
     let repaired = create(target_port);
+    assert_eq!(
+        rig.proxy.accepted() - begin,
+        32,
+        "one handshake per rule, including concurrent clients"
+    );
+    rig.proxy.sever_all();
+    std::thread::sleep(Duration::from_millis(150));
     eprintln!(
         "forward inaccessible target distinguished, stop/rebind first byte={}us",
         probe(addr)
@@ -894,7 +896,11 @@ fn forward_loopback_first_connection_measurement() {
             samples[14], samples[28]
         );
     }
-    eprintln!("forward total handshakes={}", rig.proxy.accepted() - begin);
+    assert_eq!(
+        rig.proxy.accepted() - begin,
+        33,
+        "a severed rule must replace its connection once"
+    );
 }
 
 #[test]
@@ -1943,12 +1949,6 @@ fn automatic_reuse_twenty_execs_and_sftp_across_mcp_processes() {
     let Some(mut rig) = Rig::new("auto-twenty") else {
         return;
     };
-    // The default per-host limit is 20. This case measures more than 20 operations.
-    std::fs::write(
-        rig.daemon.dir.join("execution_limits.toml"),
-        "enabled = false\n",
-    )
-    .unwrap();
     let mut second = McpSession::start_as(&rig.daemon.dir, &rig.daemon.addr, "second_agent");
     let mut durations = Vec::new();
     for n in 0..20 {
@@ -2280,6 +2280,43 @@ fn batch3_loopback() -> bool {
 }
 
 #[test]
+fn rate_windows_are_isolated_across_real_mcp_routes() {
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("mixed-rates") else {
+        return;
+    };
+    std::fs::write(
+        rig.daemon.dir.join("execution_limits.toml"),
+        "default_host_per_minute = 1\n",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sample");
+    let args = json!({"host":"fixture","path":file});
+    let calls = [
+        (
+            "ssh_sftp_write",
+            json!({"host":"fixture","path":file,"content_base64":"YQ=="}),
+            "sftp_write",
+        ),
+        ("ssh_sftp_stat", args.clone(), "sftp_read"),
+        ("ssh_exec", exec_args("echo ready"), "exec"),
+    ];
+    for (index, (tool, request, class)) in calls.into_iter().enumerate() {
+        let first = rig.call(index as u64 * 2 + 1, tool, request.clone());
+        assert_ne!(first["result"]["isError"], true, "{first}");
+        let denied = rig.call(index as u64 * 2 + 2, tool, request);
+        assert_eq!(error_code(&denied), "rate_limited");
+        let fields = &denied["result"]["structuredContent"];
+        assert_eq!(fields["class"], class);
+        assert_eq!(fields["current"], 1);
+        assert!(matches!(fields["retry_after_secs"].as_u64(), Some(1..=60)));
+    }
+}
+
+#[test]
 fn batch3_sftp_line_tail_append_copy_and_file_operations() {
     use base64::Engine;
     if !batch3_loopback() {
@@ -2288,11 +2325,6 @@ fn batch3_sftp_line_tail_append_copy_and_file_operations() {
     let Some(mut rig) = Rig::new("b3-file-ops") else {
         return;
     };
-    std::fs::write(
-        rig.daemon.dir.join("execution_limits.toml"),
-        "enabled = false\n",
-    )
-    .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("中文 lines.txt");
     let copy = dir.path().join("copy.txt");
@@ -2322,10 +2354,9 @@ fn batch3_sftp_line_tail_append_copy_and_file_operations() {
     let append = json!({"host":"fixture","path":path,"content_base64":encode("fourth"),"append":true,"expected_sha256":first["sha256"],"verify":true});
     let appended = batch3_value(rig.call(4, "ssh_sftp_write", append.clone()));
     assert_eq!(appended["verified"], true);
-    assert_eq!(
-        rig.call(5, "ssh_sftp_write", append)["result"]["isError"],
-        true
-    );
+    let conflict = rig.call(5, "ssh_sftp_write", append);
+    assert_eq!(error_code(&conflict), "sftp_conflict");
+    assert!(result_text(&conflict).contains("expected_sha256"));
     let copied = batch3_value(rig.call(
         6,
         "ssh_sftp_file",
@@ -2339,6 +2370,18 @@ fn batch3_sftp_line_tail_append_copy_and_file_operations() {
         json!({"host":"fixture","action":"chmod","path":copy,"mode":384}),
     ));
     assert_eq!(chmod["mode"], 384);
+    let dedicated = batch3_value(rig.call(
+        70,
+        "ssh_sftp_chmod",
+        json!({"host":"fixture","path":copy,"mode":"0640"}),
+    ));
+    assert_eq!(dedicated["mode"], 0o640);
+    let invalid = rig.call(
+        71,
+        "ssh_sftp_chmod",
+        json!({"host":"fixture","path":copy,"mode":"0680"}),
+    );
+    assert_eq!(error_code(&invalid), "invalid_arguments");
     let found = batch3_value(rig.call(
         8,
         "ssh_sftp_file",
@@ -2362,6 +2405,19 @@ fn batch3_sftp_line_tail_append_copy_and_file_operations() {
         ));
         assert_eq!(linked["link_target"], "copy.txt");
         assert_eq!(linked["link_target_type"], "file");
+        std::os::unix::fs::symlink("absent", dir.path().join("dangling")).unwrap();
+        let ls = rig.call(
+            11,
+            "ssh_sftp_ls",
+            json!({"host":"fixture","path":dir.path()}),
+        );
+        let listing = result_text(&ls);
+        assert!(
+            listing.contains("link -> copy.txt") && listing.contains("dangling -> absent"),
+            "{listing}"
+        );
+        let stat = rig.call(12, "ssh_sftp_stat", json!({"host":"fixture","path":link}));
+        assert!(result_text(&stat).contains("Link target: copy.txt"));
     }
 }
 

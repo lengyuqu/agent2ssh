@@ -44,13 +44,13 @@ struct M03PaletteCatalogLiveTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         let canRunOrderedBatch = workspace.hostCapabilities.contains("sftp.batch.bound_route")
-        var expectedDisabled: Set<String> = canRunOrderedBatch ? [] : ["ssh_sftp_file", "ssh_sftp_batch"]
+        var expectedDisabled: Set<String> = canRunOrderedBatch ? [] : ["ssh_sftp_file", "ssh_sftp_chmod", "ssh_sftp_batch"]
         let canAccessBinaryFiles = workspace.hostCapabilities.contains("sftp.content")
             && workspace.hostCapabilities.contains("sftp.content.bound_route")
         if !canAccessBinaryFiles { expectedDisabled.formUnion(["ssh_sftp_read", "ssh_sftp_write"]) }
         let rows = Dictionary(uniqueKeysWithValues:
             PaletteModel.mcpCommands(query: ">", workspace: workspace).map { ($0.title, $0) })
-        #expect(rows.count == 95)
+        #expect(rows.count == 96)
         let expectedRoutes: [String: PaletteDestination] = [
             "ssh_task_start": .executionForm(.single, host: workspace.selected),
             "ssh_task_start_multi": .executionForm(.batch, host: nil),
@@ -61,6 +61,7 @@ struct M03PaletteCatalogLiveTests {
             "ssh_task_result": .jobs(.exec),
             "ssh_sftp_read": .binaryFile(.read, host: workspace.selected),
             "ssh_sftp_write": .binaryFile(.write, host: workspace.selected),
+            "ssh_sftp_chmod": canRunOrderedBatch ? .filePermissions(host: workspace.selected, path: nil) : .openFiles,
             "ssh_sftp_file": canRunOrderedBatch ? .orderedSFTPBatch(host: workspace.selected) : .openFiles,
             "ssh_sftp_batch": .orderedSFTPBatch(host: workspace.selected),
             "ssh_transfer": .jobs(.transfer),

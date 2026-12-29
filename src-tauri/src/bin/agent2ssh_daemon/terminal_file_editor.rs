@@ -114,6 +114,11 @@ pub(super) async fn handle(
     let command = format!("sftp {verb} {path}");
     let authorized = preflight_guarded_request(
         &state,
+        if verb == "write" {
+            super::ExecutionClass::SftpWrite
+        } else {
+            super::ExecutionClass::SftpRead
+        },
         &auth,
         &host,
         host_tags(&host),

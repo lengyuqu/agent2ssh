@@ -92,7 +92,7 @@ struct PM25PaletteTests {
             switch command.destination {
             case .module, .remote, .approval, .approvalQueue, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
                  .riskCheck, .fileProperties, .snippetRun,
-                 .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .independentFiles, .binaryFile, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
+                 .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .independentFiles, .binaryFile, .filePermissions, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
                  .layoutMode, .newTab, .split, .refresh, .page, .activity, .settings, .webDavSync, .approvalReview, .remoteServices, .remoteVersionCheck, .monitor:
                 break
@@ -241,11 +241,11 @@ struct PM25PaletteTests {
 
     @Test func mcpDirectoryMatchesFullRustCatalogBidirectionally() throws {
         let table = try RustCatalogReader.load()
-        // Rust registration and CATALOG must be the same complete set (95),
+        // Rust registration and CATALOG must be the same complete set (96),
         // not the 35-tool default core profile.
-        #expect(table.catalog.count == 95)
+        #expect(table.catalog.count == 96)
         #expect(table.core.count == 35)
-        #expect(table.registered.count == 95)
+        #expect(table.registered.count == 96)
         #expect(Set(table.catalog) == Set(table.registered), "Rust CATALOG 与注册表不一致")
         #expect(table.catalog.count == Set(table.catalog).count, "Rust CATALOG 不得重复")
 
@@ -290,17 +290,17 @@ struct PM25PaletteTests {
         #expect(source.contains("mcpCommands(query: mcpQuery, workspace: workspace)"))
     }
 
-    @Test func mcpNewNineteenEntriesHaveBilingualMetadataConditionsAndRoutes() throws {
+    @Test func mcpNewTwentyEntriesHaveBilingualMetadataConditionsAndRoutes() throws {
         let table = try RustCatalogReader.load()
         let expectedNew = Set([
             "ssh_task_start", "ssh_task_start_multi", "ssh_task_poll", "ssh_task_status",
             "ssh_task_stop", "ssh_task_list", "ssh_task_result",
-            "ssh_sftp_read", "ssh_sftp_write", "ssh_sftp_file", "ssh_sftp_batch", "ssh_transfer",
+            "ssh_sftp_read", "ssh_sftp_write", "ssh_sftp_file", "ssh_sftp_chmod", "ssh_sftp_batch", "ssh_transfer",
             "ssh_forward_control", "ssh_session_usage", "ssh_snippet_run",
             "ssh_playbook_save", "ssh_playbook_delete", "ssh_playbook_status", "ssh_load_tools"
         ])
-        // The 19 additions span both the default core profile and optional groups.
-        #expect(expectedNew.count == 19)
+        // The 20 additions span both the default core profile and optional groups.
+        #expect(expectedNew.count == 20)
         #expect(expectedNew.isSubset(of: Set(table.catalog)))
         #expect(expectedNew.contains("ssh_task_start") && expectedNew.contains("ssh_load_tools"))
         #expect(!Set(table.core).contains("ssh_forward_control"))
@@ -322,6 +322,7 @@ struct PM25PaletteTests {
             "ssh_sftp_read": .binaryFile(.read, host: "api-prod"),
             "ssh_sftp_write": .binaryFile(.write, host: "api-prod"),
             "ssh_sftp_file": .openFiles,
+            "ssh_sftp_chmod": .openFiles,
             "ssh_sftp_batch": .orderedSFTPBatch(host: "api-prod"),
             "ssh_transfer": .jobs(.transfer),
             "ssh_forward_control": .activity(.tunnels),
@@ -359,7 +360,7 @@ struct PM25PaletteTests {
         #expect(loadTools.isEnabled)
         #expect(loadTools.detail.contains("MCP 会话"))
         #expect(loadTools.detail.contains("35"))
-        #expect(loadTools.detail.contains("60"))
+        #expect(loadTools.detail.contains("61"))
         #expect(McpPaletteDirectory.entry(named: "ssh_audit_export")?.destination == .page(.audit))
     }
 
@@ -477,7 +478,7 @@ struct PM25PaletteTests {
         #expect(PaletteKeyPolicy.decide(.escape, isComposing: false, query: "ssh_sftp_write",
                                        hasSelection: true, resultCount: 1) == .clearQuery)
         #expect(PaletteKeyPolicy.decide(.escape, isComposing: false, query: "",
-                                       hasSelection: true, resultCount: 95) == .close)
+                                       hasSelection: true, resultCount: 96) == .close)
     }
 
     @Test func imeAndLayeredKeyboardPolicy() throws {

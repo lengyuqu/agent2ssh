@@ -10,15 +10,15 @@ internal static class RegisteredPaletteTests
     {
         var names = RegisteredPaletteModel.Tools.Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal);
         var mcp = CommandPaletteModel.ToolNames.ToHashSet(StringComparer.Ordinal);
-        Check(RegisteredPaletteModel.Tools.Length == 95 && names.SetEquals(mcp), "one classification per tool");
+        Check(RegisteredPaletteModel.Tools.Length == 96 && names.SetEquals(mcp), "one classification per tool");
         var protocol = RegisteredPaletteModel.Tools.Where(tool => tool.Surface == RegisteredPaletteSurface.Protocol)
             .Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal);
         Check(protocol.SetEquals(["ssh_load_tools", "ssh_events_subscribe"]), "the two negotiated protocol descriptions");
         Check(RegisteredPaletteModel.Tools.Count(tool => tool.Surface == RegisteredPaletteSurface.Connections) == 4 &&
-            RegisteredPaletteModel.Tools.Count(tool => tool.Surface == RegisteredPaletteSurface.Form) == 83 &&
+            RegisteredPaletteModel.Tools.Count(tool => tool.Surface == RegisteredPaletteSurface.Form) == 84 &&
             RegisteredPaletteModel.Tools.Count(tool => tool.Surface == RegisteredPaletteSurface.Team) == 3 &&
             RegisteredPaletteModel.Tools.Count(tool => tool.Surface == RegisteredPaletteSurface.Sync) == 3,
-            "83 native forms, four connection operations and six dedicated configuration destinations");
+            "84 native forms, four connection operations and six dedicated configuration destinations");
 
         const string alias = "stage host";
         const string command = "  > SSH_SFTP_WRITE   stage host /One/Two  Spaces.txt  ";

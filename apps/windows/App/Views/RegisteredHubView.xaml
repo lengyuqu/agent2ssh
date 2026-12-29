@@ -93,7 +93,7 @@
                                 </Border>
                                 <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                                     <TextBlock Text="命令面板" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
-                                    <TextBlock Text="在所选服务上检索主机与 95 个 MCP 操作表单" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="在所选服务上检索主机与 96 个 MCP 操作表单" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                                 <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>

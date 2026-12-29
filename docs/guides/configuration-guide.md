@@ -1095,21 +1095,23 @@ X-Agent2SSH-Signature: sha256=<hex-encoded-signature>
 |------|--------|------|
 | `enabled` | `true` | 是否启用限额 |
 | `window_secs` | `60` | 滑动窗口长度 |
-| `default_source_per_minute` | `30` | 每个 source 每窗口最大执行数 |
-| `default_host_per_minute` | `20` | 每个 host 每窗口最大执行数 |
-| `default_tag_per_minute` | `60` | 每个 tag 每窗口最大执行数 |
+| `default_source_per_minute` | `600` | 每个 source 每窗口最大执行数 |
+| `default_host_per_minute` | `300` | 每个 host 每窗口最大执行数 |
+| `default_tag_per_minute` | `900` | 每个 tag 每窗口最大执行数 |
 | `default_source_max_sessions` | `4` | 每个 source 最大并发 session |
 | `default_host_max_sessions` | `4` | 每个 host 最大并发 session |
 | `default_tag_max_sessions` | `8` | 每个 tag 最大并发 session |
 
 ### 文件格式
 
+执行请求按命令与控制操作（exec）、SFTP 读取（sftp_read，含下载）和 SFTP 写入（sftp_write，含上传与权限修改）分别计数。每类独立应用相同的来源、主机和标签额度，包括自定义 per_minute。批量操作按目标计数。超限请求不会延长滑动窗口。HTTP 429 的 details 包含 class、scope、current、limit 和 retry_after_secs，MCP 在 structuredContent 中提供这些字段。单批已超过额度时等待无效，retry_after_secs 为空，需拆分请求。会话并发上限保持共享。
+
 ```toml
 enabled = true
 window_secs = 60
-default_source_per_minute = 30
-default_host_per_minute = 20
-default_tag_per_minute = 60
+default_source_per_minute = 600
+default_host_per_minute = 300
+default_tag_per_minute = 900
 default_source_max_sessions = 4
 default_host_max_sessions = 4
 default_tag_max_sessions = 8

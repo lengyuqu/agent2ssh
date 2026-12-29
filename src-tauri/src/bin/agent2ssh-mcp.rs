@@ -151,6 +151,15 @@ fn timeout_details(
     details
 }
 
+fn sftp_error_hint(code: &str, operation: Option<&str>) -> &'static str {
+    match (code, operation) {
+        ("sftp_conflict", Some("write")) =>
+            "Read the current file with ssh_sftp_read and review the changes. To replace it, pass the SHA-256 of the entire current file as expected_sha256 to ssh_sftp_write, not a single page digest. Use a new path to keep both versions.",
+        ("sftp_conflict", _) => "Inspect the current remote metadata and content before retrying. Use a new destination if the original already exists.",
+        _ => "Use a remote absolute path, or list '.' to inspect the remote starting directory.",
+    }
+}
+
 impl From<anyhow::Error> for McpError {
     fn from(err: anyhow::Error) -> Self {
         // A timeout carries what the command printed before its deadline; keep
@@ -160,8 +169,10 @@ impl From<anyhow::Error> for McpError {
                 .ok()
                 .and_then(|value| value.as_object().cloned())
                 .unwrap_or_default();
-            return Self::internal(&err).with_kind(failure.code()).with_details(details)
-                .with_hint("Use a remote absolute path, or list '.' to inspect the remote starting directory.");
+            return Self::internal(&err)
+                .with_kind(failure.code())
+                .with_details(details)
+                .with_hint(sftp_error_hint(failure.code(), Some(&failure.operation)));
         }
         if let Some(failure) = err.downcast_ref::<agent2ssh::ExecFailure>() {
             let details = serde_json::to_value(failure)
@@ -386,6 +397,16 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
         });
     let error = McpError::internal(format!("{context} returned HTTP {status}: {detail}"));
     if let Ok(body) = serde_json::from_str::<Value>(body) {
+        if body["code"] == "rate_limited" {
+            let hint = match body["details"]["retry_after_secs"].as_u64() {
+                Some(seconds) => format!("Wait {seconds}s for this rate window before retrying."),
+                None => "Reduce the batch size to fit the rate limit.".to_owned(),
+            };
+            return error
+                .with_kind("rate_limited")
+                .with_hint(hint)
+                .with_details(body["details"].as_object().cloned().unwrap_or_default());
+        }
         if body["timed_out"] != true
             && agent2ssh::host_suggestions::is_host_not_found(body["code"].as_str(), &detail)
         {
@@ -425,9 +446,7 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
             return error
                 .with_kind(code)
                 .with_details(details.clone())
-                .with_hint(
-                "Use a remote absolute path, or list '.' to inspect the remote starting directory.",
-            );
+                .with_hint(sftp_error_hint(code, body["details"]["operation"].as_str()));
         }
         match body["code"].as_str() {
             Some("task_daemon_restarted") => {
@@ -2077,7 +2096,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 }
             }
         }
-        McpTool::SshSftpFile => {
+        McpTool::SshSftpFile | McpTool::SshSftpChmod => {
             let request: agent2ssh::types::SftpFileRequest =
                 serde_json::from_value(args.clone()).map_err(McpError::internal)?;
             let source = mcp_source();

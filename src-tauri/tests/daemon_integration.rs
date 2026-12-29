@@ -994,14 +994,14 @@ async fn http_hosts_list_returns_valid_json_array() {
 // Part 3: MCP tool enumeration test (P4-1)
 // ============================================================================
 
-/// Meta-test: verify the MCP binary declares exactly 71 tools by parsing
+/// Meta-test: verify the MCP binary declares exactly 96 tools by parsing
 /// the schema-driven tool registry and counting `"name":` entries.
 ///
 /// This avoids the need to run the MCP server over stdio JSON-RPC, which
 /// requires a full process lifecycle. Instead we treat the source as the
 /// canonical tool registry and assert on its structure.
 #[test]
-fn mcp_tool_list_contains_exactly_95_tools() {
+fn mcp_tool_list_contains_exactly_96_tools() {
     let registry = include_str!("../src/bin/agent2ssh_mcp/tools.rs");
     // Every tool entry carries a top-level `"name": "..."`; nothing else in the
     // file uses that exact shape (property schemas name their fields without
@@ -1009,8 +1009,8 @@ fn mcp_tool_list_contains_exactly_95_tools() {
     let tool_count = registry.matches("\"name\": \"").count();
 
     assert_eq!(
-        tool_count, 95,
-        "Expected exactly 95 MCP tools, found {tool_count}. \
+        tool_count, 96,
+        "Expected exactly 96 MCP tools, found {tool_count}. \
          If you added or removed a tool, update this count and the expected list below."
     );
 }
@@ -1041,6 +1041,7 @@ fn mcp_tool_list_contains_all_expected_names() {
         "ssh_audit_export",
         "ssh_sftp_read",
         "ssh_sftp_write",
+        "ssh_sftp_chmod",
         "ssh_sftp_ls",
         "ssh_sftp_stat",
         "ssh_sftp_mkdir",
@@ -1153,6 +1154,7 @@ fn mcp_call_tool_handler_covers_all_tools() {
         "ssh_audit_export",
         "ssh_sftp_read",
         "ssh_sftp_write",
+        "ssh_sftp_chmod",
         "ssh_sftp_ls",
         "ssh_sftp_stat",
         "ssh_sftp_mkdir",
@@ -1844,6 +1846,7 @@ fn mcp_tools_match_skills_md_documentation() {
         "ssh_audit_export",
         "ssh_sftp_read",
         "ssh_sftp_write",
+        "ssh_sftp_chmod",
         "ssh_sftp_ls",
         "ssh_sftp_stat",
         "ssh_sftp_mkdir",
@@ -2064,7 +2067,7 @@ fn risk_tiers_match_mcp_tool_registry() {
     ];
 
     // The published write tier.
-    const WRITE: [&str; 50] = [
+    const WRITE: [&str; 51] = [
         "ssh_load_tools",
         "ssh_task_start",
         "ssh_task_start_multi",
@@ -2076,6 +2079,7 @@ fn risk_tiers_match_mcp_tool_registry() {
         "ssh_snippet_run",
         "ssh_task_stop",
         "ssh_sftp_write",
+        "ssh_sftp_chmod",
         "ssh_sftp_batch",
         "ssh_exec",
         "ssh_exec_multi",

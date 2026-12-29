@@ -12,7 +12,7 @@ Agent2SSH is a local SSH capability layer for general-purpose agents. One Rust c
 
 - `agent2ssh-app` — Tauri desktop app (React/TS frontend in `src/`, Rust commands in `src-tauri/src/tauri_commands.rs`)
 - `agent2ssh` — CLI (`src-tauri/src/bin/agent2ssh.rs`)
-- `agent2ssh-mcp` — stdio MCP server, 76 tools, of which `tools/list` offers the 26 `core` ones by default (`src-tauri/src/bin/agent2ssh-mcp.rs`; groups and annotations in `agent2ssh_mcp/catalog.rs`, `AGENT2SSH_MCP_TOOLS=all` lists everything)
+- `agent2ssh-mcp` — stdio MCP server, 96 tools, of which `tools/list` offers the 35 `core` ones by default (`src-tauri/src/bin/agent2ssh-mcp.rs`; groups and annotations in `agent2ssh_mcp/catalog.rs`, `AGENT2SSH_MCP_TOOLS=all` lists everything)
 - `agent2ssh-daemon` — local HTTP/WebSocket/SSE server on `127.0.0.1:7722` (`src-tauri/src/bin/agent2ssh-daemon.rs`)
 
 ## Build / check / test
@@ -90,7 +90,7 @@ All runtime state is under `~/.agent2ssh/`: `hosts.json`, `audit.jsonl`, `policy
 - `docs/README.md` — index of the documents that are still in the tree
 - `docs/architecture.md` — system design; keep the transport matrix here in sync with the Execution Targets section below
 - `docs/api.yaml` — daemon REST/WS contract; `api_yaml_documents_every_daemon_route` fails in both directions, so a new route and its spec entry have to land together
-- `docs/skills.md` — full reference for the 76 MCP tools; `mcp_tools_match_skills_md_documentation` and `mcp_tool_list_contains_exactly_76_tools` fail when the count and the table drift apart
+- `docs/skills.md` — full reference for the 96 MCP tools; `mcp_tools_match_skills_md_documentation` and `mcp_tool_list_contains_exactly_96_tools` fail when the count and the table drift apart
 - `docs/KNOWN-ISSUES.md` — open limits and unverified ranges. Completed plans and investigation notes are not in the tree; git history has them
 
 <!-- cargoy:managed:start -->

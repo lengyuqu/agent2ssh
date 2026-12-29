@@ -27,8 +27,8 @@ internal static class ThirdBatchPaletteTests
         string mac = File.ReadAllText(Path.Combine(root.FullName, "apps/macos/Sources/Agent2SSHNative/PaletteModel.swift"));
         var expected = Regex.Matches(rust, """^\s*\("([a-z0-9_]+)", (?:Core|Ops|Admin|Rules|Diagnostics),""", RegexOptions.Multiline)
             .Select(match => match.Groups[1].Value).ToArray();
-        Check(expected.Length == 95 && expected.Distinct(StringComparer.Ordinal).Count() == expected.Length,
-            "Rust MCP catalog must have 95 distinct tools for this release");
+        Check(expected.Length == 96 && expected.Distinct(StringComparer.Ordinal).Count() == expected.Length,
+            "Rust MCP catalog must have 96 distinct tools for this release");
         string[] macNames = Regex.Matches(mac, """\bhost\("([a-z0-9_]+)", """)
             .Select(match => match.Groups[1].Value).ToArray();
         string[] windowsNames = CommandPaletteModel.BuiltIn.Where(row => row.Group == CommandPaletteModel.ToolsGroup)
@@ -54,7 +54,7 @@ internal static class ThirdBatchPaletteTests
             ("ssh_task_start", "open-execution-single"), ("ssh_task_start_multi", "open-execution-batch"),
             ("ssh_task_poll", "nav-jobs"), ("ssh_task_status", "nav-jobs"), ("ssh_task_stop", "nav-jobs"),
             ("ssh_task_list", "nav-jobs"), ("ssh_task_result", "nav-jobs"), ("ssh_sftp_read", "nav-files"),
-            ("ssh_sftp_write", ""), ("ssh_sftp_file", "nav-file-batch"), ("ssh_sftp_batch", "nav-file-batch"),
+            ("ssh_sftp_write", ""), ("ssh_sftp_file", "nav-file-batch"), ("ssh_sftp_chmod", ""), ("ssh_sftp_batch", "nav-file-batch"),
             ("ssh_transfer", "nav-transfers"), ("ssh_forward_control", "nav-tunnels"), ("ssh_session_usage", "nav-occupancy"),
             ("ssh_snippet_run", "nav-snippets"), ("ssh_playbook_save", "open-playbooks"), ("ssh_playbook_delete", "open-playbooks"),
             ("ssh_playbook_status", "nav-playbook-runs"), ("ssh_load_tools", "nav-agent")

@@ -1164,6 +1164,7 @@ pub(super) async fn terminal_bytes(
     })?;
     let preflight = super::preflight_guarded_request(
         &state,
+        body.rate_class(),
         &auth,
         &host,
         super::host_tags(&host),

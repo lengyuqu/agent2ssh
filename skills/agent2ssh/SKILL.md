@@ -108,9 +108,10 @@ Explain the exact command and its effect first.
 | Read file bytes | `agent2ssh sftp read <host> <path>` / `ssh_sftp_read` |
 | Create/replace file bytes | `agent2ssh sftp write <host> <path>` (stdin) / `ssh_sftp_write` |
 | Run a long SSH task | `ssh_task_start` → `ssh_task_poll` / `ssh_task_status` → `ssh_task_result`; `ssh_task_stop` requests channel-scoped termination |
-| Discover optional MCP groups | `ssh_load_tools` (omit groups for discovery) |
+| Discover optional MCP groups | `ssh_load_tools` (omit groups for discovery, pass `{"groups":["all"]}` for every group) |
 | List remote dir | `agent2ssh sftp ls <host> <path>` / `ssh_sftp_ls` |
 | Stat remote path | `agent2ssh sftp stat <host> <path>` / `ssh_sftp_stat` |
+| Change remote permissions | `ssh_sftp_chmod` with host, path and an octal mode string such as `"0600"` |
 | Make remote dir | `agent2ssh sftp mkdir <host> <path>` / `ssh_sftp_mkdir` |
 | Rename / move remote path | `agent2ssh sftp rename <host> <old> <new>` / `ssh_sftp_rename` |
 | Delete remote file | `agent2ssh sftp rm <host> <path>` / `ssh_sftp_rm` |

@@ -42,7 +42,7 @@ Agent2SSH is a local SSH workspace for operators, agents, and scripts. The nativ
 | `src-tauri/src/types.rs` | Shared types: `HostProfile`, `ExecRequest`, `ExecResult`, `RiskLevel`, etc. |
 | `src-tauri/src/tauri_commands.rs` | Tauri IPC commands wrapping the core |
 | `src-tauri/src/bin/agent2ssh.rs` | CLI binary |
-| `src-tauri/src/bin/agent2ssh-mcp.rs` | MCP stdio server (JSON-RPC 2.0, 95 tools; `tools/list` offers the 35 `core` ones by default — `agent2ssh_mcp/catalog.rs` holds each tool's group and annotations, `AGENT2SSH_MCP_TOOLS` widens the listing) |
+| `src-tauri/src/bin/agent2ssh-mcp.rs` | MCP stdio server (JSON-RPC 2.0, 96 tools; `tools/list` offers the 35 `core` ones by default — `agent2ssh_mcp/catalog.rs` holds each tool's group and annotations, `AGENT2SSH_MCP_TOOLS` widens the listing) |
 | `src-tauri/src/bin/agent2ssh-daemon.rs` | Local HTTP, WebSocket, and SSE service for native clients and automation, and the browser console server |
 | `apps/macos/` | Native SwiftUI/AppKit client with Ghostty VT, daemon management, terminals, SFTP, approvals, and audit |
 | `apps/windows/` | Native WinUI 3 client with Ghostty VT and Win2D, daemon management, terminals, SFTP, approvals, and audit |
@@ -169,7 +169,8 @@ Runtime SSH transport and local Ed25519 key generation do not depend on system `
 | HTTP CONNECT / SOCKS5 proxy connections | Embedded TCP proxy handshake before SSH session handshake |
 | Jump-host / ProxyJump-style connections | Embedded `direct-tcpip` bastion channel |
 | Connection status/connect/disconnect | The daemon shares authenticated `russh` connections across exec and SFTP. Each operation opens a separate channel. Explicitly retained connections use the supervisor, automatic connections expire after 120 idle seconds. |
-| Local and remote port forwards | Embedded `direct-tcpip` forwarding |
+| Local port forwards | Each rule keeps the authenticated startup connection. IPv4 and IPv6 clients lease separate `direct-tcpip` channels with independent I/O settings. A closed transport is replaced on the next lease. |
+| Remote port forwards | The SSH server listens for incoming connections and forwards them over the rule’s SSH session. |
 | Local SSH key generation | Embedded Rust key generator + OS CSPRNG |
 | Daemon process status/stop and health check | Rust process APIs + Rust HTTP client |
 

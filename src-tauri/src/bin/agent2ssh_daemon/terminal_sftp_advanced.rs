@@ -100,6 +100,7 @@ pub(super) async fn handle(
             let command = format!("sftp chmod {} {:o}", target.path, mode);
             let authz = preflight_guarded_request(
                 &state,
+                super::ExecutionClass::SftpWrite,
                 &auth,
                 &host,
                 host_tags(&host),
@@ -204,6 +205,7 @@ pub(super) async fn handle(
     for command in &commands {
         let authz = preflight_guarded_request(
             &state,
+            super::ExecutionClass::SftpRead,
             &auth,
             &host,
             host_tags(&host),

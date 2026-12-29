@@ -1,6 +1,6 @@
 # Windows 登记服务 MCP 操作能力矩阵
 
-按 Rust MCP 注册顺序逐项列出 95 个名称。Windows 命令面板有 93 个操作入口，其中包含专用窗口定位，以及 2 个协议说明。Mac 对照见 [原生操作目录](../macos/docs/mcp-native-operation-catalog.md)。[复算脚本](scripts/review-b19-operations.ps1) 同时核对 Rust、Windows 模型、Mac 目录与本表的工具名及顺序。
+按 Rust MCP 注册顺序逐项列出 96 个名称。Windows 命令面板有 94 个操作入口，其中包含专用窗口定位，以及 2 个协议说明。Mac 对照见 [原生操作目录](../macos/docs/mcp-native-operation-catalog.md)。[复算脚本](scripts/review-b19-operations.ps1) 同时核对 Rust、Windows 模型、Mac 目录与本表的工具名及顺序。
 
 本表用于 0.7.0 对齐。夹具继承上批工具包报告的 CLI 和 daemon 0.6.0。实际功能按 broker 和目标服务声明的能力、登记权限及信任传输逐操作判定，0.7.0 的产品版本本身不能代替运行时绑定检查。空缺的共享契约在逐项限制中列出。
 
@@ -54,6 +54,7 @@
 | `ssh_session_usage` | ops | 原生表单 | 会话占用与配额 | 源码 | 查看登记服务会话占用及限额。 |
 | `ssh_sftp_batch` | ops | 原生表单 | 有序 SFTP 批处理 | 夹具 API | 按选中顺序预览并提交，同批 ID 只读核对。文件窗支持逐项属性、读取、校验、删除。面板支持单主机混合步骤。首错停止。 |
 | `ssh_sftp_file` | ops | 原生表单 | 高级文件操作与校验 | 源码 | 高级操作选项包括 home、resolve、chmod、readlink、copy、checksum、fingerprint、search。写入型操作需要确认。 |
+| `ssh_sftp_chmod` | ops | 原生表单 | 修改权限 | 源码 | 填写八进制权限后预览并确认。 |
 | `ssh_sftp_rmdir` | ops | 原生表单 | 删除空目录 | 夹具 API | 复核对象，确认删除空目录。 |
 | `ssh_sftp_rm_rf` | ops | 原生表单 | 递归删除目录 | 源码 | 复核对象，确认递归删除。 |
 | `ssh_forward_control` | ops | 原生表单 | 控制隧道或检查健康 | 源码 | 按完整 UUID 定位，可从隧道规则直达并复核定义。检查健康或确认启停、重启。面板为单条控制，未开放批量和保存停用规则的 MCP 参数。 |

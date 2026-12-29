@@ -152,8 +152,7 @@ pub struct RuleStats {
 // `bind_loopback` binds IPv4 first (required), then attempts IPv6
 // best-effort. If IPv6 bind fails (common on systems with `::1` already
 // in use or IPv6 disabled), we log and continue — IPv4 alone is
-// functional. The IPv6 listener runs in a separate thread that also
-// accepts and dispatches connections.
+// functional. Both listeners run on the same worker.
 //
 // Design borrowed from rssh's `bind_loopback(port)` function.
 
@@ -479,20 +478,16 @@ async fn start_forward_worker(host: HostProfile, rule: ForwardRule) -> Result<Fo
     let worker = thread::spawn(move || {
         let error_tx = ready_tx.clone();
         let result = match worker_rule.direction {
-            ForwardDirection::Local => {
-                // Local forwards open one direct-tcpip channel per client. The
-                // connection above is an authentication preflight; each client
-                // gets an independent SSH session so libssh2 blocking modes do
-                // not interfere across concurrent channels.
-                drop(session);
-                run_local_forward(
+            ForwardDirection::Local => run_local_forward(
+                Arc::new(LocalForwardSession {
                     host,
-                    worker_rule,
-                    worker_stop,
-                    worker_control.clone(),
-                    ready_tx,
-                )
-            }
+                    owner: Mutex::new(session),
+                }),
+                worker_rule,
+                worker_stop,
+                worker_control.clone(),
+                ready_tx,
+            ),
             ForwardDirection::Remote => run_remote_forward(
                 session,
                 worker_rule,
@@ -545,8 +540,32 @@ async fn start_forward_worker(host: HostProfile, rule: ForwardRule) -> Result<Fo
     }
 }
 
-fn run_local_forward(
+/// One authenticated connection per local rule, shared by both listeners.
+/// Only replacement is serialized. Channels have independent blocking and
+/// timeout settings and are never opened or bridged under the owner lock.
+struct LocalForwardSession {
     host: HostProfile,
+    owner: Mutex<crate::transport::Session>,
+}
+
+impl LocalForwardSession {
+    fn lease(&self, stop: &AtomicBool) -> Result<crate::transport::Session> {
+        let mut owner = self
+            .owner
+            .lock()
+            .map_err(|_| anyhow!("forward session lock poisoned"))?;
+        // A client can have waited behind a reconnect while this rule was
+        // being stopped. Do not start another handshake after removal.
+        anyhow::ensure!(!stop.load(Ordering::SeqCst), "forward stopped");
+        if !owner.accepts_new_leases() {
+            *owner = connect_embedded_ssh(&self.host, 60)?;
+        }
+        Ok(owner.lease(60_000))
+    }
+}
+
+fn run_local_forward(
+    link: Arc<LocalForwardSession>,
     rule: ForwardRule,
     stop: Arc<AtomicBool>,
     control: RuleControl,
@@ -554,6 +573,17 @@ fn run_local_forward(
 ) -> Result<()> {
     // A2: Dual-stack loopback binding (IPv4 required, IPv6 best-effort).
     let (listener_v4, listener_v6) = bind_loopback(rule.bind_port)?;
+    // Wake on socket readiness instead of sleeping between accepts. Both
+    // listeners belong to this worker and are dropped together on stop.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()?;
+    let _entered = runtime.enter();
+    let listener_v4 = tokio::net::TcpListener::from_std(listener_v4)?;
+    let listener_v6 = listener_v6
+        .map(tokio::net::TcpListener::from_std)
+        .transpose()?;
     // Findings 4+6+7: Record actual bound port, mark as Active + connected.
     let actual_port = listener_v4
         .local_addr()
@@ -576,82 +606,70 @@ fn run_local_forward(
     );
     let _ = ready.send(Ok(()));
 
-    // If we have an IPv6 listener, run it in a separate thread.
-    if let Some(listener_v6) = listener_v6 {
-        let host_v6 = host.clone();
-        let rule_v6 = rule.clone();
-        let stop_v6 = stop.clone();
-        let control_v6 = control.clone();
-        thread::spawn(move || {
-            run_accept_loop(listener_v6, host_v6, rule_v6, stop_v6, control_v6);
-        });
-    }
-
-    run_accept_loop(listener_v4, host, rule, stop, control);
+    runtime.block_on(async {
+        while !stop.load(Ordering::SeqCst) {
+            let accepted = tokio::select! {
+                result = listener_v4.accept() => result,
+                result = async {
+                    match &listener_v6 {
+                        Some(listener) => listener.accept().await,
+                        None => std::future::pending().await,
+                    }
+                } => result,
+                // Stop uses the same atomic flag as the bridges.
+                _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
+            };
+            match accepted.and_then(|(stream, _)| stream.into_std()) {
+                Ok(stream) => {
+                    control.connections.fetch_add(1, Ordering::Relaxed);
+                    let link = link.clone();
+                    let target_host = rule.target_host.clone();
+                    let target_port = rule.target_port;
+                    let stop = stop.clone();
+                    let control = control.clone();
+                    thread::spawn(move || {
+                        if let Err(error) = handle_local_connection(
+                            link,
+                            stream,
+                            target_host,
+                            target_port,
+                            &control,
+                            &stop,
+                        ) {
+                            let _ = crate::diagnostics::append_diagnostic_log(
+                                "warn",
+                                "embedded_ssh_forward",
+                                "local forward connection failed",
+                                Some(serde_json::json!({ "error": error.to_string() })),
+                            );
+                        }
+                    });
+                }
+                // T1-5: Accept-error resilient recovery — log + backoff + continue
+                // instead of killing the entire forward. Accept can fail transiently
+                // due to fd exhaustion or kernel pressure; aborting would drop all
+                // active connections through this tunnel.
+                Err(error) => {
+                    let _ = crate::diagnostics::append_diagnostic_log(
+                        "warn",
+                        "embedded_ssh_forward",
+                        "local forward accept error; backing off",
+                        Some(serde_json::json!({
+                            "host": rule.host,
+                            "bind_port": rule.bind_port,
+                            "error": error.to_string(),
+                        })),
+                    );
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+    });
     Ok(())
 }
 
-/// Shared accept loop for both IPv4 and IPv6 listeners.
-fn run_accept_loop(
-    listener: TcpListener,
-    host: HostProfile,
-    rule: ForwardRule,
-    stop: Arc<AtomicBool>,
-    control: RuleControl,
-) {
-    while !stop.load(Ordering::SeqCst) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                control.connections.fetch_add(1, Ordering::Relaxed);
-                let host = host.clone();
-                let target_host = rule.target_host.clone();
-                let target_port = rule.target_port;
-                let stop = stop.clone();
-                let control = control.clone();
-                thread::spawn(move || {
-                    if let Err(error) = handle_local_connection(
-                        host,
-                        stream,
-                        target_host,
-                        target_port,
-                        &control,
-                        &stop,
-                    ) {
-                        let _ = crate::diagnostics::append_diagnostic_log(
-                            "warn",
-                            "embedded_ssh_forward",
-                            "local forward connection failed",
-                            Some(serde_json::json!({ "error": error.to_string() })),
-                        );
-                    }
-                });
-            }
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(50));
-            }
-            // T1-5: Accept-error resilient recovery — log + backoff + continue
-            // instead of killing the entire forward. Accept can fail transiently
-            // due to fd exhaustion or kernel pressure; aborting would drop all
-            // active connections through this tunnel.
-            Err(error) => {
-                let _ = crate::diagnostics::append_diagnostic_log(
-                    "warn",
-                    "embedded_ssh_forward",
-                    "local forward accept error; backing off",
-                    Some(serde_json::json!({
-                        "host": rule.host,
-                        "bind_port": rule.bind_port,
-                        "error": error.to_string(),
-                    })),
-                );
-                thread::sleep(Duration::from_millis(100));
-            }
-        }
-    }
-}
-
 fn handle_local_connection(
-    host: HostProfile,
+    link: Arc<LocalForwardSession>,
     stream: TcpStream,
     target_host: String,
     target_port: u16,
@@ -662,7 +680,7 @@ fn handle_local_connection(
         return Ok(());
     }
     let started = std::time::Instant::now();
-    let session = match connect_embedded_ssh(&host, 60) {
+    let session = match link.lease(stop) {
         Ok(session) => session,
         Err(error) => {
             record_target_probe(
@@ -672,6 +690,9 @@ fn handle_local_connection(
             return Err(error);
         }
     };
+    if stop.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let connect_ms = started.elapsed().as_millis();
     let channel_started = std::time::Instant::now();
     let channel = match session.channel_direct_tcpip(&target_host, target_port, None) {
@@ -689,7 +710,7 @@ fn handle_local_connection(
         "embedded_ssh_forward",
         "local forward channel ready",
         Some(
-            serde_json::json!({"host": host.name, "connect_ms": connect_ms,
+            serde_json::json!({"host": link.host.name, "connect_ms": connect_ms,
             "channel_ms": channel_started.elapsed().as_millis()}),
         ),
     );

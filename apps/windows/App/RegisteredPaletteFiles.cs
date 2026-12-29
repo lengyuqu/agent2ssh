@@ -233,6 +233,7 @@ internal sealed partial class RegisteredPaletteOperation
 
     private void FileActionForm()
     {
+        if (tool.Name == "ssh_sftp_chmod") Text("Parameter", "权限八进制值（如 600）");
         if (tool.Name == "ssh_sftp_file")
         {
             Choice("FileAction", "高级文件操作", ["home", "resolve", "chmod", "readlink", "copy", "checksum", "fingerprint", "search"], "checksum");
@@ -251,7 +252,7 @@ internal sealed partial class RegisteredPaletteOperation
             string host = Required("Host");
             string action = tool.Name switch
             {
-                "ssh_sftp_mkdir" => "mkdir", "ssh_sftp_rename" => "rename", "ssh_sftp_rm" => "rm",
+                "ssh_sftp_chmod" => "chmod", "ssh_sftp_mkdir" => "mkdir", "ssh_sftp_rename" => "rename", "ssh_sftp_rm" => "rm",
                 "ssh_sftp_rmdir" => "rmdir", "ssh_sftp_rm_rf" => "rm-rf", _ => Required("FileAction")
             };
             bool destructive = action is "mkdir" or "rename" or "rm" or "rmdir" or "rm-rf" or "chmod" or "copy";

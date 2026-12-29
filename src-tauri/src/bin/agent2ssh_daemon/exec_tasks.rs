@@ -577,6 +577,7 @@ async fn run_task(
     }
     let preflight = preflight_guarded_request_inner(
         &state,
+        agent2ssh::limits::ExecutionClass::Exec,
         &auth,
         &request.host,
         host_tags(&request.host),

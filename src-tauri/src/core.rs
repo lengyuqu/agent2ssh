@@ -3300,15 +3300,22 @@ fn sftp_timestamp(value: Option<u64>) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn format_sftp_ls_entry(path: &Path, stat: &crate::transport::FileStat) -> String {
+fn format_sftp_ls_entry(
+    path: &Path,
+    stat: &crate::transport::FileStat,
+    target: Option<&str>,
+) -> String {
     format!(
-        "{} 1 {} {} {:>8} {} {}\n",
+        "{} 1 {} {} {:>8} {} {}{}\n",
         sftp_permission_string(stat),
         sftp_attribute(stat.uid),
         sftp_attribute(stat.gid),
         sftp_attribute(stat.size),
         sftp_timestamp(stat.mtime),
-        sftp_entry_name(path)
+        sftp_entry_name(path),
+        target
+            .map(|value| format!(" -> {value}"))
+            .unwrap_or_default()
     )
 }
 
@@ -3577,7 +3584,16 @@ pub async fn sftp_ls_core_with_source(
             let entries = read_sftp_directory(sftp, &path)?;
             Ok(entries
                 .into_iter()
-                .map(|(entry_path, stat)| format_sftp_ls_entry(&entry_path, &stat))
+                .map(|(entry_path, stat)| {
+                    // READLINK preserves relative and dangling targets. A link
+                    // disappearing mid-list must not hide the rest of the directory.
+                    let target = if sftp_is_symlink(&stat) {
+                        sftp.readlink(&entry_path).ok()
+                    } else {
+                        None
+                    };
+                    format_sftp_ls_entry(&entry_path, &stat, target.as_deref())
+                })
                 .collect::<Vec<_>>()
                 .join(""))
         },
@@ -3620,7 +3636,7 @@ pub async fn sftp_read_dir_core_with_source(
             let entries = read_sftp_directory(sftp, &path)?;
             let stdout = entries
                 .iter()
-                .map(|(path, stat)| format_sftp_ls_entry(path, stat))
+                .map(|(path, stat)| format_sftp_ls_entry(path, stat, None))
                 .collect();
             let entries = entries
                 .iter()
@@ -3774,10 +3790,20 @@ pub async fn sftp_stat_core_with_source(
         "stat",
         source,
         |sftp, path, _timeout| {
-            let stat = sftp
-                .stat(Path::new(&path))
-                .with_context(|| format!("failed to stat remote path {path}"))?;
-            Ok(format_sftp_stat(&path, &stat))
+            let entry = Path::new(&path);
+            let stat = sftp.lstat_optional(entry)?.ok_or_else(|| {
+                crate::transport::Error::new(
+                    crate::transport::ErrorKind::SftpStatus(2),
+                    format!("no such file: {path}"),
+                )
+            })?;
+            let mut output = format_sftp_stat(&path, &stat);
+            if sftp_is_symlink(&stat) {
+                if let Ok(target) = sftp.readlink(entry) {
+                    output.push_str(&format!("Link target: {target}\n"));
+                }
+            }
+            Ok(output)
         },
     )
     .await
@@ -6324,7 +6350,7 @@ mod tests {
             atime: None,
             mtime: None,
         };
-        let line = format_sftp_ls_entry(Path::new("/tmp/a; rm -rf /payload.txt"), &stat);
+        let line = format_sftp_ls_entry(Path::new("/tmp/a; rm -rf /payload.txt"), &stat, None);
         assert!(line.starts_with("-rw-r--r-- "));
         assert!(line.ends_with("payload.txt\n"));
         assert!(!line.contains("ls -la"));
@@ -6341,14 +6367,13 @@ mod tests {
             atime: None,
             mtime: Some(1704067199),
         };
-        let first = format_sftp_ls_entry(Path::new("中文 空文件"), &stat);
+        let first = format_sftp_ls_entry(Path::new("中文 空文件"), &stat, None);
         assert!(first.contains("2023-12-31T23:59:59Z"));
         assert!(first.contains(" 0 0        0 "));
         assert!(format_sftp_stat("中文 空文件", &stat).contains("Mtime: 2023-12-31T23:59:59Z"));
         stat.mtime = Some(1704067200);
-        assert!(
-            format_sftp_ls_entry(Path::new("中文 空文件"), &stat).contains("2024-01-01T00:00:00Z")
-        );
+        assert!(format_sftp_ls_entry(Path::new("中文 空文件"), &stat, None)
+            .contains("2024-01-01T00:00:00Z"));
         stat.size = None;
         stat.uid = None;
         stat.gid = None;

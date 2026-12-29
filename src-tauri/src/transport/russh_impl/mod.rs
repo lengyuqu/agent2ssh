@@ -524,9 +524,9 @@ pub struct Session {
 /// A late confirmation returned after its recipient timed out must send CLOSE
 /// instead of silently discarding the raw channel. This also covers the race
 /// where the reply is queued in a oneshot at the instant the receiver expires.
-struct PendingSessionChannel(Option<russh::Channel<russh::client::Msg>>);
+struct PendingChannel(Option<russh::Channel<russh::client::Msg>>);
 
-impl Drop for PendingSessionChannel {
+impl Drop for PendingChannel {
     fn drop(&mut self) {
         if let Some(channel) = self.0.take() {
             runtime().spawn(async move {
@@ -1130,7 +1130,19 @@ impl Session {
                 Ok(handle.channel_open_session().await?)
             });
         }
-        // russh's channel_open_session sends OPEN before awaiting confirmation.
+        self.open_leased_channel(None)
+    }
+
+    fn open_leased_channel(
+        &self,
+        forward: Option<(String, u16)>,
+    ) -> Result<russh::Channel<russh::client::Msg>, Error> {
+        let kind = if forward.is_some() {
+            "direct-tcpip"
+        } else {
+            "session"
+        };
+        // Both russh open methods send OPEN before awaiting confirmation.
         // Cancelling that future can strand a remote channel. Keep collecting
         // the reply until the connection owner disappears, and close late opens.
         let handle = Arc::clone(&self.inner.handle);
@@ -1142,10 +1154,16 @@ impl Session {
                 result = async {
                     let guard = handle.read().await;
                     let handle = guard.as_ref().ok_or_else(|| other("handshake has not run"))?;
-                    Ok::<_, Error>(PendingSessionChannel(Some(handle.channel_open_session().await?)))
+                    let channel = match forward {
+                        Some((host, port)) => handle.channel_open_direct_tcpip(
+                            host, u32::from(port), "127.0.0.1", 0
+                        ).await?,
+                        None => handle.channel_open_session().await?,
+                    };
+                    Ok::<_, Error>(PendingChannel(Some(channel)))
                 } => result,
             };
-            // PendingSessionChannel closes itself if the recipient disappeared.
+            // PendingChannel closes itself if the recipient disappeared.
             let _ = sender.send(result);
         });
         let timeout = self
@@ -1159,7 +1177,7 @@ impl Session {
             Err(_) => {
                 self.inner.retired_for_leasing.store(true, Ordering::SeqCst);
                 Err(other(format!(
-                    "SSH session channel open timed out after {} ms",
+                    "SSH {kind} channel open timed out after {} ms",
                     timeout.as_millis()
                 )))
             }
@@ -1178,6 +1196,10 @@ impl Session {
         _src: Option<(&str, u16)>,
     ) -> Result<Channel, Error> {
         self.ensure_connected()?;
+        if !Arc::ptr_eq(&self.ops, &self.inner.settings) {
+            let channel = self.open_leased_channel(Some((host.to_owned(), port)))?;
+            return Ok(channel::open(channel, Arc::clone(&self.ops)));
+        }
         let channel = self.run("direct-tcpip channel open", async {
             let guard = self.inner.handle.read().await;
             let Some(handle) = guard.as_ref() else {
@@ -1342,6 +1364,15 @@ mod tests {
 
     #[test]
     fn a_late_leased_channel_confirmation_is_closed_without_aborting_the_connection() {
+        check_late_confirmation(false);
+    }
+
+    #[test]
+    fn a_late_forward_confirmation_is_closed_and_the_connection_is_retired() {
+        check_late_confirmation(true);
+    }
+
+    fn check_late_confirmation(forward: bool) {
         use std::time::Duration;
         struct DelayedServer {
             first: bool,
@@ -1368,6 +1399,18 @@ mod tests {
                 }
                 reply.accept().await;
                 Ok(())
+            }
+            async fn channel_open_direct_tcpip(
+                &mut self,
+                channel: russh::Channel<russh::server::Msg>,
+                _: &str,
+                _: u32,
+                _: &str,
+                _: u32,
+                reply: russh::server::ChannelOpenHandle,
+                session: &mut russh::server::Session,
+            ) -> Result<(), Self::Error> {
+                self.channel_open_session(channel, reply, session).await
             }
             async fn channel_close(
                 &mut self,
@@ -1410,7 +1453,12 @@ mod tests {
         owner.handshake().unwrap();
         owner.userauth_password("fixture", "synthetic").unwrap();
         let borrower = owner.lease(50);
-        let error = match borrower.channel_session() {
+        let open = if forward {
+            borrower.channel_direct_tcpip("127.0.0.1", 22, None)
+        } else {
+            borrower.channel_session()
+        };
+        let error = match open {
             Ok(_) => panic!("delayed open did not time out"),
             Err(error) => error,
         };

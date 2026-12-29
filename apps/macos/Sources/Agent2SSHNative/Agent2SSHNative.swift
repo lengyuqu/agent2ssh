@@ -1033,6 +1033,9 @@ struct MainWindow: View {
             workspace.openTunnelEditor = TunnelEditorDraft(host: host ?? workspace.selected ?? "")
         case .binaryFile(let entry, let host, let path):
             showBinaryFile(entry, host: host, path: path)
+        case .filePermissions(let host, let path):
+            orderedSFTPBatch.openFromPalette(workspace: workspace, host: host ?? workspace.hosts.first?.name ?? "",
+                                             operation: .chmod, path: path)
         case .orderedSFTPBatch(let host, let checksumPath):
             orderedSFTPBatch.open(workspace: workspace, host: host, checksumPath: checksumPath)
         case .executionForm(let mode, let host):

@@ -3,7 +3,7 @@
 if (!$B16Catalog -or !$peerAlias -or !$before) { throw 'Use review-b4-hosts.ps1 -B16Catalog' }
 $catalog = Get-Content -Raw -LiteralPath "$PSScriptRoot/../../../src-tauri/src/bin/agent2ssh_mcp/catalog.rs"
 $tools = [regex]::Matches($catalog, '(?m)^\s*\("(\w+)",\s*(\w+),') | ForEach-Object { $_.Groups[1].Value }
-Check ($tools.Count -eq 95 -and @($tools | Sort-Object -Unique).Count -eq 95) 'Unexpected MCP tool catalog'
+Check ($tools.Count -eq 96 -and @($tools | Sort-Object -Unique).Count -eq 96) 'Unexpected MCP tool catalog'
 Tool-Menu MenuRegisteredPalette
 Wait-Until { Visible RegisteredPaletteService } 'Missing palette window'
 B16-Pick RegisteredPaletteService $peerAlias
@@ -94,4 +94,4 @@ Assert-Target 0
 Check (($before | ConvertTo-Json -Depth 8 -Compress) -ceq ($after | ConvertTo-Json -Depth 8 -Compress)) 'Palette navigation changed either service'
 Write-Json 'b16-catalog-effects.json' @{ before=$before; after=$after }
 Check (@($records | Where-Object error).Count -eq 0) 'Some palette tools did not reach an exact destination'
-Pass 'All 95 registered palette destinations inspected, without SSH login, PTY, execution or connection changes'
+Pass 'All 96 registered palette destinations inspected, without SSH login, PTY, execution or connection changes'
