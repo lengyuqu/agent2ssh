@@ -2044,7 +2044,7 @@ final class ExecutionCoordinator {
         if terminalPageDisplayed, workspace.tabs.displayed, workspace.isPresentedService, workspace.available,
            let pane = workspace.terminal, pane.visible, pane.isAttached,
            ModuleNavigationScope(workspace, pane: pane).matches(workspace, module: .execute) {
-            activeHost = pane.host
+            activeHost = pane.sshHost
         } else {
             activeHost = nil
         }

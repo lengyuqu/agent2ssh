@@ -283,7 +283,11 @@ struct MainWindow: View {
                 guard let request else { return }
                 workspace.mainPageRequest = nil
                 page = request
-                if request == .terminal { workspace.terminal?.focus() }
+                if request == .terminal {
+                    navigationHosts = false
+                    overlays.sidebarOverlayRequested = false
+                    workspace.terminal?.focus()
+                }
             }
             .focusedSceneValue(\.consoleActions, actions)
             .focusedSceneValue(\.moduleNavigation, moduleNavigation)
@@ -823,9 +827,9 @@ struct MainWindow: View {
             },
             openExecution: { workspace.execution.launchFromConsole(terminalPageDisplayed: page == .terminal) },
             openPlaybooks: { workspace.playbooks.launch() },
-            openBinaryFile: { showBinaryFile(.read, host: workspace.selected ?? workspace.terminal?.host) },
+            openBinaryFile: { showBinaryFile(.read, host: workspace.selected ?? workspace.terminal?.sshHost) },
             openOrderedSFTPBatch: {
-                orderedSFTPBatch.open(workspace: workspace, host: workspace.selected ?? workspace.terminal?.host)
+                orderedSFTPBatch.open(workspace: workspace, host: workspace.selected ?? workspace.terminal?.sshHost)
             },
             openBroadcast: { workspace.openBroadcast() }
         )
@@ -1532,7 +1536,9 @@ struct MainWindow: View {
     }
 
     private func newTab() {
-        if let current = workspace.terminal {
+        if workspace.terminal?.isLocalShell == true || (workspace.terminal == nil && workspace.localTerminalSelected) {
+            workspace.openLocalTerminal()
+        } else if let current = workspace.terminal {
             guard workspace.hosts.contains(where: current.matches) else { searchHosts(); return }
             open(current.host, true)
         } else if let name = workspace.selected {

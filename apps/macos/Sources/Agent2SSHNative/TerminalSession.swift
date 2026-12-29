@@ -7,7 +7,7 @@ final class TerminalSession: Identifiable {
     private enum Phase { case opening, attached, draining, closed }
 
     enum FileAvailability: Equatable {
-        case available, disconnected, attaching, serviceUnavailable, unsupported, restricted, attachmentUnavailable
+        case available, disconnected, attaching, serviceUnavailable, unsupported, restricted, attachmentUnavailable, localShell
 
         var help: String {
             switch self {
@@ -16,6 +16,7 @@ final class TerminalSession: Identifiable {
             case .attaching: L("正在连接终端并加载文件附件…")
             case .serviceUnavailable: L("服务不可用")
             case .unsupported: L("当前 daemon 不提供终端文件管理")
+            case .localShell: L("请在 SSH 终端打开文件面板。")
             case .restricted: L("当前服务权限不允许通过终端管理文件。")
             case .attachmentUnavailable: L("终端文件附件不可用。请重新连接后重试。")
             }
@@ -28,7 +29,15 @@ final class TerminalSession: Identifiable {
     }
 
     let id = UUID()
-    private let profile: Host
+    enum Target {
+        case ssh(Host)
+        case local
+        case container(Host)
+    }
+    let target: Target
+    private(set) var shell: String?
+    var isLocalShell: Bool { if case .local = target { true } else { false } }
+    var sshHost: String? { if case .ssh(let host) = target { host.name } else { nil } }
     let number: Int
     struct RecoveryIntent {
         let route: String?
@@ -43,15 +52,33 @@ final class TerminalSession: Identifiable {
         (isOpening || isAttached) && matches(route.host) && boundRoute == RemoteEditorRoutePayload(route: route)
     }
 
-    var host: String { profile.name }
-    var title: String { number == 1 ? host : "\(host) · \(number)" }
-    var sessionDetail: String { L("\(host) · 会话 \(number)") }
-    var accessibilityTitle: String { L("SSH 终端 \(title)") }
-    // Offline layout records carry only the original alias and route digest.
-    // Never present the placeholder profile's default port as a real endpoint.
-    var address: String { recoveryIntent == nil ? profile.address : L("离线") }
+    var host: String {
+        switch target {
+        case .local: "local"
+        case .ssh(let profile), .container(let profile): profile.name
+        }
+    }
+    var displayHost: String {
+        if isLocalShell { return L("本机") + " · " + (shell ?? "Shell") }
+        return sshHost == "local" ? "SSH · local" : host
+    }
+    var title: String { number == 1 ? displayHost : "\(displayHost) · \(number)" }
+    var sessionDetail: String { L("\(displayHost) · 会话 \(number)") }
+    var accessibilityTitle: String { isLocalShell ? title : L("SSH 终端 \(title)") }
+    var address: String {
+        guard recoveryIntent == nil else { return L("离线") }
+        switch target {
+        case .local: return L("本机")
+        case .ssh(let profile), .container(let profile): return profile.address
+        }
+    }
+    var closedMessage: String {
+        isLocalShell ? L("本机 Shell 已结束。重新打开将启动新进程。") : L("SSH 连接已结束，仍可查看输出。")
+    }
+    var reopenLabel: String { isLocalShell ? L("打开新 Shell") : L("重新连接") }
     func matches(_ host: Host) -> Bool {
-        recoveryIntent == nil && !host.changesConnection(from: profile)
+        guard case .ssh(let profile) = target else { return false }
+        return recoveryIntent == nil && !host.changesConnection(from: profile)
     }
 
     func localTroubleshootingHost(in workspace: Workspace) -> Host? {
@@ -198,8 +225,10 @@ final class TerminalSession: Identifiable {
         guard let path, path.hasPrefix("/") else { return nil }
         return path
     }
-    var canUseFiles: Bool { phase == .attached && files.connected }
+    var canUseFiles: Bool { usesSSH && phase == .attached && files.connected }
     func fileAvailability(serviceAvailable: Bool, declaresFiles: Bool, allowsFiles: Bool) -> FileAvailability {
+        if isLocalShell { return .localShell }
+        if !usesSSH { return .unsupported }
         if isOpening { return .attaching }
         guard isAttached else { return .disconnected }
         guard serviceAvailable else { return .serviceUnavailable }
@@ -214,7 +243,7 @@ final class TerminalSession: Identifiable {
     var status: String {
         switch phase {
         case .opening: L("正在打开终端…")
-        case .attached: L("SSH 已连接")
+        case .attached: isLocalShell ? displayHost : L("SSH 已连接")
         case .draining: shutdownMessage ?? L("daemon 正在关闭…")
         case .closed: recoveryIntent == nil ? L("终端已关闭") : L("已恢复离线布局")
         }
@@ -254,7 +283,7 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var network: URLSession?
     @ObservationIgnored private var socket: URLSessionWebSocketTask?
     @ObservationIgnored private var sshRequestTraceID: String?
-    @ObservationIgnored private var usesSSH = true
+    private var usesSSH: Bool { sshHost != nil }
     @ObservationIgnored private var onSSHOpenResult: ((RecentSSHFailures.Outcome) -> Void)?
     @ObservationIgnored private var receiveTask: Task<Void, Never>?
     @ObservationIgnored private var sendTask: Task<Void, Never>?
@@ -264,13 +293,20 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var nextSize: String?
     @ObservationIgnored private var lastSize: String?
 
-    init(profile: Host, number: Int, files: TerminalFiles? = nil,
+    convenience init(profile: Host, number: Int, files: TerminalFiles? = nil,
+         clipboardWindowReady: @escaping (TerminalInputView, Bool) -> Bool = { view, receiving in
+        NSApp.isActive && (receiving ? view.isFocused : view.window?.isKeyWindow == true)
+    }) {
+        self.init(target: .ssh(profile), number: number, files: files, clipboardWindowReady: clipboardWindowReady)
+    }
+
+    init(target: Target, number: Int, files: TerminalFiles? = nil,
          clipboardWindowReady: @escaping (TerminalInputView, Bool) -> Bool = { view, receiving in
         NSApp.isActive && (receiving ? view.isFocused : view.window?.isKeyWindow == true)
     }) {
         self.clipboardWindowReady = clipboardWindowReady
         self.files = files ?? TerminalFiles()
-        self.profile = profile
+        self.target = target
         self.number = number
         view = TerminalInputView(frame: CGRect(x: 0, y: 0, width: 650, height: 420))
         view.setAccessibilityLabel(accessibilityTitle)
@@ -306,7 +342,8 @@ final class TerminalSession: Identifiable {
     }
 
     convenience init(recovery: TerminalWorkDraft.Pane) {
-        self.init(profile: Host(name: recovery.host, host: recovery.host), number: recovery.number)
+        self.init(target: recovery.localShell == true ? .local : .ssh(Host(name: recovery.host, host: recovery.host)),
+                  number: recovery.number)
         recoveryIntent = RecoveryIntent(route: recovery.route, remoteInstance: recovery.remoteInstance)
         recoveryRouteDigest = recovery.route
         recoveryRemoteInstance = recovery.remoteInstance
@@ -319,12 +356,17 @@ final class TerminalSession: Identifiable {
                streamRecoveryScope: StreamRecoveryScope? = nil, container: ContainerCaptureTarget? = nil,
                onSSHOpenResult: ((RecentSSHFailures.Outcome) -> Void)? = nil) {
         boundRoute = restoredRoute
-        usesSSH = container == nil
         self.onSSHOpenResult = usesSSH ? onSSHOpenResult : nil
         receiveTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute, container: container)
+                let request: URLRequest
+                if self.isLocalShell {
+                    guard restoredRoute == nil, container == nil else { throw DaemonError(message: L("本机终端响应与请求不匹配。")) }
+                    request = try await daemon.localTerminalRequest(revision: revision)
+                } else {
+                    request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute, container: container)
+                }
                 guard !Task.isCancelled else { return }
                 self.sshRequestTraceID = request.value(forHTTPHeaderField: "X-Agent2SSH-Trace-Id")
                 let network = Daemon.session(requestTimeout: 30)
@@ -383,15 +425,29 @@ final class TerminalSession: Identifiable {
             let terminalId: String?
             let recordingId: String?
             let fingerprintSha256: String?
+            let targetKind: String?
+            let host: String?
+            let shell: String?
         }
         guard phase != .closed, let control = try? Daemon.decode(Control.self, from: Data(json.utf8)) else { return }
         switch control.type {
         case "connected":
-            let wasOpening = phase == .opening
+            guard isOpening else { return }
+            if isLocalShell {
+                guard control.targetKind == "local", control.host == host,
+                      let name = control.shell, !name.isEmpty,
+                      control.terminalId.flatMap(UUID.init(uuidString:)) != nil else {
+                    issue = .localized("本机终端响应与请求不匹配。")
+                    close()
+                    return
+                }
+                shell = name
+                view.setAccessibilityLabel(accessibilityTitle)
+            }
             phase = .attached
             updateCommands()
             terminalId = control.terminalId
-            if capabilities.contains("sftp.terminal"), let revision, let id = control.terminalId.flatMap(UUID.init(uuidString:)) {
+            if usesSSH, capabilities.contains("sftp.terminal"), let revision, let id = control.terminalId.flatMap(UUID.init(uuidString:)) {
                 // The capabilities travel with the attachment so a preview or a
                 // resume is always gated by the instance that will answer it.
                 files.bind(TerminalFileAPI(daemon: daemon, revision: revision, terminal: id,
@@ -404,7 +460,7 @@ final class TerminalSession: Identifiable {
             fingerprintSha256 = control.fingerprintSha256
             let terminal = view.terminalDimensions
             sizeChanged(cols: terminal.cols, rows: terminal.rows)
-            if wasOpening { reportSSHOpenResult(.connected) }
+            if usesSSH { reportSSHOpenResult(.connected) }
         case "error":
             issue = control.error.map(Issue.raw) ?? .localized("终端错误")
             if usesSSH, phase == .opening {

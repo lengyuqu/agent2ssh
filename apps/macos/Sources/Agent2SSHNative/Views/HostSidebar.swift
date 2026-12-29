@@ -58,6 +58,7 @@ struct HostSidebar: View {
     @State private var displayPreferences = HostDisplayPreferences.load()
     @AppStorage(HostSortOrder.sidebarDefaultsKey) private var sortOrder: HostSortOrder = .defaultOrder
     @FocusState private var searchFocused: Bool
+    @FocusState private var localRowFocused: Bool
 
     /// Batch selection mode. While it is on, a click toggles a host instead of
     /// browsing it and a double click does not connect — the two ways a
@@ -127,6 +128,10 @@ struct HostSidebar: View {
             .padding(.horizontal, 12).frame(minHeight: density.stripHeight)
             RemoteWorkflowPicker(local: workspace, showFileButton: false,
                                  onPresentationChange: onServicePresentationChange, inHostSidebar: true)
+            if workspace.remoteServiceName == nil {
+                localTerminalRow
+                Divider()
+            }
             if !workspace.hosts.isEmpty {
                 searchField
                 filterBar()
@@ -700,6 +705,56 @@ struct HostSidebar: View {
         return session
     }
 
+    private var localTerminalRow: some View {
+        let unavailable = workspace.localTerminalUnavailable
+        let hint = unavailable ?? L("命令在本机运行，识别出的命令可能需要审批。")
+        let selected = workspace.localTerminalSelected
+        return HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "desktopcomputer")
+                    .foregroundStyle(selected ? NativeAppColors.sidebarAccent : .secondary)
+                    .frame(width: iconColumn)
+                Text(L("本机")).font(.system(size: density.fontSize, weight: .medium))
+                if workspace.terminal?.isLocalShell == true && workspace.terminal?.isAttached == true {
+                    Image(systemName: "terminal.fill").foregroundStyle(NativeAppColors.sidebarAccent)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 26)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { workspace.openLocalTerminal() }
+            .onTapGesture {
+                workspace.selectLocalTerminalRow()
+                localRowFocused = true
+            }
+            .focusable()
+            .focused($localRowFocused)
+            .onKeyPress(.return) {
+                workspace.openLocalTerminal()
+                return .handled
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(L("本机"))
+            .accessibilityIdentifier("local-terminal-row")
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
+            .accessibilityAction { workspace.openLocalTerminal() }
+            Button(L("打开本机终端"), systemImage: "terminal") {
+                workspace.openLocalTerminal()
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("open-local-terminal")
+            .disabled(unavailable != nil)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(selected ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .padding(.horizontal, listInset)
+        .padding(.vertical, 2)
+        .help(hint)
+        .disabled(selecting)
+    }
+
     private func hostRow(_ host: Host, focusedTerminal: TerminalSession?) -> some View {
         let sessions = workspace.tabs.sessions.filter { $0.matches(host) }
         let retained = workspace.connections.first { $0.host == host.name }
@@ -722,7 +777,7 @@ struct HostSidebar: View {
                 .frame(width: iconColumn, height: 18)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: compact ? 1 : 2) {
-                Text(presentation.alias)
+                Text(host.name == "local" ? "SSH · local" : presentation.alias)
                     .font(.system(size: density.fontSize, weight: presentation.selected ? .semibold : .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)

@@ -755,7 +755,7 @@ enum PaletteModel {
         var items = navigation
         let online = workspace.available
         let offlineReason = L("本地 daemon 离线或尚未就绪")
-        let selectedHost = workspace.selected ?? workspace.terminal?.host
+        let selectedHost = workspace.selected ?? workspace.terminal?.sshHost
 
         // Pages
         items.append(PaletteCommand(id: "page:terminal", group: .pages, title: L("终端"),
@@ -1121,7 +1121,7 @@ enum PaletteModel {
     private static func map(_ destination: McpPaletteDestination,
                             tool: String, argument: String?,
                             workspace: Workspace?) -> PaletteDestination {
-        let userHost = workspace?.selected ?? workspace?.terminal?.host
+        let userHost = workspace?.selected ?? workspace?.terminal?.sshHost
         let host = userHost.flatMap { name in
             workspace?.hosts.contains(where: { $0.name == name }) == true ? name : nil
         }
