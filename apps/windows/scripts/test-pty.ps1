@@ -84,7 +84,10 @@ try {
     }
     foreach ($arg in $arguments) { $info.ArgumentList.Add($arg) }
     $server = [Diagnostics.Process]::Start($info)
-    $greeting=$server.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
+    # Docker proxies on WSL can take >20 seconds before sshd even starts.
+    # Only extend container startup, not any of the actual UI or SSH assertions.
+    $readyTimeout = [TimeSpan]::FromSeconds($(if ($Container) { 60 } else { 15 }))
+    $greeting=$server.StandardOutput.ReadLineAsync().WaitAsync($readyTimeout).GetAwaiter().GetResult()
     if ($greeting -notmatch '^READY (.+)$') { throw "OpenSSH did not start ($greeting)" }
     $userName = $Matches[1]
     if ($Container) {
@@ -108,7 +111,7 @@ try {
             $other.ArgumentList.Add($arg)
         }
         $otherServer = [Diagnostics.Process]::Start($other)
-        $otherGreeting = $otherServer.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
+        $otherGreeting = $otherServer.StandardOutput.ReadLineAsync().WaitAsync($readyTimeout).GetAwaiter().GetResult()
         if ($otherGreeting -notmatch '^READY (.+)$') { throw "Second OpenSSH did not start ($otherGreeting)" }
         $hosts[1].user = $Matches[1]
         docker.exe cp "${otherContainer}:/tmp/fixture-client" "$test/client-other"
