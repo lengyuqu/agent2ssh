@@ -220,4 +220,5 @@ debug = "line-tables-only"
 # 依赖以 opt-level=2 编译：首次编译多花时间，换来测试与运行期明显更快。
 # 只作用于 registry 依赖，不影响本 crate 的增量粒度。
 [profile.dev.package."*"]
+debug = false
 opt-level = 2
