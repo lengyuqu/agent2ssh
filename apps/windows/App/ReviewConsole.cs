@@ -854,30 +854,47 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Types the audited command into the active pane without a carriage return, after a
+    /// Types the audited command into the selected pane without a carriage return, after a
     /// confirmation. It never executes: the user still presses Enter, which is the whole point of
     /// a replay that cannot run something by accident.
     /// </summary>
     private async void ReplayAuditCommand(AuditEntry entry)
     {
-        if (currentPane is not { IsLocal: true, Session.Writable: true } tab || tab.Source != client)
+        if (review is not { } connection || closeDialog) return;
+        var original = currentPane;
+        var targets = Panes.Where(p => p.IsLocal && p.Source == connection.Client && p.Session.Writable).ToArray();
+        if (targets.Length == 0) { AuditStatus.Text = "没有可回填的终端窗格"; return; }
+
+        // A historical host string alone cannot distinguish SSH "local" from a local shell.
+        var picker = new ComboBox { Header = "选择回填窗格", ItemsSource = targets.Select(p => p.Label).ToArray(),
+            HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = -1 };
+        AutomationProperties.SetAutomationId(picker, "AuditTerminalTarget");
+        if (entry.Raw.ValueKind == JsonValueKind.Object && entry.Raw.TryGetProperty("terminal_id", out var id) &&
+            id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var terminal))
         {
-            AuditStatus.Text = "没有可重放的终端窗格";
+            int index = Array.FindIndex(targets, p => p.Session.Id == terminal && p.Session.Alias == entry.Host);
+            if (index < 0) { AuditStatus.Text = "原终端已失效，未回填"; return; }
+            picker.SelectedIndex = index;
+            picker.IsEnabled = false;
+        }
+        string preview = entry.Command.Length <= 200 ? entry.Command : entry.Command[..200] + "…";
+        if (!await ConfirmManagement("回填审计命令", "键入命令",
+                $"仅插入所选窗格，不自动回车。\n\n{preview}", () => picker.SelectedIndex < 0
+                    ? throw new InvalidOperationException("请先选择目标窗格。") : Task.CompletedTask,
+                connection.Token, picker)) return;
+        if (closed || picker.SelectedIndex < 0) return;
+        var tab = targets[picker.SelectedIndex];
+        if (review != connection || tab.Source != client || currentPane != original || !Panes.Contains(tab) ||
+            !tab.Session.Writable || composing) { AuditStatus.Text = "目标已变化，未回填"; return; }
+        SelectTerminalTab(tab);
+        FocusTerminal();
+        CommitText();
+        if (!AcceptInput || currentPane != tab || !tab.Session.Insert(entry.Command))
+        {
+            WarnTab(tab, "终端未接受回填，请核对输入行。");
             return;
         }
-        if (review is not { } connection || closeDialog) return;
-        string preview = entry.Command.Length <= 200 ? entry.Command : entry.Command[..200] + "…";
-        if (!await ConfirmManagement($"在 {tab.Label} 重放命令？", "键入命令",
-                $"将把下面的命令键入当前窗格，不会自动回车：\n\n{preview}", () => Task.CompletedTask,
-                connection.Token)) return;
-        if (closed || currentPane != tab) return;
-        FocusTerminal();
-        if (!AcceptInput) { AuditStatus.Text = "终端当前不可输入"; return; }
-        CommitText();
-        var encoded = tab.Session.Vt.Paste(System.Text.Encoding.UTF8.GetBytes(entry.Command));
-        if (encoded == null) { AuditStatus.Text = "终端拒绝了这次重放"; return; }
-        Capture("重放", encoded);
-        AuditStatus.Text = $"已键入 {entry.Host} 的命令，未回车";
+        AuditStatus.Text = $"已插入到 {tab.Label}，未回车";
     }
 
     /// <summary>Opens the execution workbench prefilled with the audited host and command.</summary>

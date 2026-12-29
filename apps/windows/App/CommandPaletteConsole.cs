@@ -51,11 +51,14 @@ public sealed partial class MainWindow
 
     private void OpenPaletteMenu(object sender, RoutedEventArgs e) => OpenPalette();
 
+    private TerminalPane? paletteInputPane;
+
     internal void OpenPalette()
     {
         if (closed || closeDialog) return;
         if (paletteOpen) { PaletteInput.Focus(FocusState.Programmatic); return; }
         paletteReturnFocus = FocusManager.GetFocusedElement(Root.XamlRoot) as FrameworkElement;
+        paletteInputPane = currentPane;
         paletteOpen = true;
         CommandPaletteOverlay.Visibility = Visibility.Visible;
         PaletteInput.Text = "";
@@ -261,6 +264,8 @@ public sealed partial class MainWindow
                 list.Add(reason == null || reason == route.Note ? entry : entry with { Detail = $"{entry.Detail} · {reason}" });
             }
         }
+        if (currentPane is not { IsLocal: false })
+            list.Add(new PaletteEntry("local-shell", "本机 · 新建 Shell 进程", LocalShellHint(), "终端", "本机 shell local terminal"));
         foreach (var host in paletteHosts.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
             list.AddRange(CommandPaletteModel.HostEntries(host));
         foreach (var group in tabs)
@@ -270,7 +275,7 @@ public sealed partial class MainWindow
                 string tabTitle = group.Item.Header as string ?? pane.Label;
                 list.Add(new PaletteEntry("pane:" + pane.ViewId, $"切换窗格：{pane.Label}",
                     $"标签「{tabTitle}」 · {(ReferenceEquals(pane, currentPane) ? "当前活动窗格" : "切换到此窗格")}",
-                    "终端窗格", $"{pane.Label} {tabTitle} {pane.Host.Address} 终端 窗格 标签 切换 terminal pane tab"));
+                    "终端窗格", $"{pane.Label} {tabTitle} {pane.Address} 终端 窗格 标签 切换 terminal pane tab"));
             }
         }
         foreach (var snippet in paletteSnippets.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
@@ -303,6 +308,7 @@ public sealed partial class MainWindow
             return;
         }
         string id = entry.Id;
+        if (id == "local-shell") { ClosePalette(); OpenLocalShell(alwaysNew: true); return; }
         if (id.StartsWith(CommandPaletteModel.ToolPrefix, StringComparison.Ordinal))
         {
             if (paletteCopy?.EntryId == id) return;
@@ -635,11 +641,12 @@ public sealed partial class MainWindow
         }
         if (remotePage || currentPane is not { IsLocal: true, Session.Writable: true })
         {
-            ShowPaletteMessage("先打开一个 SSH 终端窗格，再插入片段。");
+            ShowPaletteMessage("先打开一个本机或 SSH 终端窗格，再插入片段。");
             return;
         }
+        if (paletteInputPane != currentPane) { ShowPaletteMessage("输入目标已变化，请重新选择窗格。"); return; }
         ClosePalette();
-        InsertSnippet(snippet);
+        InsertSnippet(snippet, paletteInputPane);
     }
 
     /// <summary>Opens the pending approval sidebar, selects the exact card by request id

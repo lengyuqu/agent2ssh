@@ -30,7 +30,8 @@ public sealed partial class MainWindow
         var panes = Panes.ToArray();
         foreach (var pane in panes.Where(p => p.Session.State != PtyState.Closed))
         {
-            Add(ExitSubject.ActiveSshPty, pane.ViewId.ToString(), pane.Label, 1, ExitImpact.InterruptsLocal,
+            Add(pane.IsShell ? ExitSubject.ActiveLocalShell : ExitSubject.ActiveSshPty, pane.ViewId.ToString(), pane.Label, 1, ExitImpact.InterruptsLocal,
+                pane.IsShell ? "关闭将结束本机 Shell 及其子进程，重新打开不会恢复或重发输入。" :
                 "关闭将结束此本地 SSH 终端连接；远端进程与共享 daemon 不必然随之停止。");
         }
 

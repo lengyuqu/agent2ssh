@@ -49,7 +49,7 @@ internal static class LifecycleTests
         // Every business category, including observation windows, has a unique value and a title.
         var required = new[]
         {
-            ExitSubject.ActiveSshPty, ExitSubject.ClosingPane, ExitSubject.TerminalFileTransfer,
+            ExitSubject.ActiveSshPty, ExitSubject.ActiveLocalShell, ExitSubject.ClosingPane, ExitSubject.TerminalFileTransfer,
             ExitSubject.BatchFileOperation, ExitSubject.ManagedParallelTransfer, ExitSubject.BroadcastSend,
             ExitSubject.ForegroundSingleExec, ExitSubject.ForegroundBatchExec, ExitSubject.BackgroundExecTask,
             ExitSubject.SnippetExecution, ExitSubject.PlaybookExecution, ExitSubject.PlaybookDraft,

@@ -103,7 +103,7 @@ public sealed partial class MainWindow
             ReviewSidebar.Visibility = review ? Visibility.Visible : Visibility.Collapsed;
             ReviewBackdrop.Visibility = overlay is { Region: LayoutRegion.Review, IsPeek: false }
                 ? Visibility.Visible : Visibility.Collapsed;
-            SidebarBackdrop.Visibility = !ShowingFirstUse && overlay is { Region: LayoutRegion.Side, IsPeek: false }
+            SidebarBackdrop.Visibility = overlay is { Region: LayoutRegion.Side, IsPeek: false }
                 ? Visibility.Visible : Visibility.Collapsed;
             Grid.SetColumn(ReviewSidebar, docked ? 1 : 0);
             Grid.SetColumnSpan(ReviewSidebar, docked ? 1 : 2);
@@ -165,7 +165,7 @@ public sealed partial class MainWindow
         }
 
         string target = pane.Group.Layout is PaneBranch ? pane.Label : pane.ScopedTargetLabel;
-        string detail = $"{target} · {pane.Host.Address} · {TabStatus(pane)}";
+        string detail = $"{target} · {pane.Address} · {TabStatus(pane)}";
         string status = pane.Session.State switch
         {
             PtyState.Connecting => " · 连接中",
@@ -191,7 +191,7 @@ public sealed partial class MainWindow
                 string target = group.Layout is PaneBranch ? pane.Label : pane.ScopedTargetLabel;
                 var item = new MenuFlyoutItem { Text = $"{(pane == currentPane ? "当前 · " : "")}{customName}{target}" };
                 AutomationProperties.SetAutomationId(item, $"ResidentPane{pane.ViewId}");
-                AutomationProperties.SetHelpText(item, $"{pane.Host.Address} · {TabStatus(pane)}");
+                AutomationProperties.SetHelpText(item, $"{pane.Address} · {TabStatus(pane)}");
                 item.Click += (_, _) =>
                 {
                     if (Panes.Contains(pane)) SelectTerminalTab(pane);
@@ -620,7 +620,7 @@ public sealed partial class MainWindow
     {
         LayoutRegion.Side => SidebarOverlays || !ModePreferences.Shows(region),
         LayoutRegion.Review => ReviewOverlays || !ModePreferences.Shows(region),
-        LayoutRegion.Files => !remotePage && currentPane is { IsLocal: true } && !ModePreferences.Shows(region),
+        LayoutRegion.Files => !remotePage && currentPane is { IsLocal: true, IsShell: false } && !ModePreferences.Shows(region),
         _ => false
     });
 

@@ -508,7 +508,7 @@ public sealed partial class MainWindow
     private string SourceTitle()
     {
         if (commandPanelSession != null)
-            return $"会话 {commandPanelSession.Alias} · {(commandPanelSession.Writable ? "已连接" : "已断开（历史只读，不可回填）")}";
+            return $"会话 {commandPanelSession.Target} · {(commandPanelSession.Writable ? "已连接" : "已断开（历史只读，不可回填）")}";
         return "本地演示终端";
     }
 
@@ -806,7 +806,7 @@ public sealed partial class MainWindow
         {
             ReportPanelStatus("会话目标或输入状态已改变（切窗格、断线、全屏程序或组合输入中），历史未发送。");
             CloseCommandPanels(true);
-            ReportCommandNotice("历史搜索已失效关闭：目标会话或输入状态已改变，未向远端发送任何内容。");
+            ReportCommandNotice("历史搜索已失效关闭：目标会话或输入状态已改变，未发送任何内容。");
             return;
         }
 
@@ -835,13 +835,13 @@ public sealed partial class MainWindow
             : CaptureLocalHistoryInsertion(vt, encoded);
         if (!sent)
         {
-            ReportPanelStatus("输入队列已关闭或已满，历史未完整入队；请核对远端输入行。");
+            ReportPanelStatus("输入队列已关闭或已满，历史未完整入队；请核对终端输入行。");
             return;
         }
 
         CloseCommandPanels(false);
         FocusTerminal();
-        ReportCommandNotice($"已回填历史到「{(session != null ? session.Alias : "本地终端")}」输入行，未回车、未执行；请核对后手动按 Enter。");
+        ReportCommandNotice($"已回填历史到「{(session != null ? session.Target : "本地终端")}」输入行，未回车、未执行；请核对后手动按 Enter。");
     }
 
     private bool CaptureLocalHistoryInsertion(VtSession vt, byte[] encoded)

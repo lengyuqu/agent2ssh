@@ -121,7 +121,7 @@ internal sealed partial class DaemonClient : IDisposable
 
     internal bool Supports(string capability) => capabilities.Contains(capability);
 
-    internal bool SameSession(DaemonClient other) => Pid == other.Pid && Endpoint == other.Endpoint &&
+    internal bool SameSession(DaemonClient other) => Pid == other.Pid && Endpoint == other.Endpoint && DiscoveryInstanceId == other.DiscoveryInstanceId &&
         StringComparer.OrdinalIgnoreCase.Equals(Normalize(config), Normalize(other.config)) &&
         Equals(http.DefaultRequestHeaders.Authorization, other.http.DefaultRequestHeaders.Authorization);
 
@@ -335,6 +335,21 @@ internal sealed partial class DaemonClient : IDisposable
         return new(hosts, gate.GetProperty("mode").GetString() == "paused", connections);
     }
 
+    internal const string LocalUnsupported = "当前服务不支持本机终端，请升级并重启本机 daemon。";
+
+    internal async Task ConnectLocal(ClientWebSocket socket, Guid? instance, CancellationToken ct)
+    {
+        if (!Endpoint.IsLoopback || instance == null || instance == Guid.Empty || instance != DiscoveryInstanceId)
+            throw new DaemonInstanceChangedException();
+        var health = await VerifyHealth(ct);
+        if (instance != MonitorInstanceId(health)) throw new DaemonInstanceChangedException();
+        if (!health.TryGetProperty("capabilities", out var caps) || caps.ValueKind != JsonValueKind.Array ||
+            !caps.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String && v.GetString() == "terminal.local"))
+            throw new InvalidDataException(LocalUnsupported);
+        socket.Options.SetRequestHeader("X-Agent2SSH-Workflow-Instance", instance.Value.ToString("D"));
+        await Attach(socket, "local-terminal", "local", ct);
+    }
+
     internal async Task Connect(ClientWebSocket socket, string alias, CancellationToken ct,
         ExpectedExecRoute? expectedRoute = null, Guid? expectedInstance = null)
     {
@@ -346,10 +361,15 @@ internal sealed partial class DaemonClient : IDisposable
             socket.Options.SetRequestHeader("x-agent2ssh-workflow-instance", expectedInstance.Value.ToString("D"));
             socket.Options.SetRequestHeader("x-agent2ssh-terminal-route", BoundTerminalRouteHeader(expectedRoute));
         }
+        await Attach(socket, "terminal", alias, ct);
+    }
+
+    private async Task Attach(ClientWebSocket socket, string path, string alias, CancellationToken ct)
+    {
         socket.Options.CollectHttpResponseDetails = true;
         socket.Options.Proxy = null;
         socket.Options.SetRequestHeader("Authorization", http.DefaultRequestHeaders.Authorization!.ToString());
-        var uri = new UriBuilder(Endpoint) { Scheme = "ws", Path = "terminal", Query = "host=" + Uri.EscapeDataString(alias) };
+        var uri = new UriBuilder(Endpoint) { Scheme = "ws", Path = path, Query = "host=" + Uri.EscapeDataString(alias) };
         await socket.ConnectAsync(uri.Uri, ct);
     }
 }

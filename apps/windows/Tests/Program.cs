@@ -6,6 +6,7 @@ try
     Console.WriteLine($"Ghostty VT {info.Version} {info.Path}");
     if (args is ["--pty" or "--pty-view", var tools])
         return await PtyTests.Run(tools, args[0] == "--pty-view");
+    await LocalShellTests.Verify();
     Replay.Verify();
     Interactions.Verify();
     LayoutTests.Verify();

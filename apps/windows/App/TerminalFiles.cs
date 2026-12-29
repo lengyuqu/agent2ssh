@@ -26,12 +26,12 @@ public sealed partial class MainWindow
     private bool filesShown => filesOpen || overlay.Region == LayoutRegion.Files;
 
     private TerminalFileApi? FileApi(TerminalPane tab) =>
-        tab.IsLocal && !tab.Files.Closed && tab.Session.Writable && tab.Session.Id is Guid id && client == tab.Source &&
+        tab.IsLocal && !tab.IsShell && !tab.Files.Closed && tab.Session.Writable && tab.Session.Id is Guid id && client == tab.Source &&
         tab.Source.Supports("sftp.terminal") ? new TerminalFileApi(tab.Source, id) : null;
 
     private FileTransferBinding? CurrentFileBinding(TerminalPane tab) =>
         FileApi(tab) != null && tab.Session.Id is Guid id
-            ? new FileTransferBinding(tab.ViewId, id, tab.Host.Name, tab.Source.Endpoint.ToString(), tab.Source.Pid)
+            ? new FileTransferBinding(tab.ViewId, id, tab.Session.Alias, tab.Source.Endpoint.ToString(), tab.Source.Pid)
             : null;
 
     /// <summary>True only while the exact pane, terminal attachment and daemon instance the
@@ -44,7 +44,7 @@ public sealed partial class MainWindow
 
     private async void ToggleFiles(object sender, RoutedEventArgs e)
     {
-        if (currentPane is not { } pane || remotePage) return;
+        if (currentPane is not { IsShell: false } pane || remotePage) return;
         if (pane.RegisteredTarget is { } registered)
         {
             try
@@ -84,10 +84,10 @@ public sealed partial class MainWindow
         if (closed) return;
         int transfers = Panes.Count(tab => tab.Files.Transfer != null);
         PaintWorkspaceTransfers();
-        FilesToggle.IsEnabled = !remotePage && currentPane is { } active && (active.IsLocal || active.CanReturn);
+        FilesToggle.IsEnabled = !remotePage && currentPane is { IsShell: false } active && (active.IsLocal || active.CanReturn);
         FilesToggle.Content = currentPane is { IsLocal: false } ? "登记服务文件" :
             transfers == 0 ? "文件" : $"文件 ({transfers})";
-        if (currentPane is not { IsLocal: true } tab || remotePage || !filesShown)
+        if (currentPane is not { IsLocal: true, Host: not null } tab || remotePage || !filesShown)
         {
             FilesPanel.Visibility = Visibility.Collapsed;
             if (paintedFileTab != null)
@@ -181,7 +181,7 @@ public sealed partial class MainWindow
         paintingFiles = true;
         try
         {
-            FileTarget.Text = $"文件 · {tab.Label} · {tab.Host.Address}";
+            FileTarget.Text = $"文件 · {tab.Label} · {tab.Address}";
             ToolTipService.SetToolTip(FileTarget, FileTarget.Text);
             TerminalFilesViewHost.PaintLayoutSummary(FileTarget.Text, files.Local, files.Remote);
             FileFilter.Text = files.Filter;
@@ -229,7 +229,7 @@ public sealed partial class MainWindow
         FileRemoteDelete.IsEnabled = remote && remoteCount > 0;
         FileUpload.IsEnabled = local && remote && localCount > 0;
         FileDownload.IsEnabled = local && remote && remoteCount > 0;
-        SetFileActionTarget(FileUpload, $"上传到 {tab.Host.Name} · {files.Remote.Path}");
+        SetFileActionTarget(FileUpload, $"上传到 {tab.Session.Alias} · {files.Remote.Path}");
         SetFileActionTarget(FileDownload, $"下载到本机 · {files.Local.Path}");
         var localSelection = SelectedFiles(FileLocalList);
         var remoteSelection = SelectedFiles(FileRemoteList);

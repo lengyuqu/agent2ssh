@@ -83,12 +83,15 @@ public sealed partial class MainWindow
         if (currentPane is not { } pane) return;
         bool right = Equals((sender as FrameworkElement)?.Tag, "right");
         if (!pane.IsLocal) _ = OpenAnotherRegisteredPane(pane, split: true, right: right);
-        else SplitPane(inventory?.Hosts.FirstOrDefault(host => host.Name == pane.Host.Name), right);
+        else if (pane.IsShell) OpenLocalShell(true, pane, right);
+        else SplitPane(inventory?.Hosts.FirstOrDefault(host => host.Name == pane.Host?.Name), right);
     }
 
     internal void SplitSelectedHost(object sender, RoutedEventArgs e)
     {
-        if (HostList.SelectedItem is Item item)
+        if (localShellSelected && currentPane is { IsLocal: true } pane)
+            OpenLocalShell(true, pane, Equals((sender as FrameworkElement)?.Tag, "right"));
+        else if (HostList.SelectedItem is Item item)
             SplitPane(item.Host, Equals((sender as FrameworkElement)?.Tag, "right"));
     }
 
@@ -276,11 +279,12 @@ public sealed partial class MainWindow
         string title = prefix + pane.Label;
         if (pane.Session.State == PtyState.Closed) title += "（已关闭）";
         if (!Equals(view.SelectLabel.Text, title)) view.SelectLabel.Text = title;
-        ToolTipService.SetToolTip(view.Select, $"{pane.Host.Address} · {TabStatus(pane)}");
+        AutomationProperties.SetName(view.Select, title);
+        ToolTipService.SetToolTip(view.Select, $"{pane.Address} · {TabStatus(pane)}");
         view.History.IsHitTestVisible = selected;
         if (selected && SinglePaneHeader.Visibility == Visibility.Visible)
         {
-            PaneHeaderTarget.Text = $"{pane.Label}   ·   {pane.Host.Address}   ·   {TabStatus(pane)}";
+            PaneHeaderTarget.Text = $"{pane.Label}   ·   {pane.Address}   ·   {TabStatus(pane)}";
             ToolTipService.SetToolTip(SinglePaneHeader, PaneHeaderTarget.Text);
         }
     }

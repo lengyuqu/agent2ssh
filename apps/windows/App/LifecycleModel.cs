@@ -11,6 +11,7 @@ namespace Agent2SSHNative;
 internal enum ExitSubject
 {
     ActiveSshPty,
+    ActiveLocalShell,
     ClosingPane,
     TerminalFileTransfer,
     BatchFileOperation,
@@ -74,6 +75,7 @@ internal static class ExitImpactInfo
     internal static string Title(this ExitSubject subject) => subject switch
     {
         ExitSubject.ActiveSshPty => "活跃 SSH 终端会话",
+        ExitSubject.ActiveLocalShell => "活跃本机 Shell",
         ExitSubject.ClosingPane => "正在关闭的窗格",
         ExitSubject.TerminalFileTransfer => "普通文件传输（窗格批次）",
         ExitSubject.BatchFileOperation => "批量文件操作",

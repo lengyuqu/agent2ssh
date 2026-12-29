@@ -19,7 +19,8 @@ public sealed partial class MainWindow
 {
     private bool SharedFileHostCurrent(TerminalPane tab)
     {
-        var current = inventory?.Hosts.FirstOrDefault(host => host.Name == tab.Host.Name);
+        if (tab.Host == null) return false;
+        var current = inventory?.Hosts.FirstOrDefault(host => host.Name == tab.Session.Alias);
         if (current == null || !SharedHostRoute.SameConnection(current, tab.Host))
         {
             ReportFileStatus(tab, "主机连接配置自终端打开后已变化，请重新打开终端后再使用共享文件操作");
@@ -119,7 +120,7 @@ public sealed partial class MainWindow
             var hosts = inventory?.Hosts ?? [];
             var proxies = await source.Proxies(CancellationToken.None);
             if (closed || client != source) return;
-            var route = SharedHostRoute.Create(tab.Host.Name, hosts, proxies) ??
+            var route = SharedHostRoute.Create(tab.Session.Alias, hosts, proxies) ??
                 throw new InvalidOperationException("主机或跳板/代理配置无法解析");
             SharedFileBatchWindow.Show(source, route, tab.Files.Remote.Path, entries);
         }
@@ -160,7 +161,7 @@ public sealed partial class MainWindow
                 localPath = WindowsTerminalFiles.Join(false, files.Local.Path, remote.Name);
                 replace = existing != null;
             }
-            await ManagedTransferDialog(tab.Host.Name, operation, remotePath, localPath, replace);
+            await ManagedTransferDialog(tab.Session.Alias, operation, remotePath, localPath, replace);
         }
         catch (Exception error) { ReportFileStatus(tab, error.Message); }
     }

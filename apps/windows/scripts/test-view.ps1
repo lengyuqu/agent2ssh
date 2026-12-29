@@ -1,7 +1,7 @@
 #requires -Version 7.3
 # Interactive Win11 desktop. Keep the test window in front while keys are sent.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture, [switch]$ReviewFaultsOnly,
+param([Parameter(Mandatory)][string]$Package, [switch]$LocalShellFixture, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture, [switch]$ReviewFaultsOnly,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
       [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
       [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$ResumeFaultFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [switch]$P3Fixture, [string]$SwitchOutput)
@@ -947,6 +947,43 @@ try {
 
     Activate-TestWindow
     Hold-Foreground
+    if ($LocalShellFixture -or $SplitFixture -or $BroadcastUiFixture -or $RecordingFixture) {
+        $addr = $env:AGENT2SSH_DAEMON_ADDR
+        if ($addr -notmatch '^127\.0\.0\.1:\d+$' -or !$env:AGENT2SSH_CONFIG_DIR) { throw 'Expected isolated fixture' }
+        Wait-Review {
+            try { (Invoke-RestMethod "http://$addr/health" -NoProxy -TimeoutSec 2).ok } catch { $false }
+        } 'Isolated daemon startup'
+        $identity = Invoke-RestMethod "http://$addr/health" -NoProxy -TimeoutSec 3
+        $daemon = Get-Process -Id $identity.pid
+        if ($app.Path -ne $path -or $daemon.Path -ne (Resolve-Path "$Package/tools/agent2ssh-daemon.exe").Path -or
+            !$identity.instance_id -or $identity.config_dir.Replace('\\?\','') -ne $env:AGENT2SSH_CONFIG_DIR) {
+            throw 'Unexpected client or daemon identity'
+        }
+        Write-Host "UI $($app.Id) $($app.Path) daemon $($daemon.Id) $($daemon.Path) instance=$($identity.instance_id) config=$($identity.config_dir) layout=$layoutState"
+    }
+    if ($LocalShellFixture) {
+        Show-FixtureHosts
+        Wait-Review { (Get-Control LocalShellRow).Current.HelpText -notmatch '请先连接|尚未就绪' -and
+            (Get-Control LocalShellRow).Current.HelpText } 'Local Shell row with empty inventory'
+        (Get-Control Search).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('l1-no-match')
+        Wait-Ui
+        if ((Get-Control LocalShellRow).Current.IsOffscreen) { throw 'Local row hidden by search' }
+        Invoke-Toggle LocalShellRow
+        if (Get-Control TerminalSessionTab1) { throw 'Single selection opened a terminal' }
+        Invoke-Button OpenHost
+        if ($identity.capabilities -contains 'terminal.local') {
+            Wait-Review { (Get-Label Bytes) -like '*命令在本机运行*' } 'Local PTY ready'
+            if ((Get-Control FilesToggle).Current.IsEnabled) { throw 'SSH files enabled for local Shell' }
+            $label = Get-Label TerminalSessionTab1
+            if ($label -notlike '*本机*' -or $label -like '*默认 Shell*') { throw "Missing program label ($label)" }
+            Write-Host "PASS empty inventory local Shell $label"
+        } else {
+            Wait-Review { (Get-Label HostManagementNotice) -like '*升级*' } 'Old daemon upgrade notice'
+            if (Get-Control TerminalSessionTab1) { throw 'Unexpected terminal fallback' }
+            Write-Host 'PASS empty inventory / unsupported daemon / no terminal fallback'
+        }
+        return
+    }
     if ($SftpFixture) { Test-SftpView; return }
     if ($TabsFixture) { Test-TerminalTabs; return }
     if ($SplitFixture) { Test-SplitView; return }

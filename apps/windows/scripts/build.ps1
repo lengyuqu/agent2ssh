@@ -56,6 +56,10 @@ try {
     $runtime = (Get-Content -LiteralPath "$out/Agent2SSHNative.runtimeconfig.json" -Raw |
         ConvertFrom-Json).runtimeOptions.includedFrameworks[0].version
     $deps = (Get-Content App/packages.lock.json -Raw | ConvertFrom-Json).dependencies.'net10.0-windows10.0.26100'
+    $conpty = $deps.'Microsoft.Windows.Console.ConPTY'.resolved
+    $consolePackage = Join-Path $packages "microsoft.windows.console.conpty/$conpty"
+    Copy-Item -LiteralPath "$consolePackage/runtimes/win-x64/native/conpty.dll",
+        "$consolePackage/build/native/runtimes/x64/OpenConsole.exe" -Destination $tools.FullName
     $sdk = $deps.'Microsoft.WindowsAppSDK'.resolved
     Copy-Item "$packages/microsoft.windowsappsdk/$sdk/license.txt" "$licenses/WindowsAppSDK.txt"
     Copy-Item "$packages/microsoft.windowsappsdk/$sdk/NOTICE.txt" "$licenses/WindowsAppSDK-NOTICE.txt"
@@ -79,6 +83,7 @@ try {
         dotnetSdk = (dotnet --version)
         dotnetRuntime = $runtime
         windowsAppSdk = $sdk
+        conpty = $conpty
         win2d = $win2d
         ghostty = '1.1.0'
         ghosttyDllSha256 = $dllHash

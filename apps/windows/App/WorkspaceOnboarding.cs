@@ -123,7 +123,7 @@ public sealed partial class MainWindow
         }
 
         LayoutHostSidebar();
-        SidebarBackdrop.Visibility = !ShowingFirstUse && overlay is { Region: LayoutRegion.Side, IsPeek: false }
+        SidebarBackdrop.Visibility = overlay is { Region: LayoutRegion.Side, IsPeek: false }
             ? Visibility.Visible : Visibility.Collapsed;
         if (startupFocusPending) DispatcherQueue.TryEnqueue(TryFocusWorkspaceStartup);
     }

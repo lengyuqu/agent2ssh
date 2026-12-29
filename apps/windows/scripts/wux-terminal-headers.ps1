@@ -34,7 +34,7 @@ function Test-WuxSingleTerminalHeader([string]$ptyId) {
         if ((Read-PtyId 'w3-one') -ne $ptyId) { throw "$modeId replaced the original PTY" }
         # Read-PtyId opens Activity. Restore the terminal through the title menu if the rail is collapsed.
         if (Get-Control TerminalTab) { Invoke-Button TerminalTab }
-        else { Invoke-Button PageMenu; Invoke-Button MenuTerminal }
+        else { Invoke-Button TopMenuNav; Invoke-Button MenuTerminal }
 
         $marker = "wux-size-$modeId"
         if ($modeId -eq 'LayoutStandard') { Check-PaneSize 'w3-one' $marker }
