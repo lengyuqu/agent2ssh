@@ -48,7 +48,7 @@ struct RecordingSettingsView: View {
             store.pendingDelete, title: L("永久删除终端录制？"),
             message: store.pendingDelete.map { plan in
                 let info = plan.recording
-                return workspace.settingsConfirmation(L("将永久删除：「\(info.host)」（\(info.id)）\n创建：\(info.createdDisplay) · 时长：\(info.durationDisplay) · 大小：\(info.sizeDisplay) · 尺寸：\(info.dimensionDisplay)\n\n录制可能包含敏感终端输出，删除后无法恢复；不会删除其他录制。"))
+                return workspace.settingsConfirmation(L("将永久删除：「\(info.targetLabel)」（\(info.id)）\n创建：\(info.createdDisplay) · 时长：\(info.durationDisplay) · 大小：\(info.sizeDisplay) · 尺寸：\(info.dimensionDisplay)\n\n录制可能包含敏感终端输出，删除后无法恢复；不会删除其他录制。"))
             } ?? "",
             confirmTitle: L("永久删除"), destructive: true,
             confirmID: "recording-delete-confirm", cancelID: "recording-delete-cancel",
@@ -155,7 +155,8 @@ struct RecordingSettingsView: View {
     private func row(_ recording: RecordingInfo) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Text(recording.host).font(.callout.weight(.medium))
+                Text(recording.targetLabel).font(.callout.weight(.medium))
+                    .accessibilityIdentifier("recording-target")
                 Text(recording.createdDisplay).font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button(L("回放")) { workspace.recordingPlayer.launch(recording) }

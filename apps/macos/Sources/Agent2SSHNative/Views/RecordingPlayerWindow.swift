@@ -197,8 +197,9 @@ struct RecordingPlayerView: View {
             Image(systemName: "film")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.info.map { L("录制回放 · \($0.host)") } ?? L("录制回放"))
+                Text(model.info.map { L("录制回放 · \($0.targetLabel)") } ?? L("录制回放"))
                     .font(.headline)
+                    .accessibilityIdentifier("recording-player-title")
                 if let remoteService {
                     Text(L("所选远程服务：\(remoteService)"))
                         .font(.caption).foregroundStyle(.secondary)
@@ -319,7 +320,7 @@ struct RecordingPlayerView: View {
 @MainActor
 final class RecordingPlayerWindowController: NSWindowController, NSWindowDelegate {
     var onClose: (() -> Void)?
-    var titleHost: String? {
+    var titleRecording: RecordingInfo? {
         didSet { updateTitle() }
     }
 
@@ -348,8 +349,8 @@ final class RecordingPlayerWindowController: NSWindowController, NSWindowDelegat
     @objc private func appearanceChanged() { updateTitle() }
 
     private func updateTitle() {
-        if let titleHost {
-            window?.title = L("录制回放 — \(titleHost)")
+        if let titleRecording {
+            window?.title = L("录制回放 — \(titleRecording.targetLabel)")
         } else {
             window?.title = L("录制回放 — Agent2SSH")
         }
@@ -381,7 +382,7 @@ final class RecordingPlayerCoordinator {
     func launch(_ info: RecordingInfo) {
         guard let workspace else { return }
         if let model, let controller {
-            controller.titleHost = info.host
+            controller.titleRecording = info
             controller.showWindow(nil)
             controller.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -392,7 +393,7 @@ final class RecordingPlayerCoordinator {
         self.model = model
         let controller = RecordingPlayerWindowController(model: model, remoteService: workspace.remoteServiceName)
         self.controller = controller
-        controller.titleHost = info.host
+        controller.titleRecording = info
         controller.onClose = { [weak self, weak controller] in
             guard let self, let controller, self.controller === controller else { return }
             model.shutdown()

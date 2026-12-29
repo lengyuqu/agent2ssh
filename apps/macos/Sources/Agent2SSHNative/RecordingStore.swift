@@ -50,7 +50,7 @@ final class RecordingStore {
         let words = searchText.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return list }
         return list.filter { recording in
-            let fields = [recording.host, recording.id, recording.createdAt]
+            let fields = [recording.host, recording.targetLabel, recording.id, recording.createdAt]
             return words.allSatisfy { word in
                 fields.contains { $0.localizedCaseInsensitiveContains(word) }
             }
@@ -262,7 +262,7 @@ final class RecordingStore {
             let deleted = try await service.deleteRecording(id: plan.recording.id)
             guard current == epoch else { return true }
             list.removeAll { $0.id == deleted.id }
-            notice = L("已永久删除录制「\(deleted.host)」（\(deleted.id)，\(P3Bytes.human(Int64(deleted.sizeBytes)))），不可恢复。")
+            notice = L("已永久删除录制「\(deleted.targetLabel)」（\(deleted.id)，\(P3Bytes.human(Int64(deleted.sizeBytes)))），不可恢复。")
             await loadList(force: true)
             return true
         } catch {

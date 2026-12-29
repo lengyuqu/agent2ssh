@@ -2066,6 +2066,7 @@
 "本客户端正在处理" = "Being processed by this client";
 "本应用不提供停止或重启共享 daemon 的按钮：daemon 由 CLI/桌面端与其他客户端共同使用，停止它会中断他人的活动终端、转发与待审批请求。" = "This app has no buttons to stop or restart the shared daemon. The CLI, desktop app, and other clients all use it. Stopping it would interrupt other users’ active terminal sessions, port forwarding, and pending approval requests.";
 "本报告不包含 daemon token、密码、私钥、终端内容或终端录制内容；文本已按日志脱敏规则处理。" = "This report excludes daemon tokens, passwords, private keys, terminal contents, and the contents of terminal recordings. The text has been redacted using the log redaction rules.";
+"本机终端" = "Local terminal";
 "本机" = "This Mac";
 "本机工具栏" = "Local Toolbar";
 "本机待审批 %@" = "Pending approval on this Mac: %@";

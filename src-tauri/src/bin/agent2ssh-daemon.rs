@@ -9030,8 +9030,12 @@ async fn handle_terminal(
             remote_workflow::container_pty::spawn(target, host_name.clone())
         }
     };
-    let mut recorder = if agent2ssh::load_recording_config().enabled {
-        match agent2ssh::Recorder::new(&host_name, 80, 24) {
+    let recording_enabled = agent2ssh::load_recording_config().enabled;
+    let start_recorder = || {
+        if !recording_enabled {
+            return None;
+        }
+        match agent2ssh::Recorder::for_terminal(&host_name, shell.as_deref(), 80, 24) {
             Ok(recorder) => Some(recorder),
             Err(error) => {
                 let _ = append_diagnostic_log(
@@ -9047,10 +9051,14 @@ async fn handle_terminal(
                 None
             }
         }
+    };
+    // A local launch can fail after the upgrade. Wait for the PTY to
+    // exist before creating a file that would appear in the player.
+    let mut recorder = if shell.is_none() {
+        start_recorder()
     } else {
         None
     };
-    let recording_id = recorder.as_ref().map(|active| active.id().to_string());
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel::<TerminalEvent>(128);
     let event_task = tokio::task::spawn_blocking(move || loop {
         if event_tx.is_closed() {
@@ -9135,6 +9143,10 @@ async fn handle_terminal(
                 match event {
                     Some(TerminalEvent::Connected(info)) => {
                         if ready { continue; }
+                        if local_shell {
+                            recorder = start_recorder();
+                        }
+                        let recording_id = recorder.as_ref().map(|active| active.id().to_string());
                         ready = true;
                         state.limiter.lock().await.mark_ready(terminal_id);
                         let files = match (ssh_attachment.take(), attachment_rx.try_recv()) {

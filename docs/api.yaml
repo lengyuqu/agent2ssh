@@ -1388,6 +1388,7 @@ components:
       properties:
         id:              { type: string, format: uuid }
         host:            { type: string }
+        localShell:      { type: string, description: "Local PTY program basename. Absent for SSH, containers and older recordings." }
         createdAt:       { type: string, format: date-time }
         durationSeconds: { type: number }
         width:           { type: integer }

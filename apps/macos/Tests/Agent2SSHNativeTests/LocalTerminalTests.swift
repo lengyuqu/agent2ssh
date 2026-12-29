@@ -21,6 +21,20 @@ import Testing
         """
     }
 
+    @Test func recordingTargetUsesShellMetadataAndKeepsLegacyAliases() throws {
+        func info(_ host: String, shell: String?) throws -> RecordingInfo {
+            var row: [String: Any] = ["host": host, "id": UUID().uuidString,
+                                      "createdAt": "2026-12-29T09:00:00Z", "durationSeconds": 3,
+                                      "sizeBytes": 240, "width": 80, "height": 24]
+            row["localShell"] = shell
+            return try Daemon.decode(RecordingInfo.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+        #expect(try info("local", shell: "zsh").targetLabel == L("本机终端") + " · zsh")
+        #expect(try info("local", shell: nil).targetLabel == "local")
+        #expect(try info("local", shell: "").targetLabel == "local")
+        #expect(try info("other", shell: "zsh").targetLabel == "other")
+    }
+
     @Test func localHandshakeIsBoundAndNeverSentToSSHOrARegistration() throws {
         var health = Health(ok: true, version: "0.6.0", pid: 1, configDir: "/tmp",
                             capabilities: ["terminal.local"], revision: revision, instanceId: instance.uuidString)

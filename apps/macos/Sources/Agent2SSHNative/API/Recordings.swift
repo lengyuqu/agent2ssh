@@ -18,6 +18,14 @@ struct RecordingInfo: Decodable, Identifiable, Equatable, Sendable {
     let width: Int
     let height: Int
     let sizeBytes: Int
+    var localShell: String? = nil
+
+    // Older casts and SSH recordings may both have a host called "local".
+    // Only the daemon's explicit shell metadata identifies a local PTY.
+    var targetLabel: String {
+        guard host == "local", let localShell, !localShell.isEmpty else { return host }
+        return L("本机终端") + " · " + localShell
+    }
 
     var createdDisplay: String { P3Date.display(createdAt) }
 

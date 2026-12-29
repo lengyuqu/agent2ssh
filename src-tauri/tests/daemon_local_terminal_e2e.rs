@@ -286,6 +286,9 @@ fn local_open_audit_recording_limits_and_reconnect_follow_the_session() {
     let cast =
         fs::read_to_string(dir.join("recordings").join(format!("{recording}.cast"))).unwrap();
     assert!(cast.contains("100x32"), "{cast}");
+    let info = &rig.get(&format!("/recordings/{recording}"))["info"];
+    assert_eq!(info["localShell"], next["shell"]);
+    assert_eq!(rig.get("/recordings")[0]["localShell"], next["shell"]);
     let audit = rig.audit();
     for session in [&event, &next] {
         assert_eq!(
@@ -465,6 +468,7 @@ fn failed_start_never_publishes_connected_or_a_successful_open() {
         let path = dir.join("missing-interpreter");
         fs::write(&path, "#!/a2s-test-no-such-interpreter\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(dir.join("recording.json"), r#"{"enabled":true}"#).unwrap();
         cmd.env("AGENT2SSH_LOCAL_SHELL", path);
     });
     if !rig.supported() {
@@ -482,6 +486,11 @@ fn failed_start_never_publishes_connected_or_a_successful_open() {
         .collect::<Vec<_>>();
     assert_eq!(opens.len(), 1, "{opens:?}");
     assert_eq!(opens[0]["outcome"], "error");
+    assert_eq!(
+        rig.get("/recordings"),
+        json!([]),
+        "failed launch left a phantom recording"
+    );
 }
 
 #[cfg(unix)]
