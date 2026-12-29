@@ -5,6 +5,7 @@ from contextlib import ExitStack
 import json
 from pathlib import Path
 import runpy
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 from uuid import UUID, uuid4
 
@@ -24,7 +25,7 @@ def receive_until(ws, marker):
         output.extend(frame)
 
 
-def run(app):
+def run(app, named=False):
     with sftp["fixture"](app) as (root, env, addr, daemon, _, api, relays), ExitStack() as stack:
         health = api("/health")
         assert health["pid"] == daemon.pid and "terminal.local" in health["capabilities"]
@@ -37,23 +38,56 @@ def run(app):
         with urlopen(settings, timeout=4) as response:
             assert json.load(response)["enabled"]
 
-        def local():
+        targets = ["local", "local"]
+        if named:
+            assert "terminal.local.environments" in health["capabilities"]
+            # Both panes use zsh. A client keying them by the executable would
+            # broadcast to the wrong pane and misattribute its recording.
+            definitions = []
+            targets = ["local:alpha", "local:beta"]
+            for host in targets:
+                name = host.split(":")[1]
+                directory = root / f"{name} 中文"
+                directory.mkdir()
+                definitions.append(f"""[[environment]]
+id = "{name}"
+base = "zsh"
+cwd = "{directory}"
+prelude = "export FIRST=$SAMPLE && echo initialized >> starts"
+[environment.env]
+SAMPLE = "fixture-{name}"
+""")
+            (profile / "environments.toml").write_text("\n".join(definitions))
+            listing = api("/local-environments")
+            rows = {e["id"]: e for e in listing["environments"]}
+            assert all(rows[host]["terminal_available"] for host in targets)
+            assert "fixture-alpha" not in json.dumps(listing)
+
+        def local(host):
             ws = websocket.create_connection(
-                f"ws://{addr}/local-terminal?host=local", timeout=5, suppress_origin=True,
+                f"ws://{addr}/local-terminal?host={quote(host, safe='')}", timeout=10, suppress_origin=True,
                 header={**auth, "X-Agent2SSH-Workflow-Instance": health["instance_id"]})
             stack.callback(ws.close, timeout=0.2)
             info = json.loads(ws.recv())
-            assert info["type"] == "connected" and info["target_kind"] == info["host"] == "local"
+            assert info["type"] == "connected" and info["target_kind"] == "local" and info["host"] == host
             assert info["shell"] and not info["fingerprint_sha256"] and not info["host_key_algorithm"]
             UUID(info["terminal_id"])
             assert info["recording_id"]
             ws.send(json.dumps({"type": "resize", "cols": 101, "rows": 37}))
             ws.send_binary(b"stty size\r")
             receive_until(ws, b"37 101")
+            if named:
+                name = host.split(":")[1]
+                assert info["shell"] == "zsh"
+                assert (root / f"{name} 中文/starts").read_text() == "initialized\n"
+                ws.send_binary(b'echo "$FIRST" > observed\r')
+                observed = root / f"{name} 中文/observed"
+                sftp["wait"](lambda: observed.exists() and observed.read_text().strip() == f"fixture-{name}",
+                             "variable in the interactive shell")
             return ws, info
 
-        first, first_info = local()
-        second, second_info = local()
+        first, first_info = local(targets[0])
+        second, second_info = local(targets[1])
         assert first_info["terminal_id"] != second_info["terminal_id"]
         assert first_info["recording_id"] != second_info["recording_id"]
         ssh = sftp["Terminal"](addr, profile, "a")
@@ -79,7 +113,7 @@ def run(app):
 
         # Quotes make the rendered output distinct from the echoed input.
         request = {"command": 'echo L1_""MIXED', "targets": [
-            {"terminal_id": first_info["terminal_id"], "host": "local"},
+            {"terminal_id": first_info["terminal_id"], "host": first_info["host"]},
             {"terminal_id": ssh_id, "host": "a"}], "all_or_nothing": True}
         route = "/terminal/broadcast"
         preview = api(route + "/preview", request)
@@ -100,12 +134,18 @@ def run(app):
 
         def replay(info):
             cast = api("/recordings/" + info["recording_id"])
-            assert cast["info"]["host"] == "local"
+            assert cast["info"]["host"] == info["host"]
+            assert cast["info"]["localShell"] == info["shell"]
             events = [json.loads(line) for line in cast["content"].splitlines()[1:]]
             assert any(e[1:] == ["r", "101x37"] for e in events)
             return "".join(data for _, kind, data in events if kind == "o")
 
         one, two = replay(first_info), replay(second_info)
+        if named:
+            for name, content in [("alpha", one), ("beta", two)]:
+                assert (root / f"{name} 中文/starts").read_text() == "initialized\n"
+                assert "export FIRST=" not in content and "fixture-" not in content
+            print("PASS named PTYs preserved separate cwd, variables and exact recording IDs")
         assert one.count("L1_MIXED") == 1 and "L1_SECOND" not in one
         assert "L1_MIXED" not in two and "L1_STALE" not in two and "L1_SECOND" in two
         print("PASS mixed broadcast, stale target rejection, per-pane recordings and session cleanup")
@@ -114,4 +154,6 @@ def run(app):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
-    run(parser.parse_args().app.resolve())
+    parser.add_argument("--named", action="store_true", help="use two named environments on the same shell")
+    args = parser.parse_args()
+    run(args.app.resolve(), args.named)

@@ -180,15 +180,23 @@ func text(_ id: String) -> String {
 func file(_ name: String) -> String {
   (try? String(contentsOf: base.appendingPathComponent(name), encoding: .utf8)) ?? ""
 }
+let environment = file("environment")
 switch mode {
 case "open":
-  press("welcome-local-terminal")
+  if environment.isEmpty {
+    press("welcome-local-terminal")
+  } else {
+    palette("mac-dev", "local-environment:" + environment)
+  }
   guard until({ byID("terminal") != nil }), let terminal = byID("terminal") else {
     fail("No terminal")
   }
   Thread.sleep(forTimeInterval: 0.5)
   click(terminal)
   submit("echo REPLAY_''START")
+  if !environment.isEmpty {
+    submit("echo \"$PREPARED\" > observed")
+  }
   marker("started")
 case "audit":
   palette("audit", "page:audit")
@@ -206,6 +214,7 @@ case "audit":
     until({
       text("audit-insert-command").contains("echo local-audit")
         && text("audit-insert-target").contains("zsh")
+        && (environment.isEmpty || text("audit-insert-target").contains(environment))
     })
   else { fail("Command or target not visible") }
   print("target", text("audit-insert-target"))
