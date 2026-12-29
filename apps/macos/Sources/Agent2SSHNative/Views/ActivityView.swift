@@ -28,6 +28,7 @@ struct ActivityView: View {
     /// the approval sidebar. It only selects existing pages and panels.
     var navigateOverview: (OverviewRoute) -> Void = { _ in }
     var registeredEventsOnly = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var localSection = TunnelSection.events
 
     private var section: TunnelSection {
@@ -85,22 +86,24 @@ struct ActivityView: View {
             HStack {
                 Text(L("实时活动")).font(.headline)
                 if registeredEventsOnly, let service = workspace?.remoteServiceName {
-                    Text(service).foregroundStyle(.secondary)
+                    WorkbenchPreviewText(value: service).foregroundStyle(.secondary)
                         .accessibilityIdentifier("remote-activity-service")
                 }
                 Spacer()
                 if registeredEventsOnly {
-                    Text(online ? L("事件流在线") : L("事件流离线"))
+                    Label(online ? L("事件流在线") : L("事件流离线"), systemImage: online ? "wifi" : "wifi.slash")
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier(online ? "remote-activity-stream-online" : "activity-stream-offline")
                 } else if !online {
-                    Text(L("事件流离线")).font(.caption).foregroundStyle(.secondary)
+                    Label(L("事件流离线"), systemImage: "wifi.slash")
+                        .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("activity-stream-offline")
                 }
             }
             .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 4)
             if registeredEventsOnly, let error = workspace?.eventError, !online {
-                Text(error).font(.caption).foregroundStyle(.secondary)
+                WorkbenchPreviewText(value: error, lines: 2, truncation: .tail)
+                    .font(.caption).foregroundStyle(.secondary)
                     .padding(.horizontal, 12).padding(.bottom, 4)
                     .accessibilityIdentifier("remote-activity-error")
             }
@@ -269,14 +272,14 @@ struct ActivityView: View {
                             .id(event.id)
                             .listRowBackground(
                                 revealed == event.id
-                                    ? Color.accentColor.opacity(0.16) : Color.clear)
+                                    ? NativeAppColors.selected(fallback: .accentColor.opacity(0.16)) : .clear)
                     }
                 }
                 .listStyle(.inset)
                 .accessibilityIdentifier("activity-list")
-                .onChange(of: revealed) { _, id in
+                .onChange(of: revealed, initial: true) { _, id in
                     guard let id else { return }
-                    withAnimation(.easeInOut(duration: 0.25)) {
+                    withTransaction(WorkbenchLocateScroll.transaction(reduceMotion: reduceMotion)) {
                         proxy.scrollTo(id, anchor: .center)
                     }
                 }
@@ -332,21 +335,32 @@ struct ActivityView: View {
     private func eventRow(_ event: DaemonEvent) -> some View {
         let detail = event.data
         let isExpanded = expanded.contains(event.id)
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text(ReviewLabels.event(event.eventType)).fontWeight(.medium)
-                if let host = detail?.host { Text(host).foregroundStyle(.secondary) }
-                Spacer(minLength: 5)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                if revealed == event.id {
+                    Image(systemName: "scope")
+                        .font(.system(size: 12))
+                        .foregroundStyle(NativeAppColors.accent)
+                        .accessibilityHidden(true)
+                }
+                WorkbenchPreviewText(value: ReviewLabels.event(event.eventType)).fontWeight(.medium)
+                Spacer(minLength: 4)
                 if let ts = event.timestamp, let date = APITime.date(ts) {
                     Text(date.formatted(date: .omitted, time: .standard))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if let host = detail?.host {
+                WorkbenchPreviewText(value: L("主机：\(host)")).font(.caption).foregroundStyle(.secondary)
+            }
+            if let source = detail?.source {
+                WorkbenchPreviewText(value: L("来源：\(source)")).font(.caption).foregroundStyle(.secondary)
+            }
             if let command = detail?.command ?? detail?.commandPreview {
-                Text(command).font(.system(.caption, design: .monospaced)).lineLimit(3).textSelection(.enabled)
+                WorkbenchPreviewText(value: command, lines: isExpanded ? nil : 3, truncation: .tail)
+                    .font(.caption.monospaced()).textSelection(.enabled)
             }
             HStack(spacing: 8) {
-                if let source = detail?.source { Text(source) }
                 if let status = detail?.status, event.eventType == "approval_responded" {
                     Text(ReviewLabels.decision(status))
                 }
@@ -354,7 +368,10 @@ struct ActivityView: View {
                 if let exit = detail?.exitCode { Text(L("退出码 \(exit)")) }
                 if let limit = detail?.limit { Text(L("限制 \(limit)")) }
             }.font(.caption).foregroundStyle(.secondary)
-            if let reason = detail?.reason { Text(reason).font(.caption).textSelection(.enabled) }
+            if let reason = detail?.reason, !isExpanded {
+                WorkbenchPreviewText(value: reason, lines: 2, truncation: .tail)
+                    .font(.caption).textSelection(.enabled)
+            }
             if isExpanded {
                 // Only fields the daemon actually sent; a missing one says so
                 // rather than showing an empty row that looks like a zero.
