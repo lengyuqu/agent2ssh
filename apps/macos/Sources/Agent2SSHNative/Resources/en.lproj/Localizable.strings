@@ -5681,3 +5681,7 @@
 "次要文字" = "Secondary Text";
 "保持连接已断开" = "Retained connection disconnected";
 "当前终端输入目标" = "Current terminal input target";
+"%@ 个窗格出现连接错误" = "Panes with connection errors: %@";
+"搜索并选择主机，按回车连接。" = "Search for a host, select it, then press Return to connect.";
+"正在接收键盘输入" = "Receiving keyboard input";
+"活动分屏" = "Active split pane";
