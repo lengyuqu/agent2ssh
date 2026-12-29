@@ -23,7 +23,7 @@ def wait_for(check, label):
     raise AssertionError(f"Timeout waiting for {label}")
 
 
-def run(app, lock_root, named=False):
+def run(app, lock_root, named=False, files=False):
     lock_root.mkdir(exist_ok=True, parents=True)
     lock = lock_root / "ui.lock"
     with tempfile.TemporaryDirectory(prefix="a2s-local-", dir="/private/tmp") as tmp, ExitStack() as stack:
@@ -63,6 +63,17 @@ prelude = "export PREPARED=$SAMPLE && echo ready >> starts"
 SAMPLE = "isolated"
 """)
             (root / "environment").write_text(target)
+
+        if files:
+            (root / "home" / "local-probe.txt").write_text("initial")
+            folder = root / "工作 目录"
+            folder.mkdir()
+            (folder / "located.txt").write_text("position")
+            # Generate OSC 7 in the actual shell. Avoid passing escape bytes
+            # to the application's key event driver as if they were typed.
+            report = root / "report"
+            report.write_text("printf '\\033]7;file://localhost" + folder.as_uri()[7:].replace("%", "%%") +
+                              "\\007'\n")
 
         def start(argv):
             proc = subprocess.Popen(argv, env=env)
@@ -114,6 +125,11 @@ SAMPLE = "isolated"
             assert (directory / "starts").read_text() == "ready\n"
             assert (directory / "observed").read_text() == "isolated\n"
         drive("audit")
+        if files:
+            drive("files")
+            assert not api("/connections"), "Local browsing opened an SSH connection"
+            assert not any((e.get("action") or "").startswith("sftp_") for e in audit())
+            print("PASS local files without configured hosts, SSH connections or SFTP operations")
         drive("finish")
         wait_for(lambda: not api("/sessions/usage")["sessions"], "terminal close")
         recording, = api("/recordings")
@@ -135,5 +151,6 @@ if __name__ == "__main__":
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
     parser.add_argument("--lock-root", type=Path, default=Path(tempfile.gettempdir()) / "agent2ssh-l1")
     parser.add_argument("--named", action="store_true", help="exercise a custom zsh environment")
+    parser.add_argument("--files", action="store_true", help="browse a local pane with no SSH inventory")
     args = parser.parse_args()
-    run(args.app.resolve(), args.lock_root.resolve(), args.named)
+    run(args.app.resolve(), args.lock_root.resolve(), args.named, args.files)

@@ -231,6 +231,20 @@ case "audit":
     fail("Return did not execute exactly once")
   }
   print("PASS audit cancellation and insert, Return exactly once")
+case "files":
+  guard let terminal = byID("terminal") else { fail("Cannot refocus terminal") }
+  click(terminal)
+  submit(". '\(base.path)/report'")
+  press("toggle-terminal-files")
+  guard until({ byID("file-local-entry-local-probe.txt") != nil }) else {
+    fail("Missing local home listing")
+  }
+  // Arrival of the OSC report must not navigate the file browser by itself.
+  guard byID("file-local-entry-located.txt") == nil else { fail("Unexpected auto-navigation") }
+  press("file-local-terminal-directory")
+  guard until({ byID("file-local-entry-located.txt") != nil }) else { fail("Directory not revealed") }
+  press("close-files")
+  print("PASS explicit navigation to the local OSC 7 directory, including Unicode and spaces")
 case "finish":
   guard let terminal = byID("terminal") else { fail("terminal missing") }
   click(terminal)
