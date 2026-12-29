@@ -28,9 +28,10 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let daemon = TestDaemon::start_configured("terminal", None, false, |cmd, dir| {
-            // The real PTY starts in this throwaway user's home. No user
-            // profiles, existing SSH connections or production commands.
-            cmd.env("HOME", dir)
+            // Keep all command output in the fixture, including on Windows
+            // where the known profile folder can differ from USERPROFILE.
+            cmd.env("AGENT2SSH_TEST_PTY_DIR", dir)
+                .env("HOME", dir)
                 .env("USERPROFILE", dir)
                 .env("CFFIXED_USER_HOME", dir)
                 .env_remove("AGENT2SSH_SOURCE");
@@ -177,6 +178,14 @@ fn wait_for(mut check: impl FnMut() -> bool) {
     }
 }
 
+fn marker(value: &str, name: &str) -> String {
+    #[cfg(windows)]
+    let path = format!(r#""%AGENT2SSH_TEST_PTY_DIR%\{name}.txt""#);
+    #[cfg(unix)]
+    let path = format!(r#""$AGENT2SSH_TEST_PTY_DIR/{name}.txt""#);
+    format!("echo {value} >> {path}")
+}
+
 fn send(socket: &mut Socket, command: &str) {
     socket
         .send(Message::Binary(format!("{command}\r").into_bytes().into()))
@@ -254,7 +263,7 @@ fn local_open_audit_recording_limits_and_reconnect_follow_the_session() {
                 .into(),
         ))
         .unwrap();
-    send(&mut socket, "echo record-me > marker.txt");
+    send(&mut socket, &marker("record-me", "marker"));
     wait_for(|| dir.join("marker.txt").exists());
     socket.close(None).unwrap();
     rig.idle();
@@ -282,10 +291,7 @@ fn denied_frames_never_run_approved_input_runs_once_and_close_cancels_a_pending_
         return;
     }
     let dir = &rig.daemon.dir;
-    // A legacy SSH profile with the same spelling must not influence the local PTY.
-    fs::write(dir.join("hosts.json"),json!({"schema_version":1,"hosts":[{
-        "name":"local","host":"127.0.0.1","tags":["remote-only"],"risk_override":"blocked","ai_allowed":false
-    }]}).to_string()).unwrap();
+    seed_same_name_host(&rig);
     fs::write(
         dir.join("approval_policies.toml"),
         r#"
@@ -299,12 +305,12 @@ requires_approval = true
     .unwrap();
     let (mut socket, _) = rig.connect();
     assert_eq!(rig.get("/sessions/usage")["sessions"][0]["tags"], json!([]));
-    let denied = "echo ask-pty-deny >> denied.txt";
+    let denied = marker("ask-pty-deny", "denied");
     send(
         &mut socket,
-        &format!("echo sibling >> denied.txt\r{denied}"),
+        &format!("{}\r{denied}", marker("sibling", "denied")),
     );
-    let id = rig.approval(denied);
+    let id = rig.approval(&denied);
     rig.request(&format!("/approvals/{id}/reject"), Some(json!({})))
         .error_for_status()
         .unwrap();
@@ -314,16 +320,16 @@ requires_approval = true
             break;
         }
     }
-    let accepted = "echo ask-pty-accept >> accepted.txt";
-    send(&mut socket, accepted);
-    let id = rig.approval(accepted);
+    let accepted = marker("ask-pty-accept", "accepted");
+    send(&mut socket, &accepted);
+    let id = rig.approval(&accepted);
     rig.request(&format!("/approvals/{id}/approve"), Some(json!({})))
         .error_for_status()
         .unwrap();
     wait_for(|| dir.join("accepted.txt").exists());
-    let late = "echo ask-pty-late >> late.txt";
-    send(&mut socket, late);
-    rig.approval(late);
+    let late = marker("ask-pty-late", "late");
+    send(&mut socket, &late);
+    rig.approval(&late);
     socket.close(None).unwrap();
     rig.idle();
     assert!(rig.pending().is_none());
@@ -341,5 +347,96 @@ requires_approval = true
     assert_eq!(submitted.len(), 1, "{submitted:?}");
     assert_eq!(submitted[0]["outcome"], "submitted");
     assert_eq!(submitted[0]["decided_by"], "human");
-    assert!(submitted[0]["command"].as_str().unwrap().contains(accepted));
+    assert!(submitted[0]["command"]
+        .as_str()
+        .unwrap()
+        .contains(&accepted));
+}
+
+fn seed_same_name_host(rig: &Rig) {
+    // This legacy SSH profile must not authorize or block the local PTY.
+    let config = json!({"schema_version":1,"hosts":[{
+        "name":"local","host":"127.0.0.1","tags":["remote-only"],
+        "risk_override":"blocked","ai_allowed":false
+    }]});
+    fs::write(rig.daemon.dir.join("hosts.json"), config.to_string()).unwrap();
+}
+
+#[test]
+fn broadcast_targets_two_distinct_local_sessions_and_does_not_follow_a_reopened_id() {
+    let rig = Rig::new();
+    if !rig.supported() {
+        return;
+    }
+    seed_same_name_host(&rig);
+    let (mut left, first) = rig.connect();
+    let (mut right, second) = rig.connect();
+    assert_ne!(first["terminal_id"], second["terminal_id"]);
+    for (socket, name) in [(&mut left, "left"), (&mut right, "right")] {
+        #[cfg(unix)]
+        let select = format!("window={name}");
+        #[cfg(windows)]
+        let select = format!("set window={name}");
+        send(socket, &select);
+        send(socket, &marker("ready", &format!("{name}-ready")));
+        wait_for(|| rig.daemon.dir.join(format!("{name}-ready.txt")).exists());
+    }
+    let command = marker(
+        "sent",
+        if cfg!(windows) {
+            "%window%"
+        } else {
+            "${window}"
+        },
+    );
+    let payload = json!({
+      "command":command,
+      "targets":[{"terminal_id":first["terminal_id"],"host":"local"},
+                 {"terminal_id":second["terminal_id"],"host":"local"}],
+    });
+    let broadcast = |path| {
+        rig.request(path, Some(payload.clone()))
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()
+    };
+    let preview = broadcast("/terminal/broadcast/preview");
+    assert_eq!(preview["enqueued_any"], false);
+    for target in preview["targets"].as_array().unwrap() {
+        assert_eq!(target["authorized"], true, "{preview}");
+    }
+    let sent = broadcast("/terminal/broadcast");
+    assert!(
+        sent["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["sent"] == true),
+        "{sent}"
+    );
+    let left_file = rig.daemon.dir.join("left.txt");
+    let right_file = rig.daemon.dir.join("right.txt");
+    wait_for(|| left_file.exists() && right_file.exists());
+    left.close(None).unwrap();
+    wait_for(|| {
+        rig.get("/sessions/usage")["sessions"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1
+    });
+    let (mut reopened, _) = rig.connect();
+    let stale = broadcast("/terminal/broadcast");
+    assert_eq!(stale["enqueued_any"], false, "{stale}");
+    assert!(stale["targets"][0]["error"]
+        .as_str()
+        .unwrap()
+        .contains("not connected"));
+    right.close(None).unwrap();
+    reopened.close(None).unwrap();
+    rig.idle();
+    for file in [left_file, right_file] {
+        assert_eq!(fs::read_to_string(file).unwrap().trim(), "sent");
+    }
 }
