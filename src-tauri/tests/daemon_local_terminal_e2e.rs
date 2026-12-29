@@ -27,6 +27,10 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::with_shell(|_, _| {})
+    }
+
+    fn with_shell(configure: impl Fn(&mut std::process::Command, &std::path::Path)) -> Self {
         let daemon = TestDaemon::start_configured("terminal", None, false, |cmd, dir| {
             // Keep all command output in the fixture, including on Windows
             // where the known profile folder can differ from USERPROFILE.
@@ -39,6 +43,7 @@ impl Rig {
             cmd.env("AGENT2SSH_LOCAL_SHELL", "/bin/sh");
             #[cfg(windows)]
             cmd.env("AGENT2SSH_LOCAL_SHELL", "cmd.exe");
+            configure(cmd, dir);
         });
         let health: Value = daemon
             .client()
@@ -439,4 +444,71 @@ fn broadcast_targets_two_distinct_local_sessions_and_does_not_follow_a_reopened_
     for file in [left_file, right_file] {
         assert_eq!(fs::read_to_string(file).unwrap().trim(), "sent");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_start_never_publishes_connected_or_a_successful_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::with_shell(|cmd, dir| {
+        let path = dir.join("missing-interpreter");
+        fs::write(&path, "#!/a2s-test-no-such-interpreter\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        cmd.env("AGENT2SSH_LOCAL_SHELL", path);
+    });
+    if !rig.supported() {
+        return;
+    }
+    let mut socket = rig.open(LOCAL, Some(&rig.instance), None).unwrap();
+    let first = socket.read().unwrap().into_text().unwrap();
+    let event: Value = serde_json::from_str(first.as_str()).unwrap();
+    assert_eq!(event["type"], "error", "{event}");
+    rig.idle();
+    let opens = rig
+        .audit()
+        .into_iter()
+        .filter(|a| a["action"] == "terminal_open")
+        .collect::<Vec<_>>();
+    assert_eq!(opens.len(), 1, "{opens:?}");
+    assert_eq!(opens[0]["outcome"], "error");
+}
+
+#[cfg(unix)]
+#[test]
+fn unacknowledged_input_is_not_audited_as_submitted() {
+    let rig = Rig::new();
+    if !rig.supported() {
+        return;
+    }
+    let (mut socket, _) = rig.connect();
+    send(
+        &mut socket,
+        "stty raw -echo && echo ready > ready.txt && exec sleep 30",
+    );
+    wait_for(|| rig.daemon.dir.join("ready.txt").exists());
+    // The first line is authorized, but the PTY cannot accept the rest of
+    // this same frame because sleep never reads it.
+    let mut data = b"echo must-not-be-submitted\r".to_vec();
+    data.resize(1024 * 1024, b'x');
+    socket.send(Message::Binary(data.into())).unwrap();
+    loop {
+        if let Message::Text(text) = socket.read().unwrap() {
+            assert!(
+                text.contains("Local terminal closed") || text.contains("input stalled"),
+                "{text}"
+            );
+            break;
+        }
+    }
+    rig.idle();
+    let submitted = rig
+        .audit()
+        .into_iter()
+        .filter(|v| v["action"] == "terminal_send")
+        .collect::<Vec<_>>();
+    assert_eq!(submitted.len(), 1, "{submitted:?}");
+    assert!(submitted[0]["command"]
+        .as_str()
+        .unwrap()
+        .contains("stty raw"));
 }
