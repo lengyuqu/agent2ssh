@@ -1131,6 +1131,9 @@ struct AuditView: View {
         }
         .padding(10)
         .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        // Keep the panel identifier from replacing the target, command and
+        // button identifiers in SwiftUI's flattened accessibility tree.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("audit-insert-confirm-panel")
     }
 

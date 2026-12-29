@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Drive audit insertion and recording playback in an isolated copy of a built Mac app."""
+import argparse
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+from urllib.request import Request, urlopen
+
+from smoke import DEFAULT_APP, fixture_daemon, fixture_environment, release, reserve_port
+
+
+def wait_for(check, label):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"Timeout waiting for {label}")
+
+
+def run(app, lock_root):
+    lock_root.mkdir(exist_ok=True, parents=True)
+    lock = lock_root / "ui.lock"
+    with tempfile.TemporaryDirectory(prefix="a2s-local-", dir="/private/tmp") as tmp, ExitStack() as stack:
+        root = Path(tmp)
+        driver = root / "driver"
+        subprocess.run(["swiftc", Path(__file__).with_suffix(".swift"), "-o", driver], check=True)
+        package = root / "Local Terminal Fixture.app"
+        shutil.copytree(app, package, symlinks=True)
+        subprocess.run(["/usr/libexec/PlistBuddy", "-c",
+                        "Set :CFBundleIdentifier org.agent2ssh.native-fixture.l1",
+                        package / "Contents/Info.plist"], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", package], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", package], check=True)
+        profile = root / "profile"
+        profile.mkdir(mode=0o700)
+        (profile / "native-lifecycle.json").write_text('{"showStatusItem":false}')
+        (profile / "hosts.json").write_text('{"schema_version":1,"hosts":[]}')
+        (profile / "recording.json").write_text('{"enabled":true}')
+        with reserve_port() as sk:
+            addr = f"127.0.0.1:{sk.getsockname()[1]}"
+        base = "http://" + addr
+        helpers = package / "Contents/Helpers"
+        env = fixture_environment(root, profile, addr)
+        env.update(AGENT2SSH_NATIVE_CLI=str(helpers / "agent2ssh"),
+                   AGENT2SSH_LOCAL_SHELL="/bin/zsh", ZDOTDIR=str(root / "home"))
+
+        def start(argv):
+            proc = subprocess.Popen(argv, env=env)
+            stack.callback(release, proc)
+            return proc
+
+        daemon = start([helpers / "agent2ssh-daemon"])
+        wait_for(lambda: fixture_daemon(base, profile) == daemon.pid, "fixture daemon")
+        token = (profile / "daemon.token").read_text().strip()
+
+        def api(path, body=None):
+            req = Request(base + path, data=None if body is None else json.dumps(body).encode(),
+                          headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+            with urlopen(req, timeout=6) as response:
+                return json.load(response)
+
+        def audit():
+            return [json.loads(line) for line in (profile / "audit.jsonl").read_text().splitlines()]
+
+        assert "terminal.local" in api("/health")["capabilities"]
+        # One real exec creates the audit source. The only subsequent write
+        # must come from a manual Return in the target PTY.
+        command = f"echo local-audit >> '{root}/receipt'"
+        result = api("/local-exec", {"host": "local", "command": command, "source": "native"})
+        assert result["exit_code"] == 0 and (root / "receipt").read_text() == "local-audit\n"
+        entry = next(e for e in audit() if e["command"] == command)
+        (root / "audit-id").write_text(entry["id"])
+
+        lock.mkdir()
+        stack.callback(lock.rmdir)
+        owner = lock / "owner"
+        owner.write_text(f"Local terminal UI PID {os.getpid()}")
+        stack.callback(owner.unlink)
+
+        exe = package / "Contents/MacOS/Agent2SSHNative"
+        gui = start([exe, "-AppleLanguages", "(zh-Hans)"])
+
+        def drive(stage):
+            assert gui.poll() is None and fixture_daemon(base, profile) == daemon.pid
+            subprocess.run([driver, str(gui.pid), exe, root, stage], check=True, timeout=55)
+
+        drive("open")
+        drive("audit")
+        drive("finish")
+        wait_for(lambda: not api("/sessions/usage")["sessions"], "terminal close")
+        recording, = api("/recordings")
+        assert recording["host"] == "local" and recording["localShell"] == "zsh"
+        (root / "rid").write_text(recording["id"])
+        drive("play")
+        assert not api("/sessions/usage")["sessions"]
+        assert sum(e.get("action") == "terminal_open" for e in audit()) == 1
+        assert (root / "receipt").read_text() == "local-audit\n" * 2
+        print("PASS playback opened no PTY and executed no commands")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--app", type=Path, default=DEFAULT_APP)
+    parser.add_argument("--lock-root", type=Path, default=Path(tempfile.gettempdir()) / "agent2ssh-l1")
+    args = parser.parse_args()
+    run(args.app.resolve(), args.lock_root.resolve())
