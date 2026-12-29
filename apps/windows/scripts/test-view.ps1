@@ -1,7 +1,7 @@
 #requires -Version 7.3
 # Interactive Win11 desktop. Keep the test window in front while keys are sent.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [switch]$LocalShellFixture, [switch]$LocalPeerFixture, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture, [switch]$ReviewFaultsOnly,
+param([Parameter(Mandatory)][string]$Package, [switch]$LocalShellFixture, [switch]$NamedShellFixture, [switch]$LocalPeerFixture, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture, [switch]$ReviewFaultsOnly,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
       [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
       [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$ResumeFaultFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [switch]$P3Fixture, [string]$SwitchOutput)
@@ -961,6 +961,7 @@ try {
         }
         Write-Host "UI $($app.Id) $($app.Path) daemon $($daemon.Id) $($daemon.Path) instance=$($identity.instance_id) config=$($identity.config_dir) layout=$layoutState"
     }
+    if ($NamedShellFixture -or $LocalPeerFixture) { . "$PSScriptRoot/named-terminal-view.ps1" }
     if ($LocalPeerFixture) {
         . "$PSScriptRoot/tabs-view.ps1"
         . "$PSScriptRoot/sftp-view.ps1"
@@ -986,7 +987,9 @@ try {
             . "$PSScriptRoot/sftp-view.ps1"
             . "$PSScriptRoot/local-shell-files-view.ps1"
             Test-LocalShellFiles
+            if ($NamedShellFixture) { Test-NamedEnvironments }
         } else {
+            if ($NamedShellFixture) { throw 'No local PTY capability' }
             Wait-Review { (Get-Label HostManagementNotice) -like '*升级*' } 'Old daemon upgrade notice'
             if (Get-Control TerminalSessionTab1) { throw 'Unexpected terminal fallback' }
             Write-Host 'PASS empty inventory / unsupported daemon / no terminal fallback'

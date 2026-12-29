@@ -6,6 +6,10 @@ Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 
 
 ## 本机终端
 
+Windows 本机交互终端只使用锁定版本的微软 ConPTY。必须将同一 NuGet 包的 x64 `conpty.dll` 和 `OpenConsole.exe` 与 `agent2ssh-daemon.exe` 放在同一目录。组件缺失、加载失败或接口不全时，服务停用本机终端并在 `/health` 返回 `local_terminal_problem`。不会回退到系统 ConPTY，SSH 和文件功能仍可独立使用。
+
+在 Windows 开发树运行 `pwsh -File apps/windows/scripts/test-conpty.ps1` 准备并验证同一对运行时组件。运行 `test-local-shell.ps1 -Package $pkg -Named -PeerTransfer` 可在独立配置下验证具名环境及与回环 SSH 的文件联动。
+
 双击主机栏顶部的「本机」打开默认 Shell。也可以选择环境，在新标签或分屏中打开 PowerShell、CMD、Git Bash、Visual Studio 开发环境、WSL 发行版或自定义环境。列表由本机 daemon 提供。灰色条目会说明原因。旧服务只声明 `terminal.local` 时仍可打开默认 Shell，具名入口需要 `terminal.local.environments`。
 
 每个窗格有独立进程和输入目标。初始化成功后才能输入，已打开的进程保留原环境。修改 `environments.toml` 后重新打开才会应用新定义。命令在本机运行，识别出的命令可能需要审批。录制按设置启用，重开不会重发历史输入。仅在初始化兼容 POSIX 的登录 Shell 时使用 WSL 具名环境。

@@ -222,18 +222,16 @@ fn powershell_console_resize_interrupt_and_tree() {
     eprintln!("shell = {program}");
     let sh = Shell::open(program, &["-NoLogo", "-NoProfile"], temp.path().into());
     sh.until(">");
+    platform::check_runtime().expect("the packaged ConPTY pair must be present");
     let dll: Vec<_> = "conpty.dll\0".encode_utf16().collect();
     let loaded = unsafe {
         !windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(dll.as_ptr()).is_null()
     };
     eprintln!("bundled ConPTY loaded = {loaded}");
-    if std::env::current_exe()
-        .unwrap()
-        .with_file_name("OpenConsole.exe")
-        .exists()
-    {
-        assert!(loaded);
-    }
+    assert!(
+        loaded,
+        "the Windows local terminal requires the bundled runtime"
+    );
     sh.send("Remove-Module PSReadLine -ErrorAction Ignore\r");
     sh.until(">");
     let dimensions="Write-Host ('SIZE'+[Console]::WindowWidth+'x'+[Console]::WindowHeight+'-'+[Console]::IsInputRedirected+'-'+[Console]::IsOutputRedirected)\r";

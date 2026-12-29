@@ -221,8 +221,8 @@ impl Startup {
                     reply(b"\x1b[?1;2c")?;
                 }
 
-                // System ConPTY terminates OSC with BEL, newer OpenConsole
-                // with ST. Consume each completed frame once. CMD can suffix
+                // Accept both OSC terminators (BEL and ST) and consume each
+                // completed frame once. CMD can suffix
                 // a busy title with " - <current builtin>".
                 let end = if byte == 7 {
                     pending.len() - 1
@@ -249,11 +249,35 @@ impl Startup {
                             acknowledged = true;
                         }
                     } else if acknowledged {
-                        return Ok(buf[index + 1..n].to_vec());
+                        // ConPTY can flush the first real prompt *before* the
+                        // restored title, even across two reads. Keep that text,
+                        // dropping only the private line acknowledgement.
+                        let before = &pending[..start];
+                        let text = before
+                            .windows(3)
+                            .position(|w| w == b"1\r\n")
+                            .map_or(before, |pos| &before[pos + 3..]);
+                        let mut tail = text.to_vec();
+                        tail.extend_from_slice(&buf[index + 1..n]);
+                        return Ok(tail);
                     }
                 }
                 pending.clear();
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn first_prompt_can_precede_the_restored_title() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let startup = Startup {
+        cmd_suffix: None,
+        input: None,
+        token: "challenge".into(),
+    };
+    let mut input = &b"private\x1b]0;challengeY\x071\r\nPS C:\\work> \x1b]0;pwsh\x07tail"[..];
+    assert_eq!(startup.wait(&mut input, &tx).unwrap(), b"PS C:\\work> tail");
+    assert_eq!(rx.recv().unwrap().0, b"1\r");
 }

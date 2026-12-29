@@ -290,6 +290,12 @@ internal static class LocalShellTests
             row with { Id = "local:cmd", Source = "builtin" }, row with { Id = "local:ab" }]);
         Check(catalog.Select(r => r.Id).SequenceEqual(["local:cmd", "local:ab", "local:qa"]) &&
             LocalTerminalCatalog.Require(catalog, row.Id).TerminalDisabledReason == null, "catalog order");
+        var duplicate = row with { Valid = false, TerminalAvailable = false, Problem = "duplicate id" };
+        var diagnosticRows = LocalTerminalCatalog.Choices([duplicate, row]);
+        Check(diagnosticRows.Length == 2 && diagnosticRows.Count(r => r.TerminalDisabledReason == null) == 1 &&
+            LocalTerminalCatalog.Require(diagnosticRows, row.Id) == row, "diagnostic masked the valid target");
+        Check(LocalTerminalCatalog.Choices([row, row]).All(r => r.TerminalDisabledReason != null),
+            "two valid rows cannot be resolved by guessing");
         var execOnly = row with { TerminalAvailable = false };
         Check(execOnly.Unusable == "" && execOnly.TerminalDisabledReason != null, "terminal availability changed exec");
     }

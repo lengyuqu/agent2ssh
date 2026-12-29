@@ -316,6 +316,8 @@ internal sealed partial class DaemonClient : IDisposable
         if (!DaemonVersionPolicy.IsCompatibleVersion(daemonVersion))
             throw new DaemonVersionMismatchException(daemonVersion ?? "(缺失)", version);
         DaemonVersion = daemonVersion;
+        LocalTerminalProblem = health.TryGetProperty("local_terminal_problem", out var issue) &&
+            issue.ValueKind == JsonValueKind.String ? issue.GetString() : null;
         capabilities = health.TryGetProperty("capabilities", out var supported) && supported.ValueKind == JsonValueKind.Array
             ? supported.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
                 .Select(item => item.GetString()!).ToHashSet(StringComparer.Ordinal)
@@ -335,6 +337,9 @@ internal sealed partial class DaemonClient : IDisposable
         return new(hosts, gate.GetProperty("mode").GetString() == "paused", connections);
     }
 
+    internal string? LocalTerminalProblem { get; private set; }
+    internal string LocalUnavailable => LocalTerminalProblem is { Length: > 0 } problem ?
+        $"随包 ConPTY 不可用。请修复安装后重启本机服务。{problem}" : LocalUnsupported;
     internal const string LocalUnsupported = "当前服务不支持本机终端，请升级并重启本机 daemon。";
 
     internal const string NamedTerminalCapability = "terminal.local.environments";
@@ -348,7 +353,7 @@ internal sealed partial class DaemonClient : IDisposable
         if (instance != MonitorInstanceId(health)) throw new DaemonInstanceChangedException();
         if (!health.TryGetProperty("capabilities", out var caps) || caps.ValueKind != JsonValueKind.Array ||
             !caps.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String && v.GetString() == "terminal.local"))
-            throw new InvalidDataException(LocalUnsupported);
+            throw new InvalidDataException(LocalUnavailable);
         if (named && !caps.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String &&
                 v.GetString() == NamedTerminalCapability))
             throw new InvalidDataException(NamedTerminalUnsupported);

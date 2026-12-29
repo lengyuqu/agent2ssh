@@ -25,14 +25,23 @@ mod platform {
     ) -> (Sender<TerminalCommand>, Receiver<TerminalEvent>) {
         let (tx, _) = std::sync::mpsc::channel();
         let (events, rx) = std::sync::mpsc::channel();
-        let _ = events.send(TerminalEvent::Error(UNAVAILABLE.into()));
+        let _ = events.send(TerminalEvent::Error(super::UNAVAILABLE.into()));
         let _ = events.send(TerminalEvent::Closed);
         (tx, rx)
     }
 }
 
-pub(super) const AVAILABLE: bool = cfg!(any(unix, windows));
-pub(super) const UNAVAILABLE: &str = "This daemon does not support interactive local terminals";
+#[cfg(not(any(unix, windows)))]
+const UNAVAILABLE: &str = "This daemon does not support interactive local terminals";
+
+pub(super) fn availability() -> Result<(), String> {
+    #[cfg(windows)]
+    return platform::check_runtime().map_err(|error| error.to_string());
+    #[cfg(unix)]
+    return Ok(());
+    #[cfg(not(any(unix, windows)))]
+    Err(UNAVAILABLE.into())
+}
 
 pub(super) enum Plan {
     Default {

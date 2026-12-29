@@ -23,6 +23,7 @@ if ($manifest.architecture -ne 'win-x64' -or $version -notmatch '^\d+\.\d+\.\d+$
 }
 foreach ($file in 'Agent2SSHNative.exe','Agent2SSHNative.dll','coreclr.dll','Microsoft.UI.Xaml.dll',
          'Microsoft.Graphics.Canvas.dll','ghostty-vt.dll','licenses/Agent2SSH.txt','licenses/Ghostty.txt',
+         'tools/conpty.dll','tools/OpenConsole.exe',
          'tools/agent2ssh.exe','tools/agent2ssh-daemon.exe','tools/agent2ssh-mcp.exe') {
     if (!(Test-Path -LiteralPath "$root/$file" -PathType Leaf)) { throw "Missing payload file: $file" }
 }
@@ -35,6 +36,7 @@ foreach ($file in 'Agent2SSHNative.exe','Agent2SSHNative.dll') {
 if ((Get-FileHash -LiteralPath "$root/ghostty-vt.dll").Hash -ne $manifest.ghosttyDllSha256) {
     throw 'Ghostty DLL differs from versions.json'
 }
+& "$PSScriptRoot/verify-conpty-package.ps1" -Package $root
 if (!$Compiler) {
     $Compiler = (Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     if (!$Compiler) {

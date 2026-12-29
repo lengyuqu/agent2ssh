@@ -60,6 +60,12 @@ try {
     $consolePackage = Join-Path $packages "microsoft.windows.console.conpty/$conpty"
     Copy-Item -LiteralPath "$consolePackage/runtimes/win-x64/native/conpty.dll",
         "$consolePackage/build/native/runtimes/x64/OpenConsole.exe" -Destination $tools.FullName
+    $conptyDllHash = (Get-FileHash -LiteralPath "$out/tools/conpty.dll").Hash
+    $openConsoleHash = (Get-FileHash -LiteralPath "$out/tools/OpenConsole.exe").Hash
+    if ($conptyDllHash -ne (Get-FileHash "$consolePackage/runtimes/win-x64/native/conpty.dll").Hash -or
+        $openConsoleHash -ne (Get-FileHash "$consolePackage/build/native/runtimes/x64/OpenConsole.exe").Hash) {
+        throw 'Published ConPTY files differ from the pinned NuGet package'
+    }
     $sdk = $deps.'Microsoft.WindowsAppSDK'.resolved
     Copy-Item "$packages/microsoft.windowsappsdk/$sdk/license.txt" "$licenses/WindowsAppSDK.txt"
     Copy-Item "$packages/microsoft.windowsappsdk/$sdk/NOTICE.txt" "$licenses/WindowsAppSDK-NOTICE.txt"
@@ -84,6 +90,8 @@ try {
         dotnetRuntime = $runtime
         windowsAppSdk = $sdk
         conpty = $conpty
+        conptyDllSha256 = $conptyDllHash
+        openConsoleSha256 = $openConsoleHash
         win2d = $win2d
         ghostty = '1.1.0'
         ghosttyDllSha256 = $dllHash
@@ -102,6 +110,8 @@ try {
     }
     if ($makeInstaller) {
         & "$PSScriptRoot/package-installer.ps1" -Package $out
+    } else {
+        & "$PSScriptRoot/verify-conpty-package.ps1" -Package $out
     }
     if ($Archive) {
         $zip = Join-Path (Split-Path $out) "Agent2SSH-Native-$appVersion-win-x64.zip"

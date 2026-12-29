@@ -83,14 +83,17 @@ internal static class LocalTerminalCatalog
     internal static LocalEnvironment[] Choices(LocalEnvironment[] rows) => rows
         .Where(row => row.Id != "local")
         .GroupBy(row => row.Id, StringComparer.Ordinal)
-        .Select(group => group.Count() == 1 ? group.First() :
-            group.First() with { TerminalAvailable = false, TerminalProblem = "环境标识重复，请刷新或修正配置" })
+        // The daemon keeps the first valid definition and may also return
+        // diagnostics for that same id. Only two *valid* rows are ambiguous.
+        .SelectMany(group => group.Count(row => row.Valid) > 1
+            ? group.Select(row => row with { TerminalAvailable = false, TerminalProblem = "环境标识重复，请刷新或修正配置" })
+            : group.AsEnumerable())
         .OrderByDescending(row => row.Builtin)
         .ThenBy(row => row.Id, StringComparer.Ordinal).ToArray();
 
     internal static LocalEnvironment Require(LocalEnvironment[] rows, string id)
     {
-        var row = rows.FirstOrDefault(r => r.Id == id)
+        var row = rows.FirstOrDefault(r => r.Id == id && r.Valid) ?? rows.FirstOrDefault(r => r.Id == id)
             ?? throw new InvalidDataException($"环境 {id} 已删除或更名，请重新选择。");
         if (row.TerminalDisabledReason is { } problem)
             throw new InvalidDataException($"环境 {id} 无法启动 · {problem}");

@@ -41,7 +41,7 @@ public sealed partial class MainWindow
     }
 
     private string LocalShellHint() => client == null ? "请先连接本机 daemon。" :
-        !client.Supports("terminal.local") || client.DiscoveryInstanceId == null ? DaemonClient.LocalUnsupported :
+        !client.Supports("terminal.local") || client.DiscoveryInstanceId == null ? client.LocalUnavailable :
         !CanOpenNewTerminal() ? "本机服务尚未就绪或执行已暂停。" : LocalShellNotice;
 
     private void SyncLocalShellRow()

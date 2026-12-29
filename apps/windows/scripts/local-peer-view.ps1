@@ -12,13 +12,35 @@ function Test-LocalPeer {
     [IO.File]::WriteAllBytes("$src/$file", $data)
     $hash = (Get-FileHash -LiteralPath "$src/$file").Hash
     Open-FixtureHost 0
+    Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'SSH ready before navigation'
     $id = Read-PtyId 'w3-one'
     Invoke-Button TerminalTab
     Show-FixtureHosts
-    Invoke-Toggle LocalShellRow
-    Invoke-Button OpenHost
-    Wait-Review { (Get-Label Bytes) -like '*命令在本机运行*' } 'Local PTY ready'
-    Invoke-Button FilesToggle
+    if ($identity.capabilities -contains 'terminal.local.environments') {
+        Open-NamedEnvironment 'local:cmd' 2
+        Send-PtyLine 'cd /d "%AGENT2SSH_CONFIG_DIR%"'
+        Send-PtyLine 'echo ready > mixed-ready'
+        Wait-Review { Test-Path "$dir/mixed-ready" } 'Local working directory was not pinned'
+        Invoke-Button BroadcastButton
+        Wait-Review { Get-Control BroadcastCommand } 'No mixed broadcast dialog'
+        Set-FileField BroadcastCommand 'echo L2-mixed >> mixed-result'
+        Invoke-Button BroadcastPreviewButton
+        Wait-Review { (Get-Control BroadcastConfirm).Current.IsEnabled } 'Mixed broadcast preview'
+        $preview = (Get-Control BroadcastPreview).Current.HelpText
+        Assert-View ($preview.Contains('local:cmd') -and $preview.Contains('w3-one')) 'Preview lost an endpoint'
+        Assert-View (!(Test-Path "$dir/mixed-result")) 'Preview executed input'
+        Invoke-Button BroadcastConfirm
+        Wait-Review { Test-Path "$dir/mixed-result" } 'No local broadcast output'
+        Assert-RemoteMarker 'mixed-result' 'L2-mixed' 'w3-one'
+        Invoke-Button CloseButton
+        Assert-View ((Get-Content "$dir/mixed-result" -Raw).Trim() -ceq 'L2-mixed') 'Wrong local broadcast count'
+        Write-Host 'PASS mixed local:cmd and w3-one broadcast, actual outputs once per target'
+    } else {
+        Invoke-Toggle LocalShellRow
+        Invoke-Button OpenHost
+        Wait-Review { (Get-Label Bytes) -like '*命令在本机运行*' } 'Local PTY ready'
+    }
+    if (!(Get-Control LocalShellConnectPeer)) { Invoke-Button FilesToggle }
     Wait-Review { Get-Control LocalShellConnectPeer } 'Missing local file picker'
     Assert-View (!(Get-Control LocalPeerList)) 'A peer was selected implicitly'
     Set-LocalDirectory $src
@@ -112,6 +134,7 @@ function Test-LocalPeer {
     Wait-Review { !(Get-Control TerminalSessionTab1) -and !(Get-Control LocalPeerList).Current.IsEnabled } 'Stale borrowed endpoint remained enabled'
     Assert-View ((Get-Control FileLocalGo).Current.IsEnabled) 'Remote close disabled local browsing'
     Open-FixtureHost 0
+    Wait-Review { (Get-Label Bytes) -eq '已收到远端输出' } 'Reopened SSH ready before navigation'
     $newId = Read-PtyId 'w3-one'
     if ($newId -eq $id) { throw 'New SSH terminal reused the old id' }
     Select-TerminalTab TerminalSessionTab3

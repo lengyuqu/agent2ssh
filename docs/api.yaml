@@ -2467,6 +2467,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: The environment inventory worker failed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /integrations/mcp:
     get:
@@ -2825,6 +2830,9 @@ paths:
                   ok: { type: boolean }
                   version: { type: string }
                   uptime_secs: { type: integer }
+                  local_terminal_problem:
+                    type: string
+                    description: Runtime failure when local PTYs are unavailable. Windows requires the bundled conpty.dll and OpenConsole.exe pair.
                   capabilities:
                     type: array
                     items: { type: string }
@@ -6348,7 +6356,7 @@ paths:
         - name: host
           in: query
           required: true
-          schema: { type: string, pattern: '^local(:[a-z0-9][a-z0-9_-]{0,31})?$' }
+          schema: { type: string, pattern: '^local(:[a-z0-9][a-z0-9_-]{0,31}|:wsl:[^:]+)?$' }
       responses:
         "101":
           description: Switching Protocols
@@ -6388,7 +6396,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "501":
-          description: This daemon has no local PTY adapter.
+          description: Local PTY adapter or required bundled Windows runtime unavailable.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

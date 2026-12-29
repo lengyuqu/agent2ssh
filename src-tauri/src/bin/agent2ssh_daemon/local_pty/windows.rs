@@ -26,7 +26,11 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{FreeLibrary, HANDLE, HMODULE, WAIT_TIMEOUT},
     System::{
-        Console::*, JobObjects::*, LibraryLoader::*, Pipes::CreatePipe, Threading::*,
+        Console::{COORD, HPCON},
+        JobObjects::*,
+        LibraryLoader::*,
+        Pipes::CreatePipe,
+        Threading::*,
         IO::CancelSynchronousIo,
     },
 };
@@ -60,19 +64,27 @@ struct Api {
     create: Create,
     resize: Resize,
     close: Close,
-    _library: Option<Library>,
+    _library: Library,
 }
 
 impl Api {
-    // The native package places the pinned pair next to the daemon. Standalone
-    // builds and machines unable to load that pair use the OS implementation.
-    // Never retry a failed process launch or mix HPCONs between implementations.
-    fn bundled() -> Option<Self> {
-        let dir = std::env::current_exe().ok()?.parent()?.to_owned();
-        if !dir.join("OpenConsole.exe").is_file() {
-            return None;
+    // The package owns both the API and console host. Always resolve the DLL
+    // by its full sibling path, irrespective of the working directory or PATH.
+    fn bundled() -> io::Result<Self> {
+        let dir = std::env::current_exe()?.with_file_name("conpty.dll");
+        Self::load(&dir)
+    }
+
+    fn load(path: &std::path::Path) -> io::Result<Self> {
+        for file in ["conpty.dll", "OpenConsole.exe"] {
+            if !path.with_file_name(file).is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Bundled ConPTY missing {file} beside the daemon"),
+                ));
+            }
         }
-        let dll = wide(dir.join("conpty.dll").as_os_str()).ok()?;
+        let dll = wide(path.as_os_str())?;
         unsafe {
             let h = LoadLibraryExW(
                 dll.as_ptr(),
@@ -80,28 +92,36 @@ impl Api {
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
             );
             if h.is_null() {
-                return None;
+                return Err(io::Error::other(format!(
+                    "Cannot load bundled conpty.dll: {}",
+                    io::Error::last_os_error()
+                )));
             }
             let library = Library(h);
             // Signatures from the package's inc/conpty.h. Keep its module
             // reference until after the final ConptyClosePseudoConsole.
-            Some(Self {
-                create: std::mem::transmute::<_, Create>(GetProcAddress(
-                    h,
-                    c"ConptyCreatePseudoConsole".as_ptr().cast(),
-                )?),
-                resize: std::mem::transmute::<_, Resize>(GetProcAddress(
-                    h,
-                    c"ConptyResizePseudoConsole".as_ptr().cast(),
-                )?),
-                close: std::mem::transmute::<_, Close>(GetProcAddress(
-                    h,
-                    c"ConptyClosePseudoConsole".as_ptr().cast(),
-                )?),
-                _library: Some(library),
+            let missing = || io::Error::other("Bundled conpty.dll is missing required API exports");
+            Ok(Self {
+                create: std::mem::transmute::<_, Create>(
+                    GetProcAddress(h, c"ConptyCreatePseudoConsole".as_ptr().cast())
+                        .ok_or_else(missing)?,
+                ),
+                resize: std::mem::transmute::<_, Resize>(
+                    GetProcAddress(h, c"ConptyResizePseudoConsole".as_ptr().cast())
+                        .ok_or_else(missing)?,
+                ),
+                close: std::mem::transmute::<_, Close>(
+                    GetProcAddress(h, c"ConptyClosePseudoConsole".as_ptr().cast())
+                        .ok_or_else(missing)?,
+                ),
+                _library: library,
             })
         }
     }
+}
+
+pub(crate) fn check_runtime() -> io::Result<()> {
+    Api::bundled().map(drop)
 }
 
 struct Console(Api, HPCON);
@@ -409,12 +429,7 @@ fn run(
     };
     let (input, writer) = pipe()?;
     let (mut reader, output) = pipe()?;
-    let api = Api::bundled().unwrap_or(Api {
-        create: CreatePseudoConsole,
-        resize: ResizePseudoConsole,
-        close: ClosePseudoConsole,
-        _library: None,
-    });
+    let api = Api::bundled()?;
     let mut hpc = 0;
     hresult(unsafe {
         (api.create)(
@@ -539,8 +554,7 @@ fn run(
     let failed_write = write.is_finished();
     drop(tx);
     drop(job);
-    // Leave the drain running through ClosePseudoConsole, including on systems
-    // where close waits for the last bytes of the final frame to be consumed.
+    // Keep draining until ConptyClosePseudoConsole has flushed its final frame.
     drop(console);
     unsafe {
         WaitForSingleObject(process.as_raw_handle(), 2000);

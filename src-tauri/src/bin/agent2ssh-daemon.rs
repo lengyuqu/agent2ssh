@@ -1878,7 +1878,9 @@ async fn health() -> Json<serde_json::Value> {
         // stop path can compare before it asks for a shutdown (K14).
         "config_dir": serving_config_dir(),
     });
-    if local_pty::AVAILABLE {
+    if let Err(problem) = local_pty::availability() {
+        response["local_terminal_problem"] = problem.into();
+    } else {
         response["capabilities"]
             .as_array_mut()
             .unwrap()
@@ -8960,8 +8962,8 @@ async fn local_terminal_attach(
     }
     check_daemon_scope(&auth.scope, &params.host, &[], "terminal")
         .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
-    if !local_pty::AVAILABLE {
-        return Err(err(StatusCode::NOT_IMPLEMENTED, local_pty::UNAVAILABLE));
+    if let Err(problem) = local_pty::availability() {
+        return Err(err(StatusCode::NOT_IMPLEMENTED, problem));
     }
     let source = source_from_env("daemon_local_terminal");
     reject_if_gate_paused(&source, &params.host, "terminal")?;

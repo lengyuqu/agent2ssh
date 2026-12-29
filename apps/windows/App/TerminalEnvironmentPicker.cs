@@ -155,6 +155,7 @@ public sealed partial class MainWindow
                 var catalog = await source.TerminalEnvironments(source.DiscoveryInstanceId, budget.Token);
                 if (lifetime.IsCancellationRequested) return;
                 if (!Current()) { notice.Text = "服务或原窗格已变化，请关闭后重新选择。"; return; }
+                int diagnostic = 0;
                 foreach (var entry in catalog)
                 {
                     var problem = entry.TerminalDisabledReason;
@@ -168,7 +169,8 @@ public sealed partial class MainWindow
                             Text = problem == null ? label : $"{label}\n不可用 · {problem}", TextWrapping = TextWrapping.Wrap
                         }
                     };
-                    AutomationProperties.SetAutomationId(item, "TerminalEnvironment-" + entry.Id);
+                    AutomationProperties.SetAutomationId(item, entry.Valid ? "TerminalEnvironment-" + entry.Id :
+                        $"TerminalEnvironmentDiagnostic-{++diagnostic}");
                     AutomationProperties.SetName(item, label);
                     if (problem != null) AutomationProperties.SetHelpText(item, problem);
                     rows.Items.Add(item);

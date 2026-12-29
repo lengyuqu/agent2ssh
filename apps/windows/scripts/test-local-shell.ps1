@@ -1,7 +1,7 @@
 #requires -Version 7.3
 # Run in a separate pwsh process on an interactive desktop.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [switch]$SshRegression, [switch]$PeerTransfer)
+param([Parameter(Mandatory)][string]$Package, [switch]$SshRegression, [switch]$PeerTransfer, [switch]$Named)
 $ErrorActionPreference = 'Stop'
 $pkg = (Resolve-Path -LiteralPath $Package).Path
 $cli = Join-Path $pkg 'tools/agent2ssh.exe'
@@ -20,6 +20,32 @@ try {
     $view.UseShellExecute = $false
     foreach ($arg in '-NoProfile','-File',"$PSScriptRoot/test-view.ps1",'-Package',$pkg,'-LocalShellFixture') {
         $view.ArgumentList.Add($arg)
+    }
+    if ($Named) {
+        $view.ArgumentList.Add('-NamedShellFixture')
+        $cwd = (New-Item -ItemType Directory -Path "$dir/工作 目录").FullName
+        @"
+[[environment]]
+id = 'alpha'
+base = 'cmd'
+cwd = '$cwd'
+prelude = 'echo init >> count'
+[environment.env]
+A2S_SLOT = 'first'
+[[environment]]
+id = 'alpha'
+base = 'pwsh'
+[[environment]]
+id = 'beta'
+base = 'cmd'
+cwd = '$cwd'
+[environment.env]
+A2S_SLOT = 'second'
+[[environment]]
+id = 'broken'
+base = 'cmd'
+cwd = '$cwd/missing'
+"@ | Set-Content -Encoding utf8 -LiteralPath "$dir/environments.toml"
     }
     $view.Environment['AGENT2SSH_CONFIG_DIR'] = $dir
     $view.Environment['AGENT2SSH_DAEMON_ADDR'] = $addr
