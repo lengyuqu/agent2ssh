@@ -121,6 +121,7 @@ public sealed partial class MainWindow
                 OpenLocalShell(alwaysNew: true);
             };
             NewTerminalMenu.Items.Add(local);
+            NewTerminalMenu.Items.Add(EnvironmentMenuEntry("新建本机环境终端…", "NewTerminalEnvironment", menuSource));
             NewTerminalMenu.Items.Add(new MenuFlyoutSeparator());
         }
         if (currentPane is { RegisteredTarget: not null } registered)
@@ -134,6 +135,17 @@ public sealed partial class MainWindow
             AutomationProperties.SetAutomationId(currentItem, "NewTerminalCurrentHost");
             currentItem.Click += async (_, _) => await OpenAnotherRegisteredPane(registered, split: false);
             NewTerminalMenu.Items.Add(currentItem);
+            NewTerminalMenu.Items.Add(new MenuFlyoutSeparator());
+        }
+        else if (currentPane is { IsShell: true, Session.Alias: not "local" } shell)
+        {
+            var another = new MenuFlyoutItem
+            {
+                Text = $"新开 {shell.Session.Alias} 进程", IsEnabled = canOpen && shell.Source == client
+            };
+            AutomationProperties.SetAutomationId(another, "NewTerminalCurrentEnvironment");
+            another.Click += (_, _) => ReopenLocalShell(shell);
+            NewTerminalMenu.Items.Add(another);
             NewTerminalMenu.Items.Add(new MenuFlyoutSeparator());
         }
         else if (currentPane is { Host: not null } tab &&
@@ -215,7 +227,7 @@ public sealed partial class MainWindow
                 _ = OpenAnotherRegisteredPane(tab, split: false);
                 return;
             }
-            if (tab.IsShell) { if (tab.Source == client) OpenLocalShell(alwaysNew: true); return; }
+            if (tab.IsShell) { ReopenLocalShell(tab); return; }
             // Use the current saved profile if the host changed since opening.
             var profile = inventory?.Hosts.FirstOrDefault(host => host.Name == tab.Host?.Name);
             if (profile != null)
@@ -264,7 +276,8 @@ public sealed partial class MainWindow
     }
 
     private void MountTerminalPane(DaemonClient source, HostEntry? profile, TerminalPane? split = null, bool right = false,
-        TopologyHostBinding? topologyRoute = null, Guid? topologyInstance = null, RegisteredTerminalTarget? registered = null)
+        TopologyHostBinding? topologyRoute = null, Guid? topologyInstance = null, RegisteredTerminalTarget? registered = null,
+        string localEnvironment = "local")
     {
         if (split != null && (split.Source != source || split != currentPane || !Panes.Contains(split)))
             throw new InvalidOperationException("原窗格或服务已变化，请重新选择分屏目标。");
@@ -277,7 +290,7 @@ public sealed partial class MainWindow
             var py = Math.Max(1u, cellHeightPx);
             vt.Resize(columns, rows, px, py);
             var session = profile == null
-                ? new PtySession("local", vt, columns, rows, TerminalKind.LocalShell, source.DiscoveryInstanceId)
+                ? new PtySession(localEnvironment, vt, columns, rows, TerminalKind.LocalShell, source.DiscoveryInstanceId)
                 : new PtySession(profile.Name, vt, columns, rows);
             var group = split?.Group ?? new TerminalTabGroup(CreateTerminalTab(), source, registered);
             var sameHost = Panes.Where(tab => tab.Source == source && tab.Session.Kind == session.Kind && tab.Session.Alias == session.Alias &&
@@ -365,6 +378,9 @@ public sealed partial class MainWindow
             WarnTab(tab, status switch
             {
                 HttpStatusCode.Conflict when tab.IsShell => "本机服务实例已变化，请刷新后新建 Shell 进程。",
+                HttpStatusCode.BadRequest or HttpStatusCode.NotFound or HttpStatusCode.PreconditionFailed
+                    when tab.IsShell && tab.Session.Alias != "local" =>
+                        $"无法打开环境 {tab.Session.Alias}，请刷新环境清单后重选。",
                 HttpStatusCode.NotFound when tab.IsShell => DaemonClient.LocalUnsupported,
                 HttpStatusCode.Conflict when !tab.IsLocal => RegisteredTerminalTarget.Changed,
                 HttpStatusCode.PreconditionFailed or HttpStatusCode.NotFound when !tab.IsLocal =>
@@ -457,7 +473,7 @@ public sealed partial class MainWindow
     private void SyncTerminalControls()
     {
         bool offline = currentPane == null;
-        ExecuteButton.IsEnabled = currentPane is not { IsShell: true };
+        ExecuteButton.IsEnabled = currentPane is not { IsShell: true } || currentPane.Session.Writable && currentPane.Source == client;
         TerminalLayoutHost.Visibility = TerminalContentVisible ? Visibility.Visible : Visibility.Collapsed;
         FootStatus.Visibility = TerminalContentVisible && AttentionBar.Visibility != Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
@@ -554,6 +570,7 @@ public sealed partial class MainWindow
                 tab.PreviousState = state;
                 if (tab.IsLocal && tab.Host != null && tab.Source == client && state is (PtyState.Connected or PtyState.Streaming))
                     RememberRecentHost(tab.Source, tab.Host);
+                if (tab.IsShell && tab.Source == client && tab.Session.Writable) RememberLocalEnvironment(tab);
                 if (state == PtyState.Closed)
                 {
                     tab.Files.Remote.Reading?.Cancel();
@@ -572,6 +589,7 @@ public sealed partial class MainWindow
                     UpdateActivity();
                     SyncFiles();
                 }
+                else if (state == PtyState.Closed && currentPane is { IsShell: true }) SyncFiles();
                 UpdateOpenHost();
             }
             var received = tab.Session.Received;

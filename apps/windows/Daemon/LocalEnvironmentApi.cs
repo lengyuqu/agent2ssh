@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.IO;
 using System.Diagnostics;
 using System.Text;
 using System.Net.Http;
@@ -22,8 +23,20 @@ internal sealed record LocalEnvironment(
     [property: JsonPropertyName("env_count")] int EnvCount,
     string Source,
     bool Valid,
-    string? Problem)
+    string? Problem,
+    bool? Available = null,
+    [property: JsonPropertyName("availability_problem")] string? AvailabilityProblem = null,
+    [property: JsonPropertyName("terminal_available")] bool? TerminalAvailable = null,
+    [property: JsonPropertyName("terminal_problem")] string? TerminalProblem = null)
 {
+    // Exec validity and PTY availability are independent. Missing L2 fields
+    // from an older daemon must never enable a named terminal.
+    internal string? TerminalDisabledReason =>
+        !Valid || Available != true || TerminalAvailable != true
+            ? new[] { TerminalProblem, AvailabilityProblem, Problem }.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p))
+                ?? "当前服务未确认该环境可用于交互终端"
+            : !LocalTerminalCatalog.IsNamedId(Id) ? "环境标识无效" : null;
+
     internal bool Builtin => string.Equals(Source, "builtin", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The label shown in the target picker.</summary>
@@ -35,6 +48,54 @@ internal sealed record LocalEnvironment(
     internal string Unusable => Valid ? "" : Problem ?? "定义无效";
 
     public override string ToString() => Label;
+}
+
+// Deliberately stores neither input nor the shell's environment. A previous
+// session is only an offline, explicit reopen action within the same service.
+internal sealed record LocalShellBookmark(string ConfigDirectory, Guid Instance, string Id)
+{
+    internal bool SameDirectory(DaemonClient? source) => source != null && LocalTerminalCatalog.IsNamedId(Id) &&
+        string.Equals(ConfigDirectory, source.BackupConfigDirectory, StringComparison.OrdinalIgnoreCase);
+
+    internal bool Matches(DaemonClient? source) => SameDirectory(source) && Instance != Guid.Empty &&
+        Instance == source?.DiscoveryInstanceId;
+}
+
+internal static class LocalTerminalCatalog
+{
+    // Match Windows built-ins, user definition IDs and exact daemon-provided
+    // WSL distribution IDs. Never turn an exec-only container into a shell.
+    internal static bool IsNamedId(string? id)
+    {
+        if (id == null || !id.StartsWith("local:", StringComparison.Ordinal)) return false;
+        string suffix = id[6..];
+        if (suffix.StartsWith("wsl:", StringComparison.Ordinal))
+        {
+            string distro = suffix[4..];
+            return distro.Length > 0 && distro.Trim() == distro && !distro.Contains(':') && !distro.Any(char.IsControl);
+        }
+        return suffix.Length is >= 1 and <= 32 && suffix[0] is not ('-' or '_') &&
+            suffix.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_') &&
+            suffix is not ("local" or "default" or "zsh" or "bash" or "sh" or "dash" or "powershell" or "vsdev"
+                or "docker" or "apple" or "wslc" or "kubernetes");
+    }
+
+    internal static LocalEnvironment[] Choices(LocalEnvironment[] rows) => rows
+        .Where(row => row.Id != "local")
+        .GroupBy(row => row.Id, StringComparer.Ordinal)
+        .Select(group => group.Count() == 1 ? group.First() :
+            group.First() with { TerminalAvailable = false, TerminalProblem = "环境标识重复，请刷新或修正配置" })
+        .OrderByDescending(row => row.Builtin)
+        .ThenBy(row => row.Id, StringComparer.Ordinal).ToArray();
+
+    internal static LocalEnvironment Require(LocalEnvironment[] rows, string id)
+    {
+        var row = rows.FirstOrDefault(r => r.Id == id)
+            ?? throw new InvalidDataException($"环境 {id} 已删除或更名，请重新选择。");
+        if (row.TerminalDisabledReason is { } problem)
+            throw new InvalidDataException($"环境 {id} 无法启动 · {problem}");
+        return row;
+    }
 }
 
 /// <summary>The route wraps the array in an object, so this is the envelope it returns.</summary>

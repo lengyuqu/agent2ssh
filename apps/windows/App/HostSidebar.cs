@@ -215,7 +215,7 @@ public sealed partial class MainWindow
                         not null when sortOrder.UsesStatus() => " · 未保持连接",
                         _ => ""
                     };
-                    string detail = (host.Name is "local" or "本机" ? "SSH · " : "") + host.Address + state;
+                    string detail = (host.Name is "local" or "本机" || host.Name.StartsWith("local:", StringComparison.Ordinal) ? "SSH · " : "") + host.Address + state;
                     var item = new Item(host, detail, HostAttributes.Display(host, fields)) { Connection = retained };
                     HostList.Items.Add(item);
                     if (batchMode)

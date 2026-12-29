@@ -265,7 +265,10 @@ public sealed partial class MainWindow
             }
         }
         if (currentPane is not { IsLocal: false })
+        {
             list.Add(new PaletteEntry("local-shell", "本机 · 新建 Shell 进程", LocalShellHint(), "终端", "本机 shell local terminal"));
+            list.Add(new PaletteEntry("local-environment", "本机 · 选择交互环境…", EnvironmentHint(), "终端", "本机 命名环境 PowerShell cmd WSL Git Bash Visual Studio local environment terminal"));
+        }
         foreach (var host in paletteHosts.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase))
             list.AddRange(CommandPaletteModel.HostEntries(host));
         foreach (var group in tabs)
@@ -308,6 +311,7 @@ public sealed partial class MainWindow
             return;
         }
         string id = entry.Id;
+        if (id == "local-environment") { ClosePalette(); _ = ChooseEnvironment(client); return; }
         if (id == "local-shell") { ClosePalette(); OpenLocalShell(alwaysNew: true); return; }
         if (id.StartsWith(CommandPaletteModel.ToolPrefix, StringComparison.Ordinal))
         {

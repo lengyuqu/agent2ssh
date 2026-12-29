@@ -134,11 +134,13 @@ public sealed partial class MainWindow
         PaintRecordings();
         try
         {
-            var content = await source.Recording(chosen.Id, CancellationToken.None);
-            if (closed) return;
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            await source.VerifyTerminalWorkspace(budget.Token);
+            var content = await source.Recording(chosen.Id, budget.Token);
+            if (closed || client != source || content.Info.Id != chosen.Id) return;
             // A replay window per recording: closing it must not disturb the console.
             new RecordingWindow(content.Info, content.Content).Activate();
-            recordingNotice = $"已打开回放 · {chosen.Host}";
+            recordingNotice = $"已打开回放 · {chosen.Target}";
         }
         catch (Exception ex) { recordingNotice = $"打开回放失败 · {ex.Message}"; }
         finally
@@ -159,12 +161,12 @@ public sealed partial class MainWindow
         PaintRecordings();
         try
         {
-            await ConfirmManagement($"删除录制 {chosen.Host}？", "删除",
+            await ConfirmManagement($"删除录制 {chosen.Target}？", "删除",
                 chosen.Detail + Environment.NewLine + "录制文件会被删除，无法恢复。",
                 async () =>
                 {
                     await source.DeleteRecording(chosen.Id, CancellationToken.None);
-                    recordingNotice = $"已删除 {chosen.Host} 的录制";
+                    recordingNotice = $"已删除 {chosen.Target} 的录制";
                     recordings = await source.Recordings(CancellationToken.None);
                 }, CancellationToken.None);
         }
