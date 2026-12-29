@@ -8949,7 +8949,7 @@ async fn local_terminal_attach(
     let failed = state.clone();
     let failure_source = source.clone();
     Ok(ws
-        .on_failed_upgrade(move |failure| {
+        .on_failed_upgrade(move |failure: axum::Error| {
             tokio::spawn(async move {
                 failed.limiter.lock().await.unregister_session(&id);
                 agent2ssh::store::append_terminal_open_audit(
