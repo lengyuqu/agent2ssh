@@ -26,7 +26,7 @@ function Start-OfflinePreview($Process) {
         if ($Process.HasExited) { throw "Early exit: $($Process.ExitCode)" }
         if ($Process.MainWindowHandle -ne [IntPtr]::Zero) {
             $window = [System.Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
-            $menu = Find-Control $window 'PageMenu'
+            $menu = Find-Control $window 'TopMenuTerminal'
             if ($menu -and (Find-Control $window 'WorkspaceWelcomeTitle')) {
                 if (Find-Control $window 'OfflineDemoLabel') { throw 'Offline demo was opened at startup' }
                 $menu.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()

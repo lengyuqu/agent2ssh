@@ -395,7 +395,7 @@ try {
     Wait-For { (Label WorkspaceWelcomeTitle) } 'WinUI did not initialize'
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
     Show-Foreground
-    Invoke-Control PageMenu
+    Invoke-Control TopMenuTerminal
     Invoke-Control OpenOfflineDemo
     # Maximize completes asynchronously. Confirm the terminal is actually
     # focused before sending one Ctrl+F, without repeating the chord.

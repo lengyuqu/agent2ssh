@@ -114,7 +114,7 @@ function Invoke-Toggle([string]$id) {
 function Get-Events { (Get-Control Bytes).Current.HelpText }
 
 function Open-TestOfflineDemo {
-    Invoke-Button PageMenu
+    Invoke-Button TopMenuTerminal
     Invoke-Button OpenOfflineDemo
     Wait-Review {
         (Get-Control OfflineDemoLabel) -and (Get-Label PreviewStatus) -like '*回读成功*'
@@ -285,7 +285,7 @@ function Read-PtyId([string]$alias) {
             (Get-Control CredentialsRefresh) -or (Get-Control RegisteredHubRefresh)
     } "No workbench surface for $alias"
     if (!(Get-Control SessionInfo)) {
-        Invoke-Button PageMenu
+        Invoke-Button TopMenuNav
         Invoke-Button MenuActivityEvents
     }
     Wait-Review { (Get-Label SessionInfo) -like "$alias*已收到远端输出*PTY  *" } "$alias connected"
