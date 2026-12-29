@@ -4,12 +4,13 @@ use agent2ssh::embedded_ssh::{TerminalCommand, TerminalEvent};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 
-// The independently buildable shared core must not advertise a missing PTY.
-// Integration replaces only this adapter with cfg-gated unix/windows modules.
+#[cfg(unix)]
+#[path = "local_pty/unix.rs"]
+mod platform;
+
+#[cfg(not(unix))]
 mod platform {
     use super::*;
-
-    pub(super) const AVAILABLE: bool = false;
 
     pub(super) fn spawn(
         _: PathBuf,
@@ -26,7 +27,7 @@ mod platform {
     }
 }
 
-pub(super) const AVAILABLE: bool = platform::AVAILABLE;
+pub(super) const AVAILABLE: bool = cfg!(unix);
 pub(super) const UNAVAILABLE: &str = "This daemon does not support interactive local terminals";
 
 pub(super) struct Plan {
