@@ -127,9 +127,11 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     private var selectionDrag = false
     private var remoteDrag = false
     private var scrollRemainder: CGFloat = 0
+    private var magnification = TerminalMagnification()
 
     /// Font size and color palette follow AppearancePreferences (PM26) and
     /// are re-applied live without touching the SSH session or PTY contents.
+    private let appearancePreferences: AppearancePreferences
     private var metrics = TerminalMetrics(size: AppearanceLimits.defaultFontSize)
     private var palette = TerminalPalette.dark
     private var lastPixelWidth: UInt32 = 0
@@ -147,8 +149,19 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     override var isOpaque: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    override init(frame: NSRect) {
+    override convenience init(frame: NSRect) {
+        self.init(frame: frame, appearancePreferences: .shared)
+    }
+
+    init(frame: NSRect, appearancePreferences: AppearancePreferences) {
+        self.appearancePreferences = appearancePreferences
         super.init(frame: frame)
+        let pinch = NSMagnificationGestureRecognizer(target: self, action: #selector(handleMagnification))
+        pinch.delaysPrimaryMouseButtonEvents = false
+        pinch.delaysSecondaryMouseButtonEvents = false
+        pinch.delaysOtherMouseButtonEvents = false
+        pinch.delaysKeyEvents = false
+        addGestureRecognizer(pinch)
         clipsToBounds = true
         setAccessibilityElement(true)
         setAccessibilityRole(.textArea)
@@ -157,7 +170,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         NotificationCenter.default.addObserver(self, selector: #selector(focusOrSourceChanged),
             name: NSTextInputContext.keyboardSelectionDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appearanceDidChange),
-            name: .appearancePreferencesChanged, object: nil)
+            name: .appearancePreferencesChanged, object: appearancePreferences)
         NotificationCenter.default.addObserver(self, selector: #selector(clipboardWindowResigned),
             name: NSApplication.didResignActiveNotification, object: nil)
         applyAppearance()
@@ -177,7 +190,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     /// recomputes the grid and lets the existing WS resize path notify the
     /// remote PTY; the SSH connection and shell are untouched.
     private func applyAppearance() {
-        let prefs = AppearancePreferences.shared
+        let prefs = appearancePreferences
         let nextPalette = prefs.palette()
         if palette != nextPalette {
             palette = nextPalette
@@ -188,7 +201,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func updateMetrics() {
-        let prefs = AppearancePreferences.shared
+        let prefs = appearancePreferences
         let scale = window?.backingScaleFactor ?? 1
         guard metrics.size != prefs.terminalFontSize || metrics.fontID != prefs.terminalFontID ||
               metrics.scale != scale else { return }
@@ -390,6 +403,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        magnification = TerminalMagnification()
         clipboardWindowResigned()
         updateMetrics()
         let center = NotificationCenter.default
@@ -417,6 +431,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
+        magnification = TerminalMagnification()
         terminal.discardClipboardOSC()
         if hasMarkedText() { inputContext?.discardMarkedText() }
         unmarkText()
@@ -432,6 +447,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     @objc private func windowDidResignKey() {
+        magnification = TerminalMagnification()
         clipboardWindowResigned()
         focusOrSourceChanged()
     }
@@ -564,6 +580,38 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
             timestamp: UInt64(event.timestamp * 1_000_000_000),
             repeatInterval: UInt64(NSEvent.doubleClickInterval * 1_000_000_000))
         refresh()
+    }
+
+    var canZoomTerminal: Bool {
+        isFocused && !isHiddenOrHasHiddenAncestor && window?.attachedSheet == nil && !isComposing
+    }
+
+    @discardableResult
+    func zoomTerminal(_ action: TerminalZoomAction) -> Bool {
+        guard canZoomTerminal else { return false }
+        magnification = TerminalMagnification()
+        appearancePreferences.applyTerminalZoom(action)
+        return true
+    }
+
+    @objc private func handleMagnification(_ gesture: NSMagnificationGestureRecognizer) {
+        applyTerminalMagnification(gesture.magnification, state: gesture.state)
+    }
+
+    func applyTerminalMagnification(_ value: CGFloat, state: NSGestureRecognizer.State) {
+        guard canZoomTerminal else {
+            magnification = TerminalMagnification()
+            return
+        }
+        let size = appearancePreferences.terminalFontSize
+        if let next = magnification.fontSize(for: value, state: state, currentSize: size) {
+            appearancePreferences.setTerminalFontSize(next)
+        }
+    }
+
+    private func handleTerminalZoomKey(_ event: NSEvent) -> Bool {
+        guard let action = TerminalZoomAction(keyEvent: event) else { return false }
+        return zoomTerminal(action)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -741,7 +789,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     var isComposing: Bool { hasMarkedText() }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if searchHistory(with: event) { return true }
+        if handleTerminalZoomKey(event) || searchHistory(with: event) { return true }
         guard window?.firstResponder === self,
               event.modifierFlags.intersection([.command, .shift, .control, .option]) == .command else {
             return super.performKeyEquivalent(with: event)
@@ -764,7 +812,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyDown(with event: NSEvent) {
-        if searchHistory(with: event) { return }
+        if handleTerminalZoomKey(event) || searchHistory(with: event) { return }
         keyEvent = event
         interpretingComposition = hasMarkedText()
         defer {

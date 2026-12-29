@@ -442,6 +442,14 @@ final class AppearancePreferences {
         return clamped
     }
 
+    func applyTerminalZoom(_ action: TerminalZoomAction) {
+        switch action {
+        case .increase: setTerminalFontSize(terminalFontSize + 1)
+        case .decrease: setTerminalFontSize(terminalFontSize - 1)
+        case .reset: setTerminalFontSize(AppearanceLimits.defaultFontSize)
+        }
+    }
+
     func restoreDefaults() {
         language = .system
         theme = .system
