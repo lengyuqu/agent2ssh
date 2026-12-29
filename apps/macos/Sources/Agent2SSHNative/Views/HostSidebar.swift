@@ -621,7 +621,7 @@ struct HostSidebar: View {
                                                            attributeFilter: filter,
                                                            foldedGroups: foldedGroups) {
                             ForEach(section.hosts) { host in
-                                hostRow(host, in: section.hosts, focusedTerminal: focusedTerminal)
+                                hostRow(host, focusedTerminal: focusedTerminal)
                                     .id(host.name)
                                     // In selection mode a double click must not
                                     // connect: the user is picking hosts, and a
@@ -700,7 +700,7 @@ struct HostSidebar: View {
         return session
     }
 
-    private func hostRow(_ host: Host, in section: [Host], focusedTerminal: TerminalSession?) -> some View {
+    private func hostRow(_ host: Host, focusedTerminal: TerminalSession?) -> some View {
         let sessions = workspace.tabs.sessions.filter { $0.matches(host) }
         let retained = workspace.connections.first { $0.host == host.name }
         let presentation = HostSidebarRowPresentation(
@@ -744,7 +744,7 @@ struct HostSidebar: View {
             .accessibilityIdentifier("host-row-\(host.name)")
             .accessibilityHint(presentation.interactionHint)
             .accessibilityAction(.default) {
-                if selecting { toggle(host, in: section) } else { workspace.selected = host.name }
+                if selecting { toggle(host) } else { workspace.selected = host.name }
             }
             .accessibilityAction(named: Text(L("打开终端"))) { open(host.name, false) }
             if !selecting {

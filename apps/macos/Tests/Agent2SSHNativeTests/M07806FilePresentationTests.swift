@@ -64,7 +64,10 @@ struct M07806FilePresentationTests {
                 cell.layoutSubtreeIfNeeded()
                 let text = stack.arrangedSubviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden }
                 let last = try #require(text.last)
-                let right = cell.convert(last.bounds, from: last).maxX
+                // NSTextField's frame extends past the trailing alignment
+                // anchor to leave room for its text cell inset.
+                let aligned = last.alignmentRect(forFrame: last.frame)
+                let right = cell.convert(aligned, from: stack).maxX
                 #expect(abs(right - (width - 6)) <= 1)
                 let size = try #require(text.dropFirst().first)
                 positions.append(size.frame.maxX)

@@ -1194,9 +1194,11 @@ struct MainWindow: View {
                     onServicePresentationChange: { servicePickerOpen = $0 })
             .frame(width: max(240, min(320, layout.profile.width)))
             .frame(maxHeight: .infinity)
-            .background(NativeAppColors.chrome)
-            .overlay(alignment: .trailing) { Divider() }
-            .shadow(radius: 12, x: 4)
+            .background {
+                Rectangle().fill(NativeAppColors.chrome)
+                    .shadow(color: .black.opacity(0.16), radius: 12, x: 4)
+            }
+            .overlay(alignment: .trailing) { NativeAppColors.line.frame(width: 1).allowsHitTesting(false) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("sidebar-overlay")
             .overlay(alignment: .topTrailing) {
@@ -1284,9 +1286,11 @@ struct MainWindow: View {
                            locateJob: locateInspectorTask)
             .frame(width: inspectorWidth)
             .frame(maxHeight: .infinity)
-            .background(NativeAppColors.raised)
-            .overlay(alignment: .leading) { Divider() }
-            .shadow(radius: approvalDocked ? 0 : 12, x: -4)
+            .background {
+                NativeAppColors.raised
+                    .shadow(color: .black.opacity(approvalDocked ? 0 : 0.16), radius: 12, x: -4)
+            }
+            .overlay(alignment: .leading) { NativeAppColors.line.frame(width: 1).allowsHitTesting(false) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(approvalDocked ? "approval-dock" : "approval-overlay")
     }
