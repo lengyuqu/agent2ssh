@@ -524,3 +524,35 @@ fn setup_cancellation_rejects_early_writes_and_reaps_children() {
         assert_gone(job);
     }
 }
+
+// Queue the writes before releasing the prelude. Even a successful startup
+// must not turn these into user commands (or ACKs) after Connected.
+#[test]
+fn startup_never_replays_queued_input_after_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let sh = named(launch(
+        "sh",
+        dir.path(),
+        "while [ ! -f ready ]; do sleep 0.01; done",
+    ));
+    let mut results = Vec::new();
+    for _ in 0..32 {
+        let (ack, result) = tokio::sync::oneshot::channel();
+        sh.tx
+            .send(TerminalCommand::InputWithAck(
+                b"touch raced\n".to_vec(),
+                ack,
+            ))
+            .unwrap();
+        results.push(result);
+    }
+    std::fs::write(dir.path().join("ready"), "").unwrap();
+    connected(&sh);
+    for mut result in results {
+        assert!(matches!(result.try_recv(), Ok(Err(_))));
+    }
+    sh.send("printf 'USER:%s!\\n' ready; exit\n");
+    sh.until("USER:ready!");
+    closed(sh.rx);
+    assert!(!dir.path().join("raced").exists());
+}
