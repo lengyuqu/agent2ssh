@@ -10,6 +10,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 
 ### Native desktop
 - The macOS native client now reports 0.7.7. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.
+- macOS 0.7.7 scopes system menus to the active window and adds named tab switching, terminal pinch and keyboard zoom, separate window placement for four tools, Dock and status menus, Finder reveal for local selections, and keyboard navigation in Settings.
 - macOS 0.7.6 keeps the original service and target visible across approvals, command results, background tasks and related audit searches. Copyable references omit commands and output. The inspector can locate a task by its exact ID, and audit searches can restore the previous filters.
 - macOS 0.7.5 adds per-pane folder history, endpoint swapping, drag confirmation and searchable file editors. Overwrite review distinguishes matching contents from matching metadata. Directory previews show conflict decisions and destination names, and transfer details can filter and locate problems.
 - macOS 0.7.4 groups primary navigation in a left rail, moves service selection into the host list and combines terminal tabs with the title toolbar. A shared inspector shows approvals and read-only task details. The status bar links to transfers, tasks and layout controls. New layouts start with the file and review panels collapsed.
