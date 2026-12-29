@@ -177,6 +177,18 @@ fn exited(child: &mut Child) -> io::Result<bool> {
 
 fn terminate_session(child: &mut Child) {
     let leader = child.id() as libc::pid_t;
+    // Give an interactive shell a chance to flush history and hang up jobs.
+    // Do not wait indefinitely for shells that trap or ignore SIGHUP.
+    if matches!(exited(child), Ok(false)) {
+        // SAFETY: the child is still owned and in its own session.
+        unsafe {
+            libc::kill(leader, libc::SIGHUP);
+        }
+        let end = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < end && matches!(exited(child), Ok(false)) {
+            std::thread::sleep(TICK);
+        }
+    }
     // SAFETY: setsid succeeded before exec. Negative pid addresses this
     // shell's group only. Interactive job control creates additional groups;
     // signal only processes whose kernel session still matches this leader.
@@ -242,14 +254,29 @@ fn pump(
     let mut written = 0;
     let mut last_write = Instant::now();
     let mut buffer = [0; 16384];
+    let mut next_check = Instant::now() + Duration::from_millis(100);
+    let mut drain_until = None;
     let result = (|| loop {
+        // A job can outlive the shell and keep writing to the slave forever.
+        // Drain the leader's final output without tying lifetime to slave EOF.
+        let now = Instant::now();
+        if let Some(deadline) = drain_until {
+            if now >= deadline {
+                return Ok(());
+            }
+        } else if now >= next_check {
+            if exited(child)? {
+                drain_until = Some(now + Duration::from_millis(100));
+            }
+            next_check = now + Duration::from_millis(100);
+        }
         let mut progress = false;
         if pending.is_none() {
             match master.read(&mut buffer) {
                 Ok(0) => return Ok(()),
                 Ok(n) => pending = Some(TerminalEvent::Output(buffer[..n].to_vec())),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    if exited(child)? {
+                    if drain_until.is_some() {
                         return Ok(());
                     }
                 }
