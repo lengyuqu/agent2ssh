@@ -49,16 +49,69 @@ internal enum TransferTaskState
     Finished
 }
 
+/// A local shell owns the UI. Only a borrowed SSH pane owns an SFTP attachment.
+/// A configured independent route has no terminal id and uses the managed queue.
+internal sealed record ShellFilePeer(Guid Instance, Guid Revision, int OwnerView, Guid OwnerTerminal,
+    string EnvironmentId, SharedHostRoute Route, int? SshView = null, Guid? SshTerminal = null)
+{
+    internal bool Borrowed => SshTerminal != null;
+
+    internal bool OwnerMatches(Guid? instance, Guid revision, int view, Guid? terminal, string environmentId) =>
+        Instance != Guid.Empty && Instance == instance && Revision == revision && OwnerView == view &&
+        OwnerTerminal != Guid.Empty && OwnerTerminal == terminal && EnvironmentId == environmentId;
+
+    internal bool AttachmentMatches(int view, Guid? terminal, SharedHostRoute? route) =>
+        Borrowed && SshView == view && SshTerminal == terminal && terminal != OwnerTerminal &&
+        terminal != Guid.Empty && route != null && IndependentFileHostTarget.SameRoute(Route, route);
+
+    internal FileTransferBinding Borrow(string endpoint, int pid)
+    {
+        if (SshTerminal is not Guid id || id == Guid.Empty || id == OwnerTerminal ||
+            SshView == null || SshView == OwnerView)
+            throw new InvalidOperationException("缺少有效的 SSH 窗格连接");
+        return new(OwnerView, id, Route.Host.Name, endpoint, pid, this);
+    }
+}
+
+/// The panel must still display the same confirmed paths, selection and endpoint when
+/// the user confirms. Replacing a listing, even for the same path, expires a preview.
+internal sealed record ShellFileSelection(ShellFilePeer Peer, bool Upload,
+    TerminalFileListing Local, TerminalFileListing Remote, long LocalDraft, long RemoteDraft,
+    long SelectionRevision, long ListingRevision, long RemoteRevision, TerminalFileEntry[] Entries)
+{
+    internal bool Current(ShellFilePeer? peer, TerminalFileBrowser local, TerminalFileBrowser remote,
+        long selection, long listing, long remoteRevision, TerminalFileEntry[] selected) =>
+        ReferenceEquals(peer, Peer) && local.Settled && remote.Settled &&
+        LocalDraft == local.Revision && RemoteDraft == remote.Revision &&
+        Local.Path == local.Path && Remote.Path == remote.Path &&
+        ReferenceEquals(Local.Entries, local.Entries) && ReferenceEquals(Remote.Entries, remote.Entries) &&
+        SelectionRevision == selection && ListingRevision == listing && RemoteRevision == remoteRevision &&
+        Entries.Length > 0 && Entries.SequenceEqual(selected);
+
+    internal bool Unchanged(TerminalFileListing local, TerminalFileListing remote)
+    {
+        if (Local.Path != local.Path || Remote.Path != remote.Path) return false;
+        var from = Upload ? local : remote;
+        var before = Upload ? Remote : Local;
+        var after = Upload ? remote : local;
+        var names = Entries.Select(e => e.Name).ToHashSet(FileDragSnapshot.NameComparer(Upload));
+        return Entries.All(from.Entries.Contains) && names.Count == Entries.Length &&
+            before.Entries.Where(e => names.Contains(e.Name)).ToHashSet()
+                .SetEquals(after.Entries.Where(e => names.Contains(e.Name)));
+    }
+}
+
 /// <summary>Everything a file copy belongs to: the original pane, the terminal attachment on
 /// the daemon, the host alias, the daemon endpoint and its PID. A continue checks all of it,
 /// so switching tabs, splitting panes or opening another host never redirects a retry.</summary>
-internal sealed record FileTransferBinding(int PaneId, Guid TerminalId, string Host, string Endpoint, int DaemonPid)
+internal sealed record FileTransferBinding(int PaneId, Guid TerminalId, string Host, string Endpoint, int DaemonPid,
+    ShellFilePeer? Peer = null)
 {
     internal bool Matches(FileTransferBinding other) =>
         PaneId == other.PaneId && TerminalId == other.TerminalId &&
         string.Equals(Host, other.Host, StringComparison.Ordinal) &&
         string.Equals(Endpoint, other.Endpoint, StringComparison.Ordinal) &&
-        DaemonPid == other.DaemonPid;
+        DaemonPid == other.DaemonPid && ReferenceEquals(Peer, other.Peer);
 }
 
 /// <summary>One item discovered by planning a directory tree. The root itself is not included;

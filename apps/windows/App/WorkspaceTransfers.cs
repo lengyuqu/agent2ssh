@@ -22,7 +22,7 @@ public sealed partial class MainWindow
         Button Locate, Button Continue, Button Cancel, Button Verify);
 
     private TerminalPane? WorkspaceTransferPane(FileTransferBinding binding) =>
-        Panes.FirstOrDefault(pane => WorkspaceTransferModel.Owns(binding, CurrentFileBinding(pane)));
+        Panes.FirstOrDefault(pane => WorkspaceTransferModel.Owns(binding, ActiveTransferBinding(pane)));
 
     private void TrackWorkspaceTransfer(TransferTask task)
     {
@@ -177,7 +177,7 @@ public sealed partial class MainWindow
     {
         var plan = run.Plan;
         var host = run.Host as WindowManagedBatchHost;
-        string origin = host?.Origin is { } binding
+        string origin = host?.ShellOrigin is { } peer ? $"\n原本机窗格 {peer.OwnerView} · {peer.EnvironmentId} · 独立 SSH {peer.Route.Host.Name}" : host?.Origin is { } binding
             ? $"\n原窗格 {binding.PaneId} · PTY {binding.TerminalId:D}" +
                 (WorkspaceTransferPane(binding) == null ? " · 原窗格或会话已关闭" : "")
             : "";
@@ -238,7 +238,8 @@ public sealed partial class MainWindow
     }
 
     private DaemonClient? OriginalTransferDaemon(TransferTask task) => client is { } source &&
-        WorkspaceTransferModel.OnDaemon(task.Binding, source.Endpoint.ToString(), source.Pid) ? source : null;
+        WorkspaceTransferModel.OnDaemon(task.Binding, source.Endpoint.ToString(), source.Pid) &&
+        (task.Binding.Peer == null || task.Binding.Peer.Instance == source.DiscoveryInstanceId) ? source : null;
 
     private async void VerifyWorkspaceSerial(object sender, RoutedEventArgs e)
     {
