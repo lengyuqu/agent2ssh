@@ -8,7 +8,11 @@ use std::sync::mpsc::{Receiver, Sender};
 #[path = "local_pty/unix.rs"]
 mod platform;
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+#[path = "local_pty/windows.rs"]
+mod platform;
+
+#[cfg(not(any(unix, windows)))]
 mod platform {
     use super::*;
 
@@ -27,7 +31,7 @@ mod platform {
     }
 }
 
-pub(super) const AVAILABLE: bool = cfg!(unix);
+pub(super) const AVAILABLE: bool = cfg!(any(unix, windows));
 pub(super) const UNAVAILABLE: &str = "This daemon does not support interactive local terminals";
 
 pub(super) struct Plan {
