@@ -110,7 +110,9 @@ extension AppLifecycle {
                 if entry == .palette {
                     openGlobalCommandPalette()
                 } else {
-                    let request = ModuleNavigationRequest(module: .approvals, scope: ModuleNavigationScope(source))
+                    guard let mainWindow else { return }
+                    let request = ModuleNavigationRequest(module: .approvals, scope: ModuleNavigationScope(source),
+                                                          destination: mainWindow)
                     showMainWindow()
                     request.send()
                 }

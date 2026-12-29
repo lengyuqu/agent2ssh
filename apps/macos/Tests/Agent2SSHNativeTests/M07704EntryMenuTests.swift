@@ -106,6 +106,18 @@ struct M07704EntryMenuTests {
         #expect(!opened)
     }
 
+    @Test func approvalNavigationHasADestinationBeforeAppKitAssignsAKeyWindow() {
+        let destination = makeWindow()
+        let sheet = makeWindow()
+        defer { destination.close(); sheet.close() }
+        let request = ModuleNavigationRequest(module: .approvals, scope: ModuleNavigationScope(Workspace()),
+                                              destination: destination)
+        #expect(ModuleNavigationInput.blocker(source: nil, destination: request.destination) == nil)
+        destination.testSheet = sheet
+        #expect(ModuleNavigationInput.blocker(source: nil, destination: request.destination) == .sheet)
+        #expect(ModuleNavigationInput.blocker(source: nil) == .windowUnavailable)
+    }
+
     private func entry(_ title: String, in menu: NSMenu) -> NSMenuItem? {
         menu.items.first { $0.title == title }
     }
