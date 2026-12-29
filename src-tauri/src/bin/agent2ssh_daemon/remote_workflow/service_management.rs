@@ -182,7 +182,7 @@ fn trust_required() -> Failure {
           "Use HTTPS, a loopback connection, or manage credentials and environments on the service device.")
 }
 
-pub(super) fn require_bound_admin(auth: &AuthContext, headers: &HeaderMap) -> Result<(), Failure> {
+pub(crate) fn require_bound_admin(auth: &AuthContext, headers: &HeaderMap) -> Result<(), Failure> {
     require_admin(auth)?;
     if headers
         .get(INSTANCE_HEADER)

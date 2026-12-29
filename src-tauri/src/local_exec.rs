@@ -288,6 +288,15 @@ fn resolve_shell() -> ShellInfo {
     }
 }
 
+/// Resolve the default local shell without constructing a capture invocation.
+/// A path explicitly selected by the operator must not silently turn into a
+/// different executable with the same filename from the shell inventory.
+pub fn interactive_shell_program() -> Result<PathBuf> {
+    let program = shell_override().unwrap_or_else(|| PathBuf::from(resolve_shell().path));
+    crate::shell_list::executable_path(&program)
+        .ok_or_else(|| anyhow!("Local terminal shell unavailable: {}", program.display()))
+}
+
 // ── Named terminal environments ─────────────────────────────────────────────
 
 /// A local terminal environment an agent can name by host id.
