@@ -106,7 +106,7 @@ struct AppearanceSettingsView: View {
                 .labelsHidden()
                 .accessibilityIdentifier("appearance-theme")
                 NativeThemePreview(theme: prefs.theme)
-                    .frame(maxWidth: 320)
+                    .frame(maxWidth: 396)
                     .frame(height: 70)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(L("界面主题预览"))

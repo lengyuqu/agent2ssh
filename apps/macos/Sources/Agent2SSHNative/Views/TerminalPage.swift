@@ -211,7 +211,7 @@ struct TerminalPage: View {
         switch state {
         case .waitingService, .loading: accent = .secondary
         case .failed: accent = .orange
-        case .empty, .hosts: accent = .accentColor
+        case .empty, .hosts: accent = NativeAppColors.accent
         }
         return VStack(spacing: 16) {
             Image(systemName: presentation.icon)

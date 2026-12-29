@@ -294,7 +294,7 @@ struct NativeThemePreview: View {
                     .background(colors.sidebarSelection, in: RoundedRectangle(cornerRadius: 5))
             }
             .padding(8)
-            .frame(width: 94)
+            .frame(width: 112)
             .frame(maxHeight: .infinity, alignment: .center)
             .background(colors.sidebar)
             .overlay(alignment: .trailing) {
