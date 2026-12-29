@@ -166,7 +166,7 @@ struct LifecycleSettingsView: View {
 }
 
 @MainActor
-final class LifecycleStatusItem: NSObject {
+final class LifecycleStatusItem: NSObject, NSMenuDelegate {
     private weak var lifecycle: AppLifecycle?
     private var item: NSStatusItem?
 
@@ -186,8 +186,14 @@ final class LifecycleStatusItem: NSObject {
         guard let lifecycle else { return }
         withObservationTracking {
             if lifecycle.preferences.showStatusItem {
-                if item == nil { item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength) }
-                configure(lifecycle.workspace)
+                if item == nil {
+                    let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                    let menu = NSMenu()
+                    menu.delegate = self
+                    statusItem.menu = menu
+                    item = statusItem
+                }
+                configure(lifecycle.lifecycleServiceStatus)
             } else if let item {
                 NSStatusBar.system.removeStatusItem(item)
                 self.item = nil
@@ -197,42 +203,18 @@ final class LifecycleStatusItem: NSObject {
         }
     }
 
-    private func configure(_ workspace: Workspace) {
-        let count = workspace.approvals.count
-        let online = workspace.available && workspace.eventStreamOnline
-        let state = online ? L("在线") : L("离线")
-        let description = "Agent2SSH · \(state) · \(L("\(count) 条待审批"))"
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        lifecycle?.populateLifecycleMenu(menu, includesQuit: true)
+    }
+
+    private func configure(_ status: LifecycleServiceStatus) {
         let button = item?.button
-        button?.image = NSImage(systemSymbolName: online ? "terminal" : "exclamationmark.triangle",
-                                accessibilityDescription: description)
+        button?.image = NSImage(systemSymbolName: status.online ? "terminal" : "exclamationmark.triangle",
+                                accessibilityDescription: status.title)
         button?.imagePosition = .imageLeading
-        button?.title = count > 0 ? String(count) : ""
-        button?.toolTip = description
-        button?.setAccessibilityLabel(description)
+        button?.title = status.pending > 0 ? String(status.pending) : ""
+        button?.toolTip = status.title
+        button?.setAccessibilityLabel(status.title)
         button?.setAccessibilityIdentifier("agent2ssh-status")
-        let menu = NSMenu()
-        menu.addItem(withTitle: description, action: nil, keyEquivalent: "")
-        menu.addItem(.separator())
-        add(L("显示主窗口"), action: #selector(show), to: menu)
-        add(L("前往待审批"), action: #selector(approvals), to: menu)
-        add(L("设置"), action: #selector(settings), to: menu)
-        menu.addItem(.separator())
-        add(L("退出 Agent2SSH"), action: #selector(quit), to: menu)
-        item?.menu = menu
     }
-
-    private func add(_ title: String, action: Selector, to menu: NSMenu) {
-        menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
-    }
-
-    @objc private func show() { lifecycle?.showMainWindow() }
-    @objc private func approvals() {
-        show()
-        lifecycle?.showApprovals?()
-    }
-    @objc private func settings() {
-        show()
-        lifecycle?.openSettings?()
-    }
-    @objc private func quit() { NSApp.terminate(nil) }
 }
