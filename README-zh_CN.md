@@ -6,7 +6,7 @@ Agent2SSH 是给自己和 Agent 共用的本地 SSH 工作台。在 macOS 或 Wi
 
 ## 日常用法
 
-在 macOS 上，双击主机栏顶部的「本机」就能打开默认 Shell，无需先添加 SSH 主机。选择命名环境可以在指定目录和环境变量下启动 Shell。在窗格内打开文件面板即可浏览此 Mac，传输时再选择 SSH 目标。审批、录屏和会话关闭行为见 [macOS 使用指南](apps/macos/README.md#本机终端)。
+在 macOS 和 Windows 上，双击主机栏顶部的「本机」就能打开默认 Shell，无需先添加 SSH 主机。选择命名环境可以在指定目录和环境变量下启动 Shell。在窗格内打开文件面板即可浏览本机，传输时再选择 SSH 目标。环境选择、审批和录屏见 [macOS 使用指南](apps/macos/README.md#本机终端) 和 [Windows 使用指南](apps/windows/README.md#本机终端)。
 
 1. 打开原生客户端，添加或导入一台 SSH 主机。按主机别名打开终端，用标签和分屏管理多个会话。SFTP 面板跟随当前窗格，复用该窗格的 SSH 连接。
 2. 让 Agent 用 MCP 的 `ssh_exec` 工具在同一主机别名上运行 `hostname`。该工具优先走本地 daemon，可以使用同一份主机配置。

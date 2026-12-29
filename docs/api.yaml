@@ -2430,6 +2430,10 @@ paths:
         The shells array is diagnostic. For interactive use, check the daemon capabilities
         and the named row's valid, available and terminal_available flags together.
         A disabled interactive row does not change one-shot execution eligibility.
+        Windows also lists exact installed WSL distribution IDs without launching them.
+        A rejected duplicate may appear next to a valid row. Only a single eligible
+        row can be launched for any given ID. A malformed definition that blocks
+        resolution makes the target unavailable.
       responses:
         "200":
           description: Built-in and user-defined environments.
@@ -2830,7 +2834,7 @@ paths:
                       `/sftp/write`. `sftp.terminal.advanced` enables advanced path and permission operations on terminal attachments.
                       `remote.workflow` enables registered remote service binding, proxied operations and terminal client byte transfers.
                       `terminal.local` enables the default local PTY.
-                      `terminal.local.environments` additionally enables named PTYs on macOS.
+                      `terminal.local.environments` additionally enables named PTYs on macOS and Windows.
                       `local-environments.shells` adds detected Shells and executable availability to `/local-environments`.
                       `exec.bound_routes` enables route checks
                       for foreground execution. `exec.tasks.bound_routes` enables the same checks
@@ -6313,11 +6317,13 @@ paths:
         Compatibility by GET /health capabilities:
         * No terminal.local: no local terminal.
         * terminal.local alone: host=local only (including Windows ConPTY).
-        * Both terminal.local and terminal.local.environments (macOS): local
+        * Both terminal.local and terminal.local.environments (macOS and Windows): local
           and exact /local-environments IDs with valid, available and
           terminal_available all true. Missing flags disable named selection.
-          Includes local:zsh, local:bash, local:sh, available local:pwsh and
-          supported custom environments. Old clients can keep using local.
+          On macOS this includes local:zsh, local:bash, local:sh and local:pwsh.
+          Windows provides local:pwsh, local:cmd, local:gitbash, local:vs,
+          local:wsl and daemon-listed local:wsl:<distribution> IDs.
+          Both support valid custom environments. Old clients can keep using local.
 
         Each open resolves a fresh launch plan. Editing or deleting a definition
         affects future opens only. Invalid selections fail before the upgrade.

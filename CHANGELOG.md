@@ -9,6 +9,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 ## [Unreleased]
 
 ### Native desktop
+- Windows can open named shells in ConPTY tabs and splits, browse local files without SSH and transfer files through a chosen SSH pane or an independent connection.
 - macOS can open named local environments in tabs and splits, preserving their working directory, variables and startup command. The file panel works without an SSH connection and can pair a local pane with an SSH destination for transfers.
 - macOS can open a local interactive shell from the host sidebar, a new tab or a split, even with no SSH profiles. The daemon advertises `terminal.local` and applies terminal input policies, auditing and optional recording to the shell.
 - The macOS native client now reports 0.7.8. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.

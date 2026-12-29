@@ -257,13 +257,18 @@ allowed_hosts = ["local", "local:zsh"]
     }
     for host in [
         "Local",
+        #[cfg(not(windows))]
         "local:vs",
+        "local:cmd:extra",
+        "local:wsl:",
+        "local:wsl:invalid:name",
         "local:docker:demo",
         "web",
         "",
         "local:",
         "local:unknown",
         "local:Zsh",
+        #[cfg(not(windows))]
         "local:wsl:Ubuntu",
         "local%253Azsh",
         "local&argv=sh",
@@ -766,4 +771,163 @@ prelude = "sleep 1; false"
     assert!(!audit
         .iter()
         .any(|a| a["action"] == "terminal_send" || a["outcome"] == "success"));
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::*;
+
+    #[test]
+    fn cmd_approval_is_bound_to_the_environment_even_with_an_ssh_namesake() {
+        verify_frame_approval(&Rig::new(), "local:cmd", "cmd.exe");
+    }
+
+    #[test]
+    fn broadcast_separates_two_ids_running_the_same_windows_program() {
+        let rig = Rig::new();
+        fs::write(
+            rig.daemon.dir.join("environments.toml"),
+            "[[environment]]\nid='win-a'\nbase='cmd'\n[[environment]]\nid='win-b'\nbase='cmd'\n",
+        )
+        .unwrap();
+        verify_broadcast(&rig, ("local:win-a", "cmd.exe"), ("local:win-b", "cmd.exe"));
+    }
+
+    #[test]
+    fn pinned_plan_survives_edits_open_rechecks_and_recording_names_the_environment() {
+        let rig = Rig::new();
+        let dir = &rig.daemon.dir;
+        let cwd = dir.join("本机 terminal");
+        fs::create_dir(&cwd).unwrap();
+        let config = dir.join("environments.toml");
+        let write = |value: &str| {
+            fs::write(
+                &config,
+                format!(
+                    r#"
+[[environment]]
+id = "one"
+base = "cmd"
+cwd = '{}'
+prelude = 'echo init >> count'
+[environment.env]
+L2_VALUE = '{value}'
+[[environment]]
+id = "one"
+base = "pwsh"
+"#,
+                    cwd.display()
+                ),
+            )
+            .unwrap()
+        };
+        write("original");
+        fs::write(dir.join("recording.json"), r#"{"enabled":true}"#).unwrap();
+        assert!(rig.get("/health")["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "terminal.local.environments"));
+        let catalog = rig.get("/local-environments");
+        assert!(!catalog.to_string().contains("original"));
+        let rows: Vec<_> = catalog["environments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["id"] == "local:one")
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["terminal_available"], true);
+        assert_eq!(rows[1]["terminal_available"], false);
+        let path = "/local-terminal?host=local%3Aone";
+        assert_eq!(
+            rig.open(path, Some(&uuid::Uuid::new_v4().to_string()), None)
+                .unwrap_err(),
+            409
+        );
+        assert!(!cwd.join("count").exists());
+        let (mut old, first) = rig.connect_to("local:one", "cmd.exe");
+        write("changed-definition");
+        let (mut new, second) = rig.connect_to("local:one", "cmd.exe");
+        assert_ne!(first["terminal_id"], second["terminal_id"]);
+        fs::remove_file(&config).unwrap();
+        assert_eq!(rig.open(path, Some(&rig.instance), None).unwrap_err(), 400);
+        send(&mut old, "echo %L2_VALUE% > original.txt");
+        send(&mut new, "echo %L2_VALUE% > changed.txt");
+        wait_for(|| {
+            fs::read_to_string(cwd.join("original.txt")).is_ok_and(|v| v.trim() == "original")
+                && fs::read_to_string(cwd.join("changed.txt"))
+                    .is_ok_and(|v| v.trim() == "changed-definition")
+        });
+        old.close(None).unwrap();
+        new.close(None).unwrap();
+        rig.idle();
+        assert_eq!(
+            fs::read_to_string(cwd.join("count"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        for event in [first, second] {
+            let recording = event["recording_id"].as_str().unwrap();
+            let details = rig.get(&format!("/recordings/{recording}"));
+            assert_eq!(details["info"]["host"], "local:one");
+            assert_eq!(details["info"]["localShell"], "cmd.exe");
+            assert_eq!(
+                rig.audit()
+                    .iter()
+                    .filter(|a| a["action"] == "terminal_open"
+                        && a["outcome"] == "success"
+                        && a["change_id"] == event["terminal_id"]
+                        && a["host"] == "local:one")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn failed_initialization_is_not_ready_and_does_not_create_a_recording() {
+        let rig = Rig::new();
+        let dir = &rig.daemon.dir;
+        fs::write(dir.join("recording.json"), r#"{"enabled":true}"#).unwrap();
+        fs::write(
+            dir.join("environments.toml"),
+            r#"
+[[environment]]
+id="broken"
+base="pwsh"
+prelude="Start-Sleep -Milliseconds 600; throw 'initialization rejected'"
+"#,
+        )
+        .unwrap();
+        let mut socket = rig
+            .open(
+                "/local-terminal?host=local%3Abroken",
+                Some(&rig.instance),
+                None,
+            )
+            .unwrap();
+        send(
+            &mut socket,
+            "New-Item -ItemType File $env:AGENT2SSH_TEST_PTY_DIR/early.txt",
+        );
+        for reason in ["not ready", "initialization failed"] {
+            let frame = socket.read().unwrap().into_text().unwrap();
+            let event: Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(event["type"], "error", "{event}");
+            assert!(event["error"].as_str().unwrap().contains(reason), "{event}");
+        }
+        rig.idle();
+        assert!(!dir.join("early.txt").exists());
+        assert_eq!(rig.get("/recordings"), json!([]));
+        let audit = rig.audit();
+        assert!(audit.iter().any(|a| a["host"] == "local:broken"
+            && a["action"] == "terminal_open"
+            && a["outcome"] == "error"));
+        assert!(!audit
+            .iter()
+            .any(|a| a["action"] == "terminal_send" || a["outcome"] == "success"));
+    }
 }

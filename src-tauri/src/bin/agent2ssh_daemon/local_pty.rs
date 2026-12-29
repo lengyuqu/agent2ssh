@@ -39,7 +39,7 @@ pub(super) enum Plan {
         program: PathBuf,
         cwd: PathBuf,
     },
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Named(platform::InteractiveLaunch),
 }
 
@@ -52,7 +52,7 @@ impl Plan {
                 .ok_or_else(|| anyhow::anyhow!("Local terminal home directory unavailable"))?;
             return Ok(Self::Default { program, cwd });
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let plan = agent2ssh::local_exec::resolve_interactive_plan(host)?;
             Ok(Self::Named(platform::InteractiveLaunch {
@@ -65,7 +65,7 @@ impl Plan {
                 shell: plan.shell,
             }))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         anyhow::bail!("Named local terminals are not supported on this platform")
     }
 
@@ -76,7 +76,7 @@ impl Plan {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Named(launch) => launch.shell.clone(),
         }
     }
@@ -84,7 +84,7 @@ impl Plan {
     pub(super) fn spawn(self) -> (Sender<TerminalCommand>, Receiver<TerminalEvent>) {
         match self {
             Self::Default { program, cwd } => platform::spawn(program, vec![], cwd, 80, 24),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Named(launch) => platform::spawn_interactive(launch, 80, 24),
         }
     }

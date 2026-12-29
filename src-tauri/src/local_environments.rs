@@ -506,8 +506,24 @@ pub struct RuntimeEnvironmentListing {
 
 pub fn list_runtime_environment_entries() -> Vec<RuntimeEnvironmentListing> {
     let registry = current();
-    environment_entries(&registry)
-        .into_iter()
+    let rows = environment_entries(&registry);
+    #[cfg(windows)]
+    let distributions = crate::local_exec::wsl_inventory::distributions();
+    #[cfg(windows)]
+    let rows = {
+        let mut entries = rows;
+        entries.extend(distributions.iter().map(|name| EnvironmentListing {
+            id: format!("local:wsl:{name}"),
+            base: "wsl".into(),
+            description: format!("WSL · {name}"),
+            env_count: 0,
+            source: "builtin".into(),
+            valid: true,
+            problem: None,
+        }));
+        entries
+    };
+    rows.into_iter()
         .map(|environment| {
             let mut listing = RuntimeEnvironmentListing {
                 environment,
@@ -517,12 +533,17 @@ pub fn list_runtime_environment_entries() -> Vec<RuntimeEnvironmentListing> {
                 terminal_available: None,
                 terminal_problem: None,
             };
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             {
                 listing.terminal_problem = if listing.environment.valid {
-                    crate::local_exec::interactive_plan(&listing.environment.id, &registry)
-                        .err()
-                        .map(|error| error.to_string())
+                    crate::local_exec::interactive_plan(
+                        &listing.environment.id,
+                        &registry,
+                        #[cfg(windows)]
+                        Some(&distributions),
+                    )
+                    .err()
+                    .map(|error| error.to_string())
                 } else {
                     listing.environment.problem.clone()
                 };

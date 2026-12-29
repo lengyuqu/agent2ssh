@@ -1883,7 +1883,7 @@ async fn health() -> Json<serde_json::Value> {
             .as_array_mut()
             .unwrap()
             .push("terminal.local".into());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         response["capabilities"]
             .as_array_mut()
             .unwrap()
@@ -8949,7 +8949,7 @@ async fn local_terminal_attach(
     })?;
     let named = params.host != agent2ssh::types::LOCAL_TARGET_ID;
     if !is_local_host(&params.host)
-        || (named && !cfg!(target_os = "macos"))
+        || (named && !cfg!(any(target_os = "macos", windows)))
         || headers.contains_key(TERMINAL_ROUTE_HEADER)
         || headers.contains_key(remote_workflow::CONTAINER_HEADER)
     {
@@ -10901,6 +10901,14 @@ async fn local_environments_list(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
+    // Shell inventory can invoke vswhere and wsl --list on Windows.
+    let catalog = tokio::task::spawn_blocking(local_environment_catalog)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(catalog))
+}
+
+fn local_environment_catalog() -> serde_json::Value {
     let environments = agent2ssh::local_environments::list_runtime_environment_entries();
     let shells: Vec<_> = agent2ssh::shell_list::list_shells()
         .into_iter()
@@ -10914,12 +10922,12 @@ async fn local_environments_list(
         .iter()
         .find(|row| row.environment.id == "local")
         .and_then(|row| row.program.as_deref());
-    Ok(Json(serde_json::json!({
+    serde_json::json!({
         "environments": environments,
         "shells": shells,
         "login_shell": agent2ssh::shell_list::account_login_shell(),
         "default_execution_shell": default_execution_shell,
-    })))
+    })
 }
 
 // PA06 · MCP client integration

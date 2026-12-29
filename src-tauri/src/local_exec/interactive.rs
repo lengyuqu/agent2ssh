@@ -25,27 +25,38 @@ pub struct InteractiveShellPlan {
 }
 
 pub fn resolve_interactive_plan(host: &str) -> Result<InteractiveShellPlan> {
-    interactive_plan(host, &local_environments::current())
+    interactive_plan(
+        host,
+        &local_environments::current(),
+        #[cfg(windows)]
+        None,
+    )
 }
 
 pub(crate) fn interactive_plan(
     host: &str,
     registry: &EnvironmentRegistry,
+    #[cfg(windows)] inventory: Option<&[String]>,
 ) -> Result<InteractiveShellPlan> {
-    // The exec parser accepts aliases, case folding and container/distribution
-    // suffixes. Terminal identities must match the platform catalog exactly.
+    // Only WSL accepts a suffix, and only for an installed distribution.
+    #[cfg(windows)]
+    let distro = host.strip_prefix("local:wsl:");
+    #[cfg(windows)]
+    let target = if distro.is_some() { "local:wsl" } else { host };
+    #[cfg(not(windows))]
+    let target = host;
     let (base, custom) = if host == LOCAL_TARGET_ID {
         (LocalEnvironment::Default, None)
     } else {
-        if !cfg!(target_os = "macos") {
+        if !cfg!(any(target_os = "macos", windows)) {
             bail!("named local terminals are not supported on this platform");
         }
-        let id = host
+        let id = target
             .strip_prefix(LOCAL_ENV_PREFIX)
             .filter(|id| !id.is_empty() && !id.contains(':'))
             .ok_or_else(|| anyhow!("expected local or local:<environment> without arguments"))?;
         if LocalEnvironment::SELECTABLE_IDS.contains(&id) {
-            (super::environment_for_host(host)?.environment, None)
+            (super::environment_for_host(target)?.environment, None)
         } else if let Some(reason) = registry.blocking_rejection(id) {
             bail!("environment '{id}' was rejected: {reason}");
         } else if let Some(entry) = registry.get(id) {
@@ -71,7 +82,32 @@ pub(crate) fn interactive_plan(
         let program = interactive_shell_program()?;
         EnvironmentPlan::plain(&super::describe_shell(&program, &[]))
     } else {
-        resolve_environment(LocalEnvironmentRequest::plain(base))?
+        #[cfg(windows)]
+        let request = if base == LocalEnvironment::Wsl {
+            let requested = distro.or_else(|| custom.and_then(|entry| entry.distro.as_deref()));
+            let current;
+            let installed = match inventory {
+                Some(names) => names,
+                None => {
+                    current = super::wsl_inventory::distributions();
+                    &current
+                }
+            };
+            if installed.is_empty()
+                || requested.is_some_and(|s| !installed.iter().any(|name| name == s))
+            {
+                bail!("WSL distribution not found or inventory unavailable");
+            }
+            LocalEnvironmentRequest {
+                environment: base,
+                distro: requested.map(str::to_owned),
+            }
+        } else {
+            LocalEnvironmentRequest::plain(base)
+        };
+        #[cfg(not(windows))]
+        let request = LocalEnvironmentRequest::plain(base);
+        resolve_environment(request)?
     };
     if let Some(entry) = custom {
         plan = layer_custom_environment(plan, entry);
@@ -83,6 +119,25 @@ pub(crate) fn interactive_plan(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    #[cfg(windows)]
+    let args = if host == LOCAL_TARGET_ID {
+        Vec::new()
+    } else {
+        match shell.to_ascii_lowercase().as_str() {
+            "cmd.exe" => vec!["/D".into()],
+            "pwsh.exe" | "pwsh-preview.exe" | "powershell.exe" => vec!["-NoLogo".into()],
+            "bash.exe" | "sh.exe" => vec!["-i".into()],
+            "wsl.exe" if base == LocalEnvironment::Wsl => {
+                let mut args = plan.prefix;
+                args.extend(["--shell-type".into(), "login".into()]);
+                args
+            }
+            _ => bail!("unsupported Windows interactive shell: {shell}"),
+        }
+    };
+    #[cfg(not(windows))]
+    let args = Vec::new();
+    #[cfg(not(windows))]
     if plan.prelude.is_some()
         && !matches!(
             shell.as_str(),
@@ -101,8 +156,7 @@ pub(crate) fn interactive_plan(
     Ok(InteractiveShellPlan {
         host: host.to_owned(),
         program,
-        // A controlling PTY is sufficient for interactive mode.
-        args: Vec::new(),
+        args,
         cwd,
         env: plan.env,
         prelude: plan.prelude,

@@ -1397,7 +1397,7 @@ cwd = "relative"
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 #[test]
 #[serial_test::serial]
 fn named_terminal_support_is_not_advertised_elsewhere() {
@@ -1408,4 +1408,80 @@ fn named_terminal_support_is_not_advertised_elsewhere() {
         assert!(json.get("terminal_problem").is_none());
     }
     assert!(agent2ssh::local_exec::resolve_interactive_plan("local:sh").is_err());
+}
+
+#[cfg(windows)]
+#[test]
+#[serial_test::serial]
+fn windows_interactive_catalog_and_launch_agree() {
+    use agent2ssh::local_exec::resolve_interactive_plan;
+    let fixture = IsolatedEnv::new("win-interactive");
+    let root = fixture.marker("工作 目录");
+    std::fs::create_dir(&root).unwrap();
+    let config = fixture.marker("environments.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"
+[[environment]]
+id='dev'
+base='cmd'
+cwd='{}'
+prelude='echo init-only >> ran.txt'
+[environment.env]
+L2_VALUE='snapshot-one'
+[[environment]]
+id='lost'
+base='wsl'
+distro='A2S-missing-distribution-787b24e'
+[[environment]]
+id='invalid'
+base='cmd'
+cwd='relative'
+"#,
+            root.display()
+        ),
+    )
+    .unwrap();
+    agent2ssh::local_environments::reload();
+    let rows = agent2ssh::local_environments::list_runtime_environment_entries();
+    let raw = serde_json::to_string(&rows).unwrap();
+    assert!(!raw.contains("snapshot-one") && !raw.contains("init-only"));
+    assert!(!root.join("ran.txt").exists());
+    for row in &rows {
+        let id = &row.environment.id;
+        let plan = resolve_interactive_plan(id);
+        assert_eq!(row.terminal_available, Some(plan.is_ok()), "{id}");
+        if id == "local:lost" || id == "local:invalid" {
+            assert_eq!(row.terminal_available, Some(false));
+            assert!(row.terminal_problem.is_some());
+        }
+        if let Some(name) = id.strip_prefix("local:wsl:") {
+            assert_eq!(plan.unwrap().args, ["-d", name, "--shell-type", "login"]);
+        }
+    }
+    assert!(rows.iter().any(|r| r.environment.id == "local:cmd"
+        && r.available
+        && r.terminal_available == Some(true)));
+    let plan = resolve_interactive_plan("local:dev").unwrap();
+    assert_eq!(plan.cwd, root);
+    assert_eq!(plan.shell, "cmd.exe");
+    assert_eq!(plan.env[0].1, "snapshot-one");
+    assert!(!root.join("ran.txt").exists());
+    std::fs::remove_dir(&root).unwrap();
+    assert!(resolve_interactive_plan("local:dev").is_err());
+    for invalid in [
+        "local:",
+        "local:dev:bad",
+        "local:wsl:",
+        "local:wsl:x:y",
+        "local:CMD",
+        "local:vsdev",
+        "local:docker:abc",
+        "local:sh",
+        "local:zsh",
+        "local:unknown",
+    ] {
+        assert!(resolve_interactive_plan(invalid).is_err(), "{invalid}");
+    }
 }

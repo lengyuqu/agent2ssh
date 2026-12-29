@@ -486,11 +486,17 @@ where
     F: FnOnce(ApprovalPrompt) -> Fut,
     Fut: Future<Output = Result<ApprovalOutcome, String>>,
 {
-    let named = cfg!(target_os = "macos")
+    let named = cfg!(any(target_os = "macos", windows))
         && input
             .host
             .strip_prefix(crate::types::LOCAL_ENV_PREFIX)
             .is_some_and(|id| {
+                #[cfg(windows)]
+                if let Some(name) = id.strip_prefix("wsl:") {
+                    // The distribution was verified at open. A catalog change
+                    // must not rebind an already-running PTY.
+                    return crate::local_exec::wsl_inventory::valid_name(name);
+                }
                 !id.is_empty()
                     && !id.contains(':')
                     && (crate::local_exec::LocalEnvironment::SELECTABLE_IDS.contains(&id)
