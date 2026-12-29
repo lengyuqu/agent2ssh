@@ -8,6 +8,22 @@
         instances and responds immediately to Light / Dark / System / Named theme switches.
     -->
 
+    <!-- DIP metrics. Keep compact toolbar overrides separate from form controls. -->
+    <x:Double x:Key="ControlTypeSize">13</x:Double>
+    <x:Double x:Key="CaptionTypeSize">12</x:Double>
+    <x:Double x:Key="SectionTypeSize">14</x:Double>
+    <x:Double x:Key="FormControlHeight">32</x:Double>
+    <x:Double x:Key="CompactControlHeight">28</x:Double>
+    <CornerRadius x:Key="ControlRadius">6</CornerRadius>
+    <CornerRadius x:Key="PanelRadius">10</CornerRadius>
+    <Thickness x:Key="ControlInset">12,5</Thickness>
+    <Thickness x:Key="FieldInset">10,6</Thickness>
+    <Thickness x:Key="PanelInset">16,14</Thickness>
+    <Thickness x:Key="RowInset">10,5</Thickness>
+
+    <BrushTransition x:Key="ControlFeedback" Duration="0:0:0"/>
+    <SolidColorBrush x:Key="DialogSurfaceBrush" Color="#111622"/>
+
     <!-- Surfaces -->
     <SolidColorBrush x:Key="Canvas0Brush" Color="#090D15" />
     <SolidColorBrush x:Key="Canvas0MicaBrush" Color="#38080D16" />

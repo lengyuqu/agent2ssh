@@ -83,7 +83,7 @@ internal sealed partial class RegisteredTeamWindow : Window
         AutomationProperties.SetName(templateList, "登记服务配置模板");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
-        Row(Bar(services, refresh));
+        Row(UiTheme.SourceBar(services, refresh));
         Row(sourceText);
         Row(Bar(team, templates));
         Row(status);
@@ -96,6 +96,9 @@ internal sealed partial class RegisteredTeamWindow : Window
         Row(Bar(review, acknowledge, close));
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [previewButton, applyTemplate], quiet: [refresh, refreshTemplates, close], danger: [discard]);
+        UiTheme.ToolStatus(status, sourceText);
+        UiTheme.ToolLists(templateList);
 
         services.SelectionChanged += async (_, _) =>
         {
@@ -334,7 +337,7 @@ internal sealed partial class RegisteredTeamWindow : Window
             { Content = details, MaxHeight = 340, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             PrimaryButtonText = primary, CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }, "Confirm");
         dialog = prompt;
-        try { return await prompt.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await prompt.ShowThemedAsync() == ContentDialogResult.Primary; }
         finally { dialog = null; Paint(); }
     }
 

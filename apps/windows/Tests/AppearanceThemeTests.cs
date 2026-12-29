@@ -43,6 +43,9 @@ internal static class AppearanceThemeTests
                 // Composite Canvas1 over Canvas0 for realistic contrast check on translucent Mica surfaces.
                 double alpha = p.Canvas1.A / 255.0;
                 var effectiveBg = ColorContrast.Blend(p.Canvas0, new ArgbColor(255, p.Canvas1.R, p.Canvas1.G, p.Canvas1.B), alpha);
+                foreach (var fill in new[] { p.ActionFill, p.ActionFillHover, p.ActionFillPressed })
+                    Check(ColorContrast.ContrastRatio(p.TextOnAccent, fill) >= 4.5, $"{theme} button ink");
+                Check(ColorContrast.ContrastRatio(p.Text3, effectiveBg) >= 4.5, $"{theme} caption contrast");
                 double ratio = ColorContrast.ContrastRatio(p.Text1, effectiveBg);
                 Check(ratio >= 4.5, $"{theme} Text1/Canvas1 contrast too low: {ratio:F2}");
             }
@@ -90,6 +93,16 @@ internal static class AppearanceThemeTests
         var hcLightFg = TerminalPalette.HighContrastLight.AdjustedForeground(ArgbColor.FromRgb(0xCCCCCC), TerminalPalette.HighContrastLight.Background);
         Check(ColorContrast.ContrastRatio(hcLightFg, TerminalPalette.HighContrastLight.Background) >= 7.0, "HC light adjusted contrast >= 7.0");
 
+        foreach (var light in new[] { true, false })
+        {
+            var paper = ArgbColor.FromRgb(light ? 0xFFFFFFu : 0u);
+            var ink = ArgbColor.FromRgb(light ? 0u : 0xFFFFFFu);
+            var highlight = ArgbColor.FromRgb(light ? 0x00288Cu : 0xFFE600u);
+            var hc = AppThemePalette.Dracula.WithSystemContrast(paper, ink, highlight, paper);
+            Check(!hc.UseMicaBackdrop && hc.IsLight == light, "system contrast suppresses Mica");
+            Check(hc.InputBg == paper && hc.Text3 == ink && hc.ControlBorder == ink, "system contrast colors");
+            Check(hc.ActionFill == highlight && hc.TextOnAccent == paper, "system highlight pair");
+        }
         VerifyRendering();
         Console.WriteLine("PASS appearance themes (7), terminal palettes (11), system follow, and WCAG contrast");
     }

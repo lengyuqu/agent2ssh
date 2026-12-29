@@ -7,8 +7,8 @@
         <Border Background="{StaticResource SurfaceOverlayBrush}"
                 BorderBrush="{ThemeResource FlyoutBorderBrush}" BorderThickness="1"
                 CornerRadius="14"
-                Width="640" MaxHeight="520" HorizontalAlignment="Center" VerticalAlignment="Top"
-                Margin="0,84,0,24">
+                MaxWidth="640" MaxHeight="520" HorizontalAlignment="Stretch" VerticalAlignment="Top"
+                Margin="24,64,24,24">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -48,16 +48,16 @@
                     <ListView.ItemTemplate>
                         <DataTemplate>
                             <StackPanel Spacing="2" Margin="2,2">
-                                <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="Medium"
+                                <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{StaticResource Text1Brush}" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Text="{Binding Detail}" FontSize="11.5"
+                                <TextBlock Text="{Binding Detail}" FontSize="12"
                                            Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
                 <Border Grid.Row="2" Style="{StaticResource SettingsCardFooterStyle}" Padding="14,8">
-                    <TextBlock x:Name="PaletteStatus" x:FieldModifier="internal" FontSize="11.5"
+                    <TextBlock x:Name="PaletteStatus" x:FieldModifier="internal" FontSize="12"
                                Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
                                AutomationProperties.AutomationId="PaletteStatus" AutomationProperties.LiveSetting="Polite"/>
                 </Border>

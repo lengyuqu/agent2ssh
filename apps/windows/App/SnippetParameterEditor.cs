@@ -148,7 +148,7 @@ internal sealed class SnippetParameterEditor : StackPanel
             fields.Children.Add(buttons);
             Container = new Border
             {
-                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 68, 78, 94)),
+                BorderBrush = UiTheme.EdgeStrongBrush,
                 BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(10), Child = fields
             };
@@ -162,7 +162,7 @@ internal sealed class SnippetParameterEditor : StackPanel
         internal TextBlock Error { get; } = new()
         {
             TextWrapping = TextWrapping.Wrap,
-            Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 162, 144))
+            Foreground = UiTheme.RiskHighBrush
         };
 
         internal SnippetParameter Value => new(Name.Value ?? "", description.Value,

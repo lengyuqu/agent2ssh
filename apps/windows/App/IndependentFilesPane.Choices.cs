@@ -102,20 +102,38 @@ internal sealed partial class IndependentFilesPane
         }
     }
 
-    private static Grid FileRowCells(TerminalFileEntry entry)
+    private static Grid FileRowCells(TerminalFileEntry? entry)
     {
-        var cells = new Grid { ColumnSpacing = 7 };
+        bool header = entry == null;
+        var cells = new Grid { ColumnSpacing = 7, Padding = header ? new Thickness(13, 3, 13, 1) : new Thickness(0) };
         cells.ColumnDefinitions.Add(new() { Width = new(3, GridUnitType.Star) });
-        cells.ColumnDefinitions.Add(new() { Width = new(72) });
+        cells.ColumnDefinitions.Add(new() { Width = new(76) });
         cells.ColumnDefinitions.Add(new() { Width = new(2, GridUnitType.Star) });
-        var name = new TextBlock { Text = entry.Name, TextTrimming = TextTrimming.CharacterEllipsis };
-        var detail = new TextBlock { Text = entry.Detail, TextTrimming = TextTrimming.CharacterEllipsis };
-        var modified = new TextBlock { Text = entry.ModifiedDisplay, TextTrimming = TextTrimming.CharacterEllipsis };
-        cells.Children.Add(name);
-        Grid.SetColumn(detail, 1);
-        cells.Children.Add(detail);
-        Grid.SetColumn(modified, 2);
-        cells.Children.Add(modified);
+        void Column(string text, int index)
+        {
+            var label = new TextBlock
+            {
+                Text = text, TextTrimming = TextTrimming.CharacterEllipsis,
+                FontSize = header ? 11.5 : index == 0 ? 13 : 12,
+                FontWeight = header ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+                Foreground = header ? UiTheme.Text3Brush : index == 0 ? UiTheme.Text1Brush : UiTheme.Text2Brush,
+                Margin = index == 0 ? new Thickness(22, 0, 0, 0) : new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center,
+                TextAlignment = index == 0 ? TextAlignment.Left : TextAlignment.Right
+            };
+            Grid.SetColumn(label, index);
+            cells.Children.Add(label);
+        }
+        Column(entry?.Name ?? "名称", 0);
+        Column(entry?.Detail ?? "类型 / 大小", 1);
+        Column(entry?.ModifiedDisplay ?? "修改时间", 2);
+        if (entry != null)
+            cells.Children.Add(new FontIcon
+            {
+                Glyph = entry.FileGlyph, FontSize = 14, HorizontalAlignment = HorizontalAlignment.Left,
+                Foreground = entry.Directory ? UiTheme.ActionBrush : UiTheme.Text2Brush,
+                IsHitTestVisible = false
+            });
         return cells;
     }
 

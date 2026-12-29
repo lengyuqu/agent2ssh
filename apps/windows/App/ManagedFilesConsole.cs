@@ -588,7 +588,7 @@ public sealed partial class MainWindow
         try
         {
             _ = LoadAsync(".");
-            var result = await dialog.ShowAsync();
+            var result = await dialog.ShowThemedAsync();
             if (result != ContentDialogResult.Primary || chosenHost == null || listingPath == null)
             {
                 if (result != ContentDialogResult.Primary) ReportFileStatus(tab, "已取消跨主机复制");

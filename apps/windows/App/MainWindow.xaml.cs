@@ -45,6 +45,9 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        WorkspaceHostNotice.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+            WorkspaceHostNotice.Visibility = string.IsNullOrWhiteSpace(WorkspaceHostNotice.Text) ? Visibility.Collapsed : Visibility.Visible);
+        CredentialTools.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => UpdateCredentialFooter());
         settingsWindow = new SettingsWindow(this);
         CommandPaletteViewHost.Bind(this);
         SettingsOverlayViewHost.Bind(this);
@@ -172,11 +175,19 @@ public sealed partial class MainWindow : Window
         UpdateOverview();
     }
 
+    private void ArrangeCredentialActions(object sender, SizeChangedEventArgs e)
+    {
+        bool wrap = e.NewSize.Width < 410;
+        Grid.SetColumn(PassphraseClear, wrap ? 0 : 3);
+        Grid.SetColumnSpan(PassphraseClear, wrap ? 4 : 1);
+        Grid.SetRow(PassphraseClear, wrap ? 1 : 0);
+    }
+
     private void OnThemeChanged()
     {
         if (closed) return;
         Root.Background = UiTheme.CurrentPalette.UseMicaBackdrop ? UiTheme.TransparentBrush : UiTheme.Canvas0Brush;
-        TerminalPage.Background = UiTheme.SharedBrush("TerminalCanvasBrush", UiTheme.ActiveTerminalPalette.Background);
+        PaintWorkspaceBackground();
         LayoutHostSidebar();
         // Repaint existing frames only. A palette change must not resize the PTY or clear selection.
         demoSurface.Preview.Invalidate();

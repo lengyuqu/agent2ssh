@@ -40,6 +40,8 @@ internal sealed partial class RegisteredManagementWindow
         var edit = Button("编辑代理…", "ProxyEdit");
         var add = Button("新建代理…", "ProxyAdd");
         var remove = Button("删除代理…", "ProxyRemove");
+        UiTheme.ToolLists(list);
+        UiTheme.ToolActions(primary: [add], danger: [remove]);
         pane.Children.Add(new TextBlock { Text = rows.Length == 0 ? "登记服务未配置代理" : "登记服务代理" });
         pane.Children.Add(list);
         proxySelection = null;
@@ -111,7 +113,7 @@ internal sealed partial class RegisteredManagementWindow
         prompt.IsPrimaryButtonEnabled = Valid();
         dialog = prompt;
         bool confirmed;
-        try { confirmed = await prompt.ShowAsync() == ContentDialogResult.Primary; }
+        try { confirmed = await prompt.ShowThemedAsync() == ContentDialogResult.Primary; }
         finally { dialog = null; }
         if (!confirmed || closed || !Valid()) return;
         var proposal = new HostProxy(before?.Id ?? Guid.NewGuid().ToString("D"), name.Text.Trim(),

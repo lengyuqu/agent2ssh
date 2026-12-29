@@ -597,7 +597,7 @@ public sealed partial class MainWindow
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close
             };
-            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+            return await dialog.ShowThemedAsync() == ContentDialogResult.Primary;
         }
         finally { closeDialog = false; }
     }

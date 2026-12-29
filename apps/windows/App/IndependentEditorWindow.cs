@@ -51,6 +51,8 @@ internal sealed class IndependentEditorWindow : Window
         Add(IndependentFilesWindow.Bar(save, reload, verify, close), GridLength.Auto);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [save], quiet: [reload, close]);
+        UiTheme.ToolStatus(status, stateLabel);
         text.TextChanging += (_, _) =>
         {
             if (populating || draft == null || writing || reading) return;
@@ -235,7 +237,7 @@ internal sealed class IndependentEditorWindow : Window
             PrimaryButtonStyle = DialogStyle("ConfirmDiscard"), CloseButtonStyle = DialogStyle("CancelDiscard")
         };
         UpdateControls();
-        try { return await prompt.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await prompt.ShowThemedAsync() == ContentDialogResult.Primary; }
         finally
         {
             prompt = null;

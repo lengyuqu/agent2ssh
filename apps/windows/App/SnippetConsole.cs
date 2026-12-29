@@ -290,7 +290,7 @@ public sealed partial class MainWindow
             PrimaryButtonText = "继续", CloseButtonText = "取消", IsPrimaryButtonEnabled = false
         };
         choice.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = choice.SelectedItem is T;
-        return await dialog.ShowAsync() == ContentDialogResult.Primary ? choice.SelectedItem as T : null;
+        return await dialog.ShowThemedAsync() == ContentDialogResult.Primary ? choice.SelectedItem as T : null;
     }
 
     private async Task<string?> OpenBoundSnippet(DaemonClient source, SnippetServiceBinding service,
@@ -391,5 +391,5 @@ public sealed partial class MainWindow
     }
 
     private static Microsoft.UI.Xaml.Media.Brush Hint() =>
-        new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 138, 153, 176));
+        UiTheme.Text3Brush;
 }

@@ -67,6 +67,7 @@ internal static class UiTheme
             uiSettings = new UISettings();
             SystemIsDark = DetectSystemIsDark(uiSettings);
             uiSettings.ColorValuesChanged += OnSystemColorValuesChanged;
+            uiSettings.AnimationsEnabledChanged += OnSystemColorValuesChanged;
         }
         catch (Exception)
         {
@@ -88,12 +89,7 @@ internal static class UiTheme
             bool dark;
             try { dark = DetectSystemIsDark(sender); }
             catch (Exception) { return; }
-            // Accessibility colors can change independently of the light/dark preference.
-            if (dark == SystemIsDark)
-            {
-                MainWindow.Active?.QueuePreviewColors();
-                return;
-            }
+            // Reduced motion and accessibility colors may change without a light/dark flip.
             SystemIsDark = dark;
             ApplyAppearance(CurrentTheme, CurrentTerminalPaletteChoice);
         }
@@ -108,6 +104,23 @@ internal static class UiTheme
         CurrentTerminalPaletteChoice = terminalPalette;
         CurrentPalette = AppThemePalette.Resolve(theme, SystemIsDark);
         ActiveTerminalPalette = TerminalPalette.Resolve(terminalPalette, SystemIsDark, theme);
+        if (uiSettings is { } settings && MainWindow.Active is { } owner)
+        {
+            var system = Microsoft.UI.System.ThemeSettings.CreateForWindowId(owner.AppWindow.Id);
+            if (system.HighContrast)
+            {
+                ArgbColor Read(UIElementType type)
+                {
+                    var c = settings.UIElementColor(type);
+                    return new ArgbColor(255, c.R, c.G, c.B);
+                }
+                CurrentPalette = CurrentPalette.WithSystemContrast(Read(UIElementType.Window),
+                    Read(UIElementType.WindowText), Read(UIElementType.Highlight), Read(UIElementType.HighlightText));
+            }
+            if (Application.Current.Resources.TryGetValue("ControlFeedback", out var value) && value is BrushTransition motion)
+                motion.Duration = settings.AnimationsEnabled && !system.HighContrast
+                    ? TimeSpan.FromMilliseconds(90) : TimeSpan.Zero;
+        }
 
         UpdateResourceBrushes(CurrentPalette, ActiveTerminalPalette);
         ApplyToAllWindows();
@@ -199,7 +212,7 @@ internal static class UiTheme
             ("SettingsCardTopHighlightBrush", p.SettingsCardTopHighlight),
             ("SettingsInsetSurfaceBrush", p.SettingsInsetSurface),
             ("SettingsDividerBrush", p.SettingsDivider),
-            ("SettingsRowSelectedBrush", p.SettingsRowSelected),
+            ("SettingsRowSelectedBrush", p.ActionSubtle),
             ("SettingsBadgeBgBrush", p.SettingsBadgeBg),
             ("SettingsBadgeBorderBrush", p.SettingsBadgeBorder),
             ("SettingsNavActiveBgBrush", p.SettingsNavActiveBg),
@@ -217,6 +230,7 @@ internal static class UiTheme
             ("InputHoverBrush", p.InputHover),
             ("InputFocusBrush", p.InputFocus),
             ("FlyoutBgBrush", p.FlyoutBg),
+            ("DialogSurfaceBrush", p.FlyoutBg with { A = 255 }),
             ("FlyoutBorderBrush", p.FlyoutBorder),
             ("KeycapBgBrush", p.KeycapBg),
             ("KeycapBorderBrush", p.KeycapBorder),
@@ -415,6 +429,19 @@ internal static class UiTheme
 
     private static ArgbColor SettingsSubFooterBgFallback(this AppThemePalette _, bool light) =>
         light ? ArgbColor.FromArgb(0x050F172A) : ArgbColor.FromArgb(0x05FFFFFF);
+
+    // Dialog popups have their own visual root. In particular, an Expander in a light
+    // dialog over a dark desktop otherwise resolves its native foreground from the OS.
+    internal static async System.Threading.Tasks.Task<ContentDialogResult> ShowThemedAsync(this ContentDialog dialog)
+    {
+        void ApplyDialogTheme() =>
+            dialog.RequestedTheme = CurrentPalette.IsLight ? ElementTheme.Light : ElementTheme.Dark;
+
+        ApplyDialogTheme();
+        ThemeChanged += ApplyDialogTheme;
+        try { return await dialog.ShowAsync(); }
+        finally { ThemeChanged -= ApplyDialogTheme; }
+    }
 
     internal static void ApplyWindowChrome(Window window, bool customTitleBar = false, bool micaAlt = true)
     {
@@ -632,6 +659,59 @@ internal static class UiTheme
         Foreground = Text3Brush,
         Margin = new Thickness(6, 2, 0, 7)
     };
+
+    // Apply explicit roles at construction. Labels, enabled state, shortcuts and command bindings
+    // continue to be owned by each window, including operations whose text changes after a read.
+    internal static void ToolActions(Button[]? primary = null, Button[]? quiet = null, Button[]? danger = null)
+    {
+        foreach (var button in primary ?? []) StyleButton(button, "PrimaryButtonStyle");
+        foreach (var button in quiet ?? []) StyleButton(button, "GhostButtonStyle");
+        foreach (var button in danger ?? []) StyleButton(button, "DangerButtonStyle");
+    }
+
+    internal static Border SourceBar(ComboBox selector, params FrameworkElement[] actions)
+    {
+        var row = new ActionRow();
+        var icon = new Border
+        {
+            Width = 32, Height = 32, CornerRadius = new CornerRadius(8),
+            VerticalAlignment = VerticalAlignment.Bottom, Background = ActionSubtleBrush,
+            Child = new FontIcon { Glyph = "\uE968", FontSize = 16, Foreground = ActionBrush }
+        };
+        row.Children.Add(icon);
+        row.Children.Add(selector);
+        foreach (var action in actions)
+        {
+            action.VerticalAlignment = VerticalAlignment.Bottom;
+            row.Children.Add(action);
+        }
+        return Card(row, new Thickness(12, 9, 12, 11));
+    }
+
+    internal static void ToolStatus(TextBlock status, TextBlock? heading = null)
+    {
+        status.Foreground = Text2Brush;
+        status.FontSize = 12;
+        status.LineHeight = 18;
+        status.TextWrapping = TextWrapping.Wrap;
+        if (heading == null) return;
+        heading.Foreground = Text1Brush;
+        heading.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        heading.FontSize = 14;
+    }
+
+    internal static void ToolLists(params ListView[] lists)
+    {
+        foreach (var list in lists)
+        {
+            list.Background = SharedBrush("SettingsCardBrush", CurrentPalette.SettingsCard);
+            list.BorderBrush = SharedBrush("SettingsCardBorderBrush", CurrentPalette.SettingsCardBorder);
+            list.BorderThickness = new Thickness(1);
+            list.CornerRadius = new CornerRadius(9);
+            list.Padding = new Thickness(4);
+            list.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        }
+    }
 
     internal static Button StyleButton(Button button, string styleKey)
     {

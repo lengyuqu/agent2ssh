@@ -110,7 +110,7 @@ public sealed partial class ExecutionWindow
             SecondaryButtonText = $"全部已选 {selection.All.Length} 台", CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close, IsPrimaryButtonEnabled = selection.Visible.Length != 0
         };
-        return (await dialog.ShowAsync()) switch
+        return (await dialog.ShowThemedAsync()) switch
         {
             ContentDialogResult.Primary => ExecutionBatchChoice.Visible,
             ContentDialogResult.Secondary => ExecutionBatchChoice.All,

@@ -69,7 +69,7 @@ internal sealed partial class RegisteredActivityWindow : Window
 
         var close = Button("关闭", "Close");
         close.Click += (_, _) => ForceClose();
-        AddRow(root, Bar(services, refreshServices, refresh, close));
+        AddRow(root, UiTheme.SourceBar(services, refreshServices, refresh, close));
         AddRow(root, ViewBar());
         AddRow(root, status);
         AddRow(legacySummary, summary);
@@ -82,6 +82,9 @@ internal sealed partial class RegisteredActivityWindow : Window
         AddRow(root, result);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [locateHost], quiet: [refreshServices, close]);
+        UiTheme.ToolStatus(status);
+        UiTheme.ToolLists(events, topology);
 
         foreach (var control in new[] { status, eventStatus, result })
             AutomationProperties.SetLiveSetting(control, AutomationLiveSetting.Polite);
@@ -491,12 +494,7 @@ internal sealed partial class RegisteredActivityWindow : Window
         grid.Children.Add(element);
     }
 
-    private static StackPanel Bar(params FrameworkElement[] items)
-    {
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var item in items) bar.Children.Add(item);
-        return bar;
-    }
+    private static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 
     private static ListView List(string id, string name, ListViewSelectionMode mode = ListViewSelectionMode.None)
     {

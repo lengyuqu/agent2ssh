@@ -33,7 +33,7 @@ internal sealed class RegisteredNotificationsWindow : Window
         Title = "登记服务通知中心 · Agent2SSH";
         AppWindow.ResizeClient(new SizeInt32(620, 480));
         var close = Id(new Button { Content = "关闭" }, "Close");
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var bar = new ActionRow();
         foreach (var button in new[] { locate, review, reconcile, close }) bar.Children.Add(button);
         AddRow(caption);
         AddRow(list, fill: true);
@@ -42,6 +42,9 @@ internal sealed class RegisteredNotificationsWindow : Window
         AddRow(bar);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [locate]);
+        UiTheme.ToolStatus(status, caption);
+        UiTheme.ToolLists(list);
 
         AutomationProperties.SetName(list, "登记服务通知");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -148,7 +151,7 @@ internal sealed class RegisteredNotificationsWindow : Window
                 SecondaryButtonText = "继续拒绝",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close
-            }.ShowAsync();
+            }.ShowThemedAsync();
             if (answer == ContentDialogResult.None || closed) return;
             RegisteredNotificationSession.RequireUnlocked();
             bool approve = answer == ContentDialogResult.Primary;
@@ -161,7 +164,7 @@ internal sealed class RegisteredNotificationsWindow : Window
                 PrimaryButtonText = $"确认{action}",
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close
-            }.ShowAsync();
+            }.ShowThemedAsync();
             if (confirmed != ContentDialogResult.Primary || closed) return;
             locatedApproval = null;
             status.Text = "正在重新核对审批并等待登记服务回执…";

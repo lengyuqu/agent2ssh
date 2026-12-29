@@ -14,6 +14,13 @@ internal sealed record TerminalFileEntry(string Name, string Kind, ulong? Size, 
     internal bool Directory => Kind == "directory";
     internal bool Regular => Kind == "regular";
     internal bool Transferable => Directory || Regular;
+    [JsonIgnore]
+    public string FileGlyph => Kind switch
+    {
+        "directory" => "\uE8B7",
+        "symlink" => "\uE71B",
+        _ => "\uE8A5"
+    };
     public string ModifiedDisplay
     {
         get

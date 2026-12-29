@@ -2,16 +2,22 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <UserControl.Resources>
+            <Style x:Key="HostDirectoryRowStyle" TargetType="ListViewItem" BasedOn="{StaticResource SettingsDataRowStyle}">
+                <Setter Property="Padding" Value="7,5"/>
+                <Setter Property="Margin" Value="0,1"/>
+            </Style>
             <DataTemplate x:Key="SidebarHostTemplate">
-                <Grid Padding="2,4" RowSpacing="2" HorizontalAlignment="Stretch"
+                <Grid Padding="1,3" RowSpacing="3" HorizontalAlignment="Stretch"
                       SizeChanged="HostAliasRowSizeChanged" DataContextChanged="HostAliasRowDataChanged">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <TextBlock FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource Text1Brush}"
+                    <TextBlock Margin="20,0,0,0" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource Text1Brush}"
                                AutomationProperties.AutomationId="SidebarHostAlias"/>
+                    <FontIcon Glyph="{Binding StatusGlyph}" FontSize="13" Foreground="{Binding StatusInk}"
+                              HorizontalAlignment="Left" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                     <TextBlock Grid.Row="1" Text="{Binding Detail}" FontFamily="Cascadia Mono" FontSize="11"
                                Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Row="2" Text="{Binding Attributes}" Visibility="{Binding AttributeVisibility}" FontSize="10.5"
@@ -36,7 +42,7 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
-                    <TextBlock x:Name="HostToolbarTitle" x:FieldModifier="internal" Text="主机" FontSize="13" FontWeight="SemiBold"
+                    <TextBlock x:Name="HostToolbarTitle" x:FieldModifier="internal" Text="主机" FontSize="14" FontWeight="SemiBold"
                                Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
                     <Button Content="本机 ▾" Style="{StaticResource GhostButtonStyle}" MinHeight="26" Padding="5,2" FontSize="11"
                             AutomationProperties.Name="浏览来源：本机" AutomationProperties.AutomationId="HostBrowseSource"
@@ -104,21 +110,21 @@
                                   AutomationProperties.AccessibilityView="Raw"/>
                     </Grid>
                     <Button Grid.Column="1" x:Name="HostSortButton" x:FieldModifier="internal" Width="32" Padding="0" VerticalAlignment="Stretch"
-                            Style="{StaticResource GhostButtonStyle}"
+                            Style="{StaticResource IconButtonStyle}"
                             Click="ShowHostSort" Loaded="BindHostSortRefresh" Unloaded="UnbindHostSortRefresh"
                             AutomationProperties.Name="主机排序" AutomationProperties.AutomationId="HostSortButton">
                         <FontIcon Glyph="&#xE8CB;" FontSize="13.5"/>
                     </Button>
                 </Grid>
                 <StackPanel Orientation="Horizontal" Spacing="4">
-                    <Button x:Name="HostFilterButton" x:FieldModifier="internal" Content="筛选" Style="{StaticResource GhostButtonStyle}"
-                            MinHeight="24" Padding="6,2" FontSize="12" Click="ShowHostFilters"
+                    <Button x:Name="HostFilterButton" x:FieldModifier="internal" Content="筛选" Style="{StaticResource AppButtonStyle}"
+                            MinHeight="26" Padding="8,2" FontSize="12" Click="ShowHostFilters"
                             AutomationProperties.AutomationId="HostFilterButton"/>
-                    <Button x:Name="HostFieldsButton" x:FieldModifier="internal" Content="显示字段" Style="{StaticResource GhostButtonStyle}"
-                            MinHeight="24" Padding="6,2" FontSize="12" Click="ShowHostFields"
+                    <Button x:Name="HostFieldsButton" x:FieldModifier="internal" Content="显示字段" Style="{StaticResource AppButtonStyle}"
+                            MinHeight="26" Padding="8,2" FontSize="12" Click="ShowHostFields"
                             AutomationProperties.AutomationId="HostFieldsButton"/>
-                    <Button x:Name="HostFilterReset" x:FieldModifier="internal" Content="重置" Style="{StaticResource GhostButtonStyle}"
-                            MinHeight="24" Padding="6,2" FontSize="12" Click="ResetHostFilters"
+                    <Button x:Name="HostFilterReset" x:FieldModifier="internal" Content="重置" Style="{StaticResource AppButtonStyle}"
+                            MinHeight="26" Padding="8,2" FontSize="12" Click="ResetHostFilters"
                             Visibility="Collapsed" AutomationProperties.Name="重置搜索与筛选"
                             AutomationProperties.AutomationId="HostFilterReset"/>
                 </StackPanel>
@@ -135,7 +141,7 @@
                            AutomationProperties.AutomationId="HostEmpty"/>
                 <ListView Grid.Row="1" x:Name="HostList" x:FieldModifier="internal" SelectionMode="Single" DoubleTapped="DoubleOpen"
                           SelectionChanged="ChooseHost" ItemTemplate="{StaticResource SidebarHostTemplate}"
-                          ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                          ItemContainerStyle="{StaticResource HostDirectoryRowStyle}"
                           ContainerContentChanging="HostRowChanged" AutomationProperties.Name="本机 SSH 主机列表"/>
             </Grid>
             <!-- PW04: the batch bar replaces the single-host actions while multi-select is on,

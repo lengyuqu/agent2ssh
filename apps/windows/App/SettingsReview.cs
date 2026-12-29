@@ -40,7 +40,7 @@ public sealed partial class MainWindow
         {
             Padding = new Thickness(16, 12, 12, 12),
             ColumnSpacing = 12,
-            Background = new SolidColorBrush(Color.FromArgb(0x06, 0xFF, 0xFF, 0xFF))
+            Background = UiTheme.SharedBrush("SettingsSubHeaderBgBrush", UiTheme.CurrentPalette.SettingsInsetSurface)
         };
         modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -159,7 +159,7 @@ public sealed partial class MainWindow
             if (reviewSettingsOptionBorders.TryGetValue(id, out var border))
             {
                 border.Background = selected
-                    ? new SolidColorBrush(Color.FromArgb(0x14, 0x2D, 0xD4, 0xBF))
+                    ? UiTheme.ActionSubtleBrush
                     : UiTheme.TransparentBrush;
             }
         }

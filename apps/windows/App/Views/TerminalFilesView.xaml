@@ -7,15 +7,17 @@
                 <Grid ColumnSpacing="6" Background="Transparent" PointerPressed="FileRowPointerPressed">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="52"/>
-                        <ColumnDefinition Width="88"/>
+                        <ColumnDefinition Width="60"/>
+                        <ColumnDefinition Width="98"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                    <FontIcon Glyph="{Binding FileGlyph}" FontSize="13" HorizontalAlignment="Left"
+                              Foreground="{StaticResource ActionTextBrush}" AutomationProperties.AccessibilityView="Raw"/>
+                    <TextBlock Text="{Binding Name}" Margin="21,0,0,0" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                         AutomationProperties.AutomationId="FileRowName"/>
                     <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="{StaticResource Text2Brush}"
                         VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
                     <TextBlock Grid.Column="2" Text="{Binding ModifiedDisplay}" Foreground="{StaticResource Text2Brush}"
-                        FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
+                        FontSize="11.5" VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
                 </Grid>
             </DataTemplate>
         </Grid.Resources>
@@ -142,8 +144,8 @@
             <Grid Grid.Row="1" ColumnSpacing="4" Margin="8,0,11,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="52"/>
-                    <ColumnDefinition Width="88"/>
+                    <ColumnDefinition Width="60"/>
+                    <ColumnDefinition Width="98"/>
                 </Grid.ColumnDefinitions>
                 <Button x:Name="FileLocalSortName" x:FieldModifier="internal" Tag="local-name" Click="FileSortClick" Style="{StaticResource GhostButtonStyle}"
                     MinHeight="24" Padding="4,1" FontSize="11.5"
@@ -155,7 +157,7 @@
             </Grid>
             <Border Grid.Row="2" Background="{StaticResource SettingsInsetSurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="8">
                 <ListView x:Name="FileLocalList" x:FieldModifier="internal" Tag="local" SelectionMode="Extended"
-                    ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
+                    ItemContainerStyle="{StaticResource FileListItemStyle}" ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
                     KeyDown="PreviewKey"
                     SelectionChanged="FileSelectionChanged" AutomationProperties.Name="本机文件"
                     AutomationProperties.AutomationId="FileLocalList" Background="Transparent"/>
@@ -207,8 +209,8 @@
             <Grid Grid.Row="1" ColumnSpacing="4" Margin="8,0,11,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="52"/>
-                    <ColumnDefinition Width="88"/>
+                    <ColumnDefinition Width="60"/>
+                    <ColumnDefinition Width="98"/>
                 </Grid.ColumnDefinitions>
                 <Button x:Name="FileRemoteSortName" x:FieldModifier="internal" Tag="remote-name" Click="FileSortClick" Style="{StaticResource GhostButtonStyle}"
                     MinHeight="24" Padding="4,1" FontSize="11.5"
@@ -220,7 +222,7 @@
             </Grid>
             <Border Grid.Row="2" Background="{StaticResource SettingsInsetSurfaceBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="8">
                 <ListView x:Name="FileRemoteList" x:FieldModifier="internal" Tag="remote" SelectionMode="Extended"
-                    ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
+                    ItemContainerStyle="{StaticResource FileListItemStyle}" ItemTemplate="{StaticResource TerminalFileEntryTemplate}" DoubleTapped="FileDoubleTap"
                     KeyDown="PreviewKey"
                     SelectionChanged="FileSelectionChanged" AutomationProperties.Name="远端文件"
                     AutomationProperties.AutomationId="FileRemoteList" Background="Transparent">

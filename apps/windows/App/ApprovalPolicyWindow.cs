@@ -96,6 +96,9 @@ internal sealed class ApprovalPolicyWindow : Window
         BuildPreview();
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [save, previewRun], quiet: [refresh, up, down], danger: [delete, discard]);
+        UiTheme.ToolStatus(status, sourceInfo);
+        UiTheme.ToolLists(rules);
 
         editorTab.Click += (_, _) => SwitchView(false);
         previewTab.Click += (_, _) => SwitchView(true);
@@ -653,7 +656,7 @@ internal sealed class ApprovalPolicyWindow : Window
             Content = new ScrollViewer { Content = Label(id, content), MaxHeight = 350 }
         };
         PaintActions();
-        try { return await prompt.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await prompt.ShowThemedAsync() == ContentDialogResult.Primary; }
         catch (Exception error)
         {
             if (!closed && !allowClose) SetStatus("无法显示确认对话框 · " + SharedCoreModel.ErrorText(error));
@@ -699,12 +702,7 @@ internal sealed class ApprovalPolicyWindow : Window
 
     private static Button Button(string label, string id) => Id(new Button { Content = label }, id);
 
-    private static StackPanel Bar(params UIElement[] controls)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var control in controls) panel.Children.Add(control);
-        return panel;
-    }
+    private static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 
     private static void Row(Grid grid, int number, FrameworkElement child, bool flexible = false)
     {

@@ -13,11 +13,11 @@
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="ActivityConnectionStatus" x:FieldModifier="internal" Text="尚未连接本地 daemon" TextWrapping="Wrap"
+                        <TextBlock x:Name="ActivityConnectionStatus" x:FieldModifier="internal" Text="尚未连接本地 daemon" FontSize="13" TextWrapping="Wrap"
                                    MaxLines="2" TextTrimming="CharacterEllipsis"
                                    Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
                         <Button Grid.Column="1" x:Name="ReviewRefresh" x:FieldModifier="internal" Click="RefreshConsole" Content="刷新状态" IsEnabled="False"/>
-                        <Button Grid.Column="2" x:Name="ReviewDiscover" x:FieldModifier="internal" Click="DiscoverClick" Content="重新发现"/>
+                        <Button Grid.Column="2" x:Name="ReviewDiscover" Style="{StaticResource GhostButtonStyle}" x:FieldModifier="internal" Click="DiscoverClick" Content="重新发现"/>
                     </Grid>
                 </Border>
                 <Pivot Grid.Row="1" x:Name="ReviewTabs" x:FieldModifier="internal" Margin="12,0" SelectionChanged="ReviewTabChanged">
@@ -83,7 +83,7 @@
                                         <StackPanel Spacing="8">
                                             <TextBlock Text="当前终端" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                             <TextBlock x:Name="SessionInfo" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="12" IsTextSelectionEnabled="True" TextWrapping="Wrap" Foreground="{StaticResource Text2Brush}"/>
-                                            <TextBlock Text="连接记录" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" Margin="0,4,0,0"/>
+                                            <TextBlock Text="连接记录" FontSize="{StaticResource SectionTypeSize}" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" Margin="0,4,0,0"/>
                                             <TextBlock x:Name="SessionHistory" x:FieldModifier="internal" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                                         </StackPanel>
                                     </Border>

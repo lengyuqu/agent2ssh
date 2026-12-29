@@ -13,7 +13,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Background="{StaticResource Canvas0MicaBrush}"
+        <Border Grid.Row="0" Background="{StaticResource Canvas0Brush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
                 IsHitTestVisible="False"/>
         <Grid x:Name="TitleRegion" Grid.Row="0" Background="Transparent" Margin="12,0,150,0" ColumnSpacing="8">
@@ -79,9 +79,9 @@
                                     <Button x:Name="ClearCaptureTarget" Content="清除容器" Click="ClearCaptureTargetClick"
                                             Visibility="Collapsed" AutomationProperties.AutomationId="ExecContainerClear"/>
                                 </StackPanel>
-                                <TextBlock x:Name="ContainerCaptureNote" FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                <TextBlock x:Name="ContainerCaptureNote" FontSize="{StaticResource CaptionTypeSize}" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
                                            AutomationProperties.AutomationId="ExecContainerNotice"/>
-                                <TextBlock x:Name="LocalEnvironmentNote" FontSize="11" Foreground="{StaticResource Text3Brush}"
+                                <TextBlock x:Name="LocalEnvironmentNote" FontSize="{StaticResource CaptionTypeSize}" Foreground="{StaticResource Text3Brush}"
                                            TextWrapping="Wrap" AutomationProperties.AutomationId="LocalEnvironmentNote"/>
                             </StackPanel>
                         </StackPanel>
@@ -283,7 +283,7 @@
             </Grid>
         </Border>
 
-        <TextBlock Grid.Row="3" x:Name="RiskNotice" Margin="16,6,16,0" Foreground="{StaticResource RiskMediumBrush}" FontSize="12"
+        <TextBlock Grid.Row="3" x:Name="RiskNotice" TextWrapping="Wrap" Margin="16,6,16,0" Foreground="{StaticResource RiskMediumBrush}" FontSize="12"
                    AutomationProperties.AutomationId="RiskNotice"/>
 
         <!-- Results: single target on the left of the pivot, batch list and comparison side by side. -->
@@ -331,7 +331,10 @@
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
                             <Border Style="{StaticResource SettingsCardHeaderStyle}" Padding="12,8">
-                                <TextBlock Text="标准输出" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <Ellipse Width="6" Height="6" Fill="{StaticResource ActionTextBrush}"/>
+                                    <TextBlock Text="标准输出" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                </StackPanel>
                             </Border>
                             <TextBox Grid.Row="1" x:Name="OutputBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
                                      BorderThickness="0" Background="Transparent" Padding="12,10"
@@ -346,7 +349,10 @@
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
                             <Border Style="{StaticResource SettingsCardHeaderStyle}" Padding="12,8">
-                                <TextBlock Text="标准错误" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
+                                <StackPanel Orientation="Horizontal" Spacing="7">
+                                    <Ellipse Width="6" Height="6" Fill="{StaticResource RiskMediumBrush}"/>
+                                    <TextBlock Text="标准错误" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                                </StackPanel>
                             </Border>
                             <TextBox Grid.Row="1" x:Name="ErrorBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
                                      BorderThickness="0" Background="Transparent" Padding="12,10"

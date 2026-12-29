@@ -87,7 +87,7 @@ public sealed partial class PlaybooksWindow
         busy = true; Paint();
         try
         {
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await dialog.ShowThemedAsync() != ContentDialogResult.Primary) return;
             using var json = JsonDocument.Parse(definition.ToJsonString());
             FillFields(PlaybookDocument.From(json.RootElement.Clone()));
             EditorChanged();

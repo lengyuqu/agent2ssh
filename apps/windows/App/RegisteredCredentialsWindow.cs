@@ -73,7 +73,7 @@ internal sealed class RegisteredCredentialsWindow : Window
         AutomationProperties.SetName(prompts, "待处理 SSH 交互提示");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
-        Row(Bar(services, registryRefresh));
+        Row(UiTheme.SourceBar(services, registryRefresh));
         Row(sourceLabel);
         Row(Bar(credentialsTab, promptsTab, refresh));
         Row(status);
@@ -86,6 +86,9 @@ internal sealed class RegisteredCredentialsWindow : Window
         Row(Bar(review, acknowledge, close));
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [submitAnswer, remember], quiet: [registryRefresh, close], danger: [forget, clear]);
+        UiTheme.ToolStatus(status, sourceLabel);
+        UiTheme.ToolLists(prompts);
 
         root.Loaded += async (_, _) => { if (!listing && services.ItemsSource == null && !Busy) await Run(List); };
         timer.Tick += async (_, _) => await FollowPrompts();
@@ -429,7 +432,7 @@ internal sealed class RegisteredCredentialsWindow : Window
             DefaultButton = ContentDialogButton.Close }, "Confirm");
         dialog = confirm;
         Paint();
-        try { return await confirm.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await confirm.ShowThemedAsync() == ContentDialogResult.Primary; }
         finally { dialog = null; Paint(); }
     }
 

@@ -48,7 +48,7 @@ internal sealed class RegisteredSyncWindow : Window
         this.owner = owner;
         Title = "登记服务 SSH 同步与 Doctor · Agent2SSH";
         AppWindow.ResizeClient(new SizeInt32(850, 660));
-        Row(root, Bar(services, refreshServices));
+        Row(root, UiTheme.SourceBar(services, refreshServices));
         Row(root, sourceText);
         Row(root, Bar(sync, doctor, refresh, export));
         Row(root, status);
@@ -59,6 +59,8 @@ internal sealed class RegisteredSyncWindow : Window
         Row(root, Bar(readback, acknowledge, close));
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [export], quiet: [refreshServices, close]);
+        UiTheme.ToolStatus(status, sourceText);
 
         refreshServices.Click += async (_, _) => await Run(ListServices);
         services.SelectionChanged += async (_, _) =>
@@ -353,7 +355,7 @@ internal sealed class RegisteredSyncWindow : Window
         }, id);
         dialog = prompt;
         Paint();
-        try { return await prompt.ShowAsync() == ContentDialogResult.Primary && !closed; }
+        try { return await prompt.ShowThemedAsync() == ContentDialogResult.Primary && !closed; }
         finally { dialog = null; if (!closed) Paint(); }
     }
 
@@ -402,12 +404,7 @@ internal sealed class RegisteredSyncWindow : Window
         return text;
     }
 
-    private static StackPanel Bar(params UIElement[] children)
-    {
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var child in children) bar.Children.Add(child);
-        return bar;
-    }
+    private static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 
     private static void Row(Grid grid, FrameworkElement item, GridLength? height = null)
     {

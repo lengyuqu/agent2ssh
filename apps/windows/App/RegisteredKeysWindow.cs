@@ -57,12 +57,7 @@ internal sealed partial class RegisteredKeysWindow : Window
         AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
 
         var root = new Grid { Padding = new Thickness(16), RowSpacing = 10 };
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var item in new FrameworkElement[] { services, refreshServices, refresh })
-        {
-            item.VerticalAlignment = VerticalAlignment.Bottom;
-            bar.Children.Add(item);
-        }
+        var bar = UiTheme.SourceBar(services, refreshServices, refresh);
         var details = new Grid { RowSpacing = 8 };
         scroll = new ScrollViewer { Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Row(details, metadata, GridLength.Auto);
@@ -86,6 +81,9 @@ internal sealed partial class RegisteredKeysWindow : Window
         Row(root, close, GridLength.Auto);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [toggle], quiet: [refreshServices, close]);
+        UiTheme.ToolStatus(status, sourceLabel);
+        UiTheme.ToolLists(keys);
 
         services.SelectionChanged += async (_, _) => { if (!changingServices) await ReadView(); };
         refreshServices.Click += async (_, _) => await ListServices();

@@ -36,7 +36,7 @@ public sealed partial class MainWindow
         }
         bool incrementalSupported = source.Supports("netcatty.incremental");
         var (pathView, pathInput) = PathField("NetcattyPath", "Netcatty 备份文件");
-        var preview = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Foreground = Brush(190, 202, 219, 255) };
+        var preview = new TextBlock { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Foreground = UiTheme.Text2Brush };
         AutomationProperties.SetAutomationId(preview, "NetcattyPreview");
         preview.RegisterPropertyChangedCallback(TextBlock.TextProperty, (sender, _) =>
             AutomationProperties.SetHelpText((TextBlock)sender!, ((TextBlock)sender!).Text));
@@ -148,12 +148,12 @@ public sealed partial class MainWindow
                 header.Children.Add(new TextBlock
                 {
                     Text = $"{row.SourceLabel} → {row.Alias}",
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Brush(230, 237, 245, 255)
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = UiTheme.Text1Brush
                 });
                 header.Children.Add(new TextBlock
                 {
                     Text = row.Disposition, FontSize = 11,
-                    Foreground = row.Disposition == "conflict" ? Brush(240, 182, 127, 255) : Brush(164, 180, 205, 255),
+                    Foreground = row.Disposition == "conflict" ? UiTheme.RiskMediumBrush : UiTheme.Text2Brush,
                     VerticalAlignment = VerticalAlignment.Center
                 });
                 rowPanel.Children.Add(header);
@@ -182,7 +182,7 @@ public sealed partial class MainWindow
                 }
                 rowsPanel.Children.Add(new Border
                 {
-                    Background = Brush(29, 35, 48, 255), CornerRadius = new CornerRadius(6),
+                    Background = UiTheme.Canvas2Brush, CornerRadius = new CornerRadius(6),
                     Padding = new Thickness(10, 7, 10, 7), Child = rowPanel
                 });
             }
@@ -192,7 +192,7 @@ public sealed partial class MainWindow
             {
                 Text = (plan.DryRun ? "预览（未写入任何内容）" : "导入结果") + "\n" + detailText +
                     (incrementalMode ? "\n\n增量模式：确认时按所选记录与冲突处理写入；源文件或目标配置在预览后变化会被拒绝。" : ""),
-                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Foreground = Brush(214, 224, 238, 255)
+                TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Foreground = UiTheme.Text1Brush
             };
             AutomationProperties.SetAutomationId(reportText, "NetcattyConfirmDetail");
             var confirmContent = new StackPanel { Spacing = 8 };
@@ -300,5 +300,4 @@ public sealed partial class MainWindow
         return string.Join("\n", lines);
     }
 
-    private static SolidColorBrush Brush(byte r, byte g, byte b, byte a) => new(Windows.UI.Color.FromArgb(a, r, g, b));
 }

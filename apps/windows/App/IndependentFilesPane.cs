@@ -63,7 +63,12 @@ internal sealed partial class IndependentFilesPane
     {
         this.window = window;
         this.id = id;
-        Root = Id(new Grid { RowSpacing = 4 }, "");
+        Root = Id(new Grid
+        {
+            RowSpacing = 7, Padding = new Thickness(10), CornerRadius = new CornerRadius(10),
+            Background = UiTheme.SharedBrush("SettingsCardBrush", UiTheme.CurrentPalette.SettingsCard),
+            BorderBrush = UiTheme.EdgeBrush, BorderThickness = new Thickness(1)
+        }, "");
         endpoint = Id(new ComboBox
         {
             DisplayMemberPath = nameof(HostChoice.DisplayLabel),
@@ -104,12 +109,22 @@ internal sealed partial class IndependentFilesPane
         AutomationProperties.SetName(more, heading + "更多文件操作");
         address.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => ToolTipService.SetToolTip(address, address.Text));
 
+        UiTheme.ToolActions(primary: [open, quickOpen], quiet: [refresh, quickRefresh, up, more], danger: [delete]);
+        UiTheme.ToolStatus(status);
+        address.Foreground = UiTheme.Text2Brush;
+        address.FontSize = 12;
+        path.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono");
+        path.FontSize = 12;
+        rows.Background = UiTheme.SharedBrush("SettingsInsetSurfaceBrush", UiTheme.CurrentPalette.SettingsInsetSurface);
+        rows.CornerRadius = new CornerRadius(8);
+        rows.Padding = new Thickness(3);
         Add(EndpointControls(heading));
         Add(FilePathControls());
         Add(FileFilterControls());
         Add(ActionControls());
         Root.SizeChanged += (_, e) => LayoutActions(e.NewSize.Width);
         Add(status);
+        Add(FileRowCells(null));
         Add(rows, fills: true);
         endpoint.ItemsSource = new[] { active };
         endpoint.SelectedIndex = 0;

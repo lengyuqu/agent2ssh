@@ -13,7 +13,7 @@
         </Grid.ColumnDefinitions>
 
         <!-- Left Translucent Mica Sidebar Column -->
-        <Border Grid.Column="0" Background="{StaticResource SettingsSidebarSurfaceBrush}"
+        <Border Grid.Column="0" Background="{StaticResource SidebarBrush}"
                 BorderBrush="{StaticResource SettingsDividerBrush}" BorderThickness="0,0,1,0">
             <Grid>
                 <Grid.RowDefinitions>

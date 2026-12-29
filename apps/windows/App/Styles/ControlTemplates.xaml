@@ -4,22 +4,18 @@
     xmlns:controls="using:Microsoft.UI.Xaml.Controls"
     xmlns:primitives="using:Microsoft.UI.Xaml.Controls.Primitives">
 
-    <!--
-        Global Frosted Obsidian + White-Alpha control templates.
-        Merged right after XamlControlsResources and before App.xaml's own brushes,
-        so all color values here are self-contained hex literals or ThemeResources.
-    -->
-
     <!-- ── 1. Buttons ── -->
     <Style x:Key="AppButtonStyle" TargetType="Button">
+        <Setter Property="FocusVisualMargin" Value="-2" />
+        <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource ActionBrush}" />
         <Setter Property="Background" Value="{ThemeResource ControlFillBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="7" />
-        <Setter Property="Padding" Value="12,5" />
-        <Setter Property="MinHeight" Value="29" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
+        <Setter Property="Padding" Value="{StaticResource ControlInset}" />
+        <Setter Property="MinHeight" Value="{StaticResource FormControlHeight}" />
         <Setter Property="Foreground" Value="{ThemeResource Text1Brush}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -47,7 +43,7 @@
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Opacity" Value="0.42" />
+                                        <Setter Target="ContentPresenter.Opacity" Value="0.54" />
                                     </VisualState.Setters>
                                 </VisualState>
                             </VisualStateGroup>
@@ -74,15 +70,26 @@
     <Style x:Key="DefaultButtonStyle" TargetType="Button" BasedOn="{StaticResource AppButtonStyle}" />
     <Style TargetType="Button" BasedOn="{StaticResource AppButtonStyle}" />
 
-    <Style x:Key="AccentButtonStyle" TargetType="Button">
+    <!-- WinUI promotes the keyboard default in a ContentDialog to AccentButtonStyle.
+         An outline keeps the default visible without painting Cancel as a second submit. -->
+    <Style x:Key="AccentButtonStyle" TargetType="Button" BasedOn="{StaticResource AppButtonStyle}">
+        <Setter Property="BorderBrush" Value="{ThemeResource ActionBrush}" />
+        <Setter Property="Background" Value="{ThemeResource ActionSubtleBrush}" />
+        <Setter Property="Foreground" Value="{ThemeResource ActionTextBrush}" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <Style x:Key="AppPrimaryButtonStyle" TargetType="Button">
+        <Setter Property="FocusVisualMargin" Value="-2" />
+        <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource ActionBrush}" />
         <Setter Property="Background" Value="{ThemeResource ActionFillBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource ActionBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="7" />
-        <Setter Property="Padding" Value="13,5" />
-        <Setter Property="MinHeight" Value="29" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
+        <Setter Property="Padding" Value="{StaticResource ControlInset}" />
+        <Setter Property="MinHeight" Value="{StaticResource FormControlHeight}" />
         <Setter Property="Foreground" Value="{ThemeResource ActionInkBrush}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -108,7 +115,7 @@
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Opacity" Value="0.42" />
+                                        <Setter Target="ContentPresenter.Opacity" Value="0.54" />
                                     </VisualState.Setters>
                                 </VisualState>
                             </VisualStateGroup>
@@ -134,14 +141,16 @@
 
     <!-- ── 2. ToggleButton ── -->
     <Style x:Key="AppToggleButtonStyle" TargetType="ToggleButton">
+        <Setter Property="FocusVisualMargin" Value="-2" />
+        <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource ActionBrush}" />
         <Setter Property="Background" Value="{ThemeResource ControlFillBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
         <Setter Property="Padding" Value="11,5" />
-        <Setter Property="MinHeight" Value="29" />
+        <Setter Property="MinHeight" Value="{StaticResource FormControlHeight}" />
         <Setter Property="Foreground" Value="{ThemeResource Text1Brush}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
@@ -168,7 +177,7 @@
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Opacity" Value="0.42" />
+                                        <Setter Target="ContentPresenter.Opacity" Value="0.54" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Checked">
@@ -196,7 +205,7 @@
                                     <VisualState.Setters>
                                         <Setter Target="ContentPresenter.Background" Value="{ThemeResource ActionSubtleBrush}" />
                                         <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource ActionBorderBrush}" />
-                                        <Setter Target="ContentPresenter.Opacity" Value="0.42" />
+                                        <Setter Target="ContentPresenter.Opacity" Value="0.54" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Indeterminate" />
@@ -229,13 +238,13 @@
         <Setter Property="Background" Value="{ThemeResource InputBgBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
         <Setter Property="SelectionHighlightColor" Value="{ThemeResource ActionBrush}" />
         <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}" />
-        <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
+        <Setter Property="MinHeight" Value="{StaticResource FormControlHeight}" />
         <Setter Property="MinWidth" Value="48" />
-        <Setter Property="Padding" Value="10,6" />
+        <Setter Property="Padding" Value="{StaticResource FieldInset}" />
         <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Auto" />
         <Setter Property="ScrollViewer.VerticalScrollMode" Value="Auto" />
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Hidden" />
@@ -308,7 +317,7 @@
                                 <VisualState x:Name="Focused">
                                     <VisualState.Setters>
                                         <Setter Target="BorderElement.Background" Value="{ThemeResource InputFocusBrush}" />
-                                        <Setter Target="BorderElement.BorderBrush" Value="{ThemeResource ActionBorderHoverBrush}" />
+                                        <Setter Target="BorderElement.BorderBrush" Value="{ThemeResource ActionBrush}" />
                                         <Setter Target="ContentElement.Foreground" Value="{ThemeResource TextHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
@@ -352,7 +361,7 @@
                                           TextWrapping="Wrap"
                                           VerticalAlignment="Top"
                                           Visibility="Collapsed" />
-                        <Border x:Name="BorderElement"
+                        <Border x:Name="BorderElement" BackgroundTransition="{StaticResource ControlFeedback}"
                                 Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
@@ -417,13 +426,13 @@
         <Setter Property="Background" Value="{ThemeResource InputBgBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
         <Setter Property="SelectionHighlightColor" Value="{ThemeResource ActionBrush}" />
         <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}" />
-        <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="MinHeight" Value="32" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
+        <Setter Property="MinHeight" Value="{StaticResource FormControlHeight}" />
         <Setter Property="MinWidth" Value="48" />
-        <Setter Property="Padding" Value="10,6" />
+        <Setter Property="Padding" Value="{StaticResource FieldInset}" />
         <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Auto" />
         <Setter Property="ScrollViewer.VerticalScrollMode" Value="Auto" />
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Hidden" />
@@ -506,7 +515,7 @@
                                 <VisualState x:Name="Focused">
                                     <VisualState.Setters>
                                         <Setter Target="BorderElement.Background" Value="{ThemeResource InputFocusBrush}" />
-                                        <Setter Target="BorderElement.BorderBrush" Value="{ThemeResource ActionBorderHoverBrush}" />
+                                        <Setter Target="BorderElement.BorderBrush" Value="{ThemeResource ActionBrush}" />
                                         <Setter Target="ContentElement.Foreground" Value="{ThemeResource TextHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
@@ -550,7 +559,7 @@
                                           TextWrapping="Wrap"
                                           VerticalAlignment="Top"
                                           Visibility="Collapsed" />
-                        <Border x:Name="BorderElement"
+                        <Border x:Name="BorderElement" BackgroundTransition="{StaticResource ControlFeedback}"
                                 Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
@@ -611,12 +620,12 @@
         <Setter Property="VerticalAlignment" Value="Center" />
         <Setter Property="HorizontalContentAlignment" Value="Left" />
         <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
         <Setter Property="ManipulationMode" Value="System,TranslateX" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />
         <Setter Property="MinWidth" Value="0" />
         <Setter Property="FocusVisualMargin" Value="-5,-3,-5,-3" />
-        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="CornerRadius" Value="{StaticResource PanelRadius}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToggleSwitch">
@@ -902,9 +911,9 @@
         <Setter Property="HorizontalContentAlignment" Value="Left" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
         <Setter Property="MinWidth" Value="0" />
-        <Setter Property="MinHeight" Value="28" />
+        <Setter Property="MinHeight" Value="{StaticResource CompactControlHeight}" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />
         <Setter Property="FocusVisualMargin" Value="-4,-2,-4,-2" />
         <Setter Property="CornerRadius" Value="5" />
@@ -1004,7 +1013,7 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <Border x:Name="CheckBoxBorder"
+                        <Border x:Name="CheckBoxBorder" BackgroundTransition="{StaticResource ControlFeedback}"
                                 Grid.Column="0"
                                 Width="16" Height="16"
                                 CornerRadius="{TemplateBinding CornerRadius}"
@@ -1061,9 +1070,9 @@
         <Setter Property="HorizontalContentAlignment" Value="Left" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
         <Setter Property="MinWidth" Value="0" />
-        <Setter Property="MinHeight" Value="28" />
+        <Setter Property="MinHeight" Value="{StaticResource CompactControlHeight}" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />
         <Setter Property="FocusVisualMargin" Value="-4,-2,-4,-2" />
         <Setter Property="Template">
@@ -1156,12 +1165,12 @@
     <Style x:Key="AppComboBoxStyle" TargetType="ComboBox">
         <Setter Property="Padding" Value="10,5,6,5" />
         <Setter Property="MaxDropDownHeight" Value="504" />
-        <Setter Property="MinHeight" Value="30" />
+        <Setter Property="MinHeight" Value="{StaticResource FormControlHeight}" />
         <Setter Property="Foreground" Value="{ThemeResource Text1Brush}" />
         <Setter Property="Background" Value="{ThemeResource ControlFillBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="7" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
         <Setter Property="TabNavigation" Value="Once" />
         <Setter Property="TextBoxStyle" Value="{StaticResource AppTextBoxStyle}" />
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
@@ -1176,7 +1185,7 @@
         <Setter Property="HorizontalAlignment" Value="Left" />
         <Setter Property="VerticalAlignment" Value="Top" />
         <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
         <Setter Property="UseSystemFocusVisuals" Value="{ThemeResource IsApplicationFocusVisualKindReveal}" />
         <Setter Property="primitives:ComboBoxHelper.KeepInteriorCornersSquare" Value="true" />
         <Setter Property="ItemsPanel">
@@ -1429,10 +1438,10 @@
         <Setter Property="BorderBrush" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="TabNavigation" Value="Local" />
-        <Setter Property="Padding" Value="10,6" />
+        <Setter Property="Padding" Value="{StaticResource FieldInset}" />
         <Setter Property="Margin" Value="2,1" />
-        <Setter Property="MinHeight" Value="28" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="MinHeight" Value="{StaticResource CompactControlHeight}" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />
@@ -1522,7 +1531,7 @@
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="Padding" Value="10,5" />
         <Setter Property="Margin" Value="2,1" />
-        <Setter Property="FontSize" Value="12.5" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="CornerRadius" Value="6" />
@@ -1597,9 +1606,9 @@
 
     <!-- ── 10. NumberBox & Hub Tile ── -->
     <Style TargetType="controls:NumberBox">
-        <Setter Property="CornerRadius" Value="7" />
-        <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="MinHeight" Value="30" />
+        <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
+        <Setter Property="FontSize" Value="{StaticResource ControlTypeSize}" />
+        <Setter Property="MinHeight" Value="{StaticResource FormControlHeight}" />
         <Setter Property="Background" Value="{ThemeResource InputBgBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
         <Setter Property="Foreground" Value="{ThemeResource Text1Brush}" />
@@ -1609,7 +1618,7 @@
         <Setter Property="Background" Value="{ThemeResource Canvas2Brush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource ControlFillBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="CornerRadius" Value="{StaticResource PanelRadius}" />
         <Setter Property="Padding" Value="14,12" />
         <Setter Property="HorizontalAlignment" Value="Stretch" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
@@ -1637,7 +1646,7 @@
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Opacity" Value="0.42" />
+                                        <Setter Target="ContentPresenter.Opacity" Value="0.54" />
                                     </VisualState.Setters>
                                 </VisualState>
                             </VisualStateGroup>

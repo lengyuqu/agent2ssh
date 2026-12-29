@@ -295,7 +295,7 @@ public sealed partial class MainWindow
         editDialogOpen = true;
         refreshApprovalRewrite = Paint;
         UpdateCardActions(connection);
-        try { await dialog.ShowAsync(); }
+        try { await dialog.ShowThemedAsync(); }
         catch (Exception ex) { ApprovalLocateStatus.Text = $"无法打开审批改写 · {ex.Message}"; }
         finally
         {

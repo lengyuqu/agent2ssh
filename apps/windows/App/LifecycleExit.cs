@@ -497,7 +497,7 @@ public sealed partial class MainWindow
         exitDialog = dialog;
         try
         {
-            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+            return await dialog.ShowThemedAsync() == ContentDialogResult.Primary;
         }
         catch (Exception ex)
         {

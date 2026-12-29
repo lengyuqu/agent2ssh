@@ -184,6 +184,13 @@ public sealed partial class MainWindow
         if (selected != null) list.SelectedItem = items.FirstOrDefault(item => id(item) == selected);
     }
 
+    private void UpdateCredentialFooter()
+    {
+        CredentialFooter.Visibility = CredentialTools.Visibility == Visibility.Visible &&
+            (VaultUnlock.Visibility == Visibility.Visible || VaultRotate.Visibility == Visibility.Visible)
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void UpdateManagementActions()
     {
         if (CredentialsTab == null || TrustForget == null) return;
@@ -208,6 +215,7 @@ public sealed partial class MainWindow
         VaultUnlock.Content = credentials?.Initialized == false ? "设置主密码" : "解锁凭据库";
         VaultUnlock.Visibility = credentials is { Ready: false, KeyMissing: false } ? Visibility.Visible : Visibility.Collapsed;
         VaultRotate.Visibility = credentials is { Automatic: false, Unlocked: true } ? Visibility.Visible : Visibility.Collapsed;
+        UpdateCredentialFooter();
         VaultUnlock.IsEnabled = ready && Supports("secrets.unlock") && credentials is { Ready: false, KeyMissing: false };
         VaultRotate.IsEnabled = ready && Supports("secrets.change-password") && credentials is { Automatic: false, Unlocked: true };
         PromptAnswer.IsEnabled = ready && PromptList.SelectedItem is AuthPrompt;
@@ -626,7 +634,7 @@ public sealed partial class MainWindow
         };
         try
         {
-            bool accepted = await dialog.ShowAsync() == ContentDialogResult.Primary;
+            bool accepted = await dialog.ShowThemedAsync() == ContentDialogResult.Primary;
             return succeeded && accepted;
         }
         finally

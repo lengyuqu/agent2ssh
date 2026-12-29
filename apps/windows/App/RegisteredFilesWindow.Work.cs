@@ -266,7 +266,7 @@ internal sealed partial class RegisteredFilesWindow
         }, id);
         prompt = dialog;
         Paint();
-        try { return await dialog.ShowAsync() == ContentDialogResult.Primary && !closed; }
+        try { return await dialog.ShowThemedAsync() == ContentDialogResult.Primary && !closed; }
         finally { prompt = null; Paint(); }
     }
 

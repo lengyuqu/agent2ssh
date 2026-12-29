@@ -72,7 +72,7 @@ internal sealed partial class RegisteredPaletteWindow : Window
             presenter.PreferredMinimumHeight = 410;
         }
 
-        Add(Bar(services, refresh));
+        Add(UiTheme.SourceBar(services, refresh));
         Add(input);
         Add(status);
         BindHostActions();
@@ -83,6 +83,9 @@ internal sealed partial class RegisteredPaletteWindow : Window
         root.Children.Add(palette);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [open], quiet: [back, refresh]);
+        UiTheme.ToolStatus(status);
+        UiTheme.ToolLists(results);
 
         services.SelectionChanged += async (_, _) =>
         {
@@ -375,7 +378,7 @@ internal sealed partial class RegisteredPaletteWindow : Window
             DefaultButton = ContentDialogButton.Close, XamlRoot = root.XamlRoot
         };
         dialog = prompt;
-        try { return await prompt.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await prompt.ShowThemedAsync() == ContentDialogResult.Primary; }
         finally { dialog = null; }
     }
 
@@ -442,10 +445,5 @@ internal sealed partial class RegisteredPaletteWindow : Window
         return text;
     }
 
-    internal static StackPanel Bar(params UIElement[] items)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var item in items) panel.Children.Add(item);
-        return panel;
-    }
+    internal static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 }

@@ -941,7 +941,7 @@ public sealed partial class ExecutionWindow : Window
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await dialog.ShowThemedAsync() == ContentDialogResult.Primary;
     }
 
     private async void RunSingleBackground(object sender, RoutedEventArgs e)

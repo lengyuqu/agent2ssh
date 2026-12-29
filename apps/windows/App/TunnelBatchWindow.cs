@@ -96,13 +96,15 @@ internal sealed class TunnelBatchWindow : Window
         feedback.Children.Add(progress);
         Grid.SetRow(feedback, 1);
         root.Children.Add(feedback);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var actions = new ActionRow();
         foreach (var button in new[] { back, preview, confirm, cancel, approvals, retry, done })
             actions.Children.Add(button);
         Grid.SetRow(actions, 2);
         root.Children.Add(actions);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [preview, confirm], quiet: [back, done], danger: [cancel]);
+        UiTheme.ToolStatus(status);
 
         host.SelectionChanged += (_, _) => { foreach (var row in fields) UpdateJumpChoices(row.Via); };
         append.Click += (_, _) => AddRow();

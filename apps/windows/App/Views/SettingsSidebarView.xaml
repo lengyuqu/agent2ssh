@@ -35,18 +35,21 @@
                                     </VisualState>
                                     <VisualState x:Name="Selected">
                                         <VisualState.Setters>
+                                        <Setter Target="ActiveMark.Visibility" Value="Visible"/>
                                             <Setter Target="ItemSurface.Background" Value="{ThemeResource SettingsRowSelectedBrush}"/>
                                             <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource Text1Brush}"/>
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="SelectedPointerOver">
                                         <VisualState.Setters>
+                                        <Setter Target="ActiveMark.Visibility" Value="Visible"/>
                                             <Setter Target="ItemSurface.Background" Value="{ThemeResource RowSelectedHoverBrush}"/>
                                             <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}"/>
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="SelectedPressed">
                                         <VisualState.Setters>
+                                        <Setter Target="ActiveMark.Visibility" Value="Visible"/>
                                             <Setter Target="ItemSurface.Background" Value="{ThemeResource RowSelectedBrush}"/>
                                             <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}"/>
                                         </VisualState.Setters>
@@ -58,10 +61,13 @@
                                     </VisualState>
                                 </VisualStateGroup>
                             </VisualStateManager.VisualStateGroups>
-                            <Border x:Name="ItemSurface"
+                            <Border x:Name="ItemSurface" BackgroundTransition="{StaticResource ControlFeedback}"
                                     Background="Transparent"
                                     CornerRadius="{TemplateBinding CornerRadius}"/>
-                            <ContentPresenter x:Name="ContentPresenter"
+                            <Border x:Name="ActiveMark" Width="3" Height="16" Margin="0,0,0,0" CornerRadius="2"
+                                Visibility="Collapsed" IsHitTestVisible="False" HorizontalAlignment="Left"
+                                VerticalAlignment="Center" Background="{ThemeResource ActionBrush}"/>
+                        <ContentPresenter x:Name="ContentPresenter"
                                               Content="{TemplateBinding Content}"
                                               ContentTemplate="{TemplateBinding ContentTemplate}"
                                               ContentTransitions="{TemplateBinding ContentTransitions}"

@@ -313,7 +313,7 @@ internal sealed partial class RegisteredPaletteOperation
             DefaultButton = ContentDialogButton.Close
         }, "Confirm");
         dialog = prompt;
-        try { return await prompt.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await prompt.ShowThemedAsync() == ContentDialogResult.Primary; }
         finally { dialog = null; }
     }
 

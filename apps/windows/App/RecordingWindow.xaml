@@ -9,7 +9,7 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <Border Grid.Row="0" Background="{StaticResource Canvas0MicaBrush}"
+        <Border Grid.Row="0" Background="{StaticResource Canvas0Brush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
                 IsHitTestVisible="False"/>
         <Grid x:Name="TitleRegion" Grid.Row="0" Background="Transparent" Margin="12,0,150,0" ColumnSpacing="8">

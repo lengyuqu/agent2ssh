@@ -75,7 +75,7 @@ internal sealed partial class RegisteredSettingsWindow : Window
         AutomationProperties.SetName(snapshotList, "配置快照列表");
         AutomationProperties.SetName(recordingList, "终端录制列表");
 
-        Row(root, Bar(services, refreshServices), GridLength.Auto);
+        Row(root, UiTheme.SourceBar(services, refreshServices), GridLength.Auto);
         Row(root, registryStatus, GridLength.Auto);
         Row(root, sourceLabel, GridLength.Auto);
         Row(root, Bar(snapshotTab, recordingTab, refresh), GridLength.Auto);
@@ -95,6 +95,9 @@ internal sealed partial class RegisteredSettingsWindow : Window
         Row(recordingsPane, recordingList, new GridLength(1, GridUnitType.Star));
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [snapshotCreate, recordingReplay], quiet: [refreshServices, close], danger: [snapshotDelete, recordingDelete]);
+        UiTheme.ToolStatus(status, sourceLabel);
+        UiTheme.ToolLists(snapshotList, recordingList);
 
         services.SelectionChanged += async (_, _) =>
         {
@@ -463,7 +466,7 @@ internal sealed partial class RegisteredSettingsWindow : Window
             PrimaryButtonText = primary, CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }, "Confirm");
         prompt = dialog;
         Paint();
-        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await dialog.ShowThemedAsync() == ContentDialogResult.Primary; }
         finally { prompt = null; if (!closed) Paint(); }
     }
 
@@ -490,12 +493,7 @@ internal sealed partial class RegisteredSettingsWindow : Window
     private static TextBlock Text(string name) => Id(new TextBlock { TextWrapping = TextWrapping.Wrap }, name);
     private static Button Button(string label, string name) => Id(new Button { Content = label }, name);
 
-    private static StackPanel Bar(params UIElement[] elements)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var element in elements) row.Children.Add(element);
-        return row;
-    }
+    private static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 
     private static void Row(Grid grid, FrameworkElement element, GridLength height)
     {

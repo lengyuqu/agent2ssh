@@ -30,8 +30,8 @@ internal sealed class SharedFileBatchWindow : Window
     private readonly TerminalFileEntry[] entries;
     private readonly ComboBox actionPicker;
     private readonly StackPanel rows = new() { Spacing = 8 };
-    private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Foreground = Brush(185, 199, 217, 255) };
-    private readonly TextBlock batchLabel = new() { FontFamily = new FontFamily("Cascadia Mono"), FontSize = 11, Foreground = Brush(164, 180, 205, 255), TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Foreground = UiTheme.Text2Brush };
+    private readonly TextBlock batchLabel = new() { FontFamily = new FontFamily("Cascadia Mono"), FontSize = 11, Foreground = UiTheme.Text2Brush, TextWrapping = TextWrapping.Wrap };
     private readonly Button startButton = new() { Content = "执行批处理" };
     private readonly Button queryButton = new() { Content = "查询批次", Visibility = Visibility.Collapsed };
     private readonly Button closeButton = new() { Content = "关闭" };
@@ -78,7 +78,6 @@ internal sealed class SharedFileBatchWindow : Window
 
     internal bool DaemonBatchContinues => batchId != null && batchKnownRunning && !submittingBatch && !unconfirmedBatch;
 
-    private static SolidColorBrush Brush(byte r, byte g, byte b, byte a) => new(Windows.UI.Color.FromArgb(a, r, g, b));
 
     private SharedFileBatchWindow(DaemonClient client, SharedHostRoute route, string directory, TerminalFileEntry[] entries)
     {
@@ -90,7 +89,7 @@ internal sealed class SharedFileBatchWindow : Window
         Title = "远程文件批处理 · Agent2SSH";
         ExtendsContentIntoTitleBar = false;
         AppWindow.ResizeClient(new SizeInt32(720, 620));
-        var root = new Grid { Background = Brush(21, 25, 34, 255), Padding = new Thickness(16), RowSpacing = 10 };
+        var root = new Grid { Background = UiTheme.Canvas1Brush, Padding = new Thickness(16), RowSpacing = 10 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -98,11 +97,11 @@ internal sealed class SharedFileBatchWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var title = new TextBlock { Text = "远程文件批处理", FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Brush(230, 237, 245, 255) };
+        var title = new TextBlock { Text = "远程文件批处理", FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = UiTheme.Text1Brush };
         var routeText = new TextBlock
         {
             Text = $"{hostAlias} · {route.Address} · {directory}\n链路：{route.ChainSummary()}\n按当前主机配置执行，可在主窗口处理审批。",
-            FontFamily = new FontFamily("Cascadia Mono"), FontSize = 12, Foreground = Brush(164, 180, 205, 255),
+            FontFamily = new FontFamily("Cascadia Mono"), FontSize = 12, Foreground = UiTheme.Text2Brush,
             TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
         };
         AutomationProperties.SetAutomationId(routeText, "SharedBatchRoute");
@@ -111,7 +110,7 @@ internal sealed class SharedFileBatchWindow : Window
         root.Children.Add(routeText);
 
         var options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        var actionLabel = new TextBlock { Text = "操作", VerticalAlignment = VerticalAlignment.Center, Foreground = Brush(200, 210, 225, 255) };
+        var actionLabel = new TextBlock { Text = "操作", VerticalAlignment = VerticalAlignment.Center, Foreground = UiTheme.Text2Brush };
         actionPicker = new ComboBox { MinWidth = 190 };
         actionPicker.Items.Add("文件详情");
         actionPicker.Items.Add("读取内容");
@@ -124,6 +123,7 @@ internal sealed class SharedFileBatchWindow : Window
         {
             bool delete = actionPicker.SelectedIndex == 3;
             startButton.Content = delete ? "确认删除" : "执行批处理";
+            UiTheme.StyleButton(startButton, delete ? "DangerButtonStyle" : "PrimaryButtonStyle");
         };
         options.Children.Add(actionLabel);
         options.Children.Add(actionPicker);
@@ -132,19 +132,19 @@ internal sealed class SharedFileBatchWindow : Window
 
         foreach (var entry in entries)
         {
-            var outcome = new TextBlock { Text = "等待结果", FontSize = 12, Foreground = Brush(138, 153, 176, 255), TextWrapping = TextWrapping.Wrap };
+            var outcome = new TextBlock { Text = "等待结果", FontSize = 12, Foreground = UiTheme.Text3Brush, TextWrapping = TextWrapping.Wrap };
             var detail = new TextBlock
             {
                 Text = "", FontFamily = new FontFamily("Cascadia Mono"), FontSize = 11,
-                Foreground = Brush(190, 202, 219, 255), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
+                Foreground = UiTheme.Text2Brush, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true
             };
             var itemPanel = new StackPanel { Spacing = 3 };
-            itemPanel.Children.Add(new TextBlock { Text = entry.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Brush(230, 237, 245, 255) });
+            itemPanel.Children.Add(new TextBlock { Text = entry.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = UiTheme.Text1Brush });
             itemPanel.Children.Add(outcome);
             itemPanel.Children.Add(detail);
             var card = new Border
             {
-                Background = Brush(29, 35, 48, 255), CornerRadius = new CornerRadius(6), Padding = new Thickness(10, 7, 10, 7),
+                Background = UiTheme.Canvas2Brush, CornerRadius = new CornerRadius(6), Padding = new Thickness(10, 7, 10, 7),
                 Child = itemPanel
             };
             rows.Children.Add(card);
@@ -182,6 +182,8 @@ internal sealed class SharedFileBatchWindow : Window
         root.Children.Add(footer);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [startButton], quiet: [closeButton]);
+        UiTheme.ToolStatus(status, batchLabel);
         AppWindow.Closing += ProtectBatchOnClose;
         Closed += (_, _) => { closed = true; if (ReferenceEquals(open, this)) open = null; };
         if (recoverableBatchId is { } savedId && recoverableInstance == client.IdentityKey)
@@ -220,7 +222,7 @@ internal sealed class SharedFileBatchWindow : Window
                 CloseButtonText = "继续查看",
                 DefaultButton = ContentDialogButton.Close
             };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await dialog.ShowThemedAsync() != ContentDialogResult.Primary) return;
             allowClose = true;
             Close();
         }
@@ -367,12 +369,12 @@ internal sealed class SharedFileBatchWindow : Window
             if (result == null)
             {
                 row.Outcome.Text = report.Finished ? "未返回结果" : "等待结果";
-                row.Outcome.Foreground = Brush(240, 182, 127, 255);
+                row.Outcome.Foreground = UiTheme.RiskMediumBrush;
                 row.Detail.Text = "";
                 continue;
             }
             row.Outcome.Text = result.Outcome;
-            row.Outcome.Foreground = result.Ok ? Brush(114, 227, 192, 255) : Brush(240, 182, 127, 255);
+            row.Outcome.Foreground = result.Ok ? UiTheme.RiskLowBrush : UiTheme.RiskMediumBrush;
             row.Detail.Text = result.Ok ? Render(result.Result) : result.Error?.Text ?? "";
         }
         SetStatus(report.Finished

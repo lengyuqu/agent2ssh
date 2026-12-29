@@ -142,7 +142,7 @@ public sealed partial class ExecutionWindow
             PrimaryButtonText = "切换并新建", SecondaryButtonText = "带入草稿",
             CloseButtonText = "保留原稿", DefaultButton = ContentDialogButton.Close
         };
-        return (await dialog.ShowAsync()) switch
+        return (await dialog.ShowThemedAsync()) switch
         {
             ContentDialogResult.Primary => ExecutionDraftChoice.StartNew,
             ContentDialogResult.Secondary => ExecutionDraftChoice.Carry,

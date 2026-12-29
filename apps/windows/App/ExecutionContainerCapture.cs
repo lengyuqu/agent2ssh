@@ -140,7 +140,7 @@ public sealed partial class ExecutionWindow
             targets.SelectionChanged += (_, _) => { if (!loading) PaintChoice(); };
             dialog.Opened += async (_, _) => await ReadChoices();
             reload.Click += async (_, _) => await ReadChoices();
-            var result = await dialog.ShowAsync();
+            var result = await dialog.ShowThemedAsync();
             done = true;
             dialogLifetime.Cancel();
             if (result == ContentDialogResult.Primary && targets.SelectedItem is ContainerDiscoveryTarget selected &&
@@ -161,7 +161,7 @@ public sealed partial class ExecutionWindow
         var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "在此容器中运行？",
             Content = new ScrollViewer { MaxHeight = 360, Content = summary }, PrimaryButtonText = "确认运行",
             CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await dialog.ShowThemedAsync() == ContentDialogResult.Primary;
     }
 
     private async Task<string?> CheckCapture(ContainerSelection selection, CancellationToken ct)

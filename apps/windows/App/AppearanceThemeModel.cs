@@ -761,7 +761,7 @@ internal sealed record AppThemePalette(
         PreviewSelection = R(0x265460)
     };
 
-    internal static AppThemePalette Resolve(AppearanceTheme theme, bool systemIsDark) => theme switch
+    internal static AppThemePalette Resolve(AppearanceTheme theme, bool systemIsDark) => (theme switch
     {
         AppearanceTheme.System => systemIsDark ? Dark : Light,
         AppearanceTheme.Light => Light,
@@ -771,7 +771,58 @@ internal sealed record AppThemePalette(
         AppearanceTheme.Nord => Nord,
         AppearanceTheme.SolarizedLight => SolarizedLight,
         _ => systemIsDark ? Dark : Light
-    };
+    }).WithReadableControls();
+
+    internal AppThemePalette WithSystemContrast(ArgbColor paper, ArgbColor ink, ArgbColor highlight, ArgbColor onHighlight)
+    {
+        // Text in rich rows may have a local foreground. Keep their paper, mark selection by its rail
+        // and reserve the full highlight pair for controls where both colors can change together.
+        var tint = ColorContrast.Blend(paper, highlight, 0.18);
+        var edge = ColorContrast.Blend(paper, ink, 0.70);
+        var accent = ColorContrast.EnsureContrast(highlight, paper, 4.5);
+        return this with
+        {
+            UseMicaBackdrop = false, IsLight = ColorContrast.RelativeLuminance(paper) > 0.179,
+            Canvas0 = paper, Canvas0Mica = paper, Canvas1 = paper, Canvas2 = paper, Canvas3 = tint,
+            CanvasHover = tint, CanvasPressed = tint, Sidebar = paper, TabStrip = paper, Toolbar = paper,
+            FootBar = paper, SurfaceOverlay = paper, SettingsSidebar = paper, SettingsCanvas = paper,
+            SettingsCard = paper, SettingsCardHover = tint, SettingsCardBorder = edge, SettingsCardTopHighlight = edge,
+            SettingsInsetSurface = paper, SettingsDivider = edge, SettingsRowSelected = tint,
+            SettingsBadgeBg = paper, SettingsBadgeBorder = edge, SettingsNavActiveBg = tint, SettingsNavHoverBg = tint,
+            ControlFill = paper, ControlHover = tint, ControlPressed = tint, ControlBorder = ink, ControlBorderHover = accent,
+            ControlSubtleFill = paper, ControlSubtleHover = tint, InputBg = paper, InputHover = paper, InputFocus = paper,
+            FlyoutBg = paper, FlyoutBorder = ink, KeycapBg = paper, KeycapBorder = edge,
+            Text1 = ink, Text2 = ink, Text3 = ink, TextButton = ink, TextHover = ink, TextOnAccent = onHighlight,
+            Action = accent, ActionFill = highlight, ActionFillHover = highlight, ActionFillPressed = highlight,
+            ActionSubtle = tint, ActionSubtleHover = tint, ActionBorder = accent, ActionBorderHover = ink,
+            ActionText = ink, ActionTextHover = ink, Line = edge, Edge = edge, EdgeStrong = ink,
+            RowHover = tint, RowPressed = tint, RowSelected = tint, RowSelectedHover = tint, RowSelectedPressed = tint,
+            RiskLow = ink, RiskMedium = ink, RiskMediumBg = paper, RiskMediumBorder = ink, RiskHigh = ink,
+            RiskHighBg = paper, RiskHighBorder = ink, DangerText = ink, DangerTextHover = ink, CaptionFg = ink,
+            CaptionInactiveFg = edge, CaptionHoverBg = highlight, CaptionHoverFg = onHighlight,
+            CaptionPressedBg = highlight, CaptionPressedFg = onHighlight
+        };
+    }
+
+    private AppThemePalette WithReadableControls()
+    {
+        // One ink across all states avoids a light/dark flip when the pointer moves.
+        var ink = ColorContrast.RelativeLuminance(ActionFill) > 0.179
+            ? R(0x07151B) : R(0xFFFFFF);
+        var surface = ColorContrast.Blend(Canvas0, Canvas1, Canvas1.A / 255.0);
+        var card = ColorContrast.Blend(surface, SettingsCard, SettingsCard.A / 255.0);
+        var muted = ColorContrast.EnsureContrast(Text3, surface, 4.5);
+        return this with
+        {
+            Text3 = ColorContrast.EnsureContrast(muted, card, 4.5),
+            TextOnAccent = ink,
+            ActionFill = ColorContrast.EnsureContrast(ActionFill, ink, 4.5),
+            ActionFillHover = ColorContrast.EnsureContrast(ActionFillHover, ink, 4.5),
+            ActionFillPressed = ColorContrast.EnsureContrast(ActionFillPressed, ink, 4.5),
+            RowSelected = ActionSubtle,
+            RowSelectedHover = ActionSubtleHover
+        };
+    }
 }
 
 internal sealed record TerminalPalette(

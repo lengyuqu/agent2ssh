@@ -201,7 +201,7 @@ public sealed partial class MainWindow
                         XamlRoot = Root.XamlRoot, Title = "复核待审批请求", CloseButtonText = "关闭",
                         DefaultButton = ContentDialogButton.Close,
                         Content = new ScrollViewer { MaxHeight = 390, Content = summary }
-                    }.ShowAsync();
+                    }.ShowThemedAsync();
                 }
                 finally { editDialogOpen = false; }
                 return;

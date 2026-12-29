@@ -30,7 +30,7 @@ public sealed partial class HostSidebarView : UserControl
             row.Children[0] is not TextBlock label) return;
         // The label's own width can shrink after assigning trimmed text. Measure
         // against the stretched row so a fitting name stays whole and grows back.
-        double width = row.ActualWidth - row.Padding.Left - row.Padding.Right;
+        double width = Math.Max(0, row.ActualWidth - row.Padding.Left - row.Padding.Right - label.Margin.Left);
         var measure = new TextBlock
         {
             FontFamily = label.FontFamily,

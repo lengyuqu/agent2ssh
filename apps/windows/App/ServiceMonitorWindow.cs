@@ -131,7 +131,7 @@ internal sealed partial class ServiceMonitorWindow : Window
         Row(sidebar, registryStatus, 2);
         comparisonSelectors = new ScrollViewer { Content = selectors };
         Row(sidebar, comparisonSelectors, 3);
-        root.Children.Add(sidebar);
+        root.Children.Add(UiTheme.Card(sidebar, new Thickness(10, 12, 10, 12)));
 
         var content = new Grid { RowSpacing = 9 };
         foreach (var height in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) })
@@ -147,6 +147,8 @@ internal sealed partial class ServiceMonitorWindow : Window
         root.Children.Add(content);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [refresh], quiet: [reload, copy]);
+        UiTheme.ToolStatus(operation);
 
         SetupHealthPanels();
         refresh.Click += (_, _) => _ = Refresh();

@@ -14,6 +14,21 @@ public sealed partial class MainWindow
     internal sealed record Item(HostEntry Host, string Detail, string Attributes)
     {
         public string Name => Host.Name;
+        internal Retained? Connection { get; init; }
+        public string StatusGlyph => Connection switch
+        {
+            { Reconnecting: true } => "\uE72C",
+            { Connected: true, Healthy: true } => "\uE73E",
+            { Connected: true } => "\uE7BA",
+            _ => "\uE7F8"
+        };
+        public Microsoft.UI.Xaml.Media.SolidColorBrush StatusInk => Connection switch
+        {
+            { Reconnecting: true } => UiTheme.RiskMediumBrush,
+            { Connected: true, Healthy: true } => UiTheme.RiskLowBrush,
+            { Connected: true } => UiTheme.RiskHighBrush,
+            _ => UiTheme.Text2Brush
+        };
         public string Label => $"{Host.Name}  {Detail}" + (Attributes.Length == 0 ? "" : $" · {Attributes}");
         public Visibility AttributeVisibility => Attributes.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         public override string ToString() => Label;
@@ -206,7 +221,7 @@ public sealed partial class MainWindow
                         _ => ""
                     };
                     string detail = host.Address + state;
-                    var item = new Item(host, detail, HostAttributes.Display(host, fields));
+                    var item = new Item(host, detail, HostAttributes.Display(host, fields)) { Connection = retained };
                     HostList.Items.Add(item);
                     if (batchMode)
                     {

@@ -80,7 +80,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         sort.ItemsSource = Enum.GetValues<HostSortOrder>().Select(order => order.Title()).ToArray();
         sort.SelectedIndex = 0;
 
-        AddRow(Bar(services, refreshServices));
+        AddRow(UiTheme.SourceBar(services, refreshServices));
         var searchRow = new Grid { ColumnSpacing = 8, RowSpacing = 6 };
         searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -115,6 +115,9 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         };
         Content = viewport;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [connect], quiet: [refreshServices, clearFilters, close], danger: [disconnect]);
+        UiTheme.ToolStatus(status);
+        UiTheme.ToolLists(hosts);
         UiTheme.ApplySurface(root);
 
         services.SelectionChanged += async (_, _) =>
@@ -763,7 +766,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
             PrimaryButtonText = primary, CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }, "Confirm");
         prompt = dialog;
         Paint();
-        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await dialog.ShowThemedAsync() == ContentDialogResult.Primary; }
         finally { prompt = null; Paint(); }
     }
 
@@ -799,49 +802,7 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         AutomationProperties.SetHelpText(block, message);
     }
 
-    private static Panel Bar(params UIElement[] elements)
-    {
-        var row = new ActionRow();
-        foreach (var element in elements) row.Children.Add(element);
-        return row;
-    }
-
-    private sealed class ActionRow : Panel
-    {
-        protected override Size MeasureOverride(Size size)
-        {
-            foreach (var child in Children) child.Measure(new Size(size.Width, double.PositiveInfinity));
-            return Layout(size.Width, arrange: false);
-        }
-
-        protected override Size ArrangeOverride(Size size)
-        {
-            Layout(size.Width, arrange: true);
-            return size;
-        }
-
-        private Size Layout(double width, bool arrange)
-        {
-            const double spacing = 8;
-            double x = 0, y = 0, rowHeight = 0, usedWidth = 0;
-            foreach (var child in Children)
-            {
-                if (child.Visibility == Visibility.Collapsed) continue;
-                var size = child.DesiredSize;
-                if (x > 0 && x + size.Width > width)
-                {
-                    x = 0;
-                    y += rowHeight + spacing;
-                    rowHeight = 0;
-                }
-                if (arrange) child.Arrange(new Rect(x, y, size.Width, size.Height));
-                usedWidth = Math.Max(usedWidth, x + size.Width);
-                x += size.Width + spacing;
-                rowHeight = Math.Max(rowHeight, size.Height);
-            }
-            return new Size(usedWidth, y + rowHeight);
-        }
-    }
+    private static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 
     private void AddRow(FrameworkElement element, bool fill = false)
     {

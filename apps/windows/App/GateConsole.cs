@@ -89,7 +89,7 @@ public sealed partial class MainWindow
         try
         {
             RenderReview();
-            await dialog.ShowAsync();
+            await dialog.ShowThemedAsync();
             // Returned to user (Cancel button, Esc, X) without a completed submit: zero writes.
             if (gateModel.CancelPrompt(session)) connection.GateMessage = null;
         }

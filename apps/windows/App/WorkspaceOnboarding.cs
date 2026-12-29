@@ -51,9 +51,17 @@ public sealed partial class MainWindow
         return WorkspaceRetry.Visibility == Visibility.Visible && WorkspaceRetry.Focus(FocusState.Programmatic);
     }
 
+    private void PaintWorkspaceBackground()
+    {
+        TerminalPage.Background = TerminalContentVisible
+            ? UiTheme.SharedBrush("TerminalCanvasBrush", UiTheme.ActiveTerminalPalette.Background)
+            : UiTheme.Canvas1Brush;
+    }
+
     private void PaintWorkspaceOnboarding()
     {
         if (WorkspaceWelcome == null || closed) return;
+        PaintWorkspaceBackground();
         if (TerminalContentVisible)
         {
             WorkspaceWelcome.Visibility = Visibility.Collapsed;

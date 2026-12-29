@@ -59,7 +59,7 @@ internal sealed class SnippetRunWindow : Window
         IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
         FontFamily = new FontFamily("Cascadia Mono"), FontSize = 11
     };
-    private readonly TextBlock statusText = new() { TextWrapping = TextWrapping.Wrap, Foreground = Brush(185, 199, 217, 255) };
+    private readonly TextBlock statusText = new() { TextWrapping = TextWrapping.Wrap, Foreground = UiTheme.Text2Brush };
     private readonly Button previewButton = new() { Content = "预览" };
     private readonly Button runButton = new() { Content = "执行" };
     private readonly Button closeButton = new() { Content = "关闭" };
@@ -122,7 +122,6 @@ internal sealed class SnippetRunWindow : Window
         new(executingRun && submissionSent, UnconfirmedExecution, previewingRun, snippet.Name,
             lastRunId, pendingTarget ?? hostBox.SelectedItem as string);
 
-    private static SolidColorBrush Brush(byte r, byte g, byte b, byte a) => new(Windows.UI.Color.FromArgb(a, r, g, b));
 
     private SnippetRunWindow(DaemonClient client, SnippetServiceBinding service, SnippetInventory inventory,
         HostGroup[] groups, Snippet snippet, string? selectedHost, bool multi)
@@ -135,7 +134,7 @@ internal sealed class SnippetRunWindow : Window
         Title = $"参数执行 · {snippet.Name} · Agent2SSH";
         ExtendsContentIntoTitleBar = false;
         AppWindow.ResizeClient(new SizeInt32(760, 660));
-        var root = new Grid { Background = Brush(21, 25, 34, 255), Padding = new Thickness(16), RowSpacing = 10 };
+        var root = new Grid { Background = UiTheme.Canvas1Brush, Padding = new Thickness(16), RowSpacing = 10 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -148,18 +147,18 @@ internal sealed class SnippetRunWindow : Window
         heading.Children.Add(new TextBlock
         {
             Text = $"参数执行 · {snippet.Name}", FontSize = 20, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            Foreground = Brush(230, 237, 245, 255)
+            Foreground = UiTheme.Text1Brush
         });
         heading.Children.Add(new TextBlock
         {
             Text = service.Label + (snippet.Description is { Length: > 0 } description ? "\n" + description : ""),
-            Foreground = Brush(164, 180, 205, 255), FontSize = 12, TextWrapping = TextWrapping.Wrap
+            Foreground = UiTheme.Text2Brush, FontSize = 12, TextWrapping = TextWrapping.Wrap
         });
         root.Children.Add(heading);
 
         var form = new StackPanel { Spacing = 8 };
         var hostRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-        hostRow.Children.Add(new TextBlock { Text = "主机", Foreground = Brush(200, 210, 225, 255), VerticalAlignment = VerticalAlignment.Center });
+        hostRow.Children.Add(new TextBlock { Text = "主机", Foreground = UiTheme.Text2Brush, VerticalAlignment = VerticalAlignment.Center });
         hostBox.ItemsSource = inventory.Hosts.Select(host => host.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
         hostBox.SelectedItem = inventory.Hosts.Any(host => host.Name == selectedHost) ? selectedHost : null;
         AutomationProperties.SetAutomationId(hostBox, "SnippetRunHost");
@@ -206,7 +205,7 @@ internal sealed class SnippetRunWindow : Window
         body.Children.Add(form);
 
         var previewPanel = new StackPanel { Spacing = 4 };
-        previewPanel.Children.Add(new TextBlock { Text = "预览命令", FontSize = 12, Foreground = Brush(164, 180, 205, 255) });
+        previewPanel.Children.Add(new TextBlock { Text = "预览命令", FontSize = 12, Foreground = UiTheme.Text2Brush });
         AutomationProperties.SetAutomationId(previewBox, "SnippetRunPreview");
         AutomationProperties.SetName(previewBox, "预览命令");
         previewPanel.Children.Add(previewBox);
@@ -217,7 +216,7 @@ internal sealed class SnippetRunWindow : Window
         body.Children.Add(statusText);
 
         var resultPanel = new StackPanel { Spacing = 4 };
-        resultPanel.Children.Add(new TextBlock { Text = "执行结果", FontSize = 12, Foreground = Brush(164, 180, 205, 255) });
+        resultPanel.Children.Add(new TextBlock { Text = "执行结果", FontSize = 12, Foreground = UiTheme.Text2Brush });
         AutomationProperties.SetAutomationId(resultBox, "SnippetRunResult");
         AutomationProperties.SetName(resultBox, "执行结果");
         resultPanel.Children.Add(resultBox);
@@ -245,6 +244,8 @@ internal sealed class SnippetRunWindow : Window
         root.Children.Add(footer);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [runButton], quiet: [closeButton, clearSelection]);
+        UiTheme.ToolStatus(statusText);
         AppWindow.Closing += ProtectSnippetOnClose;
         Closed += (_, _) => { closed = true; if (ReferenceEquals(open, this)) open = null; };
         initialInput = CurrentInput();
@@ -301,7 +302,7 @@ internal sealed class SnippetRunWindow : Window
                 CloseButtonText = "继续查看",
                 DefaultButton = ContentDialogButton.Close
             };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await dialog.ShowThemedAsync() != ContentDialogResult.Primary) return;
             allowClose = true;
             Close();
         }
@@ -629,7 +630,7 @@ internal sealed class SnippetRunWindow : Window
         dialog.Opened += (_, _) => cancel.Focus(FocusState.Programmatic);
         confirm.Click += (_, _) => { accepted = true; dialog.Hide(); };
         cancel.Click += (_, _) => dialog.Hide();
-        try { await dialog.ShowAsync(); }
+        try { await dialog.ShowThemedAsync(); }
         finally { confirming = false; }
         if (!accepted && !closed && !daemonChanged) InvalidatePreview("已取消执行，未派发任何命令。");
         return accepted;

@@ -56,6 +56,9 @@ internal sealed class RegisteredTunnelsWindow : Window
         Row(Bar(locate, control, dismiss));
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [control], quiet: [clear, dismiss]);
+        UiTheme.ToolStatus(status, service);
+        UiTheme.ToolLists(rules);
 
         host.SelectionChanged += (_, _) =>
         {
@@ -196,10 +199,5 @@ internal sealed class RegisteredTunnelsWindow : Window
         return item;
     }
     private static Button Button(string text, string id) => Id(new Button { Content = text }, id);
-    private static StackPanel Bar(params FrameworkElement[] elements)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var element in elements) panel.Children.Add(element);
-        return panel;
-    }
+    private static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 }

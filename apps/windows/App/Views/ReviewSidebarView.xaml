@@ -15,7 +15,10 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="审批" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <FontIcon Glyph="&#xE73E;" FontSize="16" Foreground="{StaticResource ActionTextBrush}" AutomationProperties.AccessibilityView="Raw"/>
+                            <TextBlock Text="审批" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
+                        </StackPanel>
                         <Button Grid.Column="1" x:Name="ReviewCloseButton" x:FieldModifier="internal" Click="CloseReview"
                                 Style="{StaticResource GhostButtonStyle}" MinHeight="26" Padding="7,3"
                                 AutomationProperties.Name="收起审批侧栏"

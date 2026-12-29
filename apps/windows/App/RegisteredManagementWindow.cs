@@ -83,7 +83,7 @@ internal sealed partial class RegisteredManagementWindow : Window
         this.navigate = navigate;
         Title = "登记服务管理 · Agent2SSH";
         AppWindow.ResizeClient(new SizeInt32(900, 740));
-        Row(root, Bar(services, refreshServices));
+        Row(root, UiTheme.SourceBar(services, refreshServices));
         Row(root, sourceText);
         Row(root, status);
         Row(root, result);
@@ -92,6 +92,8 @@ internal sealed partial class RegisteredManagementWindow : Window
         Row(root, Bar(refresh, readback, acknowledge, close));
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [palette, davSave], quiet: [refreshServices, close], danger: [davRestore, davLatest]);
+        UiTheme.ToolStatus(status, sourceText);
 
         foreach (var (button, tool) in routes)
             button.Click += async (_, _) => await OpenSelected(tool, tool == "connections" ? HostArguments() : "");
@@ -466,7 +468,7 @@ internal sealed partial class RegisteredManagementWindow : Window
         }, id);
         dialog = prompt;
         Paint();
-        try { return await prompt.ShowAsync() == ContentDialogResult.Primary && !closed; }
+        try { return await prompt.ShowThemedAsync() == ContentDialogResult.Primary && !closed; }
         finally { dialog = null; if (!closed) Paint(); }
     }
 
@@ -519,12 +521,7 @@ internal sealed partial class RegisteredManagementWindow : Window
         return block;
     }
 
-    private static StackPanel Bar(params UIElement[] children)
-    {
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
-        foreach (var child in children) bar.Children.Add(child);
-        return bar;
-    }
+    private static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 
     private static void Row(Grid grid, FrameworkElement element, GridLength? height = null)
     {

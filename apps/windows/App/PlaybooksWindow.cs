@@ -293,7 +293,7 @@ public sealed partial class PlaybooksWindow : Window
         var dialog = new ContentDialog { XamlRoot = Content.XamlRoot, Title = "放弃未保存的草稿？",
             Content = "尚未保存的修改会丢失。", PrimaryButtonText = "放弃修改", CloseButtonText = "继续编辑",
             DefaultButton = ContentDialogButton.Close };
-        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await dialog.ShowThemedAsync() == ContentDialogResult.Primary; }
         finally { promptActive = false; }
     }
 
@@ -306,7 +306,7 @@ public sealed partial class PlaybooksWindow : Window
             Content = (HasUnsavedDraft ? "未保存的草稿会丢失。" : "") +
                 "运行结果仍未确认，关闭后此窗口的提示将消失；请先复制 run_id 并核对实际状态。",
             PrimaryButtonText = "仍然关闭", CloseButtonText = "继续查看", DefaultButton = ContentDialogButton.Close };
-        try { return await dialog.ShowAsync() == ContentDialogResult.Primary; }
+        try { return await dialog.ShowThemedAsync() == ContentDialogResult.Primary; }
         finally { promptActive = false; }
     }
 
@@ -593,7 +593,7 @@ public sealed partial class PlaybooksWindow : Window
                 var dialog = new ContentDialog { XamlRoot = Content.XamlRoot, Title = $"覆盖「{name}」？",
                     Content = "保存会覆盖已有定义。daemon 会在写入时校验版本；若期间发生修改，将拒绝覆盖并保留草稿。",
                     PrimaryButtonText = "覆盖保存", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+                if (await dialog.ShowThemedAsync() != ContentDialogResult.Primary) return;
                 var latest = await client.PlaybookDocuments(CancellationToken.None);
                 if (latest.FirstOrDefault(item => item.Name == name)?.RawJson != target.RawJson)
                 { SetResult("保存冲突：确认期间剧本已改变；草稿已保留。"); return; }
@@ -643,7 +643,7 @@ public sealed partial class PlaybooksWindow : Window
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await dialog.ShowThemedAsync() != ContentDialogResult.Primary) return;
         busy = true;
         generation++;
         preview = null;

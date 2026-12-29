@@ -17,6 +17,12 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
     private readonly MainWindow owner;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Grid root = new() { Padding = new Thickness(16), RowSpacing = 8 };
+    private readonly TextBlock emptyHint = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        Foreground = UiTheme.Text2Brush, TextWrapping = TextWrapping.Wrap, FontSize = 14,
+        Margin = new Thickness(16), Visibility = Visibility.Collapsed
+    };
     private readonly StackPanel rows = new() { Spacing = 4 };
     private readonly StackPanel form = new() { Spacing = 8 };
     private readonly StackPanel variables = Id(new StackPanel { Spacing = 6 }, "Variables");
@@ -63,14 +69,16 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         AppWindow.ResizeClient(new SizeInt32(Math.Min(area.Width, 900), Math.Min(area.Height, 750)));
 
-        AddRow(Bar(sources, refreshSources, registryStatus), GridLength.Auto);
+        AddRow(UiTheme.SourceBar(sources, refreshSources, registryStatus), GridLength.Auto);
         AddRow(Bar(add, refresh, reload), GridLength.Auto);
         AddRow(path, GridLength.Auto);
         AddRow(status, GridLength.Auto);
         var body = new Grid { ColumnSpacing = 14 };
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        body.Children.Add(new ScrollViewer { Content = rows });
+        body.Children.Add(UiTheme.Card(new ScrollViewer { Content = rows }, new Thickness(8)));
+        Grid.SetColumnSpan(emptyHint, 2);
+        body.Children.Add(emptyHint);
         var editor = new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Grid.SetColumn(editor, 1);
         body.Children.Add(editor);
@@ -81,6 +89,8 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
             form.Children.Add(field);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(primary: [save], quiet: [refresh, close], danger: [delete, reload]);
+        UiTheme.ToolStatus(status, path);
         ShowSources();
         Paint();
 
@@ -147,12 +157,7 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
     private static Button MakeButton(string text, string id) => Id(new Button { Content = text }, id);
     private static TextBox Field(string title, string id) => Id(new TextBox { Header = title }, id);
 
-    private static StackPanel Bar(params UIElement[] children)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var child in children) panel.Children.Add(child);
-        return panel;
-    }
+    private static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 
     private void AddRow(FrameworkElement item, GridLength height)
     {
@@ -384,6 +389,9 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
         foreach (var child in rows.Children.OfType<Button>())
             child.IsEnabled = IsRemote ? idle && snapshot != null && !HasUnconfirmedWrite : add.IsEnabled;
         form.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
+        emptyHint.Visibility = !editing && !busy && snapshot != null ? Visibility.Visible : Visibility.Collapsed;
+        emptyHint.Text = rows.Children.Count > 0 ? "从左侧选择要查看的环境" :
+            canWrite ? "还没有自定义环境。选择“新增环境”开始配置。" : "当前来源没有自定义环境。";
         foreach (var field in form.Children.OfType<Control>()) field.IsEnabled = editable;
         prelude.IsEnabled = editable && keepPrelude.IsChecked != true;
         foreach (var row in variableRows)
@@ -420,7 +428,7 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
             }, "Summary") }
         };
         Paint();
-        try { return await prompt.ShowAsync() == ContentDialogResult.Primary && !closed; }
+        try { return await prompt.ShowThemedAsync() == ContentDialogResult.Primary && !closed; }
         finally { prompt = null; if (!closed) Paint(); }
     }
 

@@ -144,6 +144,8 @@ internal sealed partial class IndependentFilesWindow : Window
         };
         Content = root;
         UiTheme.ApplyWindowChrome(this);
+        UiTheme.ToolActions(quiet: [hosts]);
+        UiTheme.ToolStatus(status);
         BindFileDrag();
         if (source != null && host != null && routes != null)
         {
@@ -267,7 +269,7 @@ internal sealed partial class IndependentFilesWindow : Window
         prompt = dialog;
         dialog.XamlRoot = root.XamlRoot;
         UpdateCopyButtons();
-        try { return await dialog.ShowAsync(); }
+        try { return await dialog.ShowThemedAsync(); }
         finally
         {
             prompt = null;
@@ -445,10 +447,5 @@ internal sealed partial class IndependentFilesWindow : Window
 
     internal static Button Button(string label, string id) => Id(new Button { Content = label }, id);
 
-    internal static StackPanel Bar(params UIElement[] controls)
-    {
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
-        foreach (var control in controls) bar.Children.Add(control);
-        return bar;
-    }
+    internal static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 }

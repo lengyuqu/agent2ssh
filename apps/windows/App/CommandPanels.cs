@@ -134,7 +134,7 @@ public sealed partial class MainWindow
 
         EnsureCommandPanelShell(mode);
         if (commandSearchBox != null) commandSearchBox.Text = "";
-        CommandPanelOverlay.Background = new SolidColorBrush(Color.FromArgb(168, 8, 12, 18));
+        CommandPanelOverlay.Background = UiTheme.SharedBrush("OverlayScrimBrush", UiTheme.CurrentPalette.OverlayScrim);
         CommandPanelOverlay.Visibility = Visibility.Visible;
         RenderCommandPanel();
 

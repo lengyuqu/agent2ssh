@@ -534,15 +534,14 @@ public sealed partial class MainWindow
 
     private static void ApplyTone(TextBlock block, string tone)
     {
-        var color = tone switch
+        block.Foreground = tone switch
         {
-            "success" => Windows.UI.Color.FromArgb(255, 126, 226, 168),
-            "error" => Windows.UI.Color.FromArgb(255, 255, 163, 148),
-            "unknown" => Windows.UI.Color.FromArgb(255, 255, 209, 102),
-            "muted" => Windows.UI.Color.FromArgb(255, 138, 153, 176),
-            _ => Windows.UI.Color.FromArgb(255, 185, 199, 217)
+            "success" => UiTheme.RiskLowBrush,
+            "error" => UiTheme.RiskHighBrush,
+            "unknown" => UiTheme.RiskMediumBrush,
+            "muted" => UiTheme.Text3Brush,
+            _ => UiTheme.Text2Brush
         };
-        block.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(color);
     }
 
     private async Task LoadWebhook(DaemonClient source)

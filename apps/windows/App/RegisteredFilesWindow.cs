@@ -65,7 +65,9 @@ internal sealed partial class RegisteredFilesWindow : Window
         AppWindow.ResizeClient(new SizeInt32(Math.Min(workArea.Width, 1140), Math.Min(workArea.Height, 820)));
         Content = root;
         UiTheme.ApplyWindowChrome(this);
-        var toolbar = Bar(services, hosts, refresh, connect);
+        UiTheme.ToolActions(primary: [connect], quiet: [refresh, close, clearTransferTarget], danger: [cancel, remove]);
+        UiTheme.ToolStatus(status);
+        var toolbar = UiTheme.SourceBar(services, hosts, refresh, connect);
         Add(toolbar);
         Add(destination);
         var panes = new Grid { ColumnSpacing = 12 };
@@ -410,6 +412,11 @@ internal sealed partial class RegisteredFilesWindow : Window
             Root.RowDefinitions.Add(new() { Height = GridLength.Auto });
             Root.RowDefinitions.Add(new() { Height = GridLength.Auto });
             Root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+            UiTheme.ToolLists(Entries);
+            UiTheme.ToolActions(quiet: [Parent]);
+            Path.FontSize = 13;
+            Entries.ItemContainerStyle = (Style)Application.Current.Resources["FileListItemStyle"];
+            Entries.ItemTemplate = (DataTemplate)Application.Current.Resources["RegisteredFileTemplate"];
             var actions = Bar(Go, Parent);
             Grid.SetRow(actions, 1);
             Grid.SetRow(Entries, 2);
@@ -442,16 +449,15 @@ internal sealed partial class RegisteredFilesWindow : Window
 
         private sealed record EntryItem(TerminalFileEntry Entry)
         {
+            public string Name => Entry.Name;
+            public string FileGlyph => Entry.FileGlyph;
+            public string Detail => Entry.Detail;
+            public string Modified => Entry.ModifiedDisplay;
             public override string ToString() => $"{Entry.Name}    {Entry.Detail}    {Entry.ModifiedDisplay}";
         }
     }
 
-    private static StackPanel Bar(params UIElement[] children)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        foreach (var child in children) panel.Children.Add(child);
-        return panel;
-    }
+    private static ActionRow Bar(params UIElement[] controls) => ActionRow.Create(controls);
 
     private static T Id<T>(T control, string id) where T : DependencyObject
     {

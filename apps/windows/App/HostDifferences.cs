@@ -52,7 +52,7 @@ public sealed partial class MainWindow
         closeDialog = true;
         try
         {
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await dialog.ShowThemedAsync() != ContentDialogResult.Primary) return;
             string text = name.Text.Trim();
             if (text.Length == 0) tabNames.Remove(group);
             else tabNames[group] = text;
@@ -143,7 +143,7 @@ public sealed partial class MainWindow
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             // A changed field is highlighted, so the comparison is readable without diffing by eye.
-            var brush = row.Changed ? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 240, 182, 127)) : null;
+            var brush = row.Changed ? UiTheme.RiskMediumBrush : null;
             AddCell(line, 0, row.Field, strong: true, brush);
             AddCell(line, 1, row.Loaded, brush: brush);
             AddCell(line, 2, row.Current, brush: brush);
@@ -219,7 +219,7 @@ public sealed partial class MainWindow
         {
             Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 12,
             FontWeight = strong ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
-            Foreground = brush ?? new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 216, 225, 239))
+            Foreground = brush ?? UiTheme.Text1Brush
         };
         Grid.SetColumn(cell, column);
         grid.Children.Add(cell);
