@@ -15,13 +15,52 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "unix/startup.rs"]
+mod startup;
+
 const TICK: Duration = Duration::from_millis(10);
 const STALL: Duration = Duration::from_secs(5);
+
+/// A resolved, single-open snapshot. Never re-read the environment registry
+/// here or derive the target from a program shared by multiple environments.
+pub(crate) struct InteractiveLaunch {
+    pub(crate) host: String,
+    pub(crate) program: PathBuf,
+    pub(crate) args: Vec<String>,
+    pub(crate) cwd: PathBuf,
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) prelude: Option<String>,
+    pub(crate) shell: String,
+}
 
 pub(crate) fn spawn(
     program: PathBuf,
     args: Vec<String>,
     cwd: PathBuf,
+    cols: u32,
+    rows: u32,
+) -> (Sender<TerminalCommand>, Receiver<TerminalEvent>) {
+    spawn_interactive(
+        InteractiveLaunch {
+            host: "local".into(),
+            shell: program
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            program,
+            args,
+            cwd,
+            env: Vec::new(),
+            prelude: None,
+        },
+        cols,
+        rows,
+    )
+}
+
+pub(crate) fn spawn_interactive(
+    launch: InteractiveLaunch,
     cols: u32,
     rows: u32,
 ) -> (Sender<TerminalCommand>, Receiver<TerminalEvent>) {
@@ -31,12 +70,7 @@ pub(crate) fn spawn(
     let started = std::thread::Builder::new()
         .name("local-pty".into())
         .spawn(move || {
-            let mut command = Command::new(program);
-            command
-                .args(args)
-                .current_dir(cwd)
-                .env("TERM", "xterm-256color");
-            let result = run(command, cols, rows, &rx, &worker);
+            let result = run(launch, cols, rows, &rx, &worker);
             for pending in rx.try_iter() {
                 reject_input(pending);
             }
@@ -115,12 +149,29 @@ fn pair() -> io::Result<(File, File)> {
 }
 
 fn run(
-    mut command: Command,
+    launch: InteractiveLaunch,
     cols: u32,
     rows: u32,
     rx: &Receiver<TerminalCommand>,
     events: &SyncSender<TerminalEvent>,
 ) -> io::Result<()> {
+    let mut command = Command::new(launch.program);
+    command
+        .current_dir(launch.cwd)
+        .envs(launch.env)
+        .env("TERM", "xterm-256color");
+    let startup = match launch.prelude {
+        Some(prelude) => Some(startup::Startup::prepare(
+            &mut command,
+            &launch.shell,
+            launch.args,
+            &prelude,
+        )?),
+        None => {
+            command.args(launch.args);
+            None
+        }
+    };
     let (mut master, slave) = pair()?;
     resize(&master, cols, rows)?;
     command
@@ -138,7 +189,18 @@ fn run(
     }
     let mut child = command.spawn()?;
     drop(command);
-    let result = pump(&mut master, &mut child, rx, events);
+    // All post-spawn paths, including timeout and cancellation during startup,
+    // must pass through the same session cleanup.
+    let result = (|| {
+        let initial = match startup {
+            Some(startup) => match startup.wait(&mut master, &mut child, rx)? {
+                Some(bytes) => bytes,
+                None => return Ok(()),
+            },
+            None => Vec::new(),
+        };
+        pump(&mut master, &mut child, rx, events, launch.host, initial)
+    })();
     terminate_session(&mut child);
     drop(master);
     child.wait()?;
@@ -234,10 +296,12 @@ fn pump(
     child: &mut Child,
     rx: &Receiver<TerminalCommand>,
     events: &SyncSender<TerminalEvent>,
+    host: String,
+    initial: Vec<u8>,
 ) -> io::Result<()> {
     if events
         .send(TerminalEvent::Connected(EmbeddedSshConnectionInfo {
-            host: "local".into(),
+            host,
             address: "local".into(),
             username: String::new(),
             auth_method: "local".into(),
@@ -249,7 +313,7 @@ fn pump(
         return Ok(());
     }
     let mut queued = VecDeque::new();
-    let mut pending = None;
+    let mut pending = (!initial.is_empty()).then_some(TerminalEvent::Output(initial));
     let mut stalled = None;
     let mut written = 0;
     let mut last_write = Instant::now();
