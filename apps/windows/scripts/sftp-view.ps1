@@ -84,10 +84,20 @@ function Check-RemoteSftp([string]$alias, [string]$command) {
     $run.stdout.Trim()
 }
 
+function Get-FixtureLoginCount([string]$container) {
+    # A host Docker proxy may need a profile the isolated UI must never inherit.
+    # Opt in only for the WSL distribution running these unique fixture containers.
+    if ($env:AGENT2SSH_TEST_DOCKER_DISTRO) {
+        wsl.exe -d $env:AGENT2SSH_TEST_DOCKER_DISTRO --exec docker exec $container bash /tmp/a2s-sftp-login-count
+    } else {
+        docker.exe exec $container bash /tmp/a2s-sftp-login-count
+    }
+}
+
 function Sftp-LoginCounts {
-    $a = docker.exe exec $env:AGENT2SSH_TEST_SFTP_A bash /tmp/a2s-sftp-login-count
+    $a = Get-FixtureLoginCount $env:AGENT2SSH_TEST_SFTP_A
     if ($LASTEXITCODE -ne 0 -or $a -notmatch '^\d+$') { throw 'Could not inspect SSH log for first fixture' }
-    $b = docker.exe exec $env:AGENT2SSH_TEST_SFTP_B bash /tmp/a2s-sftp-login-count
+    $b = Get-FixtureLoginCount $env:AGENT2SSH_TEST_SFTP_B
     if ($LASTEXITCODE -ne 0 -or $b -notmatch '^\d+$') { throw 'Could not inspect SSH log for second fixture' }
     "$a/$b"
 }
