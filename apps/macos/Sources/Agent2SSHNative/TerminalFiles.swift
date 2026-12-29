@@ -454,6 +454,9 @@ final class TerminalFiles {
               canMergeDirectories, backgroundTargetIsCurrent?() ?? true else { return false }
         return api.terminal == run.terminal || (run.hostKey != nil && hostKey == run.hostKey)
     }
+    // Keep the chooser open across focus changes without selecting a peer.
+    var showsLocalPeer = false
+    var queueOwner: TerminalFiles { localPeer?.files ?? self }
     let preview = FilePreviewModel()
     struct RecoveryRow: Identifiable {
         let checkpoint: StreamCheckpoint

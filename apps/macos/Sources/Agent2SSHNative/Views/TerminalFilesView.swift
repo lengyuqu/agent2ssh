@@ -146,7 +146,19 @@ struct TerminalFilesView: View {
             GeometryReader { geometry in
                 let columns = FileColumnBudget(width: geometry.size.width)
                 if session.isLocalShell {
-                    if localShell { pane(.local, columns: columns) }
+                    if localShell {
+                        if files.showsLocalPeer {
+                            HSplitView {
+                                pane(.local, columns: columns)
+                                    .frame(minWidth: 170, maxWidth: .infinity, maxHeight: .infinity)
+                                LocalTerminalPeerPanel(session: session, workspace: workspace)
+                                    .padding(6)
+                                    .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                        } else {
+                            pane(.local, columns: columns)
+                        }
+                    }
                 } else {
                     HSplitView {
                         pane(.local, columns: columns)
@@ -388,13 +400,21 @@ struct TerminalFilesView: View {
         HStack(spacing: 8) {
             Label(L("文件"), systemImage: "folder").font(.headline)
             Text(session.title).foregroundStyle(.secondary).lineLimit(1)
-            if !session.isLocalShell {
+            if localShell {
+                localDirectoryControl
+            } else if !session.isLocalShell {
                 Label(L("跟随当前窗格"), systemImage: "link")
                     .font(.caption).foregroundStyle(.tertiary).labelStyle(.titleAndIcon)
                     .help(L("文件面板始终跟随当前活动终端的 SSH 连接"))
             }
             Spacer(minLength: 4)
-            if !session.isLocalShell, !hasPrompt, workspace.remoteServiceName == nil {
+            if localShell {
+                Button(files.showsLocalPeer ? L("收起远端") : L("选择远端"), systemImage: "network") {
+                    files.showsLocalPeer.toggle()
+                }
+                .disabled(files.showsLocalPeer && files.transferring)
+                .accessibilityIdentifier("file-local-toggle-peer")
+            } else if !session.isLocalShell, !hasPrompt, workspace.remoteServiceName == nil {
                 scopeNavigation(inline: true)
             }
             if files.hasRecovery {
@@ -443,6 +463,23 @@ struct TerminalFilesView: View {
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).padding(.vertical, 5)
+    }
+
+    @ViewBuilder private var localDirectoryControl: some View {
+        let hint = session.localDirectoryHint
+        let detail = hint?.path ?? L("终端未报告可访问的本机目录。")
+        Button(L("定位到终端目录"), systemImage: "scope") {
+            guard workspace.isPresentedService, workspace.terminal === session else { return }
+            files.locateLocalDirectory(hint, current: session.localDirectoryHint)
+        }
+        .labelStyle(.iconOnly)
+        .disabled(hint == nil || hasPrompt)
+        .help(L("定位到终端目录") + "\n" + detail)
+        .accessibilityHint(detail)
+        .accessibilityIdentifier("file-local-terminal-directory")
+        Text(detail).font(.caption).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle).help(detail)
+            .accessibilityIdentifier("file-local-directory-hint")
     }
 
     private var savedTransfers: some View {
@@ -1557,7 +1594,7 @@ struct TerminalFilesView: View {
                 .help(files.status ?? "")
                 .accessibilityIdentifier("file-status")
             Spacer()
-            if files.transferring {
+            if !localShell && files.transferring {
                 Button(files.stopping ? L("正在取消…") : L("取消传输")) { files.cancelTransfer() }
                     .disabled(files.stopping).accessibilityIdentifier("file-cancel-transfer")
             }
