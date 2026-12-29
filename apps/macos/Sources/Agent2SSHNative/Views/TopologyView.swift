@@ -79,6 +79,7 @@ final class TopologyCoordinator {
 final class TopologyWindowController: NSWindowController, NSWindowDelegate {
     let workspace: Workspace
     weak var coordinator: TopologyCoordinator?
+    private let placement: AuxiliaryWindowPlacement
 
     init(workspace: Workspace, coordinator: TopologyCoordinator,
          selecting nodeID: String?, kind: TopologyNode.Kind?, query: String?) {
@@ -90,11 +91,12 @@ final class TopologyWindowController: NSWindowController, NSWindowDelegate {
         window.title = L("连接拓扑 — Agent2SSH")
         window.minSize = NSSize(width: 520, height: 520)
         window.isReleasedWhenClosed = false
-        window.center()
         let root = TopologyView(workspace: workspace, coordinator: coordinator,
                                 initialSelection: nodeID, initialKind: kind, initialQuery: query ?? "")
         window.contentView = NSHostingView(rootView: root.nativeAppTheme())
+        placement = AuxiliaryWindowPlacement(window: window, kind: .topology)
         super.init(window: window)
+        shouldCascadeWindows = false
         window.delegate = self
         NotificationCenter.default.addObserver(self, selector: #selector(appearanceChanged),
                                                name: .appearancePreferencesChanged, object: nil)
@@ -114,7 +116,11 @@ final class TopologyWindowController: NSWindowController, NSWindowDelegate {
                                         userInfo: ["nodeID": nodeID])
     }
 
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { placement.finishFullScreenTransition() }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { placement.finishFullScreenTransition() }
+
     func windowWillClose(_ notification: Notification) {
+        placement.close()
         coordinator?.windowClosed(self)
     }
 }
