@@ -529,6 +529,26 @@ final class TerminalFiles {
 
     func browser(_ side: FileSide) -> FileBrowser { side == .local ? local : remote }
 
+    func loadLocalInitial() {
+        if !local.hasListing && !local.loading && local.error == nil { refresh(.local) }
+    }
+
+    /// Only an explicit click can consume a terminal hint. Keep the last good
+    /// path and any edits until the requested directory actually lists.
+    func locateLocalDirectory(_ displayed: URL?, current: URL?) {
+        guard let displayed, displayed.isFileURL, displayed.host?.isEmpty != false,
+              displayed.path.hasPrefix("/"), !displayed.path.hasPrefix("//"),
+              !displayed.path.utf8.contains(0), let current,
+              displayed.absoluteString.utf8.elementsEqual(current.absoluteString.utf8) else {
+            note(L("终端目录已失效，请核对后重试。"))
+            return
+        }
+        if showsFileNotice { status = nil }
+        local.load(displayed.path, navigation: .visit) { path in
+            try await Self.list(.local, path, nil)
+        }
+    }
+
     func loadInitial() {
         if !local.hasListing { refresh(.local) }
         if !remote.hasListing { refresh(.remote) }

@@ -58,11 +58,20 @@ struct TerminalFilePanelAction {
             allowsFiles: workspace.supportsTerminalFiles) ?? .disconnected
     }
 
-    var help: String { hasDraft ? TerminalSession.FileAvailability.available.help : availability.help }
-    var isOpen: Bool { layout.visible(.files) && (hasDraft || (workspace.terminal?.isLocalShell != true && workspace.supportsTerminalFiles)) }
+    // Browsing this Mac requires neither an SSH attachment nor an online daemon.
+    var localBrowser: Bool {
+        workspace.remoteServiceName == nil && workspace.isPresentedService && availability == .localShell
+    }
+
+    var browserEnabled: Bool {
+        localBrowser || (workspace.terminal?.sshHost != nil && workspace.supportsTerminalFiles)
+    }
+
+    var help: String { hasDraft || localBrowser ? TerminalSession.FileAvailability.available.help : availability.help }
+    var isOpen: Bool { layout.visible(.files) && (hasDraft || browserEnabled) }
     var canToggle: Bool {
         workspace.isPresentedService && workspace.tabs.displayed && workspace.terminal != nil
-            && (isOpen || hasDraft || availability == .available)
+            && (isOpen || hasDraft || localBrowser || availability == .available)
     }
 
     func toggle() {
@@ -111,11 +120,12 @@ struct TerminalPage: View {
                     .id(tab.id)
                     .frame(minHeight: 138, maxHeight: .infinity)
                 let draft = workspace.remoteEditors.visibleDraft(in: layout)
-                if filesShown && ((!session.isLocalShell && workspace.supportsTerminalFiles) || draft?.fileSide == .local
+                let panel = TerminalFilePanelAction(workspace: workspace, layout: layout)
+                if filesShown && (panel.browserEnabled || draft?.fileSide == .local
                                   || draft?.openedFromRecovery == true) {
                     divider(mainHeight: height, limit: fileLimit)
                     TerminalFilesView(session: session, workspace: workspace, layout: layout,
-                                      enabled: !session.isLocalShell && workspace.supportsTerminalFiles) {
+                                      enabled: panel.browserEnabled) {
                         layout.set(.files, shown: false)
                         session.focus()
                     }
