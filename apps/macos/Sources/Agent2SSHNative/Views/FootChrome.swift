@@ -299,6 +299,10 @@ struct FootChrome: View {
             workspace.noteError(L("这条传输已不在原窗格。"))
             return
         }
+        if entry.session.files.localPeer != nil {
+            entry.session.files.showsLocalPeer = true
+            layout.set(.files, shown: true)
+        }
         locate(entry.session)
     }
 
@@ -357,7 +361,7 @@ struct FooterTransfer {
 
     static func ordered(in tabs: TerminalTabs) -> [Self] {
         let entries = tabs.sessions.compactMap { session in
-            session.files.task.map { Self(session: session, task: $0) }
+            session.files.queueOwner.task.map { Self(session: session, task: $0) }
         }
         return entries.filter { $0.task.isRunning }
             + entries.filter(\.needsAttention)
@@ -365,7 +369,7 @@ struct FooterTransfer {
     }
 
     func isCurrent(in tabs: TerminalTabs) -> Bool {
-        tabs.containing(session) != nil && session.files.task?.id == task.id
+        tabs.containing(session) != nil && session.files.queueOwner.task?.id == task.id
     }
 
     var needsAttention: Bool {

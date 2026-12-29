@@ -416,8 +416,20 @@ final class TerminalFiles {
     private(set) var sessionID: UUID?
     private(set) var revision: UUID?
     private(set) var connected = false
-    private(set) var running = false
-    private(set) var transferring = false
+    // A local drawer owns the independent queue. An SSH pane only lends
+    // its attachment, and cannot start a competing transfer while on loan.
+    var localPeer: LocalTerminalPeerBinding?
+    weak var borrowingPeer: LocalTerminalPeerBinding?
+    private var ownRunning = false
+    private var ownTransferring = false
+    private(set) var running: Bool {
+        get { ownRunning || borrowingPeer?.borrowing == true }
+        set { ownRunning = newValue }
+    }
+    private(set) var transferring: Bool {
+        get { ownTransferring || localPeer?.transferring == true }
+        set { ownTransferring = newValue }
+    }
     private(set) var stopping = false
     private(set) var progress: FileProgress?
     // An unrelated notice (for example, skipping an identical file) must
@@ -505,6 +517,10 @@ final class TerminalFiles {
     }
 
     func disconnect() {
+        localPeer?.close()
+        localPeer = nil
+        borrowingPeer?.targetClosed()
+        borrowingPeer = nil
         connected = false
         cancelFileConflict()
         directoryPreview = nil

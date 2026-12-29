@@ -5697,3 +5697,24 @@
 "请在 SSH 终端打开文件面板。" = "Open the Files panel in an SSH terminal.";
 "终端会话 ID  %@" = "Terminal session ID  %@";
 "打开终端 · %@" = "Open terminal · %@";
+
+"此环境无法启动交互终端。" = "This environment cannot start an interactive terminal.";
+"未找到此终端环境，请刷新环境列表。" = "Terminal environment not found. Refresh the environment list.";
+"浏览本机文件，或选择 SSH 目标传输文件。" = "Browse local files or choose an SSH target to transfer files.";
+"终端目录已失效，请核对后重试。" = "The terminal directory is no longer valid. Check the path and try again.";
+"终端未报告可访问的本机目录。" = "The terminal has not reported an accessible local directory.";
+"定位到终端目录" = "Go to Terminal Directory";
+"收起远端" = "Hide Remote";
+"选择远端" = "Choose Remote";
+"独立文件连接" = "Independent File Connection";
+"移除远端" = "Remove Remote";
+"暂无可用的 SSH 文件目标。" = "No SSH file targets are available.";
+"文件连接已失效，请重新选择远端。" = "The file connection is no longer valid. Choose a remote target again.";
+"远端窗格正在处理文件，请稍后重试。" = "The remote pane is busy. Try again later.";
+"正在连接…" = "Connecting…";
+"上级目录" = "Parent Folder";
+"远端目录" = "Remote Folder";
+"本机终端环境" = "Local Terminal Environments";
+"本机环境尚未加载，请刷新。" = "Local environments have not loaded yet. Refresh to try again.";
+"当前服务仅支持默认本机终端。" = "This service only supports the default local terminal.";
+"本机终端目标已变化，请重新选择。" = "The local terminal target changed. Select it again.";
