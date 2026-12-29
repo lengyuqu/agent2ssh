@@ -1083,7 +1083,7 @@ struct AuditView: View {
             copyNotice = replay.refusal
             return
         }
-        guard let session = workspace.terminal, !session.isClosed else {
+        guard let session = workspace.terminal, session.isAttached else {
             copyNotice = L("没有可用的终端。请先打开一个终端再插入。")
             return
         }
@@ -1333,7 +1333,7 @@ struct AuditView: View {
                 }
                 Text(L("服务：\(serviceLabel) · 来源：\(source) · 目标：\(host)"))
                     .accessibilityIdentifier("audit-detail-origin")
-                Text(L("决策：\(decision) · 执行结果：\(result)"))
+                Text(entry.terminalOpen ? L("打开终端 · \(result)") : L("决策：\(decision) · 执行结果：\(result)"))
                     .accessibilityIdentifier("audit-detail-outcome")
                 Text(entry.command).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                 // The rewrite and the request are two different commands. Both
@@ -1348,7 +1348,9 @@ struct AuditView: View {
                         .accessibilityIdentifier("audit-rewritten-note")
                 }
                 if let reason = entry.reason { Text(L("原因  \(reason)")) }
-                if let change = entry.changeId { Text(L("变更编号  \(change)")) }
+                if let change = entry.changeId {
+                    Text(entry.terminalOpen ? L("终端会话 ID  \(change)") : L("变更编号  \(change)"))
+                }
                 if let decidedBy = entry.decidedBy { Text(L("决策来源  \(decidedBy)")) }
                 if entry.riskUnclassified == true { Text(L("当前命令语言未经过风险分类")) }
                 HStack {
