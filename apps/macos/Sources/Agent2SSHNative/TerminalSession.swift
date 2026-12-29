@@ -293,17 +293,17 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var nextSize: String?
     @ObservationIgnored private var lastSize: String?
 
-    convenience init(profile: Host, number: Int, files: TerminalFiles? = nil,
-         clipboardWindowReady: @escaping (TerminalInputView, Bool) -> Bool = { view, receiving in
+    private static let clipboardReady: (TerminalInputView, Bool) -> Bool = { view, receiving in
         NSApp.isActive && (receiving ? view.isFocused : view.window?.isKeyWindow == true)
-    }) {
+    }
+
+    convenience init(profile: Host, number: Int, files: TerminalFiles? = nil,
+         clipboardWindowReady: @escaping (TerminalInputView, Bool) -> Bool = TerminalSession.clipboardReady) {
         self.init(target: .ssh(profile), number: number, files: files, clipboardWindowReady: clipboardWindowReady)
     }
 
     init(target: Target, number: Int, files: TerminalFiles? = nil,
-         clipboardWindowReady: @escaping (TerminalInputView, Bool) -> Bool = { view, receiving in
-        NSApp.isActive && (receiving ? view.isFocused : view.window?.isKeyWindow == true)
-    }) {
+         clipboardWindowReady: @escaping (TerminalInputView, Bool) -> Bool = TerminalSession.clipboardReady) {
         self.clipboardWindowReady = clipboardWindowReady
         self.files = files ?? TerminalFiles()
         self.target = target
