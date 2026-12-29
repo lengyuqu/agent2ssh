@@ -278,3 +278,288 @@ fn powershell_console_resize_interrupt_and_tree() {
         }
     }
 }
+
+fn launch_plan(
+    program: &str,
+    host: &str,
+    cwd: &std::path::Path,
+    prelude: Option<&str>,
+) -> platform::InteractiveLaunch {
+    let path = PathBuf::from(program);
+    let shell = path.file_name().unwrap().to_str().unwrap().to_string();
+    let args: &[&str] = match shell.as_str() {
+        "cmd.exe" => &["/D", "/Q"],
+        "pwsh.exe" | "powershell.exe" => &["-NoLogo", "-NoProfile"],
+        "bash.exe" => &["--noprofile", "--norc", "-i"],
+        _ => &[],
+    };
+    platform::InteractiveLaunch {
+        host: host.into(),
+        shell,
+        program: path,
+        cwd: cwd.into(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        env: vec![
+            ("USERPROFILE".into(), cwd.display().to_string()),
+            ("HOME".into(), cwd.display().to_string()),
+            ("APPDATA".into(), cwd.display().to_string()),
+            ("LOCALAPPDATA".into(), cwd.display().to_string()),
+            ("HISTFILE".into(), "/dev/null".into()),
+        ],
+        prelude: prelude.map(str::to_owned),
+    }
+}
+
+fn named(plan: platform::InteractiveLaunch) -> Shell {
+    let host = plan.host.clone();
+    let (tx, rx) = platform::spawn_interactive(plan, 80, 24);
+    match rx.recv_timeout(Duration::from_secs(40)).unwrap() {
+        Event::Connected(info) => {
+            assert_eq!(info.host, host);
+            assert_eq!(info.auth_method, "local");
+            assert!(info.fingerprint_sha256.is_none());
+        }
+        e => panic!("unexpected startup result {e:?}"),
+    }
+    Shell(tx, rx)
+}
+
+fn pwsh() -> &'static str {
+    if std::path::Path::new(r"C:\Program Files\PowerShell\7\pwsh.exe").exists() {
+        r"C:\Program Files\PowerShell\7\pwsh.exe"
+    } else {
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+    }
+}
+const CMD: &str = r"C:\Windows\System32\cmd.exe";
+
+#[test]
+fn named_cmd_keeps_environment_and_rejects_failed_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut plan = launch_plan(
+        CMD,
+        "local:toolchain",
+        dir.path(),
+        Some("set A2S_TOKEN=%A2S_SOURCE%-setup"),
+    );
+    plan.env.extend([
+        ("A2S_source".into(), "wrong".into()),
+        ("A2S_SOURCE".into(), "RIGHT".into()),
+    ]);
+    let shell = named(plan);
+    shell.send("echo final=%A2S_TOKEN%\r");
+    shell.until("final=RIGHT-setup");
+    shell.send("exit\r");
+    shell.closed();
+    let fail = launch_plan(
+        CMD,
+        "local:bad",
+        dir.path(),
+        Some("a2s_bad_cmd_for_test.exe"),
+    );
+    fails(fail, "initialization failed", LIMIT);
+}
+
+#[test]
+fn named_pwsh_same_executable_different_plans_and_no_early_input() {
+    let dir = tempfile::Builder::new()
+        .prefix("中文 目录 ")
+        .tempdir()
+        .unwrap();
+    let mut plan=launch_plan(pwsh(),"local:first",dir.path(),
+        Some("Start-Sleep -Milliseconds 200; $token=$env:A2S_VALUE; $p=$PID; 'setup-private'; Add-Content -Path counter -Value yes"));
+    plan.env.push(("A2S_VALUE".into(), "甲值".into()));
+    let (tx, rx) = platform::spawn_interactive(plan, 80, 24);
+    let (cb, result) = tokio::sync::oneshot::channel();
+    tx.send(Cmd::InputWithAck(b"Set-Content early YES\r".to_vec(), cb))
+        .unwrap();
+    tx.send(Cmd::Input(b"Set-Content early YES\r".to_vec()))
+        .unwrap();
+    assert!(ack(result).is_err());
+    match rx.recv_timeout(LIMIT).unwrap() {
+        Event::Connected(info) => assert_eq!(info.host, "local:first"),
+        e => panic!("{e:?}"),
+    }
+    let first = Shell(tx, rx);
+    let mut other = launch_plan(
+        pwsh(),
+        "local:second",
+        dir.path(),
+        Some("$token=$env:A2S_VALUE; $p=$PID"),
+    );
+    other.env.push(("A2S_VALUE".into(), "乙值".into()));
+    let second = named(other);
+    for (process, tag) in [(&first, "甲值"), (&second, "乙值")] {
+        let banner = process.until(">");
+        assert!(!banner.contains("setup-private"), "{banner:?}");
+        process.send("Remove-Module PSReadLine -ErrorAction Ignore\r");
+        process.until(">");
+        process.send("Write-Host ('result'+$token+($p -eq $PID)+[Console]::IsInputRedirected)\r");
+        let out = process.until(&format!("result{tag}TrueFalse"));
+        assert!(!out.contains("setup-private"));
+        process.send("Write-Host ('again'+$token)\r");
+        process.until(&format!("again{tag}"));
+        process.0.send(Cmd::Close).unwrap();
+    }
+    first.closed();
+    second.closed();
+    assert!(!dir.path().join("early").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("counter"))
+            .unwrap()
+            .trim(),
+        "yes"
+    );
+    assert!(std::env::var_os("A2S_VALUE").is_none());
+}
+
+fn fails(plan: platform::InteractiveLaunch, reason: &str, timeout: Duration) {
+    let (tx, rx) = platform::spawn_with_timeout(plan, 80, 24, timeout);
+    let event = rx.recv_timeout(LIMIT + timeout).unwrap();
+    match event {
+        Event::Error(e) => {
+            assert!(e.contains(reason), "{e}");
+            assert!(!e.contains("setup-private"));
+        }
+        e => panic!("unexpected ready {e:?}"),
+    }
+    assert!(matches!(rx.recv_timeout(LIMIT), Ok(Event::Closed)));
+    assert!(tx.send(Cmd::Close).is_err());
+}
+
+#[test]
+fn named_pwsh_errors_timeout_and_abandon() {
+    let dir = tempfile::tempdir().unwrap();
+    for error in [
+        "throw 'setup-private'",
+        "Write-Error 'setup-private'",
+        "cmd /d /c exit 7",
+    ] {
+        fails(
+            launch_plan(pwsh(), "local:bad", dir.path(), Some(error)),
+            "initialization failed",
+            LIMIT,
+        );
+    }
+    fails(
+        launch_plan(pwsh(), "local:hung", dir.path(), Some("Start-Sleep 60")),
+        "timed out",
+        Duration::from_millis(500),
+    );
+    let plan = launch_plan(pwsh(), "local:closed", dir.path(), Some("Start-Sleep 60"));
+    let (tx, rx) = platform::spawn_interactive(plan, 80, 24);
+    thread::sleep(Duration::from_millis(350));
+    tx.send(Cmd::Close).unwrap();
+    assert!(matches!(rx.recv_timeout(LIMIT), Ok(Event::Closed)));
+}
+
+#[test]
+fn named_git_bash() {
+    let bash = r"C:\Program Files\Git\bin\bash.exe";
+    if !std::path::Path::new(bash).exists() {
+        eprintln!("Git Bash absent");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let sh = named(launch_plan(
+        bash,
+        "local:git-test",
+        dir.path(),
+        Some("export A2S_P=$$"),
+    ));
+    sh.send("test $A2S_P = $$ && test -t 0 && echo ready$((9*7))\r");
+    sh.until("ready63");
+    sh.0.send(Cmd::Close).unwrap();
+    sh.closed();
+    fails(
+        launch_plan(bash, "local:bad", dir.path(), Some("false")),
+        "initialization failed",
+        LIMIT,
+    );
+}
+
+#[test]
+fn first_input_immediately_after_connected_and_resize() {
+    for host in ["local", "local:pwsh"] {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = named(launch_plan(pwsh(), host, dir.path(), None));
+        sh.0.send(Cmd::Resize {
+            cols: 100,
+            rows: 32,
+        })
+        .unwrap();
+        let (cb, result) = tokio::sync::oneshot::channel();
+        sh.0.send(Cmd::InputWithAck(
+            b"Write-Host ('FIRST'+(123*2))\r".to_vec(),
+            cb,
+        ))
+        .unwrap();
+        ack(result).unwrap();
+        eprintln!("testing immediate first input on {host}");
+        sh.until("FIRST246");
+        sh.0.send(Cmd::Close).unwrap();
+        sh.closed();
+    }
+}
+
+#[test]
+fn named_vs_bootstraps_same_powershell() {
+    let Some(script) = std::env::var_os("AGENT2SSH_TEST_VS_BOOTSTRAP") else {
+        eprintln!("VS verification requires AGENT2SSH_TEST_VS_BOOTSTRAP");
+        return;
+    };
+    let script = PathBuf::from(script);
+    assert_eq!(script.file_name().unwrap(), "Launch-VsDevShell.ps1");
+    assert!(script.is_file() && script.is_absolute());
+    let dir = tempfile::tempdir().unwrap();
+    let setup=format!("& '{}' -SkipAutomaticLocation -Arch x64 -HostArch x64; $vsPid=$PID; Add-Content -Path counter -Value yes",script.display().to_string().replace('\'',"''"));
+    let sh = named(launch_plan(pwsh(), "local:vs", dir.path(), Some(&setup)));
+    for n in 1..=2 {
+        sh.send(&format!(
+            "$cl=where.exe cl; Write-Host ('TOOL{n}'+($vsPid -eq $PID)+[bool]$cl)\r"
+        ));
+        sh.until(&format!("TOOL{n}TrueTrue"));
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("counter"))
+            .unwrap()
+            .trim(),
+        "yes"
+    );
+    sh.0.send(Cmd::Close).unwrap();
+    sh.closed();
+}
+
+#[test]
+fn named_wsl_distribution() {
+    let Ok(distro) = std::env::var("AGENT2SSH_TEST_WSL_DISTRO") else {
+        eprintln!("WSL verification requires AGENT2SSH_TEST_WSL_DISTRO");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut plan = launch_plan(
+        r"C:\Windows\System32\wsl.exe",
+        &format!("local:wsl:{distro}"),
+        dir.path(),
+        Some("export A2S_READY=$$"),
+    );
+    plan.args = vec![
+        "-d".into(),
+        distro.clone(),
+        "--shell-type".into(),
+        "login".into(),
+    ];
+    plan.env.extend([
+        ("XDG_CONFIG_HOME".into(), dir.path().display().to_string()),
+        (
+            "WSLENV".into(),
+            "HISTFILE/u:HISTCONTROL/u:XDG_CONFIG_HOME/up".into(),
+        ),
+        ("HISTCONTROL".into(), "ignorespace".into()),
+    ]);
+    let sh = named(plan);
+    sh.send(" test -t 0 && test $A2S_READY = $$ && test \"$HISTFILE\" = /dev/null && printf 'DIST:%s:%s\\n' \"$WSL_DISTRO_NAME\" \"$((7*9))\"\r");
+    sh.until(&format!("DIST:{distro}:63"));
+    sh.send(" exit\r");
+    sh.closed();
+}

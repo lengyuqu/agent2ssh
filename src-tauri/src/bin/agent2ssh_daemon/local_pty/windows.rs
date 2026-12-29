@@ -1,5 +1,9 @@
 //! Local interactive shell. Only the supervisor owns the HPCON and the job.
 //! Neither pipe can share a worker with the other pipe or the close path.
+#[path = "windows/startup.rs"]
+mod startup;
+use startup::Startup;
+
 use agent2ssh::embedded_ssh::{EmbeddedSshConnectionInfo, TerminalCommand, TerminalEvent};
 use std::{
     ffi::OsStr,
@@ -10,7 +14,7 @@ use std::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::{Path, PathBuf},
+    path::PathBuf,
     ptr::{null, null_mut},
     sync::{
         mpsc::{self, Receiver, Sender},
@@ -26,6 +30,18 @@ use windows_sys::Win32::{
         IO::CancelSynchronousIo,
     },
 };
+
+/// Already-resolved, immutable-at-dispatch interactive plan. No lookup of
+/// hosts, named environments or shell paths is performed by the adapter.
+pub(crate) struct InteractiveLaunch {
+    pub(crate) host: String,
+    pub(crate) program: PathBuf,
+    pub(crate) args: Vec<String>,
+    pub(crate) cwd: PathBuf,
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) prelude: Option<String>,
+    pub(crate) shell: String,
+}
 
 type Create = unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> i32;
 type Resize = unsafe extern "system" fn(HPCON, COORD) -> i32;
@@ -138,6 +154,14 @@ fn command_line(program: &[u16], args: &[String]) -> io::Result<Vec<u16>> {
     line.extend_from_slice(&program[..program.len() - 1]);
     line.push(34);
     for arg in args {
+        // wsl.exe parses its own raw option prefix. Quoting "-d" turns
+        // that option into a Linux command, even though CRT apps accept it.
+        if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+            line.push(32);
+            let raw = wide(OsStr::new(arg))?;
+            line.extend_from_slice(&raw[..raw.len() - 1]);
+            continue;
+        }
         line.extend([32, 34]);
         let mut slashes = 0;
         for c in wide(OsStr::new(arg))? {
@@ -167,14 +191,22 @@ impl Drop for Attributes {
 }
 
 fn launch(
-    program: &Path,
-    args: &[String],
-    cwd: &Path,
+    plan: &InteractiveLaunch,
+    startup: Option<&Startup>,
     console: &Console,
 ) -> io::Result<(OwnedHandle, OwnedHandle)> {
-    let app = wide(program.as_os_str())?;
-    let mut line = command_line(&app, args)?;
-    let cwd = wide(cwd.as_os_str())?;
+    let app = wide(plan.program.as_os_str())?;
+    let mut line = command_line(&app, &plan.args)?;
+    if let Some(suffix) = startup.and_then(|s| s.cmd_suffix.as_ref()) {
+        line.pop();
+        line.extend(wide(OsStr::new(suffix))?);
+    }
+    let cwd = wide(plan.cwd.as_os_str())?;
+    let env = if plan.env.is_empty() {
+        None
+    } else {
+        Some(startup::environment(&plan.env)?)
+    };
     unsafe {
         let job = CreateJobObjectW(null(), null());
         if job.is_null() {
@@ -232,8 +264,8 @@ fn launch(
             null(),
             null(),
             0,
-            EXTENDED_STARTUPINFO_PRESENT,
-            null(),
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            env.as_ref().map_or(null(), |v| v.as_ptr().cast()),
             cwd.as_ptr(),
             &startup.StartupInfo,
             &mut pi,
@@ -317,16 +349,66 @@ fn join(worker: JoinHandle<io::Result<()>>, cancel: bool) -> io::Result<()> {
     }
 }
 
+/// Wait outside the async daemon and keep cancellation responsive. A resize
+/// during setup is applied before Connected. Early input is never buffered for
+/// later delivery, even if the shell finished while it was queued.
+fn await_startup(
+    result: Receiver<io::Result<()>>,
+    commands: &Receiver<TerminalCommand>,
+    active: impl Fn() -> bool,
+    initial: COORD,
+    timeout: Duration,
+) -> io::Result<Option<COORD>> {
+    let deadline = Instant::now() + timeout;
+    let mut requested = None;
+    loop {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "shell initialization timed out",
+            ));
+        }
+        match commands.try_recv() {
+            Ok(TerminalCommand::Close) | Err(mpsc::TryRecvError::Disconnected) => return Ok(None),
+            Ok(TerminalCommand::Resize { cols, rows }) => requested = Some(size(cols, rows)),
+            Ok(TerminalCommand::InputWithAck(_, ack)) => {
+                let _ = ack.send(Err("local terminal is not ready".into()));
+            }
+            Ok(TerminalCommand::Input(_)) => {}
+            Err(mpsc::TryRecvError::Empty) => {
+                match result.try_recv() {
+                    Ok(verdict) => {
+                        verdict?;
+                        if active() {
+                            return Ok(Some(requested.unwrap_or(initial)));
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) if active() => {
+                        thread::sleep(TICK);
+                        continue;
+                    }
+                    _ => {}
+                }
+                return Err(io::Error::other("shell exited during initialization"));
+            }
+        }
+    }
+}
+
 fn run(
-    program: PathBuf,
-    args: Vec<String>,
-    cwd: PathBuf,
+    mut plan: InteractiveLaunch,
+    timeout: Duration,
     initial: COORD,
     commands: &Receiver<TerminalCommand>,
     events: &Sender<TerminalEvent>,
 ) -> io::Result<()> {
+    let mut startup = if plan.host == "local" && plan.prelude.is_none() {
+        None
+    } else {
+        Some(Startup::prepare(&mut plan)?)
+    };
     let (input, writer) = pipe()?;
-    let (reader, output) = pipe()?;
+    let (mut reader, output) = pipe()?;
     let api = Api::bundled().unwrap_or(Api {
         create: CreatePseudoConsole,
         resize: ResizePseudoConsole,
@@ -345,15 +427,38 @@ fn run(
     })?;
     let console = Console(api, hpc);
     drop((input, output));
-    let (job, process) = launch(&program, &args, &cwd, &console)?;
+    let (job, process) = launch(&plan, startup.as_ref(), &console)?;
     let (tx, rx) = mpsc::sync_channel(128);
     let active = WriteStart::default();
     let monitor = active.clone();
     let write = thread::Builder::new().spawn(move || write_loop(writer, rx, active))?;
     let sink = events.clone();
     let (ready, start) = mpsc::channel();
+    let (verified, result) = mpsc::channel();
+    let responses = tx.clone();
+    let probe = startup.as_mut().and_then(|s| s.input.take());
+    let starting = startup.is_some();
     let read = thread::Builder::new().spawn(move || {
+        let tail = if let Some(boot) = startup {
+            let verdict = boot.wait(&mut reader, &responses);
+            match verdict {
+                Ok(tail) => {
+                    let _ = verified.send(Ok(()));
+                    tail
+                }
+                Err(err) => {
+                    let _ = verified.send(Err(err));
+                    return Ok(());
+                }
+            }
+        } else {
+            vec![]
+        };
+        drop(responses);
         if start.recv().is_err() {
+            return Ok(());
+        }
+        if !tail.is_empty() && sink.send(TerminalEvent::Output(tail)).is_err() {
             return Ok(());
         }
         read_loop(reader, sink)
@@ -366,23 +471,40 @@ fn run(
             return Err(e);
         }
     };
-    let connected = events
-        .send(TerminalEvent::Connected(EmbeddedSshConnectionInfo {
-            host: "local".into(),
-            address: "local".into(),
-            username: String::new(),
-            auth_method: "local".into(),
-            fingerprint_sha256: None,
-            host_key_algorithm: None,
-        }))
-        .is_ok();
-    let _ = ready.send(());
+    let alive = || {
+        !read.is_finished()
+            && !write.is_finished()
+            && unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT
+    };
+    let connect = || -> io::Result<bool> {
+        if let Some(bytes) = probe {
+            tx.try_send(Input(bytes, None))
+                .map_err(|_| io::Error::other("shell initialization input failed"))?;
+        }
+        if starting {
+            let Some(requested) = await_startup(result, commands, alive, initial, timeout)? else {
+                return Ok(false);
+            };
+            if requested.X != initial.X || requested.Y != initial.Y {
+                hresult(unsafe { (console.0.resize)(console.1, requested) })?;
+            }
+        }
+        let connected = events
+            .send(TerminalEvent::Connected(EmbeddedSshConnectionInfo {
+                host: plan.host,
+                address: "local".into(),
+                username: String::new(),
+                auth_method: "local".into(),
+                fingerprint_sha256: None,
+                host_key_algorithm: None,
+            }))
+            .is_ok();
+        let _ = ready.send(());
+        Ok(connected)
+    };
+    let connected = connect();
     let mut status = Ok(());
-    while connected
-        && !read.is_finished()
-        && !write.is_finished()
-        && unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT
-    {
+    while matches!(connected, Ok(true)) && alive() {
         // The WS loop awaits ACK before it can observe a remote close. Do not
         // rely on a Close command to escape a console that stops consuming input.
         if monitor
@@ -432,7 +554,7 @@ fn run(
     }
     let cancel = !read.is_finished();
     let drained = join(read, cancel);
-    status.and(written).and(drained)
+    connected.and(status).and(written).and(drained)
 }
 
 pub(crate) fn spawn(
@@ -442,13 +564,42 @@ pub(crate) fn spawn(
     cols: u32,
     rows: u32,
 ) -> (Sender<TerminalCommand>, Receiver<TerminalEvent>) {
+    spawn_interactive(
+        InteractiveLaunch {
+            host: "local".into(),
+            program,
+            args,
+            cwd,
+            env: vec![],
+            prelude: None,
+            shell: String::new(),
+        },
+        cols,
+        rows,
+    )
+}
+
+pub(crate) fn spawn_interactive(
+    plan: InteractiveLaunch,
+    cols: u32,
+    rows: u32,
+) -> (Sender<TerminalCommand>, Receiver<TerminalEvent>) {
+    spawn_with_timeout(plan, cols, rows, Duration::from_secs(120))
+}
+
+pub(super) fn spawn_with_timeout(
+    plan: InteractiveLaunch,
+    cols: u32,
+    rows: u32,
+    timeout: Duration,
+) -> (Sender<TerminalCommand>, Receiver<TerminalEvent>) {
     let (tx, commands) = mpsc::channel();
     let (events, rx) = mpsc::channel();
     let sink = events.clone();
     if let Err(e) = thread::Builder::new()
         .name("local-conpty".into())
         .spawn(move || {
-            if let Err(e) = run(program, args, cwd, size(cols, rows), &commands, &sink) {
+            if let Err(e) = run(plan, timeout, size(cols, rows), &commands, &sink) {
                 let _ = sink.send(TerminalEvent::Error(format!("Local ConPTY: {e}")));
             }
             for cmd in commands.try_iter() {
