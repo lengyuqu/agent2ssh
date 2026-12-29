@@ -41,7 +41,7 @@ pub(super) mod container_pty;
 pub(super) mod file_link;
 #[path = "remote_workflow/service_management.rs"]
 pub(super) mod service_management;
-const CONTAINER_HEADER: &str = "x-agent2ssh-container-target";
+pub(super) const CONTAINER_HEADER: &str = "x-agent2ssh-container-target";
 
 #[path = "remote_workflow/service_settings.rs"]
 pub(super) mod service_settings;

@@ -68,11 +68,6 @@ pub(crate) async fn attach(
         "terminal_open",
     )
     .await?;
-    let host = agent2ssh::HostProfile {
-        name,
-        host: target.container_name.clone(),
-        ..Default::default()
-    };
     let failed = state.clone();
     Ok(ws
         .on_failed_upgrade(move |_| {
@@ -83,7 +78,7 @@ pub(crate) async fn attach(
         .on_upgrade(move |socket| {
             super::super::handle_terminal(
                 socket,
-                host,
+                name,
                 super::super::TerminalBackend::Container(target),
                 auth,
                 vec![],

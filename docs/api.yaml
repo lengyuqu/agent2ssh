@@ -6288,6 +6288,80 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /local-terminal:
+    get:
+      summary: Open the default local shell in an interactive PTY
+      description: |
+        Requires the terminal.local capability in GET /health, a direct native
+        connection with the admin Bearer header and the matching instance_id.
+        The target is the machine running this daemon. SSH routes, container
+        headers and named environments are invalid. Never retry against /terminal.
+        After upgrade wait for the connected text frame, for example
+        {"type":"connected","host":"local","target_kind":"local","shell":"zsh","address":"local","username":"","fingerprint_sha256":null,"host_key_algorithm":null,"terminal_id":"550e8400-e29b-41d4-a716-446655440000","recording_id":null}.
+        Binary input/output, resize, recording, shutdown, error and close frames
+        follow /terminal. A command refusal drops the whole input frame without
+        closing the socket. A terminal_send audit records successful writing, not
+        a shell exit status. The terminal_open audit correlates the terminal UUID
+        in change_id. Broadcast targets use that terminal_id and host local.
+        No SSH or SFTP attachment is created. Reopening starts a new shell.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+        - name: host
+          in: query
+          required: true
+          schema: { type: string, enum: [local] }
+      responses:
+        "101":
+          description: Switching Protocols
+        "400":
+          description: Invalid local target, query or route headers.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid Bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Administrator permission required.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Missing or stale daemon instance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "423":
+          description: Execution gate paused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: The terminal_open session cap was reached. Close an active session before retrying. Per-command rate refusals after upgrade use error frames.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Unable to consult the gate or resolve the local shell.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This daemon has no local PTY adapter.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The default shell or home directory is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /terminal:
     get:
       summary: WebSocket interactive terminal

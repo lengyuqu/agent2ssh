@@ -1381,7 +1381,35 @@ pub fn append_operation_audit(
     let _ = append_audit(&result, risk, reason, None, Some(source));
 }
 
-/// Record the successful submission of bytes to a PTY's SSH channel. The
+/// Opening a terminal is a lifecycle event, not a shell command with a
+/// known exit code. Use the terminal UUID for correlation across the session.
+pub fn append_terminal_open_audit(source: &str, host: &str, id: uuid::Uuid, error: Option<&str>) {
+    let result = ExecResult {
+        host: host.to_owned(),
+        command: "terminal_open".into(),
+        exit_code: None,
+        stdout: String::new(),
+        stderr: String::new(),
+        duration_ms: 0,
+        risk_level: RiskLevel::Low,
+        truncated: false,
+        dropped_bytes: 0,
+        side_effect: None,
+        risk_unclassified: false,
+    };
+    let outcome = if error.is_some() { "error" } else { "success" };
+    let _ = append_audit_record(
+        &result,
+        result.risk_level,
+        error,
+        Some(&id.to_string()),
+        Some(source),
+        None,
+        Some(("terminal_open", outcome)),
+    );
+}
+
+/// Record the successful submission of bytes to a PTY. The
 /// channel has no shell exit status and this record carries its own decision.
 pub fn append_terminal_input_audit(
     source: &str,
