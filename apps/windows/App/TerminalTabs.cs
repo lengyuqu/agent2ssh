@@ -623,6 +623,9 @@ public sealed partial class MainWindow
         {
             try { NotifyPaneClosing(tab.Session, false); } catch { }
             tab.Files.Close();
+            // A removed background pane no longer participates in PresentTabs.
+            // Invalidate any visible local browser borrowing its SSH attachment.
+            if (!closed && !exiting && !tab.IsShell && currentPane is { IsShell: true }) SyncFiles();
             PaintWorkspaceTransfers();
             TerminalLayoutHost.Children.Remove(tab.View);
             tab.View.Dispose();
