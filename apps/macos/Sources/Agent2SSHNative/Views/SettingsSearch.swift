@@ -3,6 +3,7 @@ import SwiftUI
 enum SettingsSearchTarget: String, CaseIterable, Hashable, Sendable {
     case fontSize = "font-size"
     case terminalFont = "terminal-font"
+    case interfaceTheme = "interface-theme"
     case terminalPalette = "terminal-palette"
     case systemNotifications = "system-notifications"
     case webhook
@@ -16,7 +17,7 @@ enum SettingsSearchTarget: String, CaseIterable, Hashable, Sendable {
 
     var section: SettingsSection {
         switch self {
-        case .fontSize, .terminalFont, .terminalPalette: .appearance
+        case .fontSize, .terminalFont, .interfaceTheme, .terminalPalette: .appearance
         case .systemNotifications, .webhook: .notifications
         case .proxies: .proxies
         case .webdav: .configSync
@@ -30,6 +31,7 @@ enum SettingsSearchTarget: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .fontSize: L("终端字号")
         case .terminalFont: L("终端字体")
+        case .interfaceTheme: L("界面主题")
         case .terminalPalette: L("终端配色")
         case .systemNotifications: L("系统通知")
         case .webhook: "Webhook"
@@ -58,6 +60,7 @@ enum SettingsSearchTarget: String, CaseIterable, Hashable, Sendable {
         switch self {
         case .fontSize: "终端字号 字体大小 字号 font size text size terminal"
         case .terminalFont: "终端字体 等宽 字体 terminal font typeface monospace"
+        case .interfaceTheme: "界面主题 主题 浅色 深色 午夜指挥舱 interface theme light dark midnight ops dracula nord solarized"
         case .terminalPalette: "终端配色 配色 颜色 terminal colors colours palette theme"
         case .systemNotifications: "系统通知 macOS 通知 桌面通知 system notifications native notification alerts"
         case .webhook: "Webhook URL 通知 回调 notification callback"

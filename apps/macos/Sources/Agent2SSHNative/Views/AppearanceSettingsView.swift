@@ -29,7 +29,7 @@ struct AppearanceSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     header
                     languageSection
-                    themeSection
+                    themeSection.settingsAnchor(.interfaceTheme)
                     terminalFontSection
                     terminalPaletteSection
                     footer

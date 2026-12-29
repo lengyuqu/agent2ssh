@@ -21,6 +21,8 @@ struct M07803HostSidebarTests {
         #expect(selected.leadingSymbol == "server.rack")
         #expect(!input.selected)
         #expect(input.currentInput)
+        #expect(!input.hasStatusLine)
+        #expect(unfocused.showsSessionBadge)
         #expect(input.leadingSymbol == "terminal.fill")
         #expect(input.details.contains(L("当前终端输入目标")))
         #expect(!unfocused.currentInput)

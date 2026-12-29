@@ -71,8 +71,13 @@ struct HostSidebarRowPresentation {
         return terminalCount > 99 ? "99+" : terminalCount.formatted()
     }
 
+    // A focused single session already has a terminal symbol in the leading column.
+    var showsSessionBadge: Bool {
+        terminalCount > 1 || (terminalCount == 1 && (!currentInput || batchSelection != nil))
+    }
+
     var hasStatusLine: Bool {
-        terminalCount > 0 || terminalDisconnected || retained != nil || manualOnly
+        showsSessionBadge || terminalDisconnected || retained != nil || manualOnly
     }
 
     var selectionTitle: String? {

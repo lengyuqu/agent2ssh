@@ -12,9 +12,15 @@ struct M07801ThemePresentationTests {
             let palette = try #require(theme.appPalette)
             let preview = NativeThemePreview(theme: theme).frame(width: 320, height: 70)
             let image = try #require(ImageRenderer(content: preview).cgImage)
-            let bitmap = NSBitmapImageRep(cgImage: image)
-            try expectPixel(bitmap, x: 86, y: 8, matches: palette.sidebar)
-            try expectPixel(bitmap, x: 310, y: 8, matches: palette.canvas)
+            // Sample explicit sRGB pixels. AppKit's bitmap colorAt can
+            // otherwise convert through the display's generic RGB profile.
+            let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+            let context = try #require(CGContext(data: nil, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: image.width * 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            try expectPixel(context, x: 86, y: 8, matches: palette.sidebar)
+            try expectPixel(context, x: 310, y: 8, matches: palette.canvas)
         }
     }
 
@@ -68,13 +74,16 @@ struct M07801ThemePresentationTests {
         }
     }
 
-    private func expectPixel(_ bitmap: NSBitmapImageRep, x: Int, y: Int, matches hex: UInt32) throws {
-        let actual = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
-        let expected = NativeAppPalette.nativeColor(hex)
-        #expect(abs(actual.redComponent - expected.redComponent) < 0.02)
-        #expect(abs(actual.greenComponent - expected.greenComponent) < 0.02)
-        #expect(abs(actual.blueComponent - expected.blueComponent) < 0.02)
-        #expect(actual.alphaComponent == 1)
+    private func expectPixel(_ context: CGContext, x: Int, y: Int, matches hex: UInt32) throws {
+        try #require(context.width > x && context.height > y)
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let offset = y * context.bytesPerRow + x * 4
+        let expected = TerminalPalette.rgb(hex)
+        for (i, channel) in [expected.r, expected.g, expected.b].enumerated() {
+            let actual = Int(pixels[offset + i])
+            #expect(abs(actual - Int(channel)) <= 2, "Channel \(i) at (\(x), \(y)): \(actual) vs \(channel)")
+        }
+        #expect(pixels[offset + 3] == 255)
     }
 
     private func contrast(_ first: Color.Resolved, _ second: Color.Resolved) -> Float {

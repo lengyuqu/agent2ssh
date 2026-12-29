@@ -307,9 +307,15 @@ struct NativeThemePreview: View {
                 HStack(spacing: 8) {
                     Text(L("次要文字")).foregroundStyle(colors.muted)
                     Spacer(minLength: 4)
-                    Label(L("强调色"), systemImage: "circle.fill")
-                        .foregroundStyle(colors.text)
-                        .labelStyle(AccentPreviewLabelStyle(accent: colors.accent))
+                    ViewThatFits(in: .horizontal) {
+                        Label(L("强调色"), systemImage: "circle.fill")
+                            .foregroundStyle(colors.text)
+                            .labelStyle(AccentPreviewLabelStyle(accent: colors.accent))
+                            .fixedSize()
+                        Image(systemName: "circle.fill")
+                            .foregroundStyle(colors.accent)
+                            .accessibilityLabel(L("强调色"))
+                    }
                 }
                 .padding(4)
                 .background(colors.card, in: RoundedRectangle(cornerRadius: 5))

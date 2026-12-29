@@ -1220,10 +1220,10 @@ struct MainWindow: View {
     /// drop, matching the file drawer: a live resize must never reach the
     /// preference store frame by frame.
     private var sidebarDivider: some View {
-        Rectangle().fill(.quaternary)
+        Rectangle().fill(NativeAppColors.canvas)
             .frame(width: 5)
             .contentShape(Rectangle())
-            .overlay { Capsule().fill(.secondary).frame(width: 2, height: 24) }
+            .overlay { Capsule().fill(.secondary).frame(width: 2, height: 24).allowsHitTesting(false) }
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .updating($sidebarDrag) { value, drag, _ in
                     drag = SidebarResize.width(base: layout.profile.width, translation: value.translation.width)

@@ -786,7 +786,7 @@ struct HostSidebar: View {
 
     private func rowStatus(_ presentation: HostSidebarRowPresentation) -> some View {
         HStack(spacing: 6) {
-            if presentation.terminalCount > 0 {
+            if presentation.showsSessionBadge {
                 HStack(spacing: 2) {
                     Image(systemName: "terminal")
                     if let count = presentation.sessionBadge {
