@@ -973,10 +973,12 @@ try {
         Invoke-Button OpenHost
         if ($identity.capabilities -contains 'terminal.local') {
             Wait-Review { (Get-Label Bytes) -like '*命令在本机运行*' } 'Local PTY ready'
-            if ((Get-Control FilesToggle).Current.IsEnabled) { throw 'SSH files enabled for local Shell' }
             $label = Get-Label TerminalSessionTab1
             if ($label -notlike '*本机*' -or $label -like '*默认 Shell*') { throw "Missing program label ($label)" }
             Write-Host "PASS empty inventory local Shell $label"
+            . "$PSScriptRoot/sftp-view.ps1"
+            . "$PSScriptRoot/local-shell-files-view.ps1"
+            Test-LocalShellFiles
         } else {
             Wait-Review { (Get-Label HostManagementNotice) -like '*升级*' } 'Old daemon upgrade notice'
             if (Get-Control TerminalSessionTab1) { throw 'Unexpected terminal fallback' }

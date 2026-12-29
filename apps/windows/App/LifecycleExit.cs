@@ -199,15 +199,18 @@ public sealed partial class MainWindow
                     environmentEditor.ExitSourceLabel, 1, ExitImpact.ResultUnknown, "请在原服务重新读取环境配置，核对写入结果。");
         }
 
-        if (IndependentEditorState is { } editor)
+        void AddFileEditor(IndependentEditorExitState? state, string prefix)
         {
+            if (state is not { } editor) return;
             if (editor.Dirty)
-                Add(ExitSubject.IndependentEditorDraft, "file-draft:" + editor.Target, editor.Target, 1,
+                Add(ExitSubject.IndependentEditorDraft, prefix + "file-draft:" + editor.Target, editor.Target, 1,
                     ExitImpact.UnsavedDraft, "退出将放弃尚未保存的文件内容。");
             if (editor.Unknown)
-                Add(ExitSubject.InflightOrUnknownOperation, "file-write:" + editor.Target, editor.Target, 1,
+                Add(ExitSubject.InflightOrUnknownOperation, prefix + "file-write:" + editor.Target, editor.Target, 1,
                     ExitImpact.ResultUnknown, "保存结果未确认，请在原文件所在位置核对。");
         }
+        AddFileEditor(IndependentEditorState, "");
+        AddFileEditor(localShellEditor?.State, "shell-");
 
         if (HasIndependentFilesUnknown)
             Add(ExitSubject.InflightOrUnknownOperation, "independent-file-write", "独立文件管理", 1,
@@ -513,6 +516,12 @@ public sealed partial class MainWindow
 
     private bool ChildWriteBlocksExit()
     {
+        if (localShellEditor is { } localEditor && (localEditor.State.Writing || localEditor.HasUnfinishedWork))
+        {
+            SetExitStatusText("本机文件编辑器仍有操作，请完成确认或等待当前请求结束。");
+            localEditor.Activate();
+            return true;
+        }
         if (IndependentEditorState is { Writing: true })
         {
             SetExitStatusText("独立文件编辑器正在保存，请等待本次写入结束后再退出。");
@@ -606,6 +615,7 @@ public sealed partial class MainWindow
         SharedFileBatchWindow.ForceCloseForExit();
         SnippetRunWindow.ForceCloseForExit();
         RecordingWindow.CloseAll();
+        localShellEditor?.ForceClose();
 
         var releases = Panes.Select(ReleasePane).Concat(closingPanes).ToArray();
         tabs.Clear();

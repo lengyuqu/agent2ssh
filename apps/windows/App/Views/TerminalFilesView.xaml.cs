@@ -12,6 +12,7 @@ public sealed partial class TerminalFilesView : UserControl
 
     private bool singleBrowser, remoteBrowser = true;
     private bool showFileToolbar = true;
+    private bool localShell, hasPeer;
 
     public TerminalFilesView()
     {
@@ -75,33 +76,53 @@ public sealed partial class TerminalFilesView : UserControl
         // Move focus before the switch itself disappears.
         if (!narrow && FileBrowserSwitch.FocusState != FocusState.Unfocused)
         {
-            var path = remoteBrowser ? FileRemotePath : FileLocalPath;
+            var path = remoteBrowser && !localShell ? FileRemotePath : FileLocalPath;
             if (!path.Focus(FocusState.Programmatic))
-                (remoteBrowser ? FileRemoteList : FileLocalList).Focus(FocusState.Programmatic);
+                (remoteBrowser && !localShell ? FileRemoteList : FileLocalList).Focus(FocusState.Programmatic);
         }
+        ApplyBrowserLayout();
+    }
+
+    internal void ShowEndpoint(bool shell, bool peer)
+    {
+        if (localShell != shell || (shell && !peer)) remoteBrowser = !shell;
+        localShell = shell;
+        hasPeer = shell && peer;
+        if (!shell) LocalShellPeerBody.Content = LocalShellPeerPicker.Content = null;
+        LocalShellPeerPicker.Visibility = shell && LocalShellPeerPicker.Content != null ? Visibility.Visible : Visibility.Collapsed;
+        FileLocalBack.Visibility = FileLocalTerminalDirectory.Visibility =
+            FileLocalEdit.Visibility = FileLocalRefresh.Visibility = shell ? Visibility.Visible : Visibility.Collapsed;
+        FileUpload.Visibility = FileDownload.Visibility = ParallelSettings.Visibility =
+            SshOperations.Visibility = FileMergeUpload.Visibility = InsertRemotePath.Visibility =
+                shell ? Visibility.Collapsed : Visibility.Visible;
         ApplyBrowserLayout();
     }
 
     private void ApplyBrowserLayout()
     {
-        bool showLocal = !singleBrowser || !remoteBrowser;
-        bool showRemote = !singleBrowser || remoteBrowser;
-        LocalFileBrowser.Visibility = showLocal ? Visibility.Visible : Visibility.Collapsed;
-        RemoteFileBrowser.Visibility = showRemote ? Visibility.Visible : Visibility.Collapsed;
-        FileLocalList.IsHitTestVisible = showLocal;
-        FileRemoteList.IsHitTestVisible = showRemote;
-        Grid.SetColumnSpan(LocalFileBrowser, singleBrowser ? 2 : 1);
+        var display = FilePanelLayout.Browsers(localShell, hasPeer, singleBrowser, remoteBrowser);
+        LocalFileBrowser.Visibility = display.Local ? Visibility.Visible : Visibility.Collapsed;
+        RemoteFileBrowser.Visibility = display.Ssh ? Visibility.Visible : Visibility.Collapsed;
+        LocalShellPeerBody.Visibility = display.Peer ? Visibility.Visible : Visibility.Collapsed;
+        FileLocalList.IsHitTestVisible = display.Local;
+        FileRemoteList.IsHitTestVisible = display.Ssh;
+        Grid.SetColumnSpan(LocalFileBrowser, display.Ssh || display.Peer ? 1 : 2);
         Grid.SetColumn(RemoteFileBrowser, singleBrowser ? 0 : 1);
         Grid.SetColumnSpan(RemoteFileBrowser, singleBrowser ? 2 : 1);
-        FileBrowserSwitch.Visibility = singleBrowser ? Visibility.Visible : Visibility.Collapsed;
-        FileBrowserSwitch.Content = remoteBrowser ? "远端 · 切到本机" : "本机 · 切到远端";
+        Grid.SetColumn(LocalShellPeerBody, singleBrowser ? 0 : 1);
+        Grid.SetColumnSpan(LocalShellPeerBody, singleBrowser ? 2 : 1);
+        FileBrowserSwitch.Visibility = display.Switch ? Visibility.Visible : Visibility.Collapsed;
+        FileBrowserSwitch.Content = localShell ? (remoteBrowser ? "看本机" : "看远端") :
+            remoteBrowser ? "远端 · 切到本机" : "本机 · 切到远端";
         UpdateFileHeaderLayout();
     }
 
     private void UpdateFileHeaderLayout()
     {
-        FileHeaderRow.Visibility = showFileToolbar || singleBrowser ? Visibility.Visible : Visibility.Collapsed;
-        FileExpand.Visibility = SharedFilesButton.Visibility = FileMore.Visibility =
+        FileHeaderRow.Visibility = showFileToolbar || FileBrowserSwitch.Visibility == Visibility.Visible ||
+            LocalShellPeerPicker.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+        SharedFilesButton.Visibility = showFileToolbar && !localShell ? Visibility.Visible : Visibility.Collapsed;
+        FileExpand.Visibility = FileMore.Visibility =
             showFileToolbar ? Visibility.Visible : Visibility.Collapsed;
         FileCollapsedTarget.Visibility = FileHeaderRow.Visibility == Visibility.Visible
             ? Visibility.Collapsed : Visibility.Visible;
@@ -167,6 +188,10 @@ public sealed partial class TerminalFilesView : UserControl
     }
 
     internal void Bind(MainWindow main) => owner = main;
+
+    private void LocalBack(object sender, RoutedEventArgs e) => owner?.LocalFileBack();
+    private void LocalRefresh(object sender, RoutedEventArgs e) => owner?.LocalFileRefresh();
+    private void LocalEdit(object sender, RoutedEventArgs e) => owner?.EditLocalShellFile();
 
     private void BrowseLocalFiles(object sender, RoutedEventArgs e)
     {

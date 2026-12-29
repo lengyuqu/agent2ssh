@@ -20,8 +20,12 @@ internal sealed class TerminalFileBrowser(string path, bool remote)
     private FileBrowserSort orderedSort;
     private TerminalFileEntry[]? orderedFrom;
     private TerminalFileEntry[] ordered = [];
+    private readonly List<string> back = [];
     internal long Revision { get; private set; }
+    internal long SelectionRevision { get; private set; }
+    internal long ListingRevision { get; private set; }
     internal bool Settled => HasListing && Reading == null && Error == null && Path == Draft;
+    internal string? BackPath => HasListing && (Path != Draft || Error != null) ? Path : back.LastOrDefault();
 
     internal void SetDraft(string draft)
     {
@@ -30,15 +34,34 @@ internal sealed class TerminalFileBrowser(string path, bool remote)
         Revision++;
     }
 
-    internal void SetListing(TerminalFileListing listing, bool preserveDraft)
+    internal void SetListing(TerminalFileListing listing, bool preserveDraft, bool goingBack = false)
     {
-        if (!FileDragSnapshot.NameComparer(Remote).Equals(Path, listing.Path)) Selection.Clear();
+        // Do not consume history when the requested directory could not be read.
+        var comparer = FileDragSnapshot.NameComparer(Remote);
+        int selectionCount = Selection.Count;
+        if (!comparer.Equals(Path, listing.Path))
+        {
+            if (!Remote && HasListing)
+            {
+                if (goingBack && comparer.Equals(back.LastOrDefault(), listing.Path))
+                    back.RemoveAt(back.Count - 1);
+                else
+                {
+                    if (back.Count >= 64) back.RemoveAt(0);
+                    back.Add(Path);
+                }
+            }
+            Selection.Clear();
+        }
         if (Path != listing.Path) Revision++;
         Path = listing.Path;
         if (!preserveDraft) SetDraft(listing.Path);
         Entries = listing.Entries;
+        ListingRevision++;
         Selection.IntersectWith(Entries.Select(entry => entry.Name));
+        if (Selection.Count != selectionCount) SelectionRevision++;
         HasListing = true;
+        Error = null;
     }
 
     internal TerminalFileEntry[] Visible(string filter, bool showHidden)
@@ -55,8 +78,10 @@ internal sealed class TerminalFileBrowser(string path, bool remote)
 
     internal void ChangeSelection(IEnumerable<TerminalFileEntry> removed, IEnumerable<TerminalFileEntry> added)
     {
-        Selection.ExceptWith(removed.Select(entry => entry.Name));
-        Selection.UnionWith(added.Select(entry => entry.Name));
+        bool changed = false;
+        foreach (var entry in removed) changed |= Selection.Remove(entry.Name);
+        foreach (var entry in added) changed |= Selection.Add(entry.Name);
+        if (changed) SelectionRevision++;
     }
 }
 
@@ -188,6 +213,33 @@ internal static class WindowsTerminalFiles
             report = Uri.UnescapeDataString(url.AbsolutePath);
         }
         return ShellQuote(report) == null ? null : report;
+    }
+
+    // A directory report is a hint, never a navigation command. Decode the URL
+    // once, while its authority is still available. Do not translate POSIX paths.
+    internal static string? LocalShellDirectory(string? shell, string? report)
+    {
+        if (shell?.ToLowerInvariant() is not ("pwsh.exe" or "pwsh-preview.exe" or "powershell.exe" or "cmd.exe") ||
+            string.IsNullOrWhiteSpace(report) || report.Any(char.IsControl)) return null;
+        if (report.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(report, UriKind.Absolute, out var uri) || !uri.IsFile ||
+                uri.UserInfo.Length != 0 || !uri.IsDefaultPort || uri.Query.Length != 0 || uri.Fragment.Length != 0)
+                return null;
+            // Windows URI normalization may treat a host as a UNC share or
+            // rewrite some non-canonical drive forms. Check the original host.
+            int slash = report.IndexOf('/', "file://".Length);
+            if (slash < 0) return null;
+            var authority = report["file://".Length..slash];
+            if (authority.Length > 0 && !authority.Equals("localhost", StringComparison.OrdinalIgnoreCase) &&
+                !authority.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)) return null;
+            report = Uri.UnescapeDataString(report[(slash + 1)..]);
+        }
+        if (report.Length < 3 || !char.IsAsciiLetter(report[0]) || report[1] != ':' ||
+            report[2] is not ('/' or '\\') || report.AsSpan(2).Contains(':') ||
+            report.Any(char.IsControl) || report.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return null;
+        try { return Path.GetFullPath(report); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
     internal static void Change(TerminalFileRequest request)

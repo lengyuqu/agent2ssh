@@ -37,22 +37,25 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="FileTarget" x:FieldModifier="internal" Text="终端文件" VerticalAlignment="Center"
                 FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <ContentControl x:Name="LocalShellPeerPicker" x:FieldModifier="internal" Grid.Column="2"
+                            VerticalContentAlignment="Center" Visibility="Collapsed"/>
             <Button x:Name="FileBrowserSwitch" Grid.Column="1" Content="查看本机" Visibility="Collapsed"
                 Style="{StaticResource GhostButtonStyle}"
                 AutomationProperties.AutomationId="FileBrowserSwitch" Click="SwitchBrowser"
                 Padding="7,3" MinHeight="26" FontSize="12"/>
-            <Button x:Name="FileExpand" Grid.Column="2" Content="放大" Click="ExpandFilesPanel"
+            <Button x:Name="FileExpand" Grid.Column="3" Content="放大" Click="ExpandFilesPanel"
                 Style="{StaticResource GhostButtonStyle}"
                 AutomationProperties.AutomationId="FileExpand" AutomationProperties.Name="放大文件区"
                 Padding="7,3" MinHeight="26" FontSize="12"/>
-            <Button x:Name="SharedFilesButton" x:FieldModifier="internal" Grid.Column="3" Content="共享…" Click="OpenSharedFileMenu"
+            <Button x:Name="SharedFilesButton" x:FieldModifier="internal" Grid.Column="4" Content="共享…" Click="OpenSharedFileMenu"
                 Style="{StaticResource GhostButtonStyle}"
                 AutomationProperties.AutomationId="SharedFilesButton" AutomationProperties.Name="共享文件操作"
                 ToolTipService.ToolTip="共享批处理与后台托管传输" Padding="7,3" MinHeight="26" FontSize="12"/>
-            <Button x:Name="FileMore" Grid.Column="4" Content="更多…" Padding="7,3" MinHeight="26" FontSize="12"
+            <Button x:Name="FileMore" Grid.Column="5" Content="更多…" Padding="7,3" MinHeight="26" FontSize="12"
                 Style="{StaticResource GhostButtonStyle}"
                 AutomationProperties.AutomationId="FileMore" AutomationProperties.Name="更多文件操作">
                 <Button.Flyout>
@@ -63,7 +66,7 @@
                                     PlaceholderText="筛选文件" AutomationProperties.AutomationId="FileFilter"
                                     AutomationProperties.Name="筛选当前窗格文件"/>
                                 <CheckBox x:Name="ShowHiddenFiles" x:FieldModifier="internal" Content="隐藏文件" Click="FileFilterChanged"/>
-                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                <StackPanel x:Name="ParallelSettings" Orientation="Horizontal" Spacing="6">
                                     <CheckBox x:Name="FileParallelMode" x:FieldModifier="internal" Content="并行" VerticalAlignment="Center"
                                         Click="FileParallelModeChanged"
                                         AutomationProperties.AutomationId="FileParallelMode"
@@ -92,6 +95,7 @@
                                         IsEnabled="False" AutomationProperties.AutomationId="FileMergeUpload"
                                         ToolTipService.ToolTip="递归预览并串行合并所选本机目录"/>
                                 </StackPanel>
+                                <StackPanel x:Name="SshOperations" Spacing="6">
                                 <Border Height="1" Background="{StaticResource SettingsDividerBrush}" Margin="0,2"/>
                                 <TextBlock Text="远端文件" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
                                 <StackPanel Orientation="Horizontal" Spacing="4">
@@ -107,6 +111,7 @@
                                     <Button x:Name="FileCrossHostCopy" x:FieldModifier="internal" Content="复制到其他主机…" Click="CopyRemoteToOtherHostClick" MinHeight="28" Padding="9,3"
                                         IsEnabled="False" AutomationProperties.AutomationId="FileCrossHostCopy"
                                         ToolTipService.ToolTip="将所选远端文件或目录复制到另一台 SSH 主机"/>
+                                </StackPanel>
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="4">
                                     <Button x:Name="PreviewRemoteFile" x:FieldModifier="internal" Content="预览" Click="PreviewFile" MinHeight="28" Padding="9,3"
@@ -129,14 +134,25 @@
             <Grid x:Name="LocalBrowserControls" x:FieldModifier="internal" ColumnSpacing="4">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Button x:Name="FileLocalUp" x:FieldModifier="internal" MinHeight="28" Padding="6,3" FontSize="12" Content="↑" Tag="local" Click="FileUp" AutomationProperties.Name="本机上一级"/>
-                <TextBox x:Name="FileLocalPath" x:FieldModifier="internal" Grid.Column="1" Tag="local" KeyDown="FilePathKey"
+                <Button x:Name="FileLocalBack" x:FieldModifier="internal" Content="←" Visibility="Collapsed"
+                        MinHeight="28" Padding="6,3" FontSize="12" Click="LocalBack"
+                        ToolTipService.ToolTip="返回上次浏览的本机目录" AutomationProperties.Name="返回本机目录"
+                        AutomationProperties.AutomationId="FileLocalBack"/>
+                <Button x:Name="FileLocalUp" x:FieldModifier="internal" Grid.Column="1" MinHeight="28" Padding="6,3" FontSize="12" Content="↑" Tag="local" Click="FileUp" AutomationProperties.Name="本机上一级"/>
+                <TextBox x:Name="FileLocalPath" x:FieldModifier="internal" Grid.Column="2" Tag="local" KeyDown="FilePathKey"
                     Style="{StaticResource SettingsTextInputStyle}" MinHeight="28" Padding="8,4" FontSize="12"
                     MinWidth="0" TextChanging="FilePathChanging" AutomationProperties.Name="本机目录"/>
-                <Button x:Name="FileLocalGo" x:FieldModifier="internal" Grid.Column="2" MinHeight="28" Padding="6,3" FontSize="12" Content="前往" Tag="local" Click="FileGo"/>
+                <Button x:Name="FileLocalGo" x:FieldModifier="internal" Grid.Column="3" MinHeight="28" Padding="6,3" FontSize="12" Content="前往" Tag="local" Click="FileGo"/>
+                <Button x:Name="FileLocalTerminalDirectory" x:FieldModifier="internal" Grid.Column="4" Visibility="Collapsed"
+                        MinHeight="28" Padding="6,3" Click="OpenTerminalDirectory"
+                        AutomationProperties.Name="定位到终端目录" AutomationProperties.AutomationId="FileLocalTerminalDirectory">
+                    <FontIcon Glyph="&#xE81D;" FontSize="13"/>
+                </Button>
             </Grid>
             <TextBlock x:Name="LocalConfirmedPath" Text="本机 · 尚未读取目录" Visibility="Collapsed"
                        FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"
@@ -239,6 +255,8 @@
                 BorderBrush="{StaticResource ActionBrush}" BorderThickness="2" Background="{StaticResource ActionSubtleBrush}"
                 CornerRadius="4" Visibility="Collapsed" AutomationProperties.AutomationId="FileRemoteDropOutline"/>
         </Grid>
+        <ContentControl x:Name="LocalShellPeerBody" x:FieldModifier="internal" Grid.Row="1" Grid.Column="1"
+                        Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
         <Grid x:Name="FileActions" x:FieldModifier="internal" Grid.Row="2" Grid.ColumnSpan="2" RowSpacing="2">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -259,6 +277,11 @@
                     Style="{StaticResource PrimaryButtonStyle}" MinHeight="28" Padding="9,3"/>
                 <Button x:Name="FileDownload" x:FieldModifier="internal" Grid.Column="1" Content="← 下载" Tag="remote" Click="StartFileTransfer"
                     Style="{StaticResource PrimaryButtonStyle}" MinHeight="28" Padding="9,3"/>
+                <Button x:Name="FileLocalRefresh" x:FieldModifier="internal" Content="刷新" Visibility="Collapsed"
+                        MinHeight="28" Padding="8,3" Click="LocalRefresh" AutomationProperties.AutomationId="FileLocalRefresh"/>
+                <Button x:Name="FileLocalEdit" x:FieldModifier="internal" Grid.Column="1" Content="编辑文本…" Visibility="Collapsed"
+                        MinHeight="28" Padding="8,3" Click="LocalEdit" ToolTipService.ToolTip="编辑所选本机 UTF-8 文本文件"
+                        AutomationProperties.AutomationId="FileLocalEdit"/>
                 <Button x:Name="FileQueueButton" Grid.Column="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                     Padding="6,3" FontSize="12" Visibility="Collapsed"
                     AutomationProperties.AutomationId="FileQueueButton">
