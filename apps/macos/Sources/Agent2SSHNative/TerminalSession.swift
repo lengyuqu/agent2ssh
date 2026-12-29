@@ -38,6 +38,15 @@ final class TerminalSession: Identifiable {
     private(set) var shell: String?
     var isLocalShell: Bool { if case .local = target { true } else { false } }
     var sshHost: String? { if case .ssh(let host) = target { host.name } else { nil } }
+    var executionTarget: SingleTarget {
+        switch target {
+        case .local: return .local
+        case .ssh(let profile):
+            let target = SingleTarget.host(profile.name)
+            return target.hostField == nil ? .unselected : target
+        case .container: return .unselected
+        }
+    }
     let number: Int
     struct RecoveryIntent {
         let route: String?
@@ -243,7 +252,7 @@ final class TerminalSession: Identifiable {
     var status: String {
         switch phase {
         case .opening: L("正在打开终端…")
-        case .attached: isLocalShell ? displayHost : L("SSH 已连接")
+        case .attached: isLocalShell ? L("已连接") : L("SSH 已连接")
         case .draining: shutdownMessage ?? L("daemon 正在关闭…")
         case .closed: recoveryIntent == nil ? L("终端已关闭") : L("已恢复离线布局")
         }

@@ -3321,6 +3321,10 @@ final class Workspace {
             if isError { self.noteError(message) } else { self.noteAction(message) }
         }
         session.view.highlightRules = rules.highlightRules
+        session.view.runSelection = { [weak self, weak session] text in
+            guard let self, let session, !session.isClosed else { return }
+            self.execution.launch(target: session.executionTarget, command: text)
+        }
     }
 
     private func startTerminal(_ session: TerminalSession, on daemon: Daemon, revision: UUID,
@@ -3336,12 +3340,6 @@ final class Workspace {
         }
         session.recoveryRemoteInstance = remoteServiceName == nil ? nil : daemonHealth?.instanceId
         configureTerminalView(session)
-        // Selecting terminal output can carry that text into the execution
-        // window as an unsubmitted draft; it never executes by itself.
-        session.view.runSelection = { [weak self, weak session] text in
-            guard let self, let session, !session.isClosed else { return }
-            self.execution.launch(host: session.host, command: text)
-        }
         let expectedFileRoute = remoteServiceName == nil ? nil : sharedHostRoute(session.host).map(RemoteEditorRoutePayload.init)
         let terminalRoute = restoredRoute ?? (hasSharedCapability("terminal.bound_route") ? expectedFileRoute : nil)
         let attempt = beginRecentSSHAttempt(session.host)

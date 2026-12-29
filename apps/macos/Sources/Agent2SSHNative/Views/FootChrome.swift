@@ -182,9 +182,11 @@ struct FootChrome: View {
                     .frame(maxWidth: 200, alignment: .leading)
                     .layoutPriority(1)
                     .accessibilityIdentifier("terminal-host")
-                Text(session.address).monospaced().truncationMode(.middle)
-                    .frame(maxWidth: 170, alignment: .leading)
-                    .accessibilityIdentifier("terminal-address")
+                if !session.isLocalShell {
+                    Text(session.address).monospaced().truncationMode(.middle)
+                        .frame(maxWidth: 170, alignment: .leading)
+                        .accessibilityIdentifier("terminal-address")
+                }
                 sessionStatus(session)
                 // The return affordance is its own element instead of an id on
                 // the row: an id on a container is inherited by every child,

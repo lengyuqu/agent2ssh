@@ -9,7 +9,7 @@ struct Mac071ExecutionTargetTests {
     func activeConsoleHost() async throws {
         let (model, service) = makeModel()
         model.setSingleTarget(.local)
-        model.prepareConsoleLaunch(activeHost: "beta")
+        model.prepareConsoleLaunch(activeTarget: .host("beta"))
 
         #expect(model.singleTarget == .host("beta"))
         #expect(model.consoleSSHHost == "beta")
@@ -26,10 +26,36 @@ struct Mac071ExecutionTargetTests {
         #expect(model.singleRun?.result?.host == "beta")
     }
 
+    @Test("The local pane selects local, preserves a conflicting SSH draft and never submits")
+    func localConsoleTarget() async throws {
+        let (model, service) = makeModel()
+        let pane = TerminalSession(target: .local, number: 1)
+        let alias = TerminalSession(profile: Host(name: "local", host: "example.test"), number: 2)
+        #expect(alias.executionTarget == .unselected)
+        model.prepareConsoleLaunch(activeTarget: .host("beta"))
+        model.prepareConsoleLaunch(activeTarget: pane.executionTarget)
+        #expect(model.singleTarget == .local)
+        #expect(model.consoleSSHHost == nil)
+        model.setSingleCommand("echo local")
+        await model.previewTask?.value
+        #expect(model.prepareSingleRequest()?.host == "local")
+        model.prepareConsoleLaunch(activeTarget: pane.executionTarget)
+        #expect(!model.singleTargetNeedsConfirmation)
+
+        model.setSingleTarget(.host("beta"))
+        model.setSingleCommand("echo keep-beta")
+        model.prepareConsoleLaunch(activeTarget: pane.executionTarget)
+        #expect(model.singleCommand == "echo keep-beta")
+        #expect(model.singleTarget == .host("beta"))
+        #expect(model.singleTargetNeedsConfirmation)
+        #expect(!model.canRunSingle)
+        #expect(service.singleRequests.isEmpty)
+    }
+
     @Test("Without an active terminal the console requires an explicit target, including local")
     func chooseLocalWithoutTerminal() async {
         let (model, service) = makeModel()
-        model.prepareConsoleLaunch(activeHost: nil)
+        model.prepareConsoleLaunch(activeTarget: .unselected)
         model.setSingleCommand("echo local")
         await model.previewTask?.value
         #expect(model.singleTarget == .unselected)
@@ -52,14 +78,14 @@ struct Mac071ExecutionTargetTests {
     @Test("Reopening a single draft from another terminal preserves all input and blocks both submission paths")
     func singleDraftReentry() async throws {
         let (model, service) = makeModel()
-        model.prepareConsoleLaunch(activeHost: "alpha")
+        model.prepareConsoleLaunch(activeTarget: .host("alpha"))
         model.setSingleCommand("  printf retained  ")
         model.setSingleTimeoutText("17")
         model.stdinText = "retained stdin\n"
         model.reasonText = "retained reason"
         await model.previewTask?.value
         model.windowDidClose()
-        model.prepareConsoleLaunch(activeHost: "beta")
+        model.prepareConsoleLaunch(activeTarget: .host("beta"))
 
         #expect(model.singleCommand == "  printf retained  ")
         #expect(model.singleTarget == .host("alpha"))
@@ -74,10 +100,10 @@ struct Mac071ExecutionTargetTests {
 
         model.setSingleTarget(.host("alpha"))
         #expect(model.canRunSingle)
-        model.prepareConsoleLaunch(activeHost: nil)
+        model.prepareConsoleLaunch(activeTarget: .unselected)
         #expect(model.singleTargetNeedsConfirmation)
         #expect(!model.canRunSingle)
-        model.prepareConsoleLaunch(activeHost: "beta")
+        model.prepareConsoleLaunch(activeTarget: .host("beta"))
         model.setSingleTarget(.host("beta"))
         await model.previewTask?.value
         #expect(service.previews.last?.host == "beta")
@@ -95,7 +121,7 @@ struct Mac071ExecutionTargetTests {
     func rejectsReservedSSHAlias(_ alias: String) {
         let service = RecordingExecutionService()
         let model = ExecutionModel(service: service, hosts: [Self.host(alias)], previewDebounce: .zero)
-        model.prepareConsoleLaunch(activeHost: alias)
+        model.prepareConsoleLaunch(activeTarget: .host(alias))
         #expect(model.consoleSSHHost == nil)
         #expect(model.singleTarget == .unselected)
 
@@ -109,7 +135,7 @@ struct Mac071ExecutionTargetTests {
     @Test("Removing the selected alias never substitutes the remaining host or local")
     func removedHost() {
         let (model, service) = makeModel()
-        model.prepareConsoleLaunch(activeHost: "alpha")
+        model.prepareConsoleLaunch(activeTarget: .host("alpha"))
         model.setSingleCommand("echo retained")
         model.sync(hosts: [Self.host("beta")], groups: [])
         #expect(model.singleTarget == .unselected)
@@ -160,7 +186,7 @@ struct Mac071ExecutionTargetTests {
     @Test("A reopened batch requires confirmation even after the saved filter is cleared")
     func batchDraftReentry() async throws {
         let (model, service) = makeModel()
-        model.prepareConsoleLaunch(activeHost: "alpha")
+        model.prepareConsoleLaunch(activeTarget: .host("alpha"))
         model.setMode(.batch)
         model.setBatchCommand("  echo retained  ")
         model.setBatchSelection(["alpha", "beta"])
@@ -169,7 +195,7 @@ struct Mac071ExecutionTargetTests {
         #expect(try model.makeBatchRequest().hosts == ["alpha", "beta"])
 
         model.windowDidClose()
-        model.prepareConsoleLaunch(activeHost: "beta")
+        model.prepareConsoleLaunch(activeTarget: .host("beta"))
         #expect(model.mode == .batch)
         #expect(model.batchCommand == "  echo retained  ")
         #expect(model.hostQuery == "alpha")
@@ -182,7 +208,7 @@ struct Mac071ExecutionTargetTests {
         model.confirmBatchTargets()
         #expect(model.canRunBatch)
         #expect(service.batchRequests.isEmpty)
-        model.prepareConsoleLaunch(activeHost: "alpha")
+        model.prepareConsoleLaunch(activeTarget: .host("alpha"))
         #expect(model.batchSelectionNeedsReview)
         #expect(!model.runBatch())
         model.confirmBatchTargets()
