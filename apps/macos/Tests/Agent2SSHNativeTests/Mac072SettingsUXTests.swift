@@ -7,6 +7,8 @@ struct Mac072SettingsUXTests {
     @Test func settingsSearchFindsSpecificControlsInBothLanguages() {
         let examples: [(String, SettingsSearchTarget)] = [
             ("字号", .fontSize), (" FONT   SIZE ", .fontSize), ("terminal 字号", .fontSize),
+            ("主题", .interfaceTheme), ("theme", .interfaceTheme), ("nord", .interfaceTheme),
+            ("terminal theme", .terminalPalette), ("终端配色", .terminalPalette),
             ("系统通知", .systemNotifications), ("system notifications", .systemNotifications),
             ("代理", .proxies), ("SSH proxy", .proxies),
             ("WebDAV", .webdav), ("ＷｅｂＤＡＶ", .webdav),

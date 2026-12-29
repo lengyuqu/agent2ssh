@@ -37,42 +37,61 @@ struct WorkbenchInspector: View {
         .accessibilityIdentifier("workbench-inspector")
     }
 
+    private var density: LayoutDensity { layout.mode.density }
+
     private var header: some View {
         HStack(spacing: 6) {
             tab(.approvals, title: L("审批"), symbol: "checkmark.shield",
-                id: "workbench-inspector-approvals")
-            Text(workspace.approvals.count.formatted())
-                .font(.caption.monospacedDigit())
-                .padding(.horizontal, 5).padding(.vertical, 2)
-                .background(.quaternary, in: Capsule())
-                .accessibilityLabel(L("待审批数量"))
-                .accessibilityValue(workspace.approvals.count.formatted())
-                .accessibilityIdentifier("approval-count")
+                id: "workbench-inspector-approvals", count: workspace.approvals.count.formatted())
             tab(.tasks, title: L("任务"), symbol: "list.bullet",
                 id: "workbench-inspector-tasks")
-            Spacer(minLength: 0)
             Button(action: close) {
-                Image(systemName: "xmark").frame(width: 22, height: 22)
+                Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .help(L("关闭检查器"))
             .accessibilityLabel(L("关闭检查器"))
             .accessibilityIdentifier("workbench-inspector-close")
         }
-        .padding(.horizontal, 10).padding(.vertical, 7)
+        .padding(.horizontal, 8)
+        .frame(minHeight: density.stripHeight)
     }
 
-    private func tab(_ target: WorkbenchInspectorSection, title: String, symbol: String, id: String) -> some View {
-        Button { section = target } label: {
-            Label(title, systemImage: symbol)
-                .font(.callout.weight(.medium))
-                .padding(.horizontal, 6).padding(.vertical, 5)
-                .background(section == target ? Color.accentColor.opacity(0.16) : .clear,
-                            in: RoundedRectangle(cornerRadius: 5))
+    private func tab(_ target: WorkbenchInspectorSection, title: String, symbol: String,
+                     id: String, count: String? = nil) -> some View {
+        let selected = section == target
+        let shape = RoundedRectangle(cornerRadius: 5)
+        return HStack(spacing: 4) {
+            Button { section = target } label: {
+                ViewThatFits(in: .horizontal) {
+                    Label(title, systemImage: symbol).fixedSize()
+                    Text(title).fixedSize()
+                    Image(systemName: symbol)
+                }
+                .frame(maxWidth: .infinity, minHeight: 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(title)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier(id)
+            if let count {
+                Text(count)
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+                    .accessibilityLabel(L("待审批数量"))
+                    .accessibilityValue(count)
+                    .accessibilityIdentifier("approval-count")
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(section == target ? .isSelected : [])
-        .accessibilityIdentifier(id)
+        .font(.callout.weight(selected ? .semibold : .regular))
+        .padding(.horizontal, 6)
+        .background(selected ? NativeAppColors.selected(fallback: .accentColor.opacity(0.14)) : .clear, in: shape)
+        .overlay { shape.strokeBorder(selected ? NativeAppColors.accent.opacity(0.7) : NativeAppColors.line).allowsHitTesting(false) }
     }
 
     private var taskCapability: String { SharedJobsSection.exec.capability }
@@ -84,18 +103,28 @@ struct WorkbenchInspector: View {
     private var tasks: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Label(workspace.remoteServiceName ?? L("本机"), systemImage: "server.rack")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(1).truncationMode(.middle)
-                    .help(workspace.remoteServiceName ?? L("本机"))
-                    .accessibilityIdentifier("workbench-inspector-task-service")
-                Spacer(minLength: 0)
-                Button(L("查看全部任务"), systemImage: "arrow.up.right.square") {
+                let service = workspace.remoteServiceName ?? L("本机")
+                Label {
+                    WorkbenchPreviewText(value: service)
+                } icon: {
+                    Image(systemName: "server.rack").accessibilityHidden(true)
+                }
+                .font(.caption.weight(.medium))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("workbench-inspector-task-service")
+                Button {
                     guard canReadTasks else { return }
                     openJobs()
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Label(L("查看全部任务"), systemImage: "arrow.up.right.square").fixedSize()
+                        Image(systemName: "arrow.up.right.square")
+                    }
                 }
                 .buttonStyle(.borderless).font(.caption)
                 .disabled(!canReadTasks)
+                .help(L("查看全部任务"))
+                .accessibilityLabel(L("查看全部任务"))
                 .accessibilityIdentifier("workbench-inspector-open-jobs")
             }
             if !workspace.isPresentedService || !workspace.available || workspace.hostRevision == nil {
@@ -109,11 +138,11 @@ struct WorkbenchInspector: View {
                     .accessibilityIdentifier("workbench-inspector-tasks-unsupported")
             } else {
                 let scope = SharedTaskServiceScope(workspace)
-                InspectorSharedTasks(workspace: workspace, scope: scope, openAudit: openAudit, locateJob: locateJob)
+                InspectorSharedTasks(workspace: workspace, scope: scope, openAudit: openAudit, locateJob: locateJob, density: density)
                     .id(scope)
             }
         }
-        .padding(10)
+        .padding(density == .compact ? 8 : 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
@@ -189,7 +218,7 @@ struct InspectorTaskSummary {
 
     init(_ rows: [SharedTask]) {
         for row in rows {
-            if row.outcomeUnknown {
+            if row.requiresResultVerification {
                 unconfirmed.append(row)
             } else if row.finished {
                 completed.append(row)
@@ -209,6 +238,7 @@ private struct InspectorSharedTasks: View {
     let scope: SharedTaskServiceScope
     let openAudit: (AuditPrefill) -> Void
     let locateJob: ((SharedTask, SharedTaskServiceScope) -> Void)?
+    let density: LayoutDensity
     @State private var selection = InspectorTaskSelection()
     @State private var readError: String?
     @State private var navigationError: String?
@@ -225,7 +255,8 @@ private struct InspectorSharedTasks: View {
                     Label(selection.rows == nil ? L("无法读取后台任务。") : L("任务列表未能更新，暂时无法定位。"),
                           systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
-                    Text(readError).foregroundStyle(.secondary).textSelection(.enabled)
+                    WorkbenchPreviewText(value: readError, lines: 2, truncation: .tail)
+                        .foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
@@ -331,26 +362,7 @@ private struct InspectorSharedTasks: View {
             LazyVStack(alignment: .leading, spacing: 4) {
                 ForEach(rows) { row in
                     Button { selectTask(row.id) } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text(row.host).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                                Spacer(minLength: 4)
-                                Text(row.statusTitle)
-                                    .foregroundStyle(row.outcomeUnknown || row.status == "waiting_approval" ? .orange : .secondary)
-                                Image(systemName: "chevron.forward").foregroundStyle(.secondary)
-                                    .accessibilityHidden(true)
-                            }
-                            Text(row.command).font(.caption.monospaced()).lineLimit(1)
-                            let source = row.source.isEmpty ? L("来源未记录") : L("来源：\(row.source)")
-                            Text(source).foregroundStyle(.secondary)
-                                .lineLimit(1).truncationMode(.middle)
-                                .help(source)
-                        }
-                        .font(.caption)
-                        .padding(7)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.quinary, in: RoundedRectangle(cornerRadius: 5))
-                        .contentShape(Rectangle())
+                        taskRow(row)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("workbench-inspector-task-" + row.id)
@@ -359,6 +371,33 @@ private struct InspectorSharedTasks: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workbench-inspector-task-list")
+    }
+
+    private func taskRow(_ row: SharedTask) -> some View {
+        let status = WorkbenchStatus(task: row)
+        let source = row.source.isEmpty ? L("来源未记录") : L("来源：\(row.source)")
+        let shape = RoundedRectangle(cornerRadius: 8)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                WorkbenchPreviewText(value: row.host)
+                    .font(.caption.weight(.semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.forward")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+            WorkbenchStatusLabel(title: row.presentationStatusTitle, status: status)
+            WorkbenchPreviewText(value: source).foregroundStyle(.secondary)
+            WorkbenchPreviewText(value: row.command, truncation: .tail)
+                .font(.caption.monospaced())
+        }
+        .font(.caption)
+        .padding(density == .compact ? 6 : 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NativeAppColors.card, in: shape)
+        .overlay { shape.strokeBorder(NativeAppColors.line).allowsHitTesting(false) }
+        .contentShape(Rectangle())
     }
 
     private func poll() async {

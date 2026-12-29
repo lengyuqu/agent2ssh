@@ -64,10 +64,13 @@ struct FootChrome: View {
                     .textSelection(.enabled)
                     .accessibilityIdentifier(workspace.remoteServiceName == nil ? "action-error" : "remote-workflow-action-notice")
             } else if let notice {
-                Text(notice).lineLimit(1).accessibilityIdentifier(workspace.remoteServiceName == nil ? "action-notice" : "remote-workflow-action-notice")
+                Text(notice)
+                    .lineLimit(1)
+                    .help(notice)
+                    .accessibilityIdentifier(workspace.remoteServiceName == nil ? "action-notice" : "remote-workflow-action-notice")
             }
             ViewThatFits(in: .horizontal) {
-                if !focused { status(compact: false, transfers: transfers, pending: pending) }
+                if layout.mode == .standard { status(compact: false, transfers: transfers, pending: pending) }
                 status(compact: true, transfers: transfers, pending: pending)
             }
         }
@@ -82,7 +85,7 @@ struct FootChrome: View {
     }
 
     private func status(compact: Bool, transfers: [FooterTransfer], pending: Int) -> some View {
-        HStack(spacing: compact ? 7 : 10) {
+        HStack(spacing: compact ? 6 : 8) {
             target
             Spacer(minLength: 5)
             if let primary = transfers.first {
@@ -110,6 +113,7 @@ struct FootChrome: View {
                 let title = gate.paused ? L("执行已暂停") : L("允许执行")
                 Label(title, systemImage: gate.paused ? "pause.fill" : "play.fill")
                     .labelStyleForFooter(compact: compact)
+                    .lineLimit(1)
                     .foregroundStyle(gate.paused ? .orange : .secondary)
                     .help(([title] + [gate.updatedBy, gate.reason].compactMap { $0 }).joined(separator: " · "))
                     .accessibilityLabel(title)
@@ -123,14 +127,15 @@ struct FootChrome: View {
         let title = pending > 0 ? L("审批，\(pending) 个待处理") : L("查看待审批")
         return Button(action: revealApprovals) {
             HStack(spacing: 4) {
-                Image(systemName: "checkmark.shield")
-                if pending > 0 { Text(pending.formatted()).monospacedDigit() }
+                ChromeSymbol(name: "checkmark.shield", size: 12)
+                if let badge = ChromeMetrics.displayedCount(pending) {
+                    Text(verbatim: badge).fontWeight(.semibold).monospacedDigit()
+                }
             }
-            .padding(.vertical, 2)
-            .padding(.horizontal, 3)
-            .contentShape(Rectangle())
+            .padding(.horizontal, 4)
+            .frame(minWidth: ChromeMetrics.footerControl, minHeight: ChromeMetrics.footerControl)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChromeButtonStyle())
         .fixedSize()
         .foregroundStyle(pending > 0 ? Color.orange : .secondary)
         .help(title)
@@ -151,11 +156,10 @@ struct FootChrome: View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .labelStyleForFooter(compact: compact)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
+                .padding(.horizontal, 4)
+                .frame(minWidth: ChromeMetrics.footerControl, minHeight: ChromeMetrics.footerControl)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ChromeButtonStyle())
         .fixedSize()
         .help(title)
         .accessibilityLabel(title)
@@ -170,27 +174,27 @@ struct FootChrome: View {
             // even while the identifier was still on the `Text`. The whole row
             // stays clickable through the shared tap gesture.
             HStack(spacing: 5) {
-                Image(systemName: "terminal").font(.system(size: 10))
-                    .accessibilityHidden(true)
+                ChromeSymbol(name: "terminal", size: 12)
                 // Restored pre-refactor identifier: external scripts and
                 // screen-reader assertions look for exactly this id.
                 Text(session.title).fontWeight(.semibold)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 200, alignment: .leading)
+                    .layoutPriority(1)
                     .accessibilityIdentifier("terminal-host")
                 Text(session.address).monospaced().truncationMode(.middle)
+                    .frame(maxWidth: 170, alignment: .leading)
                     .accessibilityIdentifier("terminal-address")
-                Text(session.status).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("terminal-status")
+                sessionStatus(session)
                 // The return affordance is its own element instead of an id on
                 // the row: an id on a container is inherited by every child,
                 // which is what replaced `terminal-host` with copies of
                 // `return-terminal`.
                 Button(action: openTerminal) {
-                    Image(systemName: "arrow.up.left")
-                        .font(.system(size: 9))
-                        .frame(width: 14, height: 12)
-                        .contentShape(Rectangle())
+                    ChromeSymbol(name: "arrow.up.left", size: 12)
+                        .frame(width: ChromeMetrics.footerControl, height: ChromeMetrics.footerControl)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ChromeButtonStyle())
                 .foregroundStyle(.secondary)
                 .help(L("返回终端"))
                 .accessibilityLabel(L("返回终端"))
@@ -199,15 +203,32 @@ struct FootChrome: View {
             .lineLimit(1)
             .contentShape(Rectangle())
             .onTapGesture(perform: openTerminal)
-            .help(([session.address, session.status, session.terminalId, session.fingerprintSha256].compactMap { $0 })
-                .joined(separator: " · "))
+            .help([session.title, session.address, session.status, session.error, session.terminalId, session.fingerprintSha256]
+                .compactMap { $0 }.joined(separator: " · "))
             if session.recordingId != nil && !session.isClosed {
-                Label(L("录制中"), systemImage: "record.circle").foregroundStyle(.red)
+                Label(L("录制中"), systemImage: "record.circle")
+                    .labelStyleForFooter(compact: layout.mode != .standard)
+                    .foregroundStyle(.red)
+                    .help(L("录制中"))
+                    .accessibilityLabel(L("录制中"))
             }
         } else {
-            Text(workspace.available ? L("没有活动终端") : workspace.status)
+            Text(L("没有活动终端"))
                 .foregroundStyle(.secondary).lineLimit(1)
         }
+    }
+
+    private func sessionStatus(_ session: TerminalSession) -> some View {
+        let hasIssue = session.error != nil || (!session.isAttached && !session.isOpening)
+        return HStack(spacing: 4) {
+            if hasIssue { ChromeSymbol(name: "exclamationmark.circle", size: 12) }
+            Text(session.status)
+                .frame(maxWidth: 120, alignment: .leading)
+                .accessibilityLabel([session.status, session.error].compactMap { $0 }.joined(separator: " · "))
+                .accessibilityIdentifier("terminal-status")
+        }
+        .foregroundStyle(hasIssue ? Color.orange : .secondary)
+        .layoutPriority(hasIssue ? 1 : 0)
     }
 
     /// The menu's summary follows the highest priority transfer. Every row
@@ -215,7 +236,8 @@ struct FootChrome: View {
     private func transferControl(_ primary: FooterTransfer, transfers: [FooterTransfer],
                                  compact: Bool) -> some View {
         let running = transfers.filter { $0.task.isRunning }.count
-        let help = primary.detail
+        let detail = primary.detail
+        let help = running > 1 ? L("\(running) 个在途传输") + " · " + detail : detail
         return Group {
             if transfers.count > 1 {
                 Menu {
@@ -227,6 +249,7 @@ struct FootChrome: View {
                     }
                 } label: {
                     transferLabel(primary, running: running, compact: compact)
+                        .modifier(ChromeInteraction())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -236,32 +259,36 @@ struct FootChrome: View {
                 } label: {
                     transferLabel(primary, running: running, compact: compact)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ChromeButtonStyle())
             }
         }
         .fixedSize()
         .foregroundStyle(primary.needsAttention ? Color.orange : .secondary)
         .help(help)
-        .accessibilityLabel(running > 1 ? L("\(running) 个在途传输") + " · " + help : help)
+        .accessibilityLabel(help)
         .accessibilityIdentifier("foot-transfers")
     }
 
     private func transferLabel(_ primary: FooterTransfer, running: Int, compact: Bool) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: primary.symbol)
-            if running > 1 {
-                Text(compact ? running.formatted() : L("\(running) 个在途传输"))
-                    .monospacedDigit()
+            ChromeSymbol(name: primary.symbol, size: 12)
+            if running > 1, let count = ChromeMetrics.displayedCount(running) {
+                if compact || running > ChromeMetrics.countLimit {
+                    Text(verbatim: count).monospacedDigit()
+                } else {
+                    Text(L("\(running) 个在途传输")).monospacedDigit()
+                }
             } else {
                 if !compact {
                     Text(primary.task.fileName).lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: 110)
                 }
                 Text(primary.task.stateLabel).lineLimit(1)
+                    .frame(maxWidth: compact ? 80 : 140, alignment: .leading)
             }
         }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
+        .padding(.horizontal, 4)
+        .frame(minWidth: ChromeMetrics.footerControl, minHeight: ChromeMetrics.footerControl)
     }
 
     private func locateTransfer(_ entry: FooterTransfer) {
@@ -277,14 +304,24 @@ struct FootChrome: View {
         let title = workspace.remoteServiceName.map { alias in
             workspace.available ? L("登记服务 \(alias) 在线") : L("登记服务 \(alias) 离线")
         } ?? (workspace.available ? L("本地服务已连接") : workspace.status)
-        return HStack(spacing: 5) {
-            Label(title, systemImage: workspace.available ? "circle.fill" : "bolt.horizontal.circle")
-                .lineLimit(1)
-                .labelStyleForFooter(compact: compact)
-                .foregroundStyle(workspace.available && workspace.eventStreamOnline ? Color.green : .orange)
-                .help(workspace.status)
-                .accessibilityLabel(title)
-                .accessibilityIdentifier("daemon-status")
+        let statusDetail = workspace.status + (workspace.syncedAt.map { L(" · 同步于 \($0.formatted(date: .omitted, time: .standard))") } ?? "")
+        return HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                ChromeSymbol(name: workspace.available ? "checkmark.circle" : "bolt.horizontal.circle", size: 12)
+                    .foregroundStyle(workspace.available ? Color.green : .orange)
+                if let alias = workspace.remoteServiceName, compact {
+                    Text(alias).truncationMode(.middle)
+                        .frame(maxWidth: 120, alignment: .leading)
+                } else if !compact || !workspace.available {
+                    Text(title).truncationMode(.middle)
+                        .frame(maxWidth: compact ? 120 : 180, alignment: .leading)
+                }
+            }
+            .lineLimit(1)
+            .accessibilityElement(children: .ignore)
+            .help(title == statusDetail ? title : title + " · " + statusDetail)
+            .accessibilityLabel(title)
+            .accessibilityIdentifier("daemon-status")
             if !workspace.eventStreamOnline {
                 Label(L("事件离线"), systemImage: "wifi.slash")
                     .labelStyleForFooter(compact: compact)
@@ -294,8 +331,9 @@ struct FootChrome: View {
                     .accessibilityIdentifier("events-status")
             }
             if let recovery = workspace.systemConnectionRecoveryTitle {
-                Label(recovery, systemImage: "network")
+                Label(recovery, systemImage: workspace.systemConnectionNeedsCheck ? "exclamationmark.circle" : "network")
                     .lineLimit(1)
+                    .frame(maxWidth: compact ? nil : 140, alignment: .leading)
                     .labelStyleForFooter(compact: compact)
                     .foregroundStyle(workspace.systemConnectionNeedsCheck ? Color.orange : .secondary)
                     .help(workspace.refreshError ?? recovery)
@@ -307,7 +345,6 @@ struct FootChrome: View {
                              id: "refresh", action: retry)
             }
         }
-        .help(workspace.status + (workspace.syncedAt.map { L(" · 同步于 \($0.formatted(date: .omitted, time: .standard))") } ?? ""))
     }
 }
 
@@ -355,8 +392,21 @@ struct FooterTransfer {
 }
 
 private extension View {
-    @ViewBuilder func labelStyleForFooter(compact: Bool) -> some View {
-        if compact { self.labelStyle(.iconOnly) }
-        else { self }
+    func labelStyleForFooter(compact: Bool) -> some View {
+        labelStyle(FooterLabelStyle(compact: compact))
+    }
+}
+
+private struct FooterLabelStyle: LabelStyle {
+    let compact: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 14)
+                .accessibilityHidden(true)
+            if !compact { configuration.title }
+        }
     }
 }

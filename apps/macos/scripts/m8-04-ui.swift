@@ -162,6 +162,25 @@ guard until({ NSWorkspace.shared.frontmostApplication?.processIdentifier == pid 
     exit(2)
 }
 
+// A hosting-controller size test cannot detect an extra system title-bar inset.
+_ = check("native window buttons and main toolbar share one row", until {
+    guard let zoom = attribute(mainWindow, kAXZoomButtonAttribute),
+          let button = frame(zoom as! AXUIElement),
+          let toggle = byID("toggle-hosts"), let sidebar = frame(toggle),
+          let approvals = byID("toggle-approvals"), let trailing = frame(approvals) else { return false }
+    return sidebar.minX >= button.maxX && abs(sidebar.midY - button.midY) <= 3
+        && abs(trailing.midY - button.midY) <= 3
+})
+
+// A sidebar material can occlude a correctly positioned AX element. Use
+// pointer events, not AXPress, and restore the initial panel visibility.
+let hadHosts = byID("host-list") != nil
+if check("title-bar sidebar control responds to a click",
+         click(byID("toggle-hosts")) && until({ (byID("host-list") != nil) != hadHosts })) {
+    _ = check("second click restores the sidebar",
+              click(byID("toggle-hosts")) && until({ (byID("host-list") != nil) == hadHosts }))
+}
+
 if check("main-window palette shortcut", openPalette()) {
     query("playbooks")
     if check("playbooks result is visible", until({ byID("palette-row-tool:playbooks") != nil })) {

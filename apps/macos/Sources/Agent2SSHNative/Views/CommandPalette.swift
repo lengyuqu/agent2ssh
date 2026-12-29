@@ -1,6 +1,19 @@
 import AppKit
 import SwiftUI
 
+/// Only the built-in page shortcuts repeat a generic caption. A host,
+/// task or MCP destination can carry essential targeting information.
+enum PalettePresentation {
+    static func showsDetail(group: PaletteGroup, destination: PaletteDestination) -> Bool {
+        if group == .pages, case .module = destination { return false }
+        return true
+    }
+
+    static func scrollAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.12)
+    }
+}
+
 /// ⌘⇧P — the global command palette. It only navigates, selects existing
 /// objects and pre-fills existing surfaces; it has no action that approves,
 /// rejects, deletes, resets config or runs a command by itself.
@@ -10,6 +23,8 @@ struct CommandPalette: View {
     let onClose: () -> Void
     let mcpDirectory: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var state: PaletteState
     @State private var notice: String?
     @State private var showMcpGroups = false
@@ -62,13 +77,14 @@ struct CommandPalette: View {
                 Divider()
                 footer
             }
-            .frame(width: 620)
-            .frame(maxHeight: 460)
+            .frame(maxWidth: 620, maxHeight: 460)
             .background(NativeAppColors.raised)
             .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.14)))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(contrast == .increased ? 0.48 : 0.16)))
             .shadow(color: .black.opacity(0.28), radius: 22, x: 0, y: 10)
-            .padding(.top, 72)
+            .padding(.horizontal, 16)
+            .padding(.top, 40)
+            .padding(.bottom, 24)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("command-palette")
         }
@@ -154,7 +170,9 @@ struct CommandPalette: View {
             .frame(maxHeight: 360)
             .onChange(of: state.selectedID) { _, id in
                 guard let id else { return }
-                withAnimation(.easeInOut(duration: 0.12)) { proxy.scrollTo(id, anchor: .center) }
+                withAnimation(PalettePresentation.scrollAnimation(reduceMotion: reduceMotion)) {
+                    proxy.scrollTo(id)
+                }
             }
             .accessibilityIdentifier("palette-results")
         }
@@ -165,7 +183,7 @@ struct CommandPalette: View {
         return Button {
             choose(command)
         } label: {
-            HStack(alignment: .top, spacing: 9) {
+            HStack(alignment: .center, spacing: 8) {
                 Image(systemName: command.systemImage)
                     .font(.system(size: 13))
                     .frame(width: 20)
@@ -174,11 +192,13 @@ struct CommandPalette: View {
                     Text(command.title)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(command.isEnabled ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                    Text(command.detail)
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .lineLimit(2).multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1).truncationMode(.middle)
+                    if PalettePresentation.showsDetail(group: command.group, destination: command.destination) {
+                        Text(command.detail)
+                            .font(.caption).foregroundStyle(.secondary)
+                            .lineLimit(2).multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if case .disabled(let reason) = command.availability {
                         Text(L("不可用：\(reason)"))
                             .font(.caption2).foregroundStyle(.orange)
@@ -186,24 +206,31 @@ struct CommandPalette: View {
                     }
                 }
                 Spacer(minLength: 6)
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(command.group.title).font(.caption2).foregroundStyle(.tertiary)
-                    if let shortcut = command.shortcut {
-                        Text(shortcut).font(.caption2.monospaced())
-                            .padding(.horizontal, 4).padding(.vertical, 1)
-                            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 3))
-                            .foregroundStyle(.secondary)
-                    }
+                if let shortcut = command.shortcut {
+                    Text(shortcut)
+                        .font(.caption.monospaced())
+                        .lineLimit(1).fixedSize()
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 4))
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(selected ? NativeAppColors.selected(fallback: .accentColor.opacity(0.16)) : Color.clear,
                         in: RoundedRectangle(cornerRadius: 6))
+            .overlay(alignment: .leading) {
+                if selected {
+                    Capsule().fill(NativeAppColors.accent).frame(width: 3)
+                        .padding(.vertical, 5).allowsHitTesting(false)
+                }
+            }
             .padding(.horizontal, 6)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(rowLabel(command))
         .accessibilityLabel(rowLabel(command))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
         .accessibilityIdentifier("palette-row-\(command.id)")
@@ -263,7 +290,7 @@ struct CommandPalette: View {
             Text(L("\(commands.count) 项")).font(.caption2).monospacedDigit().foregroundStyle(.tertiary)
                 .accessibilityIdentifier("palette-count")
         }
-        .padding(.horizontal, 14).padding(.vertical, 7)
+        .padding(.horizontal, 14).padding(.vertical, 8)
         .background(Color.primary.opacity(0.025))
     }
 

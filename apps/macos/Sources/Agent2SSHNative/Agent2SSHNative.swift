@@ -11,6 +11,9 @@ struct Agent2SSHNativeApp: App {
                 .frame(minWidth: 950, minHeight: 500)
                 .background(WindowCloseHook(lifecycle: app))
                 .nativeAppTheme()
+                // The first row is the title bar. Let it share the system
+                // window buttons' vertical space instead of reserving it twice.
+                .ignoresSafeArea(.container, edges: .top)
         }
         .defaultSize(width: 1_190, height: 680)
         .windowStyle(.hiddenTitleBar)
@@ -386,7 +389,8 @@ struct MainWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            windowTopBar
+            // The sidebar material can extend into the top safe area.
+            windowTopBar.zIndex(1)
             WorkRecoveryArea(workspace: workspace.remoteWorkflow.active ?? workspace)
                 .id(ObjectIdentifier(workspace.remoteWorkflow.active ?? workspace))
             if let remote = workspace.remoteWorkflow.active {
@@ -526,7 +530,10 @@ struct MainWindow: View {
                     .fixedSize(horizontal: !remote, vertical: false)
             }
         }
+        .padding(.leading, ChromeMetrics.windowButtonsWidth)
+        .frame(minHeight: ChromeMetrics.titleBarHeight)
         .background(NativeAppColors.chrome)
+        .overlay(alignment: .bottom) { NativeAppColors.line.frame(height: 1).allowsHitTesting(false) }
     }
 
     private var chrome: some View {
@@ -1194,9 +1201,11 @@ struct MainWindow: View {
                     onServicePresentationChange: { servicePickerOpen = $0 })
             .frame(width: max(240, min(320, layout.profile.width)))
             .frame(maxHeight: .infinity)
-            .background(NativeAppColors.chrome)
-            .overlay(alignment: .trailing) { Divider() }
-            .shadow(radius: 12, x: 4)
+            .background {
+                Rectangle().fill(NativeAppColors.chrome)
+                    .shadow(color: .black.opacity(0.16), radius: 12, x: 4)
+            }
+            .overlay(alignment: .trailing) { NativeAppColors.line.frame(width: 1).allowsHitTesting(false) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("sidebar-overlay")
             .overlay(alignment: .topTrailing) {
@@ -1220,10 +1229,10 @@ struct MainWindow: View {
     /// drop, matching the file drawer: a live resize must never reach the
     /// preference store frame by frame.
     private var sidebarDivider: some View {
-        Rectangle().fill(.quaternary)
+        Rectangle().fill(NativeAppColors.canvas)
             .frame(width: 5)
             .contentShape(Rectangle())
-            .overlay { Capsule().fill(.secondary).frame(width: 2, height: 24) }
+            .overlay { Capsule().fill(.secondary).frame(width: 2, height: 24).allowsHitTesting(false) }
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                 .updating($sidebarDrag) { value, drag, _ in
                     drag = SidebarResize.width(base: layout.profile.width, translation: value.translation.width)
@@ -1284,9 +1293,11 @@ struct MainWindow: View {
                            locateJob: locateInspectorTask)
             .frame(width: inspectorWidth)
             .frame(maxHeight: .infinity)
-            .background(NativeAppColors.raised)
-            .overlay(alignment: .leading) { Divider() }
-            .shadow(radius: approvalDocked ? 0 : 12, x: -4)
+            .background {
+                NativeAppColors.raised
+                    .shadow(color: .black.opacity(approvalDocked ? 0 : 0.16), radius: 12, x: -4)
+            }
+            .overlay(alignment: .leading) { NativeAppColors.line.frame(width: 1).allowsHitTesting(false) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(approvalDocked ? "approval-dock" : "approval-overlay")
     }

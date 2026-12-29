@@ -55,24 +55,97 @@ extension AppearanceTheme {
     }
 }
 
+/// Shared by the window, sidebar and Appearance preview.
+struct NativeThemePresentation {
+    let palette: NativeAppPalette?
+    let increasedContrast: Bool
+    let reduceTransparency: Bool
+
+    var canvas: Color { color(\.canvas, fallback: Color(nsColor: .windowBackgroundColor)) }
+    var card: Color { color(\.card, fallback: .primary.opacity(0.035)) }
+    var text: Color { color(\.text, fallback: .primary) }
+    var muted: Color {
+        if increasedContrast { return text.opacity(0.92) }
+        return color(\.muted, fallback: .secondary)
+    }
+    var accent: Color { color(\.accent, fallback: .accentColor) }
+    var sidebarText: Color { color(\.sidebarText, fallback: .primary) }
+    var sidebarMuted: Color {
+        if increasedContrast { return sidebarText.opacity(0.92) }
+        return palette == nil ? .secondary : sidebarText.opacity(0.80)
+    }
+    var sidebarAccent: Color { color(\.sidebarAccent, fallback: .accentColor) }
+    var sidebarSelection: Color {
+        color(\.selection, fallback: Color(nsColor: Self.systemSelection(increasedContrast: increasedContrast)))
+    }
+
+    var sidebar: AnyShapeStyle {
+        if let palette { return AnyShapeStyle(NativeAppPalette.color(palette.sidebar)) }
+        if reduceTransparency || increasedContrast {
+            return AnyShapeStyle(Color(nsColor: .underPageBackgroundColor))
+        }
+        return AnyShapeStyle(.bar)
+    }
+
+    var sidebarLine: Color {
+        Color(nsColor: Self.lineColor(palette, increasedContrast: increasedContrast, sidebar: true))
+    }
+
+    var line: Color {
+        Color(nsColor: Self.lineColor(palette, increasedContrast: increasedContrast))
+    }
+
+    static func systemSelection(increasedContrast: Bool) -> NSColor {
+        NSColor.controlAccentColor.withAlphaComponent(increasedContrast ? 0.28 : 0.16)
+    }
+
+    static func lineColor(
+        _ palette: NativeAppPalette?,
+        increasedContrast: Bool,
+        sidebar: Bool = false
+    ) -> NSColor {
+        guard let palette else {
+            return increasedContrast ? NSColor.labelColor.withAlphaComponent(0.55) : .separatorColor
+        }
+        let line = NativeAppPalette.nativeColor(palette.line)
+        let text = NativeAppPalette.nativeColor(sidebar ? palette.sidebarText : palette.text)
+        return line.blended(withFraction: increasedContrast ? 0.48 : 0.14, of: text) ?? line
+    }
+
+    func color(_ field: KeyPath<NativeAppPalette, UInt32>, fallback: Color) -> Color {
+        palette.map { NativeAppPalette.color($0[keyPath: field]) } ?? fallback
+    }
+}
+
 @MainActor
 enum NativeAppColors {
     static var palette: NativeAppPalette? { AppearancePreferences.shared.theme.appPalette }
 
     static var chrome: AnyShapeStyle {
-        palette.map { AnyShapeStyle(NativeAppPalette.color($0.card)) } ?? AnyShapeStyle(.bar)
+        palette.map { AnyShapeStyle(NativeAppPalette.color($0.card)) }
+            ?? AnyShapeStyle(NativeOpaqueMaterial(floating: false))
     }
 
     static var canvas: Color { color(\.canvas, fallback: Color(nsColor: .windowBackgroundColor)) }
     static var card: Color { color(\.card, fallback: .primary.opacity(0.035)) }
     static var floating: AnyShapeStyle {
-        palette.map { AnyShapeStyle(NativeAppPalette.color($0.raised)) } ?? AnyShapeStyle(.regularMaterial)
+        palette.map { AnyShapeStyle(NativeAppPalette.color($0.raised)) }
+            ?? AnyShapeStyle(NativeOpaqueMaterial(floating: true))
     }
     static var raised: Color { color(\.raised, fallback: Color(nsColor: .windowBackgroundColor)) }
-    static var line: Color { color(\.line, fallback: .primary.opacity(0.08)) }
+    static var line: Color {
+        let palette = palette
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            NativeThemePresentation.lineColor(palette, increasedContrast: appearance.nativeIncreasedContrast)
+        })
+    }
     static var accent: Color { color(\.accent, fallback: .accentColor) }
     static var sidebarAccent: Color { color(\.sidebarAccent, fallback: .accentColor) }
-    static var sidebarSelection: Color { color(\.selection, fallback: .accentColor.opacity(0.16)) }
+    static var sidebarSelection: Color {
+        color(\.selection, fallback: Color(nsColor: NSColor(name: nil) { appearance in
+            NativeThemePresentation.systemSelection(increasedContrast: appearance.nativeIncreasedContrast)
+        }))
+    }
     static func selected(fallback: Color) -> Color {
         palette.map { NativeAppPalette.color($0.accent).opacity(0.19) } ?? fallback
     }
@@ -82,38 +155,76 @@ enum NativeAppColors {
     }
 }
 
+private extension NSAppearance {
+    var nativeIncreasedContrast: Bool {
+        let match = bestMatch(from: [
+            .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua, .aqua, .darkAqua,
+        ])
+        return match == .accessibilityHighContrastAqua || match == .accessibilityHighContrastDarkAqua
+    }
+}
+
+private struct NativeOpaqueMaterial: ShapeStyle {
+    let floating: Bool
+
+    func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
+        if environment.accessibilityReduceTransparency {
+            return AnyShapeStyle(Color(nsColor: floating ? .windowBackgroundColor : .underPageBackgroundColor))
+        }
+        return floating ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(.bar)
+    }
+}
+
 private struct NativeThemeRoot: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
         let palette = NativeAppColors.palette
-        let canvas = NativeAppColors.canvas
-        let foreground = palette.map { NativeAppPalette.color($0.text) } ?? Color.primary
+        let colors = NativeThemePresentation(
+            palette: palette, increasedContrast: contrast == .increased, reduceTransparency: reduceTransparency
+        )
         content
-            .nativeThemeForeground(foreground)
-            .backgroundStyle(canvas)
+            .nativeThemeForeground(colors.text, muted: colors.muted)
+            .backgroundStyle(colors.canvas)
             .tint(palette.map { NativeAppPalette.color($0.accent) })
-            .background(canvas)
+            .background(colors.canvas)
             .background(NativeThemeWindowColor(color: palette.map { NativeAppPalette.nativeColor($0.canvas) }))
     }
 }
 
 private struct NativeThemeSidebar: ViewModifier {
     @Environment(\.colorScheme) private var inheritedScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let palette = NativeAppColors.palette
-        let text = palette.map { NativeAppPalette.color($0.sidebarText) } ?? Color.primary
+        let colors = NativeThemePresentation(
+            palette: palette, increasedContrast: contrast == .increased, reduceTransparency: reduceTransparency
+        )
         content
-            .nativeThemeForeground(text)
+            .nativeThemeForeground(colors.sidebarText, muted: colors.sidebarMuted)
             .tint(palette.map { NativeAppPalette.color($0.sidebarAccent) })
             .environment(\.colorScheme, palette == nil ? inheritedScheme : .dark)
-            .background(palette.map { AnyShapeStyle(NativeAppPalette.color($0.sidebar)) } ?? AnyShapeStyle(.bar))
+            .background(colors.sidebar)
+            .overlay(alignment: .trailing) {
+                Rectangle()
+                    .fill(colors.sidebarLine)
+                    .frame(width: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
     }
 }
 
 extension View {
-    // SwiftUI also resolves quaternary fills through this hierarchy. An
-    // opaque last style turns badges and text fields into solid blocks.
     func nativeThemeForeground(_ text: Color) -> some View { foregroundStyle(text) }
+
+    func nativeThemeForeground(_ text: Color, muted: Color) -> some View {
+        // Tertiary and quaternary are also used as control fills.
+        foregroundStyle(text, muted, text.opacity(0.32))
+    }
 
     func nativeAppTheme() -> some View { modifier(NativeThemeRoot()) }
     func nativeSidebarTheme() -> some View { modifier(NativeThemeSidebar()) }
@@ -148,44 +259,93 @@ private struct NativeThemeWindowColor: NSViewRepresentable {
     }
 }
 
-/// The picker renders the same canvas, sidebar, card and selection used in the app.
+/// The picker draws the same semantic surfaces used by the workbench.
 struct NativeThemePreview: View {
-    let palette: NativeAppPalette
+    private let theme: AppearanceTheme
+    private let palette: NativeAppPalette?
+    @Environment(\.colorScheme) private var inheritedScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                bar(palette.sidebarText, width: 38)
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(NativeAppPalette.color(palette.selection))
-                    .frame(width: 54, height: 12)
-                    .overlay(alignment: .leading) {
-                        bar(palette.sidebarAccent, width: 22).padding(.leading, 5)
-                    }
-                bar(palette.sidebarText, width: 28)
-            }
-            .padding(9)
-            .frame(maxHeight: .infinity)
-            .background(NativeAppPalette.color(palette.sidebar))
-            VStack(alignment: .leading, spacing: 6) {
-                bar(palette.text, width: 48)
-                HStack {
-                    bar(palette.muted, width: 38)
-                    Spacer(minLength: 4)
-                    bar(palette.accent, width: 18)
-                }
-                .padding(7)
-                .background(NativeAppPalette.color(palette.card), in: RoundedRectangle(cornerRadius: 4))
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(NativeAppPalette.color(palette.line)))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .padding(9)
-            .background(NativeAppPalette.color(palette.canvas))
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+    private let density = LayoutDensity.compact
+
+    init(theme: AppearanceTheme) {
+        self.theme = theme
+        palette = theme.appPalette
     }
 
-    private func bar(_ color: UInt32, width: CGFloat) -> some View {
-        Capsule().fill(NativeAppPalette.color(color)).frame(width: width, height: 3)
+    init(palette: NativeAppPalette) {
+        theme = palette == .solarizedLight ? .light : .dark
+        self.palette = palette
+    }
+
+    var body: some View {
+        let colors = NativeThemePresentation(
+            palette: palette, increasedContrast: contrast == .increased, reduceTransparency: reduceTransparency
+        )
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(L("侧栏"), systemImage: "sidebar.left")
+                    .foregroundStyle(colors.sidebarMuted)
+                Label(L("已选中"), systemImage: "checkmark")
+                    .foregroundStyle(colors.sidebarText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                    .background(colors.sidebarSelection, in: RoundedRectangle(cornerRadius: 5))
+            }
+            .padding(8)
+            .frame(width: 112)
+            .frame(maxHeight: .infinity, alignment: .center)
+            .background(colors.sidebar)
+            .overlay(alignment: .trailing) {
+                Rectangle().fill(colors.sidebarLine).frame(width: 1)
+            }
+            .environment(\.colorScheme, colors.palette == nil ? previewScheme : .dark)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(L("主区")).foregroundStyle(colors.text)
+                HStack(spacing: 8) {
+                    Text(L("次要文字")).foregroundStyle(colors.muted)
+                    Spacer(minLength: 4)
+                    ViewThatFits(in: .horizontal) {
+                        Label(L("强调色"), systemImage: "circle.fill")
+                            .foregroundStyle(colors.text)
+                            .labelStyle(AccentPreviewLabelStyle(accent: colors.accent))
+                            .fixedSize()
+                        Image(systemName: "circle.fill")
+                            .foregroundStyle(colors.accent)
+                            .accessibilityLabel(L("强调色"))
+                    }
+                }
+                .padding(4)
+                .background(colors.card, in: RoundedRectangle(cornerRadius: 5))
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+        .font(.system(size: density.fontSize))
+        .background(colors.canvas)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(colors.line))
+        .environment(\.colorScheme, previewScheme)
+    }
+
+    private var previewScheme: ColorScheme {
+        switch theme {
+        case .system: inheritedScheme
+        case .light, .solarizedLight: .light
+        case .dark, .midnightOps, .dracula, .nord: .dark
+        }
+    }
+}
+
+private struct AccentPreviewLabelStyle: LabelStyle {
+    let accent: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.foregroundStyle(accent)
+            configuration.title
+        }
     }
 }

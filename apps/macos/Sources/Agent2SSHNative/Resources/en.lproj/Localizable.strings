@@ -5676,3 +5676,12 @@
 "文件选择已变化，请重新选择后再试。" = "The file selection changed. Select the items again and retry.";
 "无法在 Finder 中显示「%@」，请刷新目录后再试。" = "Could not show “%@” in Finder. Refresh the directory and retry.";
 "此设置已不可用。" = "This setting is no longer available.";
+"主区" = "Main Area";
+"强调色" = "Accent Color";
+"次要文字" = "Secondary Text";
+"保持连接已断开" = "Retained connection disconnected";
+"当前终端输入目标" = "Current terminal input target";
+"%@ 个窗格出现连接错误" = "Panes with connection errors: %@";
+"搜索并选择主机，按回车连接。" = "Search for a host, select it, then press Return to connect.";
+"正在接收键盘输入" = "Receiving keyboard input";
+"活动分屏" = "Active split pane";

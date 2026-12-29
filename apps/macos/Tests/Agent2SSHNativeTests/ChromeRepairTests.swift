@@ -509,10 +509,10 @@ import Testing
 @MainActor @Test func mf10RowHintAppliesOnceWithoutAbsorbingTheMenu() throws {
     let source = try repairSource("Views/HostSidebar.swift")
     let start = try #require(source.range(of: "private func hostRow(")?.lowerBound)
-    let end = try #require(source[start...].range(of: "private func rowLabel(")?.lowerBound)
+    let end = try #require(source[start...].range(of: "private func rowStatus(")?.lowerBound)
     let row = source[start..<end]
     let group = try #require(row.range(of: ".accessibilityElement(children: .ignore)"))
-    let label = try #require(row.range(of: ".accessibilityLabel(selecting"))
+    let label = try #require(row.range(of: ".accessibilityLabel(presentation.details"))
     let hint = try #require(row.range(of: ".accessibilityHint("))
     let menu = try #require(row.range(of: "host-more-"))
     #expect(group.lowerBound < label.lowerBound && label.lowerBound < hint.lowerBound)
@@ -523,14 +523,15 @@ import Testing
 /// One description, not five: the combined label names the alias, the address
 /// and the states that are otherwise only colour or an icon.
 @MainActor @Test func mf10TheCombinedLabelDescribesTheRowOnce() throws {
-    let source = try repairSource("Views/HostSidebar.swift")
-    #expect(source.contains("private func rowLabel("))
-    let body = try #require(source.range(of: "private func rowLabel("))
-    let tail = source[body.lowerBound...].prefix(700)
-    #expect(tail.contains("host.name"))
-    #expect(tail.contains("host.address"))
-    #expect(tail.contains("仅人工操作"))
-    #expect(tail.contains("已打开"))
+    let host = Agent2SSHNative.Host(name: "build-host", host: "192.0.2.17", user: "tester",
+                                   port: 2222, aiAllowed: false)
+    let row = HostSidebarRowPresentation(
+        host: host, display: .none, selected: true, batchSelection: nil,
+        terminalCount: 2, terminalDisconnected: false, currentInput: true, retained: .connected)
+    for label in [host.name, host.address, L("仅人工操作"), L("已打开 \(2) 个终端"),
+                  L("当前终端输入目标"), L("已保持连接"), L("已选中")] {
+        #expect(row.details.filter { $0 == label }.count == 1)
+    }
 }
 
 // MARK: - MF11 分屏标题栏未显示工作目录
@@ -644,7 +645,9 @@ import Testing
         #expect(source.contains(id), "缺少列 \(id)")
     }
     // A missing timestamp is an em dash, not a fabricated date.
-    #expect(source.contains("guard let unix = entry.modifiedUnix else { return \"—\" }"))
+    let unknown = FileEntry(name: "untimed", kind: .regular, size: 0, modifiedUnix: nil)
+    #expect(FileRowPresentation(entry: unknown).modified == nil)
+    #expect(source.contains("Text(presentation.modified ?? \"—\")"))
 }
 
 // MARK: - Helper

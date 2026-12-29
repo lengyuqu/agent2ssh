@@ -29,7 +29,7 @@ struct AppearanceSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     header
                     languageSection
-                    themeSection
+                    themeSection.settingsAnchor(.interfaceTheme)
                     terminalFontSection
                     terminalPaletteSection
                     footer
@@ -105,13 +105,13 @@ struct AppearanceSettingsView: View {
                 .pickerStyle(.menu)
                 .labelsHidden()
                 .accessibilityIdentifier("appearance-theme")
-                if let palette = prefs.theme.appPalette {
-                    NativeThemePreview(palette: palette)
-                        .frame(width: 225, height: 62)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(L("界面主题预览"))
-                        .accessibilityIdentifier("appearance-theme-preview")
-                }
+                NativeThemePreview(theme: prefs.theme)
+                    .frame(maxWidth: 396)
+                    .frame(height: 70)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(L("界面主题预览"))
+                    .accessibilityValue(prefs.theme.title)
+                    .accessibilityIdentifier("appearance-theme-preview")
                 Text(L("切换界面背景、侧栏、弹层和强调色。终端配色可单独选择。"))
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

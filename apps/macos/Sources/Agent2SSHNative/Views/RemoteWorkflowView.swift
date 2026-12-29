@@ -783,9 +783,10 @@ struct RemoteWorkflowView: View {
                            }, localNavigation: AnyView(EmptyView()),
                            locateJob: locateInspectorTask)
             .frame(width: 320)
-            .background(NativeAppColors.raised)
-            .overlay(alignment: .leading) { Divider() }
-            .shadow(radius: 10, x: -3)
+            .background {
+                NativeAppColors.raised.shadow(color: .black.opacity(0.16), radius: 10, x: -3)
+            }
+            .overlay(alignment: .leading) { NativeAppColors.line.frame(width: 1).allowsHitTesting(false) }
     }
 
     private func locateInspectorTask(_ row: SharedTask, _ scope: SharedTaskServiceScope) {

@@ -14,6 +14,7 @@ struct TerminalFilesView: View {
     @State private var replacing: FileTransferPlan?
     @State private var newName = ""
     @State private var roomyPathToolbars: Set<FileSide> = []
+    @State private var paneColumns: [FileSide: FileColumnBudget] = [:]
     /// Which side's list last took keyboard focus. Space only previews while a
     /// list holds focus, so the terminal, a path box, the filter field and an
     /// input method's composition all keep their own space bar.
@@ -139,10 +140,8 @@ struct TerminalFilesView: View {
                 scopeNavigation(inline: false)
             }
             Divider()
-            // The columns are budgeted from the *file area's* width, not each
-            // side's: the spec's thresholds are about the panel as a whole, and
-            // measuring per side would hide the size column at the default
-            // window size while the design shows all four columns there.
+            // The panel width sets the preferred columns for an even split.
+            // Each pane reduces that budget when the divider narrows it.
             GeometryReader { geometry in
                 let columns = FileColumnBudget(width: geometry.size.width)
                 HSplitView {
@@ -750,19 +749,33 @@ struct TerminalFilesView: View {
     private func pane(_ side: FileSide, columns: FileColumnBudget) -> some View {
         @Bindable var browser = files.browser(side)
         let sideEnabled = side == .local || remoteEnabled
-        return paneBody(side, browser: browser, sideEnabled: sideEnabled, columns: columns)
+        return paneBody(side, browser: browser, sideEnabled: sideEnabled, columns: paneColumns[side] ?? columns)
+            .onGeometryChange(for: FileColumnBudget.self, of: {
+                FileRowPresentation.terminalColumns(panel: columns, paneWidth: $0.size.width)
+            }) { paneColumns[side] = $0 }
     }
 
-    /// The file list's columns are chosen from the width the file area really
-    /// has, per the spec: type above 960, modification time above 760, size
-    /// from 550. A column that does not fit is hidden, never clipped.
     private func paneBody(_ side: FileSide, browser: FileBrowser, sideEnabled: Bool,
                           columns: FileColumnBudget) -> some View {
         @Bindable var browser = browser
         return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(side.title).font(.subheadline.weight(.semibold))
-                Spacer()
+            let roomy = roomyPathToolbars.contains(side)
+            let endpoint = side == .local ? side.title : "\(side.title) · \(session.host)"
+            HStack(spacing: roomy ? 6 : 4) {
+                HStack(spacing: 4) {
+                    if roomy {
+                        Image(systemName: side == .local ? "desktopcomputer" : "server.rack")
+                            .foregroundStyle(NativeAppColors.accent)
+                            .accessibilityHidden(true)
+                    }
+                    Text(roomy ? endpoint : side.title)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                .font(.caption.weight(.semibold))
+                .layoutPriority(1)
+                .help(endpoint)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(endpoint)
                 if side == .remote {
                     Button(L("终端目录"), systemImage: "scope") {
                         if let cwd = session.cwd { files.navigate(.remote, cwd) }
@@ -774,16 +787,27 @@ struct TerminalFilesView: View {
                         .help(L("用 Finder 选取本机目录"))
                         .accessibilityIdentifier("file-local-choose")
                 }
-                TextField(L("筛选名称"), text: $browser.filter)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.caption)
-                    .frame(minWidth: 50, idealWidth: 100, maxWidth: 115)
-                    .accessibilityIdentifier("file-\(side.rawValue)-filter")
-                editButton(side, browser: browser, enabled: sideEnabled)
+                if sideEnabled {
+                    TextField(L("筛选名称"), text: $browser.filter)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                        .frame(minWidth: 40, idealWidth: 95, maxWidth: 115)
+                        .accessibilityIdentifier("file-\(side.rawValue)-filter")
+                } else if browser.hasListing {
+                    let status = session.isClosed ? L("SSH 已断开") : L("等待终端连接")
+                    Text(status).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).help(status)
+                }
+                Spacer(minLength: 0)
+                previewButton(side, browser: browser, enabled: sideEnabled)
+                if roomy { editButton(side, browser: browser, enabled: sideEnabled) }
                 transferButton(side)
             }
+            .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
+            .controlSize(LayoutDensity.compact.controlSize)
             .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(NativeAppColors.chrome)
             pathToolbar(side, browser: browser, sideEnabled: sideEnabled)
             if let error = browser.error {
                 // A policy refusal is explained once, in the empty state below,
@@ -995,6 +1019,16 @@ struct TerminalFilesView: View {
             .disabled(listedPath == nil)
             .accessibilityIdentifier("file-\(side.rawValue)-copy-directory-path")
             Divider()
+            if compactToolbar { editButton(side, browser: browser, enabled: enabled) }
+            if side == .local {
+                Button(L("在 Finder 中显示"), systemImage: "folder") {
+                    guard browser.settled else { return }
+                    let urls = browser.selected.map { URL(fileURLWithPath: FilePath.join(browser.path, $0.name)) }
+                    if !urls.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(urls) }
+                }
+                .disabled(!enabled || browser.selected.isEmpty)
+                .accessibilityIdentifier("file-local-show-in-finder")
+            }
             Button(L("新建目录…"), systemImage: "folder.badge.plus") { name(side, browser: browser) }
                 .disabled(!enabled || !browser.hasListing || hasPrompt || files.running)
                 .accessibilityIdentifier("file-\(side.rawValue)-mkdir")
@@ -1037,36 +1071,44 @@ struct TerminalFilesView: View {
     private func row(_ entry: FileEntry, side: FileSide, browser: FileBrowser, enabled: Bool,
                      columns: FileColumnBudget) -> some View {
         let path = FilePath.join(browser.path, entry.name)
+        let presentation = FileRowPresentation(entry: entry)
         return HStack(spacing: 6) {
-            Image(systemName: symbol(entry)).foregroundStyle(entry.isDirectory ? Color.accentColor : .secondary)
-            Text(entry.name).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 4)
-            if columns.showsSize, let size = entry.size, entry.kind == .regular {
-                Text(Self.bytes(size))
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            Image(systemName: presentation.symbol)
+                .font(.system(size: 13))
+                .frame(width: 16)
+                .accessibilityHidden(true)
+            Text(entry.name)
+                .fontWeight(entry.isDirectory ? .medium : .regular)
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
+            if columns.showsSize {
+                Text(presentation.size ?? "")
+                    .font(.caption).monospacedDigit().lineLimit(1)
                     .frame(width: 62, alignment: .trailing)
+                    .accessibilityHidden(presentation.size == nil)
                     .accessibilityIdentifier("file-\(side.rawValue)-size-\(entry.name)")
             }
             if columns.showsType {
-                Text(Self.kind(entry))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(presentation.kind)
+                    .font(.caption).lineLimit(1)
                     .frame(width: 62, alignment: .leading)
                     .accessibilityIdentifier("file-\(side.rawValue)-type-\(entry.name)")
             }
             if columns.showsModified {
-                Text(Self.modified(entry))
-                    .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text(presentation.modified ?? "—")
+                    .font(.caption).monospacedDigit().lineLimit(1)
                     .frame(width: 108, alignment: .trailing)
                     .accessibilityIdentifier("file-\(side.rawValue)-modified-\(entry.name)")
             }
         }
+        .frame(minHeight: LayoutDensity.compact.titleHeight)
         .contentShape(Rectangle())
-        .help(entry.modifiedUnix.map {
-            "\(entry.name) · \(Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened))"
-        } ?? entry.name)
+        .help(presentation.help)
         // The row is a container so its id stays on the row while the column
         // cells keep their own ids underneath it.
         .accessibilityElement(children: .contain)
+        .accessibilityHint(presentation.detail)
         .accessibilityIdentifier("file-\(side.rawValue)-entry-\(entry.name)")
         // Dragging an unselected row carries only that row; dragging a row
         // inside the current selection carries the whole selection.
@@ -1150,7 +1192,7 @@ struct TerminalFilesView: View {
         @Bindable var browser = files.browser(side)
         return HStack(spacing: 6) {
             sortButton(side, browser: browser, key: .name, label: L("名称"), width: nil, alignment: .leading)
-            Spacer(minLength: 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if columns.showsSize {
                 sortButton(side, browser: browser, key: .size, label: L("大小"), width: 62, alignment: .trailing)
             }
@@ -1164,7 +1206,7 @@ struct TerminalFilesView: View {
         .font(.caption2).foregroundStyle(.tertiary)
         .padding(.horizontal, 10).padding(.vertical, 3)
         .frame(maxWidth: .infinity)
-        .background(.quaternary.opacity(0.25))
+        .background(NativeAppColors.card)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("file-\(side.rawValue)-columns")
     }
@@ -1189,11 +1231,26 @@ struct TerminalFilesView: View {
         .accessibilityIdentifier("file-\(side.rawValue)-sort-\(key.rawValue)")
     }
 
+    private func previewButton(_ side: FileSide, browser: FileBrowser, enabled: Bool) -> some View {
+        Button(L("预览"), systemImage: "eye") { openPreview(side) }
+            .disabled(!enabled || !browser.settled || browser.selectedFile == nil)
+            .help(L("预览"))
+            .accessibilityIdentifier("file-\(side.rawValue)-preview-selection")
+    }
+
     private func transferButton(_ side: FileSide) -> some View {
-        Button(side == .local ? L("上传") : L("下载"), systemImage: side == .local ? "square.and.arrow.up" : "square.and.arrow.down") {
+        let title = side == .local ? L("上传到远端") : L("下载到本机")
+        let target = files.browser(side.other).loadedAbsolutePath
+        let remote = "\(FileSide.remote.title) · \(session.host)"
+        let source = side == .local ? side.title : remote
+        let destination = side == .local ? remote : side.other.title
+        let route = "\(source) → \(destination)" + (target.map { " · \($0)" } ?? "")
+        return Button(title, systemImage: side == .local ? "arrow.right" : "arrow.left") {
             prepareTransfer(side)
         }
         .disabled(!remoteEnabled || hasPrompt || files.running || files.browser(side).selected.isEmpty || !files.browser(side).settled || !files.browser(side.other).settled)
+        .help(title + "\n" + route)
+        .accessibilityHint(route)
         .accessibilityIdentifier("file-\(side.rawValue)-transfer")
     }
 
@@ -1495,38 +1552,6 @@ struct TerminalFilesView: View {
         }
         .font(.caption)
         .padding(.horizontal, 8).padding(.vertical, 4)
-    }
-
-    private func symbol(_ entry: FileEntry) -> String {
-        switch entry.kind {
-        case .directory: "folder.fill"
-        case .regular: "doc"
-        case .symlink: "link"
-        case .other: "questionmark.square"
-        }
-    }
-
-    /// The "类型" column. It reports the kind the daemon actually sent and, for
-    /// a regular file, its extension — never a guess about the content.
-    private static func kind(_ entry: FileEntry) -> String {
-        switch entry.kind {
-        case .directory:
-            return L("文件夹")
-        case .symlink:
-            return L("链接")
-        case .other:
-            return L("其他")
-        case .regular:
-            let suffix = (entry.name as NSString).pathExtension
-            return suffix.isEmpty ? L("文件") : L("\(suffix.uppercased()) 文件")
-        }
-    }
-
-    /// The modification time, when the server reported one. No placeholder is
-    /// invented for a listing that carries no timestamp.
-    private static func modified(_ entry: FileEntry) -> String {
-        guard let unix = entry.modifiedUnix else { return "—" }
-        return Date(timeIntervalSince1970: unix).formatted(date: .numeric, time: .shortened)
     }
 
     private func name(_ side: FileSide, browser: FileBrowser, entry: FileEntry? = nil) {

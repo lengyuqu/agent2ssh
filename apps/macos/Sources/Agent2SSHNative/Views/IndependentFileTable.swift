@@ -14,6 +14,7 @@ struct IndependentFileTable: NSViewRepresentable {
     let selection: Set<Data>
     let location: IndependentFilePaneModel.Location?
     var copyTitle = L("复制到对栏")
+    private let language = AppearancePreferences.shared.resolvedLanguage
     var finderFeedback: (IndependentFileFinderSelection.Feedback) -> Void = { _ in }
 
     private var enabled: Bool {
@@ -30,7 +31,7 @@ struct IndependentFileTable: NSViewRepresentable {
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
         table.allowsEmptySelection = true
-        table.rowHeight = 24
+        table.rowHeight = LayoutDensity.compact.titleHeight
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         let column = NSTableColumn(identifier: .init("entry"))
         column.resizingMask = .autoresizingMask
@@ -73,16 +74,22 @@ struct IndependentFileTable: NSViewRepresentable {
         guard let table = scroll.documentView as? NSTableView else { return }
         let owner = context.coordinator
         let previous = owner.parent
-        let reload = !owner.loaded || !previous.entries.elementsEqual(entries, by: {
-            $0.id == $1.id && $0.kind == $1.kind && $0.size == $1.size && $0.modifiedUnix == $1.modifiedUnix
-        })
+        let reload = !owner.loaded || previous.language != language
+            || !previous.entries.elementsEqual(entries, by: FileRowPresentation.sameRow)
         owner.updating = true
         defer { owner.updating = false }
         owner.parent = self
-        table.isEnabled = enabled
+        let interactive = enabled
+        let availabilityChanged = table.isEnabled != interactive
+        table.isEnabled = interactive
         if reload {
             owner.loaded = true
             table.reloadData()
+        } else if availabilityChanged {
+            table.enumerateAvailableRowViews { _, row in
+                (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? IndependentFileTableCell)?
+                    .setInteractive(interactive)
+            }
         }
         let indices = IndexSet(entries.indices.filter { selection.contains(entries[$0].id) })
         if indices != table.selectedRowIndexes {
@@ -104,38 +111,10 @@ struct IndependentFileTable: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard parent.entries.indices.contains(row) else { return nil }
-            let entry = parent.entries[row]
-            let name = NSTextField(labelWithString: entry.name)
-            name.lineBreakMode = .byTruncatingMiddle
-            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            name.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            name.setAccessibilityIdentifier(parent.id + "-row-" + entry.id.map { String(format: "%02x", $0) }.joined())
-            let iconName = switch entry.kind {
-            case .directory: "folder"
-            case .regular: "doc"
-            case .symlink: "link"
-            case .other: "doc.questionmark"
-            }
-            let icon = NSImageView()
-            icon.image = NSImage(systemSymbolName: iconName, accessibilityDescription: nil)
-            icon.contentTintColor = entry.isDirectory ? .controlAccentColor : .secondaryLabelColor
-            let rowView = NSStackView(views: [icon, name])
-            rowView.spacing = 8
-            rowView.alignment = .centerY
-            var metadata = [String]()
-            if !entry.isDirectory, let bytes = entry.size {
-                metadata.append(ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file))
-            }
-            if let time = entry.modifiedUnix {
-                metadata.append(Date(timeIntervalSince1970: time).formatted(date: .numeric, time: .shortened))
-            }
-            let detail = NSTextField(labelWithString: metadata.joined(separator: "   "))
-            detail.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-            detail.textColor = .secondaryLabelColor
-            detail.lineBreakMode = .byTruncatingTail
-            rowView.addArrangedSubview(detail)
-            rowView.toolTip = entry.name
-            return rowView
+            let cell = tableView.makeView(withIdentifier: IndependentFileTableCell.reuseID, owner: nil)
+                as? IndependentFileTableCell ?? IndependentFileTableCell()
+            cell.configure(entry: parent.entries[row], paneID: parent.id, interactive: parent.enabled)
+            return cell
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
@@ -313,6 +292,102 @@ struct IndependentFileTable: NSViewRepresentable {
             guard let value = info.draggingPasteboard.string(forType: Self.tokenType) else { return nil }
             return UUID(uuidString: value)
         }
+    }
+}
+
+@MainActor
+final class IndependentFileTableCell: NSTableCellView {
+    static let reuseID = NSUserInterfaceItemIdentifier("independent-file-entry")
+
+    private let glyph = NSImageView()
+    private let name = NSTextField(labelWithString: "")
+    private let size = NSTextField(labelWithString: "")
+    private let modified = NSTextField(labelWithString: "")
+    private var interactive = true
+    private var isDirectory = false
+
+    init() {
+        super.init(frame: .zero)
+        identifier = Self.reuseID
+        textField = name
+        imageView = glyph
+        glyph.imageScaling = .scaleProportionallyDown
+        let fontSize = LayoutDensity.compact.fontSize
+        name.maximumNumberOfLines = 1
+        name.lineBreakMode = .byTruncatingMiddle
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        name.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        for field in [size, modified] {
+            field.font = .monospacedDigitSystemFont(ofSize: fontSize - 1, weight: .regular)
+            field.alignment = .right
+            field.lineBreakMode = .byTruncatingTail
+        }
+        let content = NSStackView(views: [glyph, name, size, modified])
+        content.orientation = .horizontal
+        // Stretch the name between the icon and the trailing metadata instead
+        // of allowing the default leading gravity area to hug each filename.
+        content.distribution = .fill
+        content.spacing = 6
+        content.alignment = .centerY
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            glyph.widthAnchor.constraint(equalToConstant: 16),
+            glyph.heightAnchor.constraint(equalToConstant: 16),
+            size.widthAnchor.constraint(equalToConstant: 68),
+            modified.widthAnchor.constraint(equalToConstant: 116),
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            content.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+        updateColumns(width: frame.width)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(entry: FileEntry, paneID: String, interactive: Bool) {
+        let presentation = FileRowPresentation(entry: entry)
+        isDirectory = entry.isDirectory
+        name.stringValue = entry.name
+        name.font = .systemFont(ofSize: LayoutDensity.compact.fontSize, weight: isDirectory ? .medium : .regular)
+        name.setAccessibilityIdentifier(paneID + "-row-" + entry.id.map { String(format: "%02x", $0) }.joined())
+        name.setAccessibilityHelp(presentation.detail)
+        glyph.image = NSImage(systemSymbolName: presentation.symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+        size.stringValue = presentation.size ?? ""
+        modified.stringValue = presentation.modified ?? ""
+        toolTip = presentation.help
+        setInteractive(interactive)
+    }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { updateColors() }
+    }
+
+    func setInteractive(_ interactive: Bool) {
+        self.interactive = interactive
+        updateColors()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateColumns(width: newSize.width)
+    }
+
+    private func updateColumns(width: CGFloat) {
+        let columns = FileRowPresentation.IndependentColumns(width: width)
+        size.isHidden = !columns.showsSize
+        modified.isHidden = !columns.showsModified
+    }
+
+    private func updateColors() {
+        let emphasized = backgroundStyle == .emphasized
+        let selectionText = NSColor.alternateSelectedControlTextColor
+        name.textColor = emphasized ? selectionText : interactive ? .labelColor : .secondaryLabelColor
+        size.textColor = emphasized ? selectionText : .secondaryLabelColor
+        modified.textColor = size.textColor
+        glyph.contentTintColor = emphasized ? selectionText :
+            (isDirectory && interactive ? .controlAccentColor : .secondaryLabelColor)
     }
 }
 
