@@ -12,6 +12,7 @@
   <ItemGroup>
     <Compile Include="../Daemon/*.cs" LinkBase="Daemon" />
     <!-- The layout model is pure state: it must stay testable without a window. -->
+    <Compile Include="../App/TerminalView/TerminalColors.cs" LinkBase="App" />
     <Compile Include="../App/AppearanceThemeModel.cs" LinkBase="App" />
     <Compile Include="../App/LayoutPreferences.cs" LinkBase="App" />
     <Compile Include="../App/FilePanelLayout.cs" LinkBase="App" />
@@ -36,6 +37,7 @@
     <Compile Include="../App/TerminalFileWorkspace.cs" LinkBase="App" />
     <Compile Include="../App/AdvancedSftpModel.cs" LinkBase="App" />
     <Compile Include="../App/FileBrowserModel.cs" LinkBase="App" />
+    <Compile Include="../App/FilePreviewColors.cs" LinkBase="App" />
     <Compile Include="../App/FilePreviewSyntax.cs" LinkBase="App" />
     <Compile Include="../App/FilePreviewSearch.cs" LinkBase="App" />
     <!-- WA04 unified lifecycle exit snapshot and re-confirmation policy (pure state). -->

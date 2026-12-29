@@ -172,19 +172,22 @@ public sealed partial class MainWindow : Window
         UpdateOverview();
     }
 
-    // Window resizes reflow the shell but never write a preference: a snapped or narrow
-    // window is a temporary layout decision, not a user choice.
     private void OnThemeChanged()
     {
         if (closed) return;
         Root.Background = UiTheme.CurrentPalette.UseMicaBackdrop ? UiTheme.TransparentBrush : UiTheme.Canvas0Brush;
         TerminalPage.Background = UiTheme.SharedBrush("TerminalCanvasBrush", UiTheme.ActiveTerminalPalette.Background);
         LayoutHostSidebar();
-        RefreshVisiblePanes();
+        // Repaint existing frames only. A palette change must not resize the PTY or clear selection.
         demoSurface.Preview.Invalidate();
+        if (mountedGroup != null)
+            foreach (var pane in mountedGroup.Layout.Panes)
+                pane.View.Preview.Invalidate();
+        QueuePreviewColors();
         RefreshAppearanceThemePreviews();
     }
 
+    // Resizing a window must not overwrite a saved layout.
     private void OnShellResized()
     {
         ReflowWorkspaceOverlay();

@@ -53,8 +53,8 @@ if ($B18Trust) {
 function Open-HostFilesMenu([string]$alias) {
     Ensure-Sidebar
     Select-Host $alias
-    Invoke-Ui HostActions
-    Invoke-Ui HostFilesForSelection
+    Open-SelectedHostContext $alias
+    Invoke-Ui SidebarContextFiles
 }
 function Read-FileField([string]$id) {
     $control = Ui $id -popup

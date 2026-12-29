@@ -1068,11 +1068,11 @@ public sealed partial class MainWindow
                 Padding = new Thickness(0), FontSize = 12,
                 HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
                 Content = new FontIcon { Glyph = folded ? "\uE76C" : foldable ? "\uE70D" : "\uE782", FontSize = 11 },
-                Background = new SolidColorBrush(folded
-                    ? Color.FromArgb(235, 26, 66, 62) : Color.FromArgb(190, 26, 36, 50)),
-                Foreground = new SolidColorBrush(folded
-                    ? Color.FromArgb(255, 115, 228, 195) : Color.FromArgb(255, 158, 182, 210)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(180, 72, 108, 128)),
+                Background = folded ? UiTheme.SharedBrush("TerminalSelectionBrush", UiTheme.ActiveTerminalPalette.SelectionBackground)
+                    : UiTheme.SharedBrush("TerminalCanvasBrush", UiTheme.ActiveTerminalPalette.Background),
+                Foreground = folded ? UiTheme.SharedBrush("TerminalSelectionInkBrush", UiTheme.ActiveTerminalPalette.SelectionForeground)
+                    : UiTheme.SharedBrush("TerminalInkBrush", UiTheme.ActiveTerminalPalette.Foreground),
+                BorderBrush = UiTheme.SharedBrush("TerminalInkBrush", UiTheme.ActiveTerminalPalette.Foreground),
                 BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3)
             };
             string label = folded ? $"展开已折叠输出（{range.FoldState?.HiddenRows ?? 0} 行）" : foldable ? "折叠此命令输出" : "定位此命令块";

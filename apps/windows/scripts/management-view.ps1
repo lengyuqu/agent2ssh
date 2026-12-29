@@ -17,8 +17,35 @@ function Field([string]$id, [string]$value) {
 }
 
 function Invoke-HostAction([string]$id) {
-    Invoke-Button HostActions
-    Invoke-Button $id
+    if ($id -eq 'HostImport') {
+        Invoke-Button HostCreate
+        Invoke-Button HostImport
+        return
+    }
+    $action = switch ($id) {
+        HostEdit { 'SidebarContextEdit' }
+        HostDelete { 'SidebarContextDelete' }
+        HostRetain { 'SidebarContextRetain' }
+        HostFingerprint { 'SidebarContextFingerprint' }
+        default { throw "Unknown host action $id" }
+    }
+    Activate-TestWindow
+    $selection = (Get-Control HostList).GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern)
+    $rows = $selection.Current.GetSelection()
+    if ($rows.Count -ne 1) { throw "Expected one selected host for $id" }
+    $target = $rows[0].Current.Name
+    Wait-Review {
+        $current = $selection.Current.GetSelection()
+        if ($current.Count -ne 1 -or $current[0].Current.Name -cne $target) { return $false }
+        $current[0].SetFocus()
+        $current[0].Current.HasKeyboardFocus
+    } "Could not focus the selected host for $id"
+    Check-Foreground
+    [System.Windows.Forms.SendKeys]::SendWait('+{F10}')
+    Wait-Control $action
+    $current = $selection.Current.GetSelection()
+    if ($current.Count -ne 1 -or $current[0].Current.Name -cne $target) { throw "Host changed before $id" }
+    Invoke-Button $action
 }
 
 function RetainedHostVisible([string]$alias) {
@@ -64,9 +91,7 @@ function Select-Index([string]$id, [int]$index) {
 }
 
 function Close-ManagementSettings {
-    if (!(Get-Control SettingsSearch)) { return }
-    Invoke-Button SettingsClose
-    Wait-Review { !(Get-Control SettingsSearch) } 'Settings did not close'
+    Close-ReviewSettings $window
 }
 
 function Management-Pane([ValidateSet('credentials','keys','groups','proxies','trust')][string]$page) {

@@ -31,10 +31,16 @@ public static class WindowProbe {
 }
 '@
 [void][WindowProbe]::SetProcessDpiAwarenessContext(-4)
+. "$PSScriptRoot/review-settings-navigation.ps1"
 function Get-Control([string]$Id) {
     $condition = [System.Windows.Automation.PropertyCondition]::new(
         [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
-    $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    $node = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($node -or !($ManagementFixture -or $RecordingFixture)) { return $node }
+    $settings = Get-ReviewSettingsWindow $window
+    if ($settings) {
+        $settings.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    }
 }
 function Get-Label([string]$Id) { (Get-Control $Id).Current.Name }
 function Wait-Ui([int]$ms=250){ Start-Sleep -Milliseconds $ms }

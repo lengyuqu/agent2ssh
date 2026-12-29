@@ -6,8 +6,8 @@ if (!$B12Cross -or !$app -or !$window -or !$left -or !$right) {
 . "$PSScriptRoot/review-navigation-helpers.ps1"
 . "$PSScriptRoot/review-window-helpers.ps1"
 
-function Choose-HostAction([string]$id) {
-    Invoke-Ui HostActions
+function Choose-HostAction([string]$alias, [string]$id) {
+    Open-SelectedHostContext $alias
     Invoke-Ui $id
     Wait-Until { !(Visible $id) } 'Host actions menu did not close.'
 }
@@ -52,7 +52,7 @@ Select-Host prod-api
 Invoke-Ui HostSortButton
 Invoke-Ui HostSort-AliasDescending
 Wait-Until { (Selected-Alias 'prod-api') -and !(Visible HostSort-AliasDescending) } 'Sort changed the selected host'
-Choose-HostAction HostTunnelsForSelection
+Choose-HostAction prod-api SidebarContextTunnels
 Wait-Until { Active-TunnelHost prod-api } 'Host menu lost the selected alias when there were no rules'
 Choose-Navigation '查看隧道 stage-worker' 'host-tunnels:stage-worker'
 Wait-Until { Active-TunnelHost stage-worker } 'Palette did not replace the exact tunnel target'
@@ -61,7 +61,7 @@ Pass 'Sorted host menu and palette kept the exact empty tunnel filter without au
 Choose-Navigation '返回终端页' 'nav-terminal'
 Ensure-Sidebar
 Select-Host prod-api
-Choose-HostAction HostFilesForSelection
+Choose-HostAction prod-api SidebarContextFiles
 $handle = Check-FileEndpoint $left $one $two
 Check ($handle -and (Get-LoginCount $left) -gt 0 -and (Get-LoginCount $right) -eq 0) 'The first file action contacted the wrong server'
 Pass 'Host menu opened the selected SSH marker without authenticating to the other server'

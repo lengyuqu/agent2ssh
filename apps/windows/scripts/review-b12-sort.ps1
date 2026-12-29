@@ -37,12 +37,12 @@ function Get-HostSortSelection {
 
 function Invoke-RetainForSort([string]$alias, [bool]$retain) {
     Select-Host $alias
-    Invoke-Ui HostActions
+    Open-SelectedHostContext $alias
     $label = if ($retain) { '保持连接' } else { '解除保持' }
     Wait-Until {
-        (Label HostRetain) -ceq $label -and (Ui HostRetain -popup).Current.IsEnabled
+        (Label SidebarContextRetain) -ceq $label -and (Ui SidebarContextRetain -popup).Current.IsEnabled
     } "Retained connection action unavailable for $alias"
-    Invoke-Ui HostRetain
+    Invoke-Ui SidebarContextRetain
     Wait-Until {
         $state = Api '/connections' | Where-Object host -CEQ $alias
         $state -and [bool]($state.connected -or $state.reconnecting) -eq $retain

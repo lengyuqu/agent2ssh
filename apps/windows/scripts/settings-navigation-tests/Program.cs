@@ -46,6 +46,10 @@ Require(SettingsNavigation.Title("future") == "future", "Unexpected navigation t
 Top("MCP", "integrations", "mcp");
 Top("最小化", "lifecycle", null);
 Top("布局", "appearance", null);
+Top("主题", "appearance", null);
+Top("界面主题", "appearance", null);
+Top("深色", "appearance", null);
+Top("高对比度", "appearance", null);
 Top("配置修复", "maintenance", null);
 Top("　ＭＣＰ　客户端　", "integrations", "mcp");
 Top("modèl cóntéxt prótocòl", "integrations", "mcp");

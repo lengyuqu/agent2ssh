@@ -160,21 +160,26 @@ public sealed partial class MainWindow
         {
             UpdatePreviewDocument(editor =>
             {
+                var system = Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id).HighContrast
+                    ? new UISettings() : null;
                 if (indicatedMatch is { } previous)
-                    editor.GetRange(previous.Start, previous.End).CharacterFormat.BackgroundColor = previousMatchBackground;
-                if (next is { } match)
                 {
-                    var format = editor.GetRange(match.Start, match.End).CharacterFormat;
-                    previousMatchBackground = format.BackgroundColor;
-                    var theme = Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id);
-                    format.BackgroundColor = theme.HighContrast
-                        ? new UISettings().UIElementColor(UIElementType.Highlight)
-                        : Color.FromArgb(255, 56, 77, 105);
+                    var format = editor.GetRange(previous.Start, previous.End).CharacterFormat;
+                    format.BackgroundColor = previousMatchBackground;
+                    if (system != null) format.ForegroundColor = system.UIElementColor(UIElementType.WindowText);
                 }
+                if (next is { } match) PaintMatch(editor, match, system);
             });
             indicatedMatch = next;
         }
         ScrollToPreviewMatch();
+    }
+
+    private void PaintMatch(RichEditTextDocument editor, PreviewMatch match, UISettings? system)
+    {
+        var format = editor.GetRange(match.Start, match.End).CharacterFormat;
+        format.BackgroundColor = system?.UIElementColor(UIElementType.Highlight) ?? previewColors.Match.ToWinColor();
+        if (system != null) format.ForegroundColor = system.UIElementColor(UIElementType.HighlightText);
     }
 
     private void ScrollToPreviewMatch()

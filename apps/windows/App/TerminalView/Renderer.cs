@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Text;
@@ -19,23 +18,9 @@ namespace Agent2SSHNative;
 
 internal sealed class Renderer : IDisposable
 {
-    private static Color Rgb(int value) => Color.FromArgb(255, (byte)(value >> 16), (byte)(value >> 8), (byte)value);
-    private static ArgbColor ToArgb(Color c) => new(c.A, c.R, c.G, c.B);
     internal static Color TerminalBackground => UiTheme.ActiveTerminalPalette.Background.ToWinColor();
     internal static Color TerminalForeground => UiTheme.ActiveTerminalPalette.Foreground.ToWinColor();
     internal static Color TerminalAccent => UiTheme.ActiveTerminalPalette.Cursor.ToWinColor();
-
-    private static Color Resolve(string? value, Color fallback, TerminalPalette palette)
-    {
-        if (value == null) return fallback;
-        if (value[0] == '#') return Rgb(int.Parse(value.AsSpan(1), NumberStyles.HexNumber));
-        int index = int.Parse(value.AsSpan(6), CultureInfo.InvariantCulture);
-        if (index < 16) return palette.AnsiColor(index).ToWinColor();
-        if (index >= 232) return Rgb((8 + (index - 232) * 10) * 0x010101);
-        static byte Channel(int i) => (byte)(i == 0 ? 0 : 55 + i * 40);
-        int n = index - 16;
-        return Color.FromArgb(255, Channel(n / 36), Channel(n / 6 % 6), Channel(n % 6));
-    }
 
     private CanvasRenderTarget? image;
     private VtCell[][]? presented;
@@ -72,6 +57,25 @@ internal sealed class Renderer : IDisposable
         return font;
     }
 
+    private void DrawCell(CanvasDrawingSession layer, VtCell cell, float x, float y, float w, float h,
+        int size, TerminalPalette palette, bool selected)
+    {
+        if (cell.Width is CellWidth.Head or CellWidth.Tail) return;
+        var style = cell.Style;
+        int flags = style.Flags;
+        float width = cell.Width == CellWidth.Wide ? w * 2 : w;
+        var (ink, paper) = TerminalColors.Cell(palette, style, selected);
+        if (!selected && paper != palette.Background) layer.FillRectangle(x, y, width, h, paper.ToWinColor());
+        if ((flags & 32) != 0) return;
+        var fg = ink.ToWinColor();
+        if (cell.Text.Length != 0)
+            layer.DrawText(cell.Text, x, y, width, h, fg, Font(size, flags & 3));
+        if ((flags & 0x700) != 0)
+            layer.FillRectangle(x, y + h - 2, width, 1, selected ? fg : TerminalColors.Resolve(style.Underline, ink, palette).ToWinColor());
+        if ((flags & 64) != 0) layer.FillRectangle(x, y + .55f * h, width, 1, fg);
+        if ((flags & 128) != 0) layer.FillRectangle(x, y, width, 1, fg);
+    }
+
     internal void Draw(CanvasControl canvas, CanvasDrawingSession dc, VtFrame frame, int size, float w, float h,
         (int Start, int End)? selection, bool focused, string preedit)
     {
@@ -82,13 +86,11 @@ internal sealed class Renderer : IDisposable
             lastPalette = palette;
         }
         var background = palette.Background.ToWinColor();
-        var foreground = palette.Foreground.ToWinColor();
         var accent = palette.Cursor.ToWinColor();
-        var selRaw = palette.SelectionBackground;
-        var selectionBg = Color.FromArgb(palette.IsLightBackground ? (byte)155 : (byte)130, selRaw.R, selRaw.G, selRaw.B);
         var highlightFill = Color.FromArgb(palette.IsLightBackground ? (byte)36 : (byte)42, accent.R, accent.G, accent.B);
         var highlightStroke = Color.FromArgb(palette.IsLightBackground ? (byte)185 : (byte)220, accent.R, accent.G, accent.B);
-        var badgeBg = palette.IsLightBackground ? Color.FromArgb(240, 232, 238, 246) : Color.FromArgb(235, 27, 48, 62);
+        var badgeBg = palette.SelectionBackground.ToWinColor();
+        var badgeInk = palette.SelectionForeground.ToWinColor();
 
         image ??= new CanvasRenderTarget(canvas, frame.Columns * w, frame.Rows.Length * h, canvas.Dpi);
         using (var layer = image.CreateDrawingSession())
@@ -100,25 +102,7 @@ internal sealed class Renderer : IDisposable
                 layer.FillRectangle(0, y * h, w * row.Length, h, background);
                 for (int x = 0; x < row.Length; x++)
                 {
-                    var cell = row[x];
-                    if (cell.Width is CellWidth.Head or CellWidth.Tail) continue;
-                    var style = cell.Style;
-                    int flags = style.Flags;
-                    float width = cell.Width == CellWidth.Wide ? w * 2 : w;
-                    var fg = Resolve(style.Foreground, foreground, palette);
-                    var bg = Resolve(style.Background, background, palette);
-                    if ((flags & 16) != 0) (fg, bg) = (bg, fg);
-                    if (style.Foreground != null || (flags & 16) != 0)
-                        fg = palette.AdjustedForeground(ToArgb(fg), ToArgb(bg)).ToWinColor();
-                    if (bg != background) layer.FillRectangle(x * w, y * h, width, h, bg);
-                    if ((flags & 32) != 0) continue;
-                    if ((flags & 4) != 0) fg.A = 145;
-                    if (cell.Text.Length != 0)
-                        layer.DrawText(cell.Text, x * w, y * h, width, h, fg, Font(size, flags & 3));
-                    if ((flags & 0x700) != 0)
-                        layer.FillRectangle(x * w, (y + 1) * h - 2, width, 1, Resolve(style.Underline, fg, palette));
-                    if ((flags & 64) != 0) layer.FillRectangle(x * w, (y + .55f) * h, width, 1, fg);
-                    if ((flags & 128) != 0) layer.FillRectangle(x * w, y * h, width, 1, fg);
+                    DrawCell(layer, row[x], x * w, y * h, w, h, size, palette, false);
                 }
             }
         }
@@ -128,12 +112,12 @@ internal sealed class Renderer : IDisposable
         {
             for (int y = 0; y < frame.Rows.Length; y++)
             {
-                int rawY = frame.RawRows != null && y < frame.RawRows.Length ? frame.RawRows[y] : frame.Offset + y;
-                int first = rawY * frame.Columns;
-                int left = Math.Max(0, range.Start - first);
-                int right = Math.Min(frame.Columns, range.End - first + 1);
-                if (left < right)
-                    dc.FillRectangle(left * w, y * h, (right - left) * w, h, selectionBg);
+                var (left, end) = TerminalColors.Selection(frame, y, range);
+                if (left >= end) continue;
+                // Paint over the cached image, so dragging or clearing a selection leaves it intact.
+                dc.FillRectangle(left * w, y * h, (end - left) * w, h, palette.SelectionBackground.ToWinColor());
+                for (int x = left; x < end; x++)
+                    DrawCell(dc, frame.Rows[y][x], x * w, y * h, w, h, size, palette, true);
             }
         }
         // Command highlight and in-place fold summaries are drawn on top of the cached cell
@@ -172,7 +156,7 @@ internal sealed class Renderer : IDisposable
                     var (badge, badgeWidth) = measured;
                     float bx = frame.Columns * w - badgeWidth - 6, by = header * h + 1;
                     dc.FillRoundedRectangle(bx, by, badgeWidth, Math.Max(14, h - 2), 4, 4, badgeBg);
-                    dc.DrawRoundedRectangle(bx, by, badgeWidth, Math.Max(14, h - 2), 4, 4, accent, 1);
+                    dc.DrawRoundedRectangle(bx, by, badgeWidth, Math.Max(14, h - 2), 4, 4, badgeInk, 1);
                     dc.DrawText(badge, bx + 8, by, badgeWidth - 12, Math.Max(14, h - 2), accent, font);
                 }
             }

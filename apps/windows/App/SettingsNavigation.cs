@@ -25,7 +25,7 @@ public static class SettingsNavigation
         new("generalAppearance", "常规与外观",
         [
             new("lifecycle", "窗口与后台", "Windows & Background", "\uE737", "#3B82F6", "窗口", "后台", "关闭", "最小化", "任务栏", "退出", "window", "minimize", "taskbar", "close", "exit"),
-            new("appearance", "外观", "Appearance", "\uE790", "#8B5CF6", "布局", "工作区", "layout", "workspace", "终端字体", "终端字号", "字号", "字体", "字体大小", "终端配色", "配色", "theme", "terminal font", "font size", "typeface", "terminal palette", "terminal colors", "colours"),
+            new("appearance", "外观", "Appearance", "\uE790", "#8B5CF6", "布局", "工作区", "layout", "workspace", "终端字体", "终端字号", "字号", "字体", "字体大小", "终端配色", "配色", "界面主题", "浅色", "深色", "跟随系统", "高对比度", "theme", "terminal font", "font size", "typeface", "terminal palette", "terminal colors", "colours"),
             new("terminal", "终端", "Terminal", "\uE756", "#475569", "shell", "terminal rules"),
             new("notifications", "通知", "Notifications", "\uEA8F", "#EF4444", "系统通知", "桌面通知", "Windows 通知", "system notifications", "desktop notifications", "alerts")
         ]),

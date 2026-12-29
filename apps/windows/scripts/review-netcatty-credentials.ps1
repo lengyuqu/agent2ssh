@@ -89,7 +89,7 @@ function Import-Fixture([string]$alias, [switch]$Cancel) {
     $entry = @{ id=$alias; label=$alias; hostname='127.0.0.1'; port=$sshPort; username='fixture'; password=$marker; protocol='ssh' }
     @{ hosts=@($entry) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $backup -Encoding utf8NoBOM
     $before = (Api 'secrets/status').initialized
-    Click HostActions
+    Click HostCreate
     Click HostImportNetcatty
     $field = Await { Node NetcattyPath } 'Missing backup path input'
     $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($backup)

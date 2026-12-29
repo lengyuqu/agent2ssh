@@ -20,6 +20,9 @@
     <SolidColorBrush x:Key="TabStripBrush" Color="#38080D16" />
     <SolidColorBrush x:Key="ToolbarBrush" Color="#CC0F1521" />
     <SolidColorBrush x:Key="FootBarBrush" Color="#CC080C14" />
+    <SolidColorBrush x:Key="TerminalInkBrush" Color="#FFE0E6F0" />
+    <SolidColorBrush x:Key="TerminalSelectionBrush" Color="#FF2E5C8C" />
+    <SolidColorBrush x:Key="TerminalSelectionInkBrush" Color="#FFFFFFFF" />
     <SolidColorBrush x:Key="TerminalCanvasBrush" Color="#FF0E1115" />
     <SolidColorBrush x:Key="SurfaceOverlayBrush" Color="#F410151F" />
 

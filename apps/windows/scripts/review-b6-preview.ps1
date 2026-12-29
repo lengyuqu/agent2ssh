@@ -71,6 +71,7 @@ function Get-FreePort {
     $listener.Start()
     try { return $listener.LocalEndpoint.Port } finally { $listener.Stop() }
 }
+. "$PSScriptRoot/review-settings-navigation.ps1"
 function Get-ById([string]$Id, $Root = $window) {
     if (!$Root) { return $null }
     $condition = [System.Windows.Automation.PropertyCondition]::new(
@@ -106,8 +107,8 @@ function Navigate-Files([string]$Side, [string]$Path) {
     Set-Field "File$($Side)Path" $Path
     Invoke-Control "File$($Side)Go"
     Wait-For {
-        ($n = Get-ById "File$($Side)New") -and $n.Current.IsEnabled -and
-            (Get-ById "File$($Side)Path").GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Path
+        ($n = Get-ById "File$($Side)Path") -and $n.Current.HelpText -ceq "当前目录 · $Path" -and
+            $n.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Path
     } "$Side listing did not settle at $Path"
 }
 function Ensure-Files {
@@ -268,6 +269,7 @@ function Preview([string]$Side, [string]$Name = $mainName) {
     # Re-select to mark the active side even if both lists have an existing selection.
     if (($target = Get-FileSelection $listId $Name) -and $target.Current.IsSelected) { $target.RemoveFromSelection() }
     Select-Files $listId @($Name)
+    Invoke-Control FileMore
     Invoke-Control PreviewRemoteFile
     Wait-For { (Label FilePreviewTitle) -ceq $Name } "Wrong preview for $Side / $Name"
 }
@@ -393,6 +395,8 @@ try {
     Wait-For { (Label WorkspaceWelcomeTitle) } 'WinUI did not initialize'
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
     Show-Foreground
+    Invoke-Control PageMenu
+    Invoke-Control OpenOfflineDemo
     # Maximize completes asynchronously. Confirm the terminal is actually
     # focused before sending one Ctrl+F, without repeating the chord.
     Wait-For {
@@ -421,6 +425,30 @@ try {
         $comment = Read-Color $view 'WRAP_BEGIN'
         $null -ne $keyword -and $null -ne $comment -and $keyword -ne $comment
     } 'Python syntax colors did not render'
+    # RichEdit must preserve distinct token colors after it applies its theme defaults.
+    Open-ReviewSettingsPage $window '主题' 'Page_appearance'
+    $picker = Wait-ReviewSettingsControl $window SettingsTerminalPalette
+    $expand = $picker.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $previousKeyword = $null
+    foreach ($paletteName in '浅色', 'Dracula') {
+        $expand.Expand()
+        $matchName = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::NameProperty, $paletteName)
+        Wait-For { $picker.FindFirst($tables, $matchName) } "Missing palette $paletteName"
+        $picker.FindFirst($tables, $matchName).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        if ($expand.Current.ExpandCollapseState -eq 'Expanded') { $expand.Collapse() }
+        Wait-For {
+            $text = Text-Pattern FilePreviewText
+            $ink = Read-Color $text 'def'
+            $comment = Read-Color $text 'WRAP_BEGIN'
+            $null -ne $ink -and $null -ne $comment -and $ink -ne $comment -and $ink -ne $previousKeyword
+        } "Preview did not recolor in $paletteName"
+        $previousKeyword = Read-Color (Text-Pattern FilePreviewText) 'def'
+    }
+    Close-ReviewSettings $window
+    Show-Foreground
+    Assert-View (@(Read-Trace).Count -eq $readCount) 'Theme change read the remote file again'
+    Pass 'Preview preserved syntax colors across terminal palette changes without another SFTP read'
     Toggle FilePreviewWrap Off
     Wait-For { (Visible-Rect WRAP_BEGIN) -and !(Visible-Rect WRAP_END) } 'Long line starts already wrapped or horizontally scrolled'
     (Get-ById FilePreviewText).SetFocus()

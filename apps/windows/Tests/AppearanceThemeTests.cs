@@ -90,6 +90,48 @@ internal static class AppearanceThemeTests
         var hcLightFg = TerminalPalette.HighContrastLight.AdjustedForeground(ArgbColor.FromRgb(0xCCCCCC), TerminalPalette.HighContrastLight.Background);
         Check(ColorContrast.ContrastRatio(hcLightFg, TerminalPalette.HighContrastLight.Background) >= 7.0, "HC light adjusted contrast >= 7.0");
 
+        VerifyRendering();
         Console.WriteLine("PASS appearance themes (7), terminal palettes (11), system follow, and WCAG contrast");
+    }
+
+    private static void VerifyRendering()
+    {
+        using var vt = new VtSession(20, 3);
+        vt.Feed("\u001b[40mtest\u001b[0m中文"u8);
+        var frame = vt.Frame(true);
+        var style = frame.Rows[0][0].Style;
+        Check(style.Foreground == null && style.Background == "index:0", "Ghostty background-only style");
+        var light = TerminalPalette.Light;
+        var cell = TerminalColors.Cell(light, style, false);
+        Check(cell.Paper == light.AnsiColor(0) && ColorContrast.ContrastRatio(cell.Ink, cell.Paper) >= 3,
+            "light background-only SGR 40");
+        Check(TerminalColors.Resolve("index:196", default, light).ToRgb() == 0xFF0000, "256-color cube");
+        Check(TerminalColors.Resolve("index:232", default, light).ToRgb() == 0x080808, "256-color grayscale");
+        Check(TerminalColors.Resolve("#FFD012", default, light).ToRgb() == 0xFFD012, "true color");
+        Check(TerminalColors.Cell(light, new VtStyle(Flags: 16), false) == (light.Background, light.Foreground), "inverse");
+        Check(TerminalColors.Cell(light, new VtStyle(Flags: 4), false).Ink.A == 145, "dim");
+        Check(TerminalColors.Selection(frame, 0, (4, 4)) == (4, 6), "select wide lead");
+        Check(TerminalColors.Selection(frame, 0, (5, 5)) == (4, 6), "select wide tail");
+        Check(TerminalColors.Selection(frame, 1, (18, 21)) == (0, 2), "multiline selection");
+        Check(TerminalColors.Selection(frame with { RawRows = [7, 10, 11] }, 1, (201, 203)) == (1, 4), "folded selection");
+
+        foreach (var choice in TerminalPaletteChoiceExtensions.All)
+        foreach (bool dark in new[] { true, false })
+        foreach (var theme in AppearanceThemeExtensions.All)
+        {
+            var p = TerminalPalette.Resolve(choice, dark, theme);
+            Check(TerminalColors.Cell(p, new VtStyle("index:2", "#EEEEEE", Flags: 20), true)
+                == (p.SelectionForeground, p.SelectionBackground), $"{choice} selection colors");
+            Check(TerminalColors.Cell(p, default, false) == (p.Foreground, p.Background), "default colors");
+            var colors = new FilePreviewColors(p);
+            foreach (var bg in new[] { p.Background, colors.Match })
+            {
+                double floor = p.IsHighContrast ? 7 : 4.5;
+                Check(ColorContrast.ContrastRatio(colors.Text, bg) >= floor, $"{choice} preview text");
+                foreach (var token in Enum.GetValues<PreviewToken>())
+                    Check(ColorContrast.ContrastRatio(colors[token], bg) >= floor, $"{choice} preview {token}");
+            }
+        }
+        Console.WriteLine("PASS Ghostty SGR 40, selection, folded rows and file preview contrast");
     }
 }

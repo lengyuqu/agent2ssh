@@ -37,6 +37,7 @@ function Open-ManagementNewHost {
     else {
         Show-FixtureHosts
         Invoke-Button HostCreate
+        Invoke-Button HostCreateItem
     }
 }
 

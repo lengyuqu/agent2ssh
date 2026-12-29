@@ -107,6 +107,8 @@ function Test-RecordingReplay {
             [System.Windows.Automation.PropertyCondition]::new(
                 [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id))
     }
+    $canvas = Replay-Control $replay 'RecordingPreview'
+    Assert-View ($canvas -and !$canvas.Current.IsOffscreen -and $canvas.Current.BoundingRectangle.Width -gt 0) 'REC: playback canvas missing'
     $play = Replay-Control $replay 'RecordingPlayPause'
     Assert-View ($null -ne $play) 'REC: play button missing'
     $play.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
@@ -125,8 +127,7 @@ function Test-RecordingReplay {
     Wait-Ui 900
 
     # Replay must never write to a terminal: the console's byte counter is unchanged.
-    Invoke-Button SettingsClose
-    Wait-Review { !(Get-Control SettingsSearch) } 'REC: settings closed'
+    Close-ReviewSettings $window
     Invoke-Button TerminalTab
     Wait-Ui 600
     Write-Host "REC console bytes before=[$beforeBytes] after=[$(Get-Label Bytes)]"

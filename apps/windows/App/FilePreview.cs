@@ -29,6 +29,9 @@ public sealed partial class MainWindow
     private ListView? previewList;
     private CancellationTokenSource? previewRequest;
     private FilePreviewDocument? previewDocument;
+    private PreviewSpan[] previewSpans = [];
+    private int previewPaintVersion;
+    private FilePreviewColors previewColors = new(TerminalPalette.Dark);
 
     internal void PreviewFile(object sender, RoutedEventArgs e) => _ = PreviewSelection();
 
@@ -106,24 +109,12 @@ public sealed partial class MainWindow
             if (!Current()) return;
             SetPreviewResult($"{result.Summary} · UTF-8 · {FilePreviewSyntax.Label(language)}", document, language,
                 PreviewInstructions);
-            if (language == PreviewLanguage.Plain ||
-                Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id).HighContrast) return;
+            if (language == PreviewLanguage.Plain) return;
             var spans = await Task.Run(() => FilePreviewSyntax.Highlight(document.LexText(), language, request.Token),
                 request.Token);
-            for (int offset = 0; offset < spans.Length && Current(); offset += 256)
-            {
-                UpdatePreviewDocument(editor =>
-                {
-                    var range = editor.GetRange(0, 0);
-                    for (int index = offset; index < Math.Min(offset + 256, spans.Length); index++)
-                    {
-                        var span = spans[index];
-                        range.SetRange(span.Start, span.Start + span.Length);
-                        range.CharacterFormat.ForegroundColor = PreviewColor(span.Token);
-                    }
-                });
-                await Task.Yield();
-            }
+            if (!Current()) return;
+            previewSpans = spans;
+            RefreshPreviewColors();
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception error)
@@ -188,6 +179,8 @@ public sealed partial class MainWindow
     {
         ResetPreviewFind(clearField: true);
         CancelPreviewCopy();
+        previewPaintVersion++;
+        previewSpans = [];
         previewDocument = document;
         FilePreviewMeta.Text = summary;
         FilePreviewNote.Text = note;
@@ -196,11 +189,9 @@ public sealed partial class MainWindow
         UpdatePreviewDocument(editor =>
         {
             editor.SetText(TextSetOptions.None, document?.Display ?? "");
-            var all = editor.GetRange(0, document?.Display.Length ?? 0);
-            if (FilePreviewText.Foreground is SolidColorBrush foreground)
-                all.CharacterFormat.ForegroundColor = foreground.Color;
             editor.Selection.SetRange(0, 0);
         });
+        RefreshPreviewColors();
         FilePreviewText.Visibility = document == null ? Visibility.Collapsed : Visibility.Visible;
         FilePreviewFind.IsEnabled = FilePreviewWrap.IsEnabled = document != null;
     }
@@ -256,24 +247,66 @@ public sealed partial class MainWindow
         }
     }
 
-    private static Color PreviewColor(PreviewToken token) => token switch
+    internal void QueuePreviewColors()
     {
-        PreviewToken.Comment or PreviewToken.Trace => Color.FromArgb(255, 150, 160, 172),
-        PreviewToken.Keyword => Color.FromArgb(255, 255, 140, 105),
-        PreviewToken.String => Color.FromArgb(255, 160, 220, 255),
-        PreviewToken.Number or PreviewToken.Debug => Color.FromArgb(255, 130, 190, 255),
-        PreviewToken.Literal => Color.FromArgb(255, 255, 180, 90),
-        PreviewToken.Key => Color.FromArgb(255, 255, 160, 190),
-        PreviewToken.Variable => Color.FromArgb(255, 130, 225, 205),
-        PreviewToken.Attribute => Color.FromArgb(255, 235, 200, 120),
-        PreviewToken.Info => Color.FromArgb(255, 120, 220, 230),
-        PreviewToken.Notice => Color.FromArgb(255, 160, 220, 160),
-        PreviewToken.Warn => Color.FromArgb(255, 255, 205, 100),
-        PreviewToken.Error => Color.FromArgb(255, 255, 130, 130),
-        PreviewToken.Fatal => Color.FromArgb(255, 255, 125, 145),
-        PreviewToken.Timestamp => Color.FromArgb(255, 160, 170, 180),
-        _ => Color.FromArgb(255, 200, 208, 218)
-    };
+        if (!previewOpen || previewDocument is not { } document) return;
+        // RichEdit applies theme foreground changes after the XAML theme notification. Paint
+        // token runs after that pass, without reloading the document or moving the selection.
+        int version = ++previewPaintVersion;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!closed && version == previewPaintVersion && ReferenceEquals(document, previewDocument))
+                RefreshPreviewColors();
+        });
+    }
+
+    private void RefreshPreviewColors()
+    {
+        if (!previewOpen || previewDocument is not { } document) return;
+        _ = PaintPreviewColors(document, previewSpans, ++previewPaintVersion);
+    }
+
+    private async Task PaintPreviewColors(FilePreviewDocument document, PreviewSpan[] spans, int version)
+    {
+        bool Current() => !closed && version == previewPaintVersion && ReferenceEquals(document, previewDocument);
+        try
+        {
+            previewColors = new FilePreviewColors(UiTheme.ActiveTerminalPalette);
+            bool systemContrast = Microsoft.UI.System.ThemeSettings.CreateForWindowId(AppWindow.Id).HighContrast;
+            var system = systemContrast ? new Windows.UI.ViewManagement.UISettings() : null;
+            var ink = system?.UIElementColor(Windows.UI.ViewManagement.UIElementType.WindowText) ?? previewColors.Text.ToWinColor();
+            var paper = system?.UIElementColor(Windows.UI.ViewManagement.UIElementType.Window) ?? Renderer.TerminalBackground;
+            FilePreviewText.Background = new SolidColorBrush(paper);
+            UpdatePreviewDocument(editor =>
+            {
+                var all = editor.GetRange(0, document.Display.Length).CharacterFormat;
+                all.ForegroundColor = ink;
+                all.BackgroundColor = paper;
+                previousMatchBackground = paper;
+                if (indicatedMatch is { } match) PaintMatch(editor, match, system);
+            });
+            if (systemContrast) return;
+            // A newer palette, replacement document or close supersedes this pass at any yield.
+            for (int offset = 0; offset < spans.Length && Current(); offset += 256)
+            {
+                UpdatePreviewDocument(editor =>
+                {
+                    var range = editor.GetRange(0, 0);
+                    for (int index = offset; index < Math.Min(offset + 256, spans.Length); index++)
+                    {
+                        var span = spans[index];
+                        range.SetRange(span.Start, span.Start + span.Length);
+                        range.CharacterFormat.ForegroundColor = previewColors[span.Token].ToWinColor();
+                    }
+                });
+                if (offset + 256 < spans.Length) await Task.Yield();
+            }
+        }
+        catch (Exception error)
+        {
+            if (Current()) FilePreviewNote.Text = $"只读预览 · 无法着色 · {error.Message}";
+        }
+    }
 
     internal void ClosePreview(object sender, RoutedEventArgs e) => CloseFilePreview();
 
@@ -288,6 +321,8 @@ public sealed partial class MainWindow
         FilePreview.Visibility = Visibility.Collapsed;
         UpdatePreviewDocument(editor => editor.SetText(TextSetOptions.None, ""));
         previewDocument = null;
+        previewSpans = [];
+        previewPaintVersion++;
         var list = previewList;
         previewList = null;
         if (!restoreFocus) return;

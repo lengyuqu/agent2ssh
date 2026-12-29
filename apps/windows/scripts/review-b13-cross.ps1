@@ -53,8 +53,8 @@ Wait-Until { (Chosen SingleTarget 'prod-api') -and (Field-Text ExecStdinManual) 
 Pass 'Host-specific Ping preserved the execution window, command, target and standard input'
 Foreground
 Select-Host stage-api
-Invoke-Ui HostActions
-Invoke-Ui HostPingForSelection
+Open-SelectedHostContext stage-api
+Invoke-Ui SidebarContextPing
 Wait-Until { (Visible RunPing) -and (Chosen PingTargets 'stage-api') } 'Menu Ping selected a different target'
 Foreground
 Choose-Navigation '连通性检测' 'open-execution-ping'

@@ -79,8 +79,8 @@ try {
     Choose-Navigation '检查连通性 stage-worker' 'host-ping:stage-worker'
     Wait-Until { (Visible PingTargets) -and ((Ping-SelectedTargets) -join ',') -ceq 'stage-worker' } 'Host palette did not select only stage-worker'
     Select-Host 'prod-api'
-    Invoke-Ui HostActions
-    Invoke-Ui HostPingForSelection
+    Open-SelectedHostContext prod-api
+    Invoke-Ui SidebarContextPing
     Wait-Until { (Visible PingTargets) -and ((Ping-SelectedTargets) -join ',') -ceq 'prod-api' } 'Host menu did not replace the exact Ping target'
     Choose-Navigation '连通性检测' 'open-execution-ping'
     Wait-Until {

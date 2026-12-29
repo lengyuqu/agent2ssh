@@ -264,6 +264,18 @@ function Select-Host([string]$alias, [switch]$add) {
     $selection = (Host-Row $alias).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
     if ($add) { $selection.AddToSelection() } else { $selection.Select() }
 }
+function Open-SelectedHostContext([string]$alias) {
+    Foreground
+    Wait-Until {
+        $row = Host-Row $alias
+        if (!$row -or !(Selected-Alias $alias)) { return $false }
+        if (!$row.Current.HasKeyboardFocus) { $row.SetFocus() }
+        $row.Current.HasKeyboardFocus -and (Selected-Alias $alias)
+    } "Could not focus selected host $alias"
+    Keys '+{F10}'
+    Wait-Until { Visible SidebarContextEdit } "Context menu did not open for $alias"
+    Check (Selected-Alias $alias) "Host selection changed while opening the menu for $alias"
+}
 function Toggle([string]$id) {
     Wait-Until { Visible $id } "Toggle $id missing"
     (Ui $id -popup).GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()

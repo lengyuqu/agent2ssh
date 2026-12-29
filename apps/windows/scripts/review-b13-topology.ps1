@@ -219,7 +219,7 @@ function Select-Filter([string]$alias) {
 function Open-Topology {
     [void][B13TopologyWindow]::SetForegroundWindow([IntPtr]$main.Current.NativeWindowHandle)
     if ((Ui $main HostsTab).Current.HelpText -ne '主机侧栏已展开') { Click $main HostsTab }
-    Menu HostActions HostTopology
+    Click $main HostTopology
     Await {
         $script:topology = App-Windows | Where-Object { $_.Current.Name -eq '连接拓扑 · Agent2SSH' } | Select-Object -First 1
         (Text $topology TopologyStatus) -like '实时快照*'

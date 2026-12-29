@@ -33,7 +33,7 @@
             <TextBlock Grid.Column="1" x:Name="Status" FontSize="12" Foreground="{StaticResource RiskMediumBrush}" VerticalAlignment="Center"
                        AutomationProperties.AutomationId="RecordingStatus" AutomationProperties.LiveSetting="Polite"/>
         </Grid>
-        <Border Grid.Row="2" Margin="14,0" Background="{StaticResource Canvas0Brush}" BorderBrush="{StaticResource EdgeBrush}" BorderThickness="1"
+        <Border Grid.Row="2" Margin="14,0" Background="{StaticResource TerminalCanvasBrush}" BorderBrush="{StaticResource EdgeBrush}" BorderThickness="1"
                 CornerRadius="10">
             <Grid x:Name="Host"/>
         </Border>

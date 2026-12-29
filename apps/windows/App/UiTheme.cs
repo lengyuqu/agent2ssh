@@ -88,7 +88,12 @@ internal static class UiTheme
             bool dark;
             try { dark = DetectSystemIsDark(sender); }
             catch (Exception) { return; }
-            if (dark == SystemIsDark) return;
+            // Accessibility colors can change independently of the light/dark preference.
+            if (dark == SystemIsDark)
+            {
+                MainWindow.Active?.QueuePreviewColors();
+                return;
+            }
             SystemIsDark = dark;
             ApplyAppearance(CurrentTheme, CurrentTerminalPaletteChoice);
         }
@@ -182,6 +187,9 @@ internal static class UiTheme
             ("ToolbarBrush", p.Toolbar),
             ("FootBarBrush", p.FootBar),
             ("TerminalCanvasBrush", terminal.Background),
+            ("TerminalInkBrush", terminal.Foreground),
+            ("TerminalSelectionBrush", terminal.SelectionBackground),
+            ("TerminalSelectionInkBrush", terminal.SelectionForeground),
             ("SurfaceOverlayBrush", p.SurfaceOverlay),
             ("SettingsSidebarSurfaceBrush", p.SettingsSidebar),
             ("SettingsCanvasBrush", p.SettingsCanvas),

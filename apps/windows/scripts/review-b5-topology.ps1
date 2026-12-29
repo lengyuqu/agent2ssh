@@ -251,7 +251,6 @@ function Set-Value($window, [string]$id, [string]$value) {
 function Open-Topology {
     [void][TopologyReviewWindow]::SetForegroundWindow([IntPtr]$main.Current.NativeWindowHandle)
     if ((Ui $main HostsTab).Current.HelpText -ne '主机侧栏已展开') { Invoke-Ui $main HostsTab }
-    Invoke-Ui $main HostActions
     Invoke-Ui $main HostTopology
     Wait-Until { $script:topology = Get-Window '连接拓扑 · Agent2SSH'; Ui $topology TopologyStatus } 'Topology window did not open'
 }

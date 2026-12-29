@@ -69,6 +69,19 @@ public sealed partial class RecordingWindow : Window
         vt = new VtSession((ushort)columns, (ushort)rows);
         vt.Resize((ushort)columns, (ushort)rows, 9, 18);
         surface.Frame = vt.Frame(true);
+        surface.History.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(surface.Preview, "RecordingPreview");
+        surface.Preview.CreateResources += (_, _) => surface.Renderer.Dispose();
+        surface.Preview.Draw += (canvas, args) =>
+        {
+            if (closed || surface.Frame is not { } frame) return;
+            // Keep the recorded grid fixed. Fit it into the available space without reflowing VT output.
+            float scale = (float)Math.Min(1, Math.Min(canvas.ActualWidth / (columns * 9), canvas.ActualHeight / (rows * 18)));
+            if (scale <= 0) return;
+            var dc = args.DrawingSession;
+            dc.Transform = System.Numerics.Matrix3x2.CreateScale(scale);
+            surface.Renderer.Draw(canvas, dc, frame, 15, 9, 18, null, false, "");
+        };
         Host.Children.Add(surface);
 
         RecordingLabel.Text = $"{source}{info.Host} · {info.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
@@ -85,7 +98,10 @@ public sealed partial class RecordingWindow : Window
         SpeedPicker.SelectedIndex = 1;
         clock.Tick += (_, _) => Advance();
         PlayPause.Click += (_, _) => TogglePlay();
-        Scrubber.ValueChanged += (_, args) => Seek(args.NewValue);
+        Scrubber.ValueChanged += (_, args) =>
+        {
+            if (Math.Abs(args.NewValue - position) > 0.001) Seek(args.NewValue);
+        };
         UiTheme.ThemeChanged += OnThemeChanged;
         Closed += (_, _) => { openWindows.Remove(this); closed = true; UiTheme.ThemeChanged -= OnThemeChanged; clock.Stop(); vt.Dispose(); surface.Dispose(); };
     }
@@ -112,6 +128,7 @@ public sealed partial class RecordingWindow : Window
             position = total;
             playing = false;
             PlayPause.Content = "播放";
+            clock.Stop();
             Status.Text = "回放结束";
         }
         FeedTo(position);
@@ -149,7 +166,7 @@ public sealed partial class RecordingWindow : Window
     {
         // Read the selected item, not the index: during SelectionChanged the index may still be
         // the outgoing one, which silently keeps the previous rate.
-        speed = SpeedPicker.SelectedItem as string switch
+        speed = (SpeedPicker.SelectedItem as string) switch
         {
             "0.5x" => 0.5,
             "1.5x" => 1.5,

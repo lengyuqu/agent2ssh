@@ -370,8 +370,8 @@
                             <RichEditBox x:Name="FilePreviewText" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
                                          TextWrapping="NoWrap" FontFamily="Cascadia Mono" FontSize="12"
                                          IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
-                                         Background="Transparent" BorderThickness="0"
-                                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                         Background="{StaticResource TerminalCanvasBrush}"
+                                         BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                          CopyingToClipboard="CopyPreviewSelection"
                                          AutomationProperties.AutomationId="FilePreviewText"
                                          AutomationProperties.Name="文件预览"/>

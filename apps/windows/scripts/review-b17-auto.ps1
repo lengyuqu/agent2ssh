@@ -204,6 +204,7 @@ function New-LocalHost([string]$alias) {
         if ((Label HostsTab) -cne '主机侧栏已展开') { Click HostsTab }
         Await { (Label HostsTab) -ceq '主机侧栏已展开' } 'The local host sidebar did not open.'
         Click HostCreate
+        Click HostCreateItem -Popup
     }
     Await { Visible HostAliasInput } 'Local host editor did not open.'
     (Field HostAliasInput).SetValue($alias)
