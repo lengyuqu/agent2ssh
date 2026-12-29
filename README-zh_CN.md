@@ -61,7 +61,7 @@ agent2ssh exec my-host "hostname" --json
 
 | 运行入口 | 获取方式 |
 | --- | --- |
-| **macOS 原生版 0.7.6** · Apple Silicon | 在源码目录运行 `apps/macos/scripts/build-app.sh release` 生成应用包。CI 构建和验证 arm64 ZIP 与 DMG。 [macOS 构建与启动指南](apps/macos/README.md) |
+| **macOS 原生版 0.7.7** · Apple Silicon | 在源码目录运行 `apps/macos/scripts/build-app.sh release` 生成应用包。CI 构建和验证 arm64 ZIP 与 DMG。 [macOS 构建与启动指南](apps/macos/README.md) |
 | **Windows 原生版 0.7.0** · Windows 11 x64 | 解压 CI 产物，运行 `Agent2SSH-Native-0.7.0-win-x64-Setup.exe`。安装程序按当前用户安装，包含 WinUI 和 Rust 工具。[Windows 安装与构建指南](apps/windows/README.md) |
 | **历史版本** | 从 [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases) 查找此前发布的 Tauri 与独立命令行工具包。已有部署可继续使用 CLI、MCP 和 daemon 的浏览器控制台。 [Web 控制台指南](docs/guides/web-console-guide.md) |
 
