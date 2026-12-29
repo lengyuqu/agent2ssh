@@ -20,7 +20,7 @@ public sealed partial class MainWindow
     }
 
     private bool SidebarOverlays => Root.ActualWidth < WorkspaceLayout.HostDockWidth;
-    private bool sidebarOpen => !ShowingFirstUse && WorkspaceLayout.Shows(overlay, LayoutRegion.Side,
+    private bool sidebarOpen => WorkspaceLayout.Shows(overlay, LayoutRegion.Side,
         SidebarOverlays, ModePreferences.Shows(LayoutRegion.Side));
 
     private void ToggleHostSidebar(object sender, RoutedEventArgs e) =>
@@ -28,11 +28,6 @@ public sealed partial class MainWindow
 
     private void SetHostSidebar(bool open, bool focusSearch = false)
     {
-        if (ShowingFirstUse)
-        {
-            FocusWorkspaceAction();
-            return;
-        }
         SetWorkspaceSidebar(LayoutRegion.Side, open);
         if (open)
         {
@@ -205,7 +200,7 @@ public sealed partial class MainWindow
                         not null when sortOrder.UsesStatus() => " · 未保持连接",
                         _ => ""
                     };
-                    string detail = host.Address + state;
+                    string detail = (host.Name is "local" or "本机" ? "SSH · " : "") + host.Address + state;
                     var item = new Item(host, detail, HostAttributes.Display(host, fields));
                     HostList.Items.Add(item);
                     if (batchMode)
@@ -410,6 +405,7 @@ public sealed partial class MainWindow
         if (!batchMode)
         {
             browsedHost = (HostList.SelectedItem as Item)?.Host.Name;
+            if (browsedHost != null) localShellSelected = false;
             // A result located by Save or the palette is temporary. Do not leave
             // its name above a different selection or write back filter changes.
             if (locatedHost != null && browsedHost != null && locatedHost != browsedHost)

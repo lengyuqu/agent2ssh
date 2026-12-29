@@ -117,8 +117,8 @@ public sealed partial class MainWindow
 
     private void UpdateActivity()
     {
-        SessionInfo.Text = remote == null ? (offlineDemoOpen ? "离线终端演示" : "未打开 SSH 终端") :
-            $"{currentPane!.TargetLabel}   ·   {Phase(remote.State)}\nPTY  {remote.Id?.ToString() ?? "—"}\n" +
+        SessionInfo.Text = remote == null ? (offlineDemoOpen ? "离线终端演示" : "未打开终端") :
+            $"{currentPane!.TargetLabel}   ·   {TabStatus(currentPane)}\nPTY  {remote.Id?.ToString() ?? "—"}\n" +
             $"接收  {remote.Received:N0} B   ·   {columns} × {rows}\n{currentPane?.Warning}";
         SessionHistory.Text = history.Count == 0 ? "暂无连接记录" : string.Join("\n", history.Reverse());
     }
@@ -260,6 +260,7 @@ public sealed partial class MainWindow
         OpenHostNewTab.IsEnabled = !batchMode && selected != null && CanOpenNewTerminal();
         OpenHostSplit.IsEnabled = !batchMode && selected != null && currentPane is { IsLocal: true } && CanOpenNewTerminal();
         SplitTerminal.IsEnabled = currentPane is { } pane && (pane.IsLocal ? CanOpenNewTerminal() : pane.CanReturn);
+        SyncLocalShellRow();
         UpdateBatchBar();
         UpdateManagementActions();
     }

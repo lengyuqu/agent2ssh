@@ -9,6 +9,8 @@ using System.Threading.Tasks;
 
 namespace Agent2SSHNative;
 
+internal enum TerminalKind { Ssh, LocalShell }
+
 internal enum PtyState { Connecting, Connected, Streaming, Draining, Closing, Closed }
 
 // One object per WebSocket. Never reuse the queue, parser or callbacks after close.
@@ -29,6 +31,12 @@ internal sealed class PtySession : IDisposable
     private long received;
     internal readonly VtSession Vt;
     internal readonly string Alias;
+    internal readonly TerminalKind Kind;
+    internal readonly Guid? Instance;
+    internal string? Shell { get; private set; }
+    internal Guid? RecordingId { get; private set; }
+    internal string Target => Kind == TerminalKind.LocalShell ? $"本机 · {Shell ?? "默认 Shell"}" :
+        Alias is "local" or "本机" ? $"SSH · {Alias}" : Alias;
     internal Guid? Id { get; private set; }
     internal PtyState State => state;
     internal bool Writable => state is PtyState.Connected or PtyState.Streaming;
@@ -38,8 +46,11 @@ internal sealed class PtySession : IDisposable
     // Synchronous observer for the isolated test probe, never retained by the UI.
     internal event Action<ReadOnlyMemory<byte>>? Output;
 
-    internal PtySession(string alias, VtSession vt, ushort cols, ushort rows)
+    internal PtySession(string alias, VtSession vt, ushort cols, ushort rows,
+        TerminalKind kind = TerminalKind.Ssh, Guid? instance = null)
     {
+        Kind = kind;
+        Instance = instance;
         Alias = alias;
         Vt = vt;
         size = (cols, rows);
@@ -61,6 +72,18 @@ internal sealed class PtySession : IDisposable
             if (queued && bytes.Length > 0) Vt.AcceptedUserInput(bytes);
             return queued;
         }
+    }
+
+    // Insertion never submits a line. Multi-line text needs a paste envelope.
+    internal bool Insert(string command)
+    {
+        var text = CommandShortcutPolicy.PrepareHistoryInsertion(command);
+        if (text == null || !Writable || text.Contains('\x1b')) return false;
+        var bytes = Vt.Paste(System.Text.Encoding.UTF8.GetBytes(text));
+        if (bytes == null || bytes.Length == 0 || bytes[^1] is (byte)'\n' or (byte)'\r') return false;
+        if ((text.Contains('\n') || text.Contains('\r')) &&
+            (!bytes.AsSpan().StartsWith("\x1b[200~"u8) || !bytes.AsSpan().EndsWith("\x1b[201~"u8))) return false;
+        return SendUserInput(bytes);
     }
 
     internal bool Resize(ushort cols, ushort rows)
@@ -105,8 +128,23 @@ internal sealed class PtySession : IDisposable
             case "connected":
                 lock (sync)
                 {
-                    if (state != PtyState.Connecting) return;
-                    Id = msg.GetProperty("terminal_id").GetGuid();
+                    if (requestedClose) return;
+                    if (state != PtyState.Connecting) throw new InvalidDataException("终端重复就绪");
+                    var id = msg.GetProperty("terminal_id").GetGuid();
+                    if (id == Guid.Empty) throw new InvalidDataException("终端 ID 无效");
+                    var kind = msg.TryGetProperty("target_kind", out var target) ? target.GetString() : null;
+                    if (Kind == TerminalKind.LocalShell)
+                    {
+                        if (kind != "local" || msg.GetProperty("host").GetString() != "local" ||
+                            msg.GetProperty("shell").GetString() is not { } shell || string.IsNullOrWhiteSpace(shell) ||
+                            shell.IndexOfAny(['/', '\\']) >= 0 || System.Linq.Enumerable.Any(shell, char.IsControl))
+                            throw new InvalidDataException("本机终端目标不匹配");
+                        Shell = shell;
+                    }
+                    else if (kind == "local") throw new InvalidDataException("SSH 终端目标不匹配");
+                    if (msg.TryGetProperty("recording_id", out var recording) && recording.ValueKind == JsonValueKind.String &&
+                        recording.TryGetGuid(out var rid) && rid != Guid.Empty) RecordingId = rid;
+                    Id = id;
                     state = PtyState.Connected;
                     Resize(size.Cols, size.Rows);
                 }
@@ -115,7 +153,7 @@ internal sealed class PtySession : IDisposable
                 Error?.Invoke(msg.GetProperty("error").GetString() ?? "终端请求失败");
                 break;
             case "shutdown":
-                lock (sync) state = PtyState.Draining;
+                lock (sync) if (!requestedClose) state = PtyState.Draining;
                 break;
         }
     }
@@ -143,6 +181,8 @@ internal sealed class PtySession : IDisposable
             // not a dispatcher queue of borrowed buffers or a lossy frame queue.
             lock (sync)
             {
+                if (Kind == TerminalKind.LocalShell && state == PtyState.Connecting)
+                    throw new InvalidDataException("本机终端尚未就绪");
                 if (state == PtyState.Connected) state = PtyState.Streaming;
                 byte[] reply = Vt.Feed(buffer.AsSpan(0, read.Count));
                 if (Writable && reply.Length > 0 && !Send(reply))
@@ -163,7 +203,13 @@ internal sealed class PtySession : IDisposable
             {
                 handshake.CancelAfter(TimeSpan.FromSeconds(30));
                 if (checkRoute != null) await checkRoute(handshake.Token);
-                if (registered == null)
+                if (Kind == TerminalKind.LocalShell)
+                {
+                    if (registered != null || expectedRoute != null || expectedInstance != null || Alias != "local")
+                        throw new InvalidDataException("本机终端不接受 SSH 或登记服务目标");
+                    await daemon.ConnectLocal(socket, Instance, handshake.Token);
+                }
+                else if (registered == null)
                     await daemon.Connect(socket, Alias, handshake.Token, expectedRoute, expectedInstance);
                 else
                     await daemon.ConnectRegisteredTerminal(socket, registered, handshake.Token);

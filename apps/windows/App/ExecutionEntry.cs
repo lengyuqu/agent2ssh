@@ -76,6 +76,7 @@ public sealed partial class MainWindow
             return;
         }
 
+        if (pane.Host == null) { ReportExecutionEntry("本机 Shell 不支持 SSH 执行草稿。"); return; }
         bool Current() => !closed && !exiting && !closeDialog && source == client &&
             generation == executionEntryGeneration && pane == currentPane && TerminalPage.Visibility == Visibility.Visible;
         if (pane.Source != source)

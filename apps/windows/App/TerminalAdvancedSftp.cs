@@ -141,6 +141,7 @@ public sealed partial class MainWindow
         var proxies = source.Proxies(ct);
         await Task.WhenAll(hosts, proxies);
         ct.ThrowIfCancellationRequested();
+        if (session.Pane.Host == null) throw new InvalidOperationException("本机 Shell 没有 SSH 文件连接。");
         var current = SharedHostRoute.Create(session.Pane.Host.Name, await hosts, await proxies);
         if (current == null || !SharedHostRoute.SameConnection(current.Host, session.Pane.Host) ||
             (session.Route != null && !session.Route.Matches(await hosts, await proxies)))

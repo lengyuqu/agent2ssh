@@ -27,9 +27,11 @@ public sealed partial class MainWindow
         internal long LastActive;
     }
 
-    private sealed class TerminalPane(HostEntry host, int number, int id, PtySession session, TerminalTabGroup group, DaemonClient source)
+    private sealed class TerminalPane(HostEntry? host, int number, int id, PtySession session, TerminalTabGroup group, DaemonClient source)
     {
-        internal HostEntry Host { get; } = host;
+        internal HostEntry? Host { get; } = host;
+        internal bool IsShell => Session.Kind == TerminalKind.LocalShell;
+        internal string Address => Host?.Address ?? LocalShellNotice;
         internal int Number { get; } = number;
         internal PtySession Session { get; } = session;
         internal TerminalTabGroup Group { get; } = group;
@@ -41,10 +43,10 @@ public sealed partial class MainWindow
         internal RegisteredTerminalTarget? RegisteredTarget { get; init; }
         internal bool IsLocal => RegisteredTarget == null;
         internal string TargetLabel => RegisteredTarget is { } registered ?
-            $"{registered.Binding.Alias} / {Host.Name}" : Host.Name;
+            $"{registered.Binding.Alias} / {Session.Target}" : Session.Target;
         internal TerminalFileWorkspace Files { get; } = new();
         internal string SourceLabel => RegisteredTarget is { } registered ? $"登记「{registered.Binding.Alias}」" : "本机";
-        internal string ScopedTargetLabel => IsLocal ? $"{SourceLabel} · {TargetLabel}" : TargetLabel;
+        internal string ScopedTargetLabel => IsLocal && !IsShell ? $"{SourceLabel} · {TargetLabel}" : TargetLabel;
         internal string Label => $"{ScopedTargetLabel} · {Number}";
         internal bool CanReturn => Session.State is PtyState.Connecting or PtyState.Connected or PtyState.Streaming;
         internal Task Pump = Task.CompletedTask;
@@ -76,7 +78,7 @@ public sealed partial class MainWindow
     }
 
     private TerminalPane? FindTerminalTab(HostEntry host) => Panes
-        .Where(tab => tab.IsLocal && tab.CanReturn && !host.ChangesConnection(tab.Host))
+        .Where(tab => tab.IsLocal && tab.Source == client && tab.Host is { } profile && tab.CanReturn && !host.ChangesConnection(profile))
         .MaxBy(tab => tab.LastActive);
 
     internal void DoubleOpen(object sender, DoubleTappedRoutedEventArgs e)
@@ -93,18 +95,34 @@ public sealed partial class MainWindow
 
     internal void OpenSelected(object sender, RoutedEventArgs e)
     {
-        if (HostList.SelectedItem is Item item) OpenTerminal(item.Host, alwaysNew: false);
+        if (localShellSelected) OpenLocalShell(alwaysNew: false);
+        else if (HostList.SelectedItem is Item item) OpenTerminal(item.Host, alwaysNew: false);
     }
 
     internal void OpenSelectedInNewTab(object sender, RoutedEventArgs e)
     {
-        if (HostList.SelectedItem is Item item) OpenTerminal(item.Host, alwaysNew: true);
+        if (localShellSelected) OpenLocalShell(alwaysNew: true);
+        else if (HostList.SelectedItem is Item item) OpenTerminal(item.Host, alwaysNew: true);
     }
 
     private void PopulateNewTerminalMenu(object sender, object e)
     {
         NewTerminalMenu.Items.Clear();
         bool canOpen = CanOpenNewTerminal();
+        if (currentPane is not { IsLocal: false })
+        {
+            var local = new MenuFlyoutItem { Text = "本机 · 新建 Shell 进程", IsEnabled = canOpen };
+            AutomationProperties.SetAutomationId(local, "NewLocalTerminal");
+            ToolTipService.SetToolTip(local, LocalShellNotice);
+            var menuSource = client;
+            local.Click += (_, _) =>
+            {
+                if (client != menuSource) { SetStatusMessage("服务已变化，请重新打开新建菜单。"); return; }
+                OpenLocalShell(alwaysNew: true);
+            };
+            NewTerminalMenu.Items.Add(local);
+            NewTerminalMenu.Items.Add(new MenuFlyoutSeparator());
+        }
         if (currentPane is { RegisteredTarget: not null } registered)
         {
             var currentItem = new MenuFlyoutItem
@@ -118,8 +136,8 @@ public sealed partial class MainWindow
             NewTerminalMenu.Items.Add(currentItem);
             NewTerminalMenu.Items.Add(new MenuFlyoutSeparator());
         }
-        else if (currentPane is { } tab &&
-            inventory?.Hosts.FirstOrDefault(host => host.Name == tab.Host.Name) is { } currentProfile)
+        else if (currentPane is { Host: not null } tab &&
+            inventory?.Hosts.FirstOrDefault(host => host.Name == tab.Host?.Name) is { } currentProfile)
         {
             var currentItem = new MenuFlyoutItem
             {
@@ -155,7 +173,7 @@ public sealed partial class MainWindow
                 {
                     var hostItem = new MenuFlyoutItem
                     {
-                        Text = $"{host.Name}  ·  {host.Address}",
+                        Text = $"SSH · {host.Name}  ·  {host.Address}",
                         Icon = new FontIcon { Glyph = "\uE756" },
                         IsEnabled = canOpen
                     };
@@ -197,14 +215,16 @@ public sealed partial class MainWindow
                 _ = OpenAnotherRegisteredPane(tab, split: false);
                 return;
             }
+            if (tab.IsShell) { if (tab.Source == client) OpenLocalShell(alwaysNew: true); return; }
             // Use the current saved profile if the host changed since opening.
-            var profile = inventory?.Hosts.FirstOrDefault(host => host.Name == tab.Host.Name);
+            var profile = inventory?.Hosts.FirstOrDefault(host => host.Name == tab.Host?.Name);
             if (profile != null)
             {
                 OpenTerminal(profile, alwaysNew: true);
                 return;
             }
         }
+        else if (sidebarOpen && localShellSelected) { OpenLocalShell(alwaysNew: true); return; }
         else if (sidebarOpen && HostList.SelectedItem is Item item)
         {
             OpenTerminal(item.Host, alwaysNew: true);
@@ -243,9 +263,11 @@ public sealed partial class MainWindow
         }
     }
 
-    private void MountTerminalPane(DaemonClient source, HostEntry profile, TerminalPane? split = null, bool right = false,
+    private void MountTerminalPane(DaemonClient source, HostEntry? profile, TerminalPane? split = null, bool right = false,
         TopologyHostBinding? topologyRoute = null, Guid? topologyInstance = null, RegisteredTerminalTarget? registered = null)
     {
+        if (split != null && (split.Source != source || split != currentPane || !Panes.Contains(split)))
+            throw new InvalidOperationException("原窗格或服务已变化，请重新选择分屏目标。");
         VtSession? vt = null;
         try
         {
@@ -254,9 +276,11 @@ public sealed partial class MainWindow
             var px = Math.Max(1u, cellWidthPx);
             var py = Math.Max(1u, cellHeightPx);
             vt.Resize(columns, rows, px, py);
-            var session = new PtySession(profile.Name, vt, columns, rows);
+            var session = profile == null
+                ? new PtySession("local", vt, columns, rows, TerminalKind.LocalShell, source.DiscoveryInstanceId)
+                : new PtySession(profile.Name, vt, columns, rows);
             var group = split?.Group ?? new TerminalTabGroup(CreateTerminalTab(), source, registered);
-            var sameHost = Panes.Where(tab => tab.Host.Name == profile.Name &&
+            var sameHost = Panes.Where(tab => tab.Source == source && tab.Session.Kind == session.Kind && tab.Session.Alias == session.Alias &&
                 tab.RegisteredTarget?.Binding.Alias == registered?.Binding.Alias);
             int number = sameHost.Select(tab => tab.Number).DefaultIfEmpty().Max() + 1;
             var created = new TerminalPane(profile, number, ++nextPaneId, session, group, source)
@@ -290,7 +314,7 @@ public sealed partial class MainWindow
             session.Error += message => DispatcherQueue.TryEnqueue(() =>
             {
                 if (!closed && Panes.Contains(created))
-                    WarnTab(created, $"请核对远端当前行，勿直接重发 · {message}");
+                    WarnTab(created, $"请核对当前行，勿直接重发 · {message}");
             });
             created.Pump = ObserveTab(created, source, topologyRoute, topologyInstance, inventory?.Hosts ?? []);
             redraw.Start();
@@ -305,6 +329,11 @@ public sealed partial class MainWindow
     {
         try
         {
+            if (tab.Host == null)
+            {
+                await Task.Run(() => tab.Session.Run(source));
+                return;
+            }
             SharedHostRoute? route = topologyRoute == null ? null :
                 ExecutionModel.ResolveEntryRoute(tab.Host, null, topologyRoute.Profiles, topologyRoute.Proxies);
             if (tab.IsLocal && topologyRoute == null && source.Supports("terminal.bound_route"))
@@ -335,6 +364,8 @@ public sealed partial class MainWindow
             var status = tab.Session.HttpStatus;
             WarnTab(tab, status switch
             {
+                HttpStatusCode.Conflict when tab.IsShell => "本机服务实例已变化，请刷新后新建 Shell 进程。",
+                HttpStatusCode.NotFound when tab.IsShell => DaemonClient.LocalUnsupported,
                 HttpStatusCode.Conflict when !tab.IsLocal => RegisteredTerminalTarget.Changed,
                 HttpStatusCode.PreconditionFailed or HttpStatusCode.NotFound when !tab.IsLocal =>
                     RegisteredTerminalTarget.Unavailable,
@@ -426,12 +457,13 @@ public sealed partial class MainWindow
     private void SyncTerminalControls()
     {
         bool offline = currentPane == null;
+        ExecuteButton.IsEnabled = currentPane is not { IsShell: true };
         TerminalLayoutHost.Visibility = TerminalContentVisible ? Visibility.Visible : Visibility.Collapsed;
         FootStatus.Visibility = TerminalContentVisible && AttentionBar.Visibility != Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
         demoSurface.Visibility = OfflineDemoBanner.Visibility = offline && offlineDemoOpen ? Visibility.Visible : Visibility.Collapsed;
         UpdateResidentTarget();
-        BytesLabel.Text = offline ? "输入字节" : "SSH";
+        BytesLabel.Text = offline ? "输入字节" : currentPane!.IsShell ? "本机" : "SSH";
         Reload.Visibility = Alternate.Visibility = Events.Visibility = offline && offlineDemoOpen ? Visibility.Visible : Visibility.Collapsed;
         SplitTerminal.Visibility = Disconnect.Visibility = offline ? Visibility.Collapsed : Visibility.Visible;
         if (!offline) Disconnect.Content = remote!.State switch
@@ -463,7 +495,8 @@ public sealed partial class MainWindow
         _ => "已关闭"
     };
 
-    private static string TabStatus(TerminalPane tab) => tab.Warning == null ? Phase(tab.Session.State) :
+    private static string TabStatus(TerminalPane tab) => tab.Warning == null ?
+        tab.IsShell && tab.Session.Writable ? LocalShellNotice : Phase(tab.Session.State) :
         tab.Session.State == PtyState.Closed ? $"已关闭 · {tab.Warning}" : tab.Warning;
 
     private void UpdateTabHeader(TerminalPane tab)
@@ -476,7 +509,7 @@ public sealed partial class MainWindow
         string title = TabTitle(group, activePane, count);
         if (unread) title += " •";
         if (!Equals(group.Item.Header, title)) group.Item.Header = title;
-        string endpoint = $"{activePane.ScopedTargetLabel} · {activePane.Host.Address}";
+        string endpoint = $"{activePane.ScopedTargetLabel} · {activePane.Address}";
         AutomationProperties.SetName(group.Item, title);
         AutomationProperties.SetHelpText(group.Item, endpoint);
         ToolTipService.SetToolTip(group.Item, tabNames.TryGetValue(group, out var named) && named.Length > 0
@@ -519,7 +552,7 @@ public sealed partial class MainWindow
             if (tab.PreviousState != state)
             {
                 tab.PreviousState = state;
-                if (tab.IsLocal && tab.Source == client && state is (PtyState.Connected or PtyState.Streaming))
+                if (tab.IsLocal && tab.Host != null && tab.Source == client && state is (PtyState.Connected or PtyState.Streaming))
                     RememberRecentHost(tab.Source, tab.Host);
                 if (state == PtyState.Closed)
                 {
@@ -527,7 +560,7 @@ public sealed partial class MainWindow
                     tab.Files.Transfer?.Stop.Cancel();
                 }
                 if (history.Count == 32) history.Dequeue();
-                history.Enqueue($"{DateTime.Now:HH:mm:ss}    {tab.Label}    {Phase(state)}    {tab.Session.Id}");
+                history.Enqueue($"{DateTime.Now:HH:mm:ss}    {tab.Label}    {TabStatus(tab)}    {tab.Session.Id}");
                 UpdateTabHeader(tab);
                 if (currentPane == tab)
                 {
@@ -611,6 +644,7 @@ public sealed partial class MainWindow
             return;
         }
         if (!tab.Session.Writable || await ConfirmTerminalAction($"断开 {tab.Label}？",
+                tab.IsShell ? "断开将结束本机 Shell 及其子进程。再次打开会新建进程。" :
                 tab.Files.Transfer == null ? "断开后保留这个窗格的最后画面。" :
                 "断开时将停止该窗格的文件传输，并保留最后画面。", "断开"))
             tab.Session.Dispose();
@@ -625,7 +659,9 @@ public sealed partial class MainWindow
     {
         if (exiting || closeDialog || !tabs.Contains(group)) return;
         var panes = group.Layout.Panes.ToArray();
-        string message = panes.Length == 1 ? "关闭将结束这个标签的 SSH 会话。" : $"关闭将结束这个标签中的 {panes.Length} 个 SSH 会话。";
+        string message = panes.Any(p => p.IsShell)
+            ? $"关闭将结束 {panes.Length} 个终端会话，包括本机 Shell 及其子进程。"
+            : panes.Length == 1 ? "关闭将结束这个标签的 SSH 会话。" : $"关闭将结束这个标签中的 {panes.Length} 个 SSH 会话。";
         if (panes.Any(pane => pane.Files.Transfer != null)) message += "该标签的文件传输也会停止。";
         if (panes.All(pane => pane.Session.State == PtyState.Closed) ||
             await ConfirmTerminalAction($"关闭 {group.Active.Label} 标签？", message, "关闭"))
@@ -640,7 +676,7 @@ public sealed partial class MainWindow
             await CloseTab(pane.Group);
             return;
         }
-        string message = pane.Files.Transfer == null ? "关闭将结束这个窗格的 SSH 会话。" :
+        string message = pane.IsShell ? "关闭将结束本机 Shell 及其子进程。" : pane.Files.Transfer == null ? "关闭将结束这个窗格的 SSH 会话。" :
             "关闭将结束这个窗格的 SSH 会话并停止其文件传输。";
         if (pane.Session.State == PtyState.Closed ||
             await ConfirmTerminalAction($"关闭 {pane.Label} 窗格？", message, "关闭"))

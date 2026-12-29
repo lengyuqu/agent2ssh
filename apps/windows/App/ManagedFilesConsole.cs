@@ -272,7 +272,7 @@ public sealed partial class MainWindow
             }
             if (closed || !ReferenceEquals(client, source)) return;
             RequireFileDrag(tab, drag);
-            var route = SharedHostRoute.Create(tab.Host.Name, inventory?.Hosts ?? [], proxies);
+            var route = SharedHostRoute.Create(tab.Session.Alias, inventory?.Hosts ?? [], proxies);
             if (route == null)
             {
                 ReportFileStatus(tab, "主机或跳板/代理配置无法解析，请刷新后再试");
@@ -338,7 +338,7 @@ public sealed partial class MainWindow
             }
             if (closed || !ReferenceEquals(client, source)) return;
             var hosts = inventory?.Hosts ?? [];
-            var sourceRoute = SharedHostRoute.Create(tab.Host.Name, hosts, proxies);
+            var sourceRoute = SharedHostRoute.Create(tab.Session.Alias, hosts, proxies);
             if (sourceRoute == null)
             {
                 ReportFileStatus(tab, "主机或跳板/代理配置无法解析，请刷新后再试");
@@ -855,7 +855,7 @@ public sealed partial class MainWindow
             var files = tab.Files;
             if (plan.Destination.IsRemote)
             {
-                if (tab.Host.Name != plan.Destination.Route!.Host.Name || FileApi(tab) == null) continue;
+                if (tab.Session.Alias != plan.Destination.Route!.Host.Name || FileApi(tab) == null) continue;
                 var browser = files.Remote;
                 if (browser.Settled && StringComparer.Ordinal.Equals(browser.Path, plan.DestinationDirectory) &&
                     browser.Draft == browser.Path && !files.Working)

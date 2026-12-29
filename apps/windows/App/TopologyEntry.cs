@@ -107,7 +107,7 @@ public sealed partial class MainWindow
         if (action == TopologyAction.Terminal)
         {
             if (!binding.Routable) return "主机的跳板或代理配置无效。";
-            var existing = Panes.Where(pane => pane.IsLocal && pane.CanReturn && pane.Source == source &&
+            var existing = Panes.Where(pane => pane.IsLocal && pane.Host != null && pane.CanReturn && pane.Source == source &&
                 (pane.TopologyRoute is { } previous ? binding.Matches(previous) :
                     binding.Profiles.Length == 1 && binding.Proxies.Length == 0 &&
                     binding.Matches(new TopologyHostBinding([pane.Host], [], true))))

@@ -139,7 +139,7 @@ public sealed partial class MainWindow
         Dictionary<int, DirectoryMergeChoice> choices, string action)
     {
         var content = new StackPanel { Spacing = 8 };
-        string summary = $"{action} · {tab.Label} · {tab.Host.Address}\n源 · {plan.Source}\n目标 · {plan.Destination}\n" +
+        string summary = $"{action} · {tab.Label} · {tab.Address}\n源 · {plan.Source}\n目标 · {plan.Destination}\n" +
             $"{plan.Rows.Count} 项 · {plan.Rows.Count(row => row.Conflict)} 冲突 · 冲突默认跳过";
         var header = new TextBlock { Text = summary, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         AutomationProperties.SetAutomationId(header, "FileMergeSummary");

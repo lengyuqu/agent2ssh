@@ -24,6 +24,8 @@
     <Compile Include="../Daemon/*.cs" LinkBase="Daemon" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
     <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
+    <!-- The daemon loads this pair from tools/. Keep it out of the UI runtime. -->
+    <PackageReference Include="Microsoft.Windows.Console.ConPTY" Version="[1.25.261218001]" ExcludeAssets="all" PrivateAssets="all" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
   <Import Project="../Terminal/Terminal.props" />

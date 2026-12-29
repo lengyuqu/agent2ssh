@@ -11,6 +11,12 @@
           "Microsoft.WindowsAppSDK.WinUI": "1.8.260204000"
         }
       },
+      "Microsoft.Windows.Console.ConPTY": {
+        "type": "Direct",
+        "requested": "[1.25.261218001, 1.25.261218001]",
+        "resolved": "1.25.261218001",
+        "contentHash": "ZOtNlNI67PJLPIS5YfLF8UE/7Hob/euYXG3MXVamzJgi0m4tll//MYWehVU3RLND9zMDeDXjHKZg0Rs5m7cl5g=="
+      },
       "Microsoft.WindowsAppSDK": {
         "type": "Direct",
         "requested": "[2.7.2, )",
@@ -163,6 +169,12 @@
         "dependencies": {
           "Microsoft.WindowsAppSDK.WinUI": "1.8.260204000"
         }
+      },
+      "Microsoft.Windows.Console.ConPTY": {
+        "type": "Direct",
+        "requested": "[1.25.261218001, 1.25.261218001]",
+        "resolved": "1.25.261218001",
+        "contentHash": "ZOtNlNI67PJLPIS5YfLF8UE/7Hob/euYXG3MXVamzJgi0m4tll//MYWehVU3RLND9zMDeDXjHKZg0Rs5m7cl5g=="
       },
       "Microsoft.Web.WebView2": {
         "type": "Transitive",

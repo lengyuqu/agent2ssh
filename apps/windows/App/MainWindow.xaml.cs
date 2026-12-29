@@ -54,6 +54,7 @@ public sealed partial class MainWindow : Window
         ManagementPageViewHost.Bind(this);
         ReviewSidebarViewHost.Bind(this);
         HostSidebarViewHost.Bind(this);
+        BindLocalShell();
         IndependentTransfer = PreviewIndependentTransferAsync;
         Active = this;
         ExtendsContentIntoTitleBar = true;

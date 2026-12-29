@@ -111,23 +111,19 @@ public sealed partial class MainWindow
     private void InsertSnippet(Snippet snippet, TerminalPane? expectedPane = null)
     {
         if (closed || composing || remotePage || currentPane is not { IsLocal: true, Session.Writable: true } tab) return;
-        if (expectedPane != null && expectedPane != tab)
+        if (tab.Source != client || expectedPane != null && expectedPane != tab)
         {
             ReportSnippet("插入前活动窗格已变化，请重新选择片段。");
             return;
         }
-        var target = tab.Session.Vt;
         FocusTerminal();
         if (!AcceptInput) return;
         CommitText();
-        var encoded = target.Paste(Encoding.UTF8.GetBytes(snippet.Command));
-        if (encoded == null)
+        if (tab != currentPane || !tab.Session.Insert(snippet.Command))
         {
             ReportSnippet($"终端拒绝了片段「{snippet.Name}」");
             return;
         }
-        Capture("片段", encoded);
-        if (remote == null) Echo(snippet.Command);
         ReportSnippet($"已插入「{snippet.Name}」，未回车");
     }
 
@@ -188,7 +184,7 @@ public sealed partial class MainWindow
             snippets.Length == 0 ? "暂无片段。新建一条即可在终端工具栏的「片段」中插入。" :
             query.Length == 0 ? $"{snippets.Length} 条片段" : $"{visible.Length} / {snippets.Length} 条匹配");
         SnippetInsertHint.Text = currentPane is { IsLocal: true, Session.Writable: true } pane
-            ? $"插入到「{pane.Host.Name}」的当前窗格，不会自动回车。"
+            ? $"插入到「{pane.Label}」的当前窗格，不会自动回车。"
             : "先打开一个 SSH 终端窗格，才能插入片段。";
     }
 

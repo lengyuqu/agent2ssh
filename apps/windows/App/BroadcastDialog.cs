@@ -34,7 +34,7 @@ public sealed partial class MainWindow
 
     private BroadcastChoice[] BroadcastChoices() => Panes
         .Where(pane => pane.IsLocal && pane.Source == client && pane.Session.Writable && pane.Session.Id is Guid)
-        .Select(pane => new BroadcastChoice(pane.Session.Id!.Value.ToString(), pane.Host.Name, pane.Label, pane))
+        .Select(pane => new BroadcastChoice(pane.Session.Id!.Value.ToString(), pane.Session.Alias, pane.Label, pane))
         .ToArray();
 
     private void OpenBroadcast(object sender, RoutedEventArgs e) => _ = BroadcastDialog();
@@ -93,7 +93,7 @@ public sealed partial class MainWindow
             {
                 var chosen = selected.SelectedItems.OfType<BroadcastChoice>().ToArray();
                 string text = command.Text;
-                ValidateBroadcast(text, chosen);
+                ValidateBroadcast(text, chosen, source);
                 int issued = ++generation;
                 previewButton.IsEnabled = false;
                 var answer = await source.PreviewBroadcast(text,
@@ -102,16 +102,19 @@ public sealed partial class MainWindow
                 // Discard an answer the user has already invalidated by editing the command or
                 // the target set while this request was in flight.
                 if (closed || issued != generation) return;
+                ValidateBroadcast(text, chosen, source);
+                if (!answer.Targets.Select(t => t.TerminalId).Order().SequenceEqual(chosen.Select(t => t.TerminalId).Order()))
+                    throw new InvalidOperationException("预览目标不匹配，请重新选择终端");
                 plan = answer;
                 plannedTargets = chosen;
                 plannedCommand = text;
-                preview.Text = DescribePreview(answer);
+                preview.Text = DescribePreview(answer, chosen);
                 // all_or_nothing means one refused target sends nothing anywhere. Sending that
                 // batch would be a guaranteed no-op, so the confirmation stays disabled and the
                 // user is told which target has to be fixed or removed first.
                 var refused = answer.Targets.Where(item => !item.Authorized).ToArray();
                 notice.Text = refused.Length > 0
-                    ? $"有 {refused.Length} 个目标未通过预检（{string.Join("、", refused.Select(item => item.Host))}），"
+                    ? $"有 {refused.Length} 个目标未通过预检（{string.Join("、", refused.Select(item => chosen.Single(c => c.TerminalId == item.TerminalId).Label))}），"
                       + "整批会被拒绝且不会向任何终端发送。请取消勾选这些目标或修正后再预览。"
                     : answer.RequiresApproval ? "整批需要审批，确认后会等待审批结果" : "可以广播";
                 confirm.IsEnabled = refused.Length == 0;
@@ -134,15 +137,17 @@ public sealed partial class MainWindow
                     !chosen.Select(item => item.TerminalId).OrderBy(id => id)
                         .SequenceEqual(plannedTargets.Select(item => item.TerminalId).OrderBy(id => id)))
                     throw new InvalidOperationException("命令或目标与预览时不同，请重新预览");
-                ValidateBroadcast(command.Text, chosen);
+                ValidateBroadcast(command.Text, chosen, source);
                 confirm.IsEnabled = false;
                 var result = await source.Broadcast(command.Text,
                     chosen.Select(item => new BroadcastTarget(item.TerminalId, item.Host)).ToArray(),
                     CancellationToken.None);
-                if (closed) return;
-                preview.Text = DescribePreview(plan) + "\n\n" + DescribeResult(result, plannedTargets);
+                if (closed || client != source) return;
+                if (!result.Targets.Select(t => t.TerminalId).Order().SequenceEqual(plannedTargets.Select(t => t.TerminalId).Order()))
+                    throw new InvalidOperationException("返回的终端标识与预览不一致，结果待核对，请勿重发");
+                preview.Text = DescribePreview(plan, plannedTargets) + "\n\n" + DescribeResult(result, plannedTargets);
                 notice.Text = result.Sent > 0
-                    ? $"已入队 {result.Sent} 个终端（入队不等于远端执行完成）"
+                    ? $"已入队 {result.Sent} 个终端（入队不等于执行完成）"
                     : "没有任何终端收到命令";
                 HostManagementNotice.Text = notice.Text;
                 // The preview is spent: sending again would need a fresh preview, so the
@@ -188,8 +193,12 @@ public sealed partial class MainWindow
     }
 
     /// <summary>The daemon's own request rules, checked here so the failure names the field.</summary>
-    private static void ValidateBroadcast(string command, BroadcastChoice[] chosen)
+    private void ValidateBroadcast(string command, BroadcastChoice[] chosen, DaemonClient source)
     {
+        if (client != source || chosen.Any(c => c.Pane.Source != source || !Panes.Contains(c.Pane) ||
+            !c.Pane.Session.Writable || c.TerminalId != c.Pane.Session.Id?.ToString() ||
+            c.Pane.IsShell && c.Pane.Session.Instance != source.DiscoveryInstanceId))
+            throw new InvalidOperationException("原终端或服务已失效，请重新选择目标");
         if (command.Length == 0) throw new ArgumentException("请输入要广播的命令");
         if (command.Any(char.IsControl)) throw new ArgumentException("命令不能包含换行或控制字符");
         if (chosen.Length < 2) throw new ArgumentException("至少选择两个终端");
@@ -198,13 +207,13 @@ public sealed partial class MainWindow
             throw new ArgumentException("目标中有重复的终端");
     }
 
-    private static string DescribePreview(BroadcastResult plan)
+    private static string DescribePreview(BroadcastResult plan, BroadcastChoice[] choices)
     {
         var text = new StringBuilder();
         text.AppendLine($"整体风险 · {RiskLabel(plan.OverallRisk)}" +
             (plan.RequiresApproval ? " · 整批需要审批" : ""));
         foreach (var target in plan.Targets)
-            text.AppendLine($"· {target.Host} · {RiskLabel(target.RiskLevel)}" +
+            text.AppendLine($"· {choices.Single(c => c.TerminalId == target.TerminalId).Label} · {RiskLabel(target.RiskLevel)}" +
                 (target.Authorized ? "" : " · 未通过预检") +
                 (target.RequiresApproval ? " · 需审批" : "") +
                 (target.MatchedPolicy == null ? "" : $" · {target.MatchedPolicy}"));

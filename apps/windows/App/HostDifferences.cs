@@ -68,7 +68,7 @@ public sealed partial class MainWindow
     private string TabTitle(TerminalTabGroup group, TerminalPane activePane, int count)
     {
         string title = tabNames.TryGetValue(group, out var named) && named.Length > 0
-            ? $"{activePane.SourceLabel} · {named}" : activePane.Label;
+            ? $"{(activePane.IsShell ? activePane.TargetLabel : activePane.SourceLabel)} · {named}" : activePane.Label;
         if (count > 1) title += $" · {count} 格";
         if (activePane.Session.State == PtyState.Closed) title += "（已关闭）";
         return title;

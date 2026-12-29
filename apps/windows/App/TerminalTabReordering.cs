@@ -84,6 +84,16 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(rename, "TabContextRename");
         rename.Click += RenameTabFromMenu;
         menu.Items.Add(rename);
+        var replay = new MenuFlyoutItem { Text = "回放当前窗格录屏…" };
+        AutomationProperties.SetAutomationId(replay, "ReplayTerminalRecording");
+        TerminalPane? recorded = null;
+        menu.Opening += (_, _) =>
+        {
+            recorded = group.Active;
+            replay.IsEnabled = recorded.IsLocal && recorded.Source == client && recorded.Session.RecordingId != null;
+        };
+        replay.Click += (_, _) => { if (recorded == group.Active) ReplayPane(recorded); };
+        menu.Items.Add(replay);
         menu.Items.Add(new MenuFlyoutSeparator());
         TerminalTabIntent? intent = null;
         menu.Opening += (_, _) => intent = CaptureTerminalTabMove(group);
