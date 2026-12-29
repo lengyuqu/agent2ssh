@@ -456,7 +456,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             let focused = window?.isKeyWindow == true && window?.firstResponder === self
-            ConsoleMenuWindowFocus.shared.updateZoomAvailability()
+            ConsoleMenuWindowFocus.shared.updateTerminalAvailability()
             if focused != reportedFocus {
                 reportedFocus = focused
                 let report = terminal.focusReport(focused: focused)
@@ -877,14 +877,14 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         if keyEvent != nil { interpretingComposition = true }
         preedit = attributed(string)
         preeditSelection = selectedRange
-        ConsoleMenuWindowFocus.shared.updateZoomAvailability()
+        ConsoleMenuWindowFocus.shared.updateTerminalAvailability()
         refresh()
     }
 
     func unmarkText() {
         preedit = NSAttributedString(string: "")
         preeditSelection = NSRange(location: 0, length: 0)
-        ConsoleMenuWindowFocus.shared.updateZoomAvailability()
+        ConsoleMenuWindowFocus.shared.updateTerminalAvailability()
         refresh()
     }
 

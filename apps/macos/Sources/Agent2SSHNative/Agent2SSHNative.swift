@@ -37,6 +37,7 @@ final class AppLifecycle: NSObject, NSApplicationDelegate {
     let workspace = Workspace()
     let preferences = LifecyclePreferences()
     private let exit = ExitProtection()
+    var isExitInProgress: Bool { exit.busy }
     private let systemConnectionMonitor = SystemConnectionMonitor()
     private var instance: ProfileInstance?
     private var statusItem: LifecycleStatusItem?
@@ -796,10 +797,9 @@ struct MainWindow: View {
                     host: workspace.selected ?? workspace.hosts.first?.name ?? "")
             },
             snippetNames: workspace.snippets.snippets.map(\.name),
-            canInsertSnippet: workspace.available && workspace.snippets.supported
-                && page == .terminal && workspace.tabs.displayed
-                && snippetTarget?.isAttached == true && snippetTarget?.visible == true
-                && snippetTarget?.view.holdsFirstResponder == true && snippetTarget?.view.isComposing == false,
+            snippetTarget: snippetTarget,
+            allowsSnippets: workspace.available && workspace.snippets.supported
+                && page == .terminal && workspace.tabs.displayed,
             insertSnippet: { name in
                 guard let snippetTarget, workspace.terminal === snippetTarget,
                       let snippet = workspace.snippets.snippets.first(where: { $0.name == name })

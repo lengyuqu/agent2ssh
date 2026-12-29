@@ -24,7 +24,14 @@ struct ConsoleActions {
     let showTunnels: () -> Void
     let newTunnel: () -> Void
     let snippetNames: [String]
-    let canInsertSnippet: Bool
+    let snippetTarget: TerminalSession?
+    let allowsSnippets: Bool
+    var canInsertSnippet: Bool {
+        guard allowsSnippets, let snippetTarget, snippetTarget === workspace.terminal,
+              snippetTarget.visible, snippetTarget.isAttached else { return false }
+        let focus = ConsoleMenuWindowFocus.shared
+        return focus.terminalInputAvailable && focus.focusedTerminal === snippetTarget.view
+    }
     let insertSnippet: (String) -> Void
     let showSnippets: () -> Void
     let openExecution: () -> Void
@@ -85,17 +92,17 @@ final class ConsoleMenuWindowFocus: NSObject {
 
     // A text field can become first responder without changing the key window.
     // Never retain a terminal view in the application's long-lived menu.
-    private(set) var zoomAvailable = false
+    private(set) var terminalInputAvailable = false
 
-    var zoomTarget: TerminalInputView? {
+    var focusedTerminal: TerminalInputView? {
         guard let input = NSApp.keyWindow?.firstResponder as? TerminalInputView,
               input.canZoomTerminal else { return nil }
         return input
     }
 
-    func updateZoomAvailability() {
-        let enabled = zoomTarget != nil
-        if zoomAvailable != enabled { zoomAvailable = enabled }
+    func updateTerminalAvailability() {
+        let enabled = focusedTerminal != nil
+        if terminalInputAvailable != enabled { terminalInputAvailable = enabled }
     }
 
     var keyWindow: NSWindow? {
@@ -199,17 +206,17 @@ struct ConsoleCommands: Commands {
             }
             Divider()
             Group {
-                Button(L("放大终端文字")) { ConsoleMenuWindowFocus.shared.zoomTarget?.zoomTerminal(.increase) }
+                Button(L("放大终端文字")) { ConsoleMenuWindowFocus.shared.focusedTerminal?.zoomTerminal(.increase) }
                     .keyboardShortcut("=")
                     .accessibilityIdentifier("menu-terminal-zoom-in")
-                Button(L("缩小终端文字")) { ConsoleMenuWindowFocus.shared.zoomTarget?.zoomTerminal(.decrease) }
+                Button(L("缩小终端文字")) { ConsoleMenuWindowFocus.shared.focusedTerminal?.zoomTerminal(.decrease) }
                     .keyboardShortcut("-")
                     .accessibilityIdentifier("menu-terminal-zoom-out")
-                Button(L("恢复默认终端字号")) { ConsoleMenuWindowFocus.shared.zoomTarget?.zoomTerminal(.reset) }
+                Button(L("恢复默认终端字号")) { ConsoleMenuWindowFocus.shared.focusedTerminal?.zoomTerminal(.reset) }
                     .keyboardShortcut("0")
                     .accessibilityIdentifier("menu-terminal-zoom-reset")
             }
-            .disabled(!ConsoleMenuWindowFocus.shared.zoomAvailable)
+            .disabled(!ConsoleMenuWindowFocus.shared.terminalInputAvailable)
             Divider()
             Button(L("向右分屏")) { actions?.split(.right) }
                 .keyboardShortcut("d")
@@ -284,9 +291,10 @@ struct ConsoleCommands: Commands {
             .accessibilityIdentifier("menu-independent-files")
             Button(L("Base64 文件…")) { actions?.openBinaryFile() }
                 .disabled(!isAvailable(.binaryFiles))
+                .accessibilityIdentifier("menu-open-binary-file")
             Button(L("有序文件批处理…")) { actions?.openOrderedSFTPBatch() }
                 .disabled(!isAvailable(.orderedSFTP))
-                .accessibilityIdentifier("menu-open-binary-file")
+                .accessibilityIdentifier("menu-open-ordered-sftp")
             Divider()
             Button(L("执行命令…")) { actions?.openExecution() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
