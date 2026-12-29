@@ -349,3 +349,178 @@ fn raw_terminal_keeps_alternate_screen_and_non_utf8_bytes_intact() {
     }
     assert_eq!(output, [bytes.as_slice(), b"\x1b[?1049l"].concat());
 }
+
+fn launch(shell: &str, cwd: &Path, prelude: &str) -> platform::InteractiveLaunch {
+    let dir = cwd.to_str().unwrap();
+    platform::InteractiveLaunch {
+        host: "local:project".into(),
+        program: Path::new("/bin").join(shell),
+        args: vec![],
+        cwd: cwd.to_owned(),
+        env: vec![
+            ("HOME".into(), dir.into()),
+            ("ZDOTDIR".into(), dir.into()),
+            ("ENV".into(), format!("{dir}/.shrc")),
+            ("L2_B_VARIABLE".into(), "private-fixture".into()),
+        ],
+        prelude: Some(prelude.into()),
+        shell: shell.into(),
+    }
+}
+
+fn named(launch: platform::InteractiveLaunch) -> Shell {
+    let (tx, rx) = platform::spawn_interactive(launch, 103, 27);
+    Shell { tx, rx }
+}
+
+fn connected(sh: &Shell) {
+    match sh.rx.recv_timeout(TIMEOUT).unwrap() {
+        TerminalEvent::Connected(info) => assert_eq!(info.host, "local:project"),
+        event => panic!("expected successful initialization, got {event:?}"),
+    }
+}
+
+fn posix_shells() -> impl Iterator<Item = &'static str> {
+    ["zsh", "bash", "sh"].into_iter().filter(|shell| {
+        if Path::new("/bin").join(shell).is_file() {
+            return true;
+        }
+        assert!(!cfg!(target_os = "macos"), "missing required {shell}");
+        eprintln!("skipping missing /bin/{shell}");
+        false
+    })
+}
+
+#[test]
+fn named_prelude_runs_once_in_each_interactive_shell_after_its_profile() {
+    let cwd = std::env::current_dir().unwrap();
+    let value = std::env::var_os("L2_B_VARIABLE");
+    for shell in posix_shells() {
+        let dir = tempfile::Builder::new()
+            .prefix("中文 cwd ' ")
+            .tempdir()
+            .unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("子 目录")).unwrap();
+        std::fs::write(
+            root.join(format!(".{shell}rc")),
+            "export PROFILE_SEEN=yes\n",
+        )
+        .unwrap();
+        let marker = root.join("count");
+        let prelude = r#"test "$PROFILE_SEEN" = yes && test "$L2_B_VARIABLE" = private-fixture || exit 1; echo $$ >> count; echo "$L2_B_VARIABLE"; echo hidden-stderr >&2; export SETUP_PID=$$; cd '子 目录'; from_setup() { printf 'KEEP:%s:%s:%s:%s:%s!\n' "$$" "$SETUP_PID" "$TERM" "$PWD" "$(stty size)"; }"#;
+        for count in 1..=2 {
+            let sh = named(launch(shell, root, prelude));
+            connected(&sh);
+            sh.send("from_setup\n");
+            let out = sh.until("27 103!");
+            let lines = std::fs::read_to_string(&marker).unwrap();
+            let pid = lines.lines().last().unwrap();
+            assert_eq!(lines.lines().count(), count);
+            assert!(
+                out.contains(&format!("KEEP:{pid}:{pid}:xterm-256color:")),
+                "{shell}: {out:?}"
+            );
+            assert!(
+                out.contains("中文 cwd ' ") && out.contains("/子 目录:"),
+                "{shell}: {out:?}"
+            );
+            for hidden in [
+                "private-fixture",
+                "hidden-stderr",
+                "export SETUP_PID",
+                "a2ssh-",
+                "\x1e",
+                "\x1f",
+            ] {
+                assert!(!out.contains(hidden), "setup leaked on {shell}");
+            }
+            sh.send("printf 'FINAL:%s!\\n' tail; exit\n");
+            sh.until("FINAL:tail!");
+            closed(sh.rx);
+            assert_gone(pid.parse().unwrap());
+        }
+    }
+    assert_eq!(std::env::current_dir().unwrap(), cwd);
+    assert_eq!(std::env::var_os("L2_B_VARIABLE"), value);
+}
+
+fn init_failed(rx: Receiver<TerminalEvent>, reason: &str) {
+    match rx.recv_timeout(TIMEOUT).unwrap() {
+        TerminalEvent::Error(error) => {
+            assert!(error.contains(reason), "{error}");
+            assert!(!error.contains("private-fixture"));
+        }
+        event => panic!("unexpected startup event {event:?}"),
+    }
+    closed(rx);
+}
+
+#[test]
+fn failed_or_exited_setup_never_connects_or_discloses_output() {
+    for shell in posix_shells() {
+        for failure in ["false", "false; echo continued", "exit 0", "echo '"] {
+            let dir = tempfile::tempdir().unwrap();
+            let sh = named(launch(
+                shell,
+                dir.path(),
+                &format!("echo private-fixture; {failure}"),
+            ));
+            init_failed(sh.rx, "initialization");
+        }
+    }
+}
+
+fn blocked_setup(root: &Path) -> (Shell, libc::pid_t, libc::pid_t) {
+    let sh = named(launch(
+        "sh",
+        root,
+        "echo private-fixture; sleep 30 & echo $$ $! > children; wait",
+    ));
+    let until = Instant::now() + TIMEOUT;
+    loop {
+        if let Ok(s) = std::fs::read_to_string(root.join("children")) {
+            let ids: Vec<_> = s.split_whitespace().map(|s| s.parse().unwrap()).collect();
+            if ids.len() == 2 {
+                return (sh, ids[0], ids[1]);
+            }
+        }
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn setup_timeout_reaps_the_session_without_connecting() {
+    let dir = tempfile::tempdir().unwrap();
+    let (sh, leader, job) = blocked_setup(dir.path());
+    init_failed(sh.rx, "timed out");
+    assert_gone(leader);
+    assert_gone(job);
+}
+
+#[test]
+fn setup_cancellation_rejects_early_writes_and_reaps_children() {
+    for close in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (sh, leader, job) = blocked_setup(dir.path());
+        let (ack, mut result) = tokio::sync::oneshot::channel();
+        sh.tx
+            .send(TerminalCommand::InputWithAck(
+                b"touch raced\n".to_vec(),
+                ack,
+            ))
+            .unwrap();
+        let start = Instant::now();
+        if close {
+            sh.tx.send(TerminalCommand::Close).unwrap();
+        }
+        drop(sh.tx);
+        closed(sh.rx);
+        assert!(result.try_recv().unwrap().is_err());
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(!dir.path().join("raced").exists());
+        assert_gone(leader);
+        assert_gone(job);
+    }
+}
