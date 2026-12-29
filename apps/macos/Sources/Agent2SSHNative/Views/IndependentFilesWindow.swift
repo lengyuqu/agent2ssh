@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor @Observable
 final class IndependentFilesWindow: NSObject, NSWindowDelegate {
     @ObservationIgnored private var window: NSWindow?
+    @ObservationIgnored private var placement: AuxiliaryWindowPlacement?
     @ObservationIgnored private var left: IndependentFilePaneModel?
     @ObservationIgnored private var right: IndependentFilePaneModel?
     private(set) var targetError: String?
@@ -257,7 +258,7 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         window.contentView = NSHostingView(rootView: BrowserContent(workspace: workspace, left: left, right: right).nativeAppTheme())
         window.delegate = self
         self.window = window
-        window.center()
+        placement = AuxiliaryWindowPlacement(window: window, kind: .files)
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -329,7 +330,12 @@ final class IndependentFilesWindow: NSObject, NSWindowDelegate {
         return true
     }
 
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { placement?.finishFullScreenTransition() }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { placement?.finishFullScreenTransition() }
+
     func windowWillClose(_ notification: Notification) {
+        placement?.close()
+        placement = nil
         if let pane = editorPane { invalidateEditorLink(paneID: pane) }
         dismiss()
         completedLocation = nil

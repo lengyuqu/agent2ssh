@@ -124,6 +124,7 @@ final class ExecutionWindowController: NSWindowController, NSWindowDelegate {
     let workspace: Workspace
     let model: ExecutionModel
     weak var coordinator: ExecutionCoordinator?
+    private let placement: AuxiliaryWindowPlacement
 
     init(workspace: Workspace, model: ExecutionModel, coordinator: ExecutionCoordinator) {
         self.workspace = workspace
@@ -138,12 +139,13 @@ final class ExecutionWindowController: NSWindowController, NSWindowDelegate {
         window.title = workspace.remoteServiceName.map { L("执行命令 · \($0)") } ?? L("执行命令 — Agent2SSH")
         window.minSize = NSSize(width: 980, height: 640)
         window.isReleasedWhenClosed = false
-        window.center()
         let host = NSHostingView(rootView: ExecutionWindow(workspace: workspace, model: model,
                                                            coordinator: coordinator).nativeAppTheme())
         host.frame = NSRect(x: 0, y: 0, width: 1180, height: 760)
         window.contentView = host
+        placement = AuxiliaryWindowPlacement(window: window, kind: .execution)
         super.init(window: window)
+        shouldCascadeWindows = false
         window.delegate = self
         NotificationCenter.default.addObserver(self, selector: #selector(appearanceChanged),
                                                name: .appearancePreferencesChanged, object: nil)
@@ -157,7 +159,11 @@ final class ExecutionWindowController: NSWindowController, NSWindowDelegate {
         window?.title = workspace.remoteServiceName.map { L("执行命令 · \($0)") } ?? L("执行命令 — Agent2SSH")
     }
 
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { placement.finishFullScreenTransition() }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { placement.finishFullScreenTransition() }
+
     func windowWillClose(_ notification: Notification) {
+        placement.close()
         if let coordinator {
             coordinator.executionWindowClosed(self)
         } else {
