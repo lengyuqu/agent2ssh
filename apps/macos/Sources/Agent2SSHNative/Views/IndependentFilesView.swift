@@ -194,6 +194,7 @@ private struct IndependentFilePane: View {
     @State private var pending: IndependentFilePaneModel.PendingChange?
     @State private var name = ""
     @State private var directoryChoice: IndependentRemoteDirectoryPicker.Target?
+    @State private var finderFeedback: IndependentFileFinderSelection.Feedback?
     private enum Field: Hashable { case path, filter }
     @FocusState private var focusedField: Field?
 
@@ -212,6 +213,12 @@ private struct IndependentFilePane: View {
                 }
                 filters
                 fileActions
+                if let finderFeedback {
+                    Text(finderFeedback.message)
+                        .font(.caption)
+                        .foregroundStyle(finderFeedback.failed ? Color.orange : Color.secondary)
+                        .accessibilityIdentifier(id + "-finder-feedback")
+                }
                 if !model.appendedFiles.isEmpty { appendedFiles }
                 if let problem = model.error {
                     Text(problem).font(.caption).foregroundStyle(.red)
@@ -246,6 +253,8 @@ private struct IndependentFilePane: View {
             directoryChoice = nil
         }
         .onChange(of: model.permissionTarget) { _, _ in model.permissions.invalidate(ifChanged: model) }
+        .onChange(of: model.currentLocation) { _, _ in finderFeedback = nil }
+        .onChange(of: browser.selection) { _, _ in finderFeedback = nil }
         .onDisappear(perform: model.dismiss)
         .sheet(item: $pending) { change in confirmation(change) }
         .sheet(isPresented: Binding(get: { model.permissions.presented },
@@ -422,9 +431,28 @@ private struct IndependentFilePane: View {
                 newFolder
             }
             Spacer(minLength: 0)
+            if model.choice == .local { showInFinder }
             moreActions(selectionCount: selected.count)
         }
         .controlSize(.small)
+    }
+
+    private var showInFinder: some View {
+        let title = L("在 Finder 中显示")
+        let location = model.currentLocation
+        return Button(title, systemImage: "folder") {
+            guard model.currentLocation == location else {
+                finderFeedback = .selectionChanged
+                return
+            }
+            let selection = IndependentFileFinderSelection(pane: model, location: location, entries: model.selectedEntries)
+            finderFeedback = selection?.reveal(in: model)
+        }
+        .labelStyle(.iconOnly)
+        .disabled(model.busy || model.selectedEntries.isEmpty || IndependentFileFinderSelection.editorHasPriority(in: model))
+        .help(title + " (⌘R)")
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(id + "-show-in-finder")
     }
 
     private var newFolder: some View {
@@ -477,7 +505,8 @@ private struct IndependentFilePane: View {
     private var listing: some View {
         let entries = model.visibleEntries
         return IndependentFileTable(model: model, other: other, drag: drag, id: id,
-                                    entries: entries, selection: browser.selection, location: model.currentLocation, copyTitle: copyTitle)
+                                    entries: entries, selection: browser.selection, location: model.currentLocation,
+                                    copyTitle: copyTitle, finderFeedback: { finderFeedback = $0 })
             .overlay {
                 if entries.isEmpty, let empty = model.emptyListing {
                     VStack(spacing: 6) {
