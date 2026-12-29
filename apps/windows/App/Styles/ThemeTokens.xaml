@@ -1,0 +1,110 @@
+<ResourceDictionary
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!--
+        Mutable semantic SolidColorBrush tokens updated in-place by UiTheme.ApplyAppearance().
+        Merged first in App.xaml so every template, style, and view shares the exact same brush
+        instances and responds immediately to Light / Dark / System / Named theme switches.
+    -->
+
+    <!-- Surfaces -->
+    <SolidColorBrush x:Key="Canvas0Brush" Color="#090D15" />
+    <SolidColorBrush x:Key="Canvas0MicaBrush" Color="#38080D16" />
+    <SolidColorBrush x:Key="Canvas1Brush" Color="#D90D121C" />
+    <SolidColorBrush x:Key="Canvas2Brush" Color="#0DFFFFFF" />
+    <SolidColorBrush x:Key="Canvas3Brush" Color="#14FFFFFF" />
+    <SolidColorBrush x:Key="CanvasHoverBrush" Color="#1EFFFFFF" />
+    <SolidColorBrush x:Key="CanvasPressedBrush" Color="#0EFFFFFF" />
+    <SolidColorBrush x:Key="SidebarBrush" Color="#EB0C111B" />
+    <SolidColorBrush x:Key="TabStripBrush" Color="#38080D16" />
+    <SolidColorBrush x:Key="ToolbarBrush" Color="#CC0F1521" />
+    <SolidColorBrush x:Key="FootBarBrush" Color="#CC080C14" />
+    <SolidColorBrush x:Key="TerminalCanvasBrush" Color="#FF0E1115" />
+    <SolidColorBrush x:Key="SurfaceOverlayBrush" Color="#F410151F" />
+
+    <!-- Settings Surfaces -->
+    <SolidColorBrush x:Key="SettingsSidebarSurfaceBrush" Color="#38080D16" />
+    <SolidColorBrush x:Key="SettingsCanvasBrush" Color="#D90D121C" />
+    <SolidColorBrush x:Key="SettingsCardBrush" Color="#0DFFFFFF" />
+    <SolidColorBrush x:Key="SettingsCardHoverBrush" Color="#14FFFFFF" />
+    <SolidColorBrush x:Key="SettingsCardBorderBrush" Color="#14FFFFFF" />
+    <SolidColorBrush x:Key="SettingsCardTopHighlightBrush" Color="#1FFFFFFF" />
+    <SolidColorBrush x:Key="SettingsInsetSurfaceBrush" Color="#3B05080F" />
+    <SolidColorBrush x:Key="SettingsDividerBrush" Color="#10FFFFFF" />
+    <SolidColorBrush x:Key="SettingsRowSelectedBrush" Color="#1EFFFFFF" />
+    <SolidColorBrush x:Key="SettingsBadgeBgBrush" Color="#12FFFFFF" />
+    <SolidColorBrush x:Key="SettingsBadgeBorderBrush" Color="#18FFFFFF" />
+    <SolidColorBrush x:Key="SettingsNavActiveBgBrush" Color="#20FFFFFF" />
+    <SolidColorBrush x:Key="SettingsNavHoverBgBrush" Color="#12FFFFFF" />
+    <SolidColorBrush x:Key="SettingsSubHeaderBgBrush" Color="#06FFFFFF" />
+    <SolidColorBrush x:Key="SettingsSubFooterBgBrush" Color="#05FFFFFF" />
+
+    <!-- Controls & Inputs -->
+    <SolidColorBrush x:Key="ControlFillBrush" Color="#12FFFFFF" />
+    <SolidColorBrush x:Key="ControlHoverBrush" Color="#1CFFFFFF" />
+    <SolidColorBrush x:Key="ControlPressedBrush" Color="#0CFFFFFF" />
+    <SolidColorBrush x:Key="ControlBorderBrush" Color="#1AFFFFFF" />
+    <SolidColorBrush x:Key="ControlBorderHoverBrush" Color="#2AFFFFFF" />
+    <SolidColorBrush x:Key="ControlSubtleFillBrush" Color="#0DFFFFFF" />
+    <SolidColorBrush x:Key="ControlSubtleHoverBrush" Color="#18FFFFFF" />
+    <SolidColorBrush x:Key="InputBgBrush" Color="#3B05080F" />
+    <SolidColorBrush x:Key="InputHoverBrush" Color="#4D070B14" />
+    <SolidColorBrush x:Key="InputFocusBrush" Color="#5E080D16" />
+    <SolidColorBrush x:Key="FlyoutBgBrush" Color="#F7111622" />
+    <SolidColorBrush x:Key="FlyoutBorderBrush" Color="#24FFFFFF" />
+    <SolidColorBrush x:Key="KeycapBgBrush" Color="#12FFFFFF" />
+    <SolidColorBrush x:Key="KeycapBorderBrush" Color="#1AFFFFFF" />
+    <SolidColorBrush x:Key="OverlayScrimBrush" Color="#A004070D" />
+
+    <!-- Switch / CheckBox / Radio helpers -->
+    <SolidColorBrush x:Key="SwitchTrackOffBrush" Color="#1AFFFFFF" />
+    <SolidColorBrush x:Key="SwitchTrackOffHoverBrush" Color="#26FFFFFF" />
+    <SolidColorBrush x:Key="SwitchTrackOffBorderBrush" Color="#2CFFFFFF" />
+    <SolidColorBrush x:Key="SwitchKnobOffBrush" Color="#DCE5F0" />
+    <SolidColorBrush x:Key="SwitchKnobStrokeBrush" Color="#26000000" />
+    <SolidColorBrush x:Key="CheckBoxUncheckedBgBrush" Color="#2405080F" />
+    <SolidColorBrush x:Key="CheckBoxBorderBrush" Color="#32FFFFFF" />
+    <SolidColorBrush x:Key="CheckBoxBorderHoverBrush" Color="#52FFFFFF" />
+
+    <!-- Text -->
+    <SolidColorBrush x:Key="Text1Brush" Color="#F1F5F9" />
+    <SolidColorBrush x:Key="Text2Brush" Color="#94A3B8" />
+    <SolidColorBrush x:Key="Text3Brush" Color="#64748B" />
+    <SolidColorBrush x:Key="TextButtonBrush" Color="#B8C5D8" />
+    <SolidColorBrush x:Key="TextHoverBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="ActionInkBrush" Color="#FFFFFF" />
+
+    <!-- Accent -->
+    <SolidColorBrush x:Key="ActionBrush" Color="#2DD4BF" />
+    <SolidColorBrush x:Key="ActionFillBrush" Color="#14B8A6" />
+    <SolidColorBrush x:Key="ActionHoverBrush" Color="#1CCBB7" />
+    <SolidColorBrush x:Key="ActionPressedBrush" Color="#0F9F8F" />
+    <SolidColorBrush x:Key="ActionSubtleBrush" Color="#1F14B8A6" />
+    <SolidColorBrush x:Key="ActionSubtleHoverBrush" Color="#2E14B8A6" />
+    <SolidColorBrush x:Key="ActionBorderBrush" Color="#482DD4BF" />
+    <SolidColorBrush x:Key="ActionBorderHoverBrush" Color="#702DD4BF" />
+    <SolidColorBrush x:Key="ActionTextBrush" Color="#5EEAD4" />
+    <SolidColorBrush x:Key="ActionTextHoverBrush" Color="#99F6E4" />
+
+    <!-- Lines & Rows -->
+    <SolidColorBrush x:Key="LineBrush" Color="#12FFFFFF" />
+    <SolidColorBrush x:Key="EdgeBrush" Color="#1BFFFFFF" />
+    <SolidColorBrush x:Key="EdgeStrongBrush" Color="#2CFFFFFF" />
+    <SolidColorBrush x:Key="RowHoverBrush" Color="#0FFFFFFF" />
+    <SolidColorBrush x:Key="RowPressedBrush" Color="#16FFFFFF" />
+    <SolidColorBrush x:Key="RowSelectedBrush" Color="#1AFFFFFF" />
+    <SolidColorBrush x:Key="RowSelectedHoverBrush" Color="#22FFFFFF" />
+    <SolidColorBrush x:Key="RowSelectedPressedBrush" Color="#1EFFFFFF" />
+
+    <!-- Risk -->
+    <SolidColorBrush x:Key="RiskLowBrush" Color="#34D399" />
+    <SolidColorBrush x:Key="RiskMediumBrush" Color="#FFB224" />
+    <SolidColorBrush x:Key="RiskMediumBgBrush" Color="#1CFFB224" />
+    <SolidColorBrush x:Key="RiskMediumBorderBrush" Color="#48FFB224" />
+    <SolidColorBrush x:Key="RiskHighBrush" Color="#F25555" />
+    <SolidColorBrush x:Key="RiskHighBgBrush" Color="#1CF25555" />
+    <SolidColorBrush x:Key="RiskHighBorderBrush" Color="#40F25555" />
+    <SolidColorBrush x:Key="DangerTextBrush" Color="#FF9494" />
+    <SolidColorBrush x:Key="DangerTextHoverBrush" Color="#FFB8B8" />
+</ResourceDictionary>

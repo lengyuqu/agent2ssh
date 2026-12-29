@@ -144,7 +144,7 @@
                         <Button x:Name="ApprovalKeyboardList" x:FieldModifier="internal" Click="ApprovalKeyboardClick"
                                 GotFocus="ApprovalKeyboardFocused" PreviewKeyDown="ApprovalKeyboardKeyDown"
                                 Style="{StaticResource GhostButtonStyle}"
-                                Background="#09FFFFFF" BorderBrush="#14FFFFFF" BorderThickness="1"
+                                Background="{ThemeResource SettingsCardBrush}" BorderBrush="{ThemeResource SettingsCardBorderBrush}" BorderThickness="1"
                                 CornerRadius="8" Padding="10,7"
                                 HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                 AutomationProperties.AutomationId="ApprovalKeyboardList">

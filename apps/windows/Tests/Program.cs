@@ -9,6 +9,7 @@ try
     Replay.Verify();
     Interactions.Verify();
     LayoutTests.Verify();
+    AppearanceThemeTests.Verify();
     HostDirectoryTests.Verify();
     HostNavigationTests.Verify();
     HostFilesTests.Verify();

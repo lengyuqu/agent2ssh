@@ -5,83 +5,75 @@
 
     <views:HexToBrushConverter x:Key="HexToBrushConverter" />
 
-    <!-- ── Translucent Mica + White-Alpha Surface System ── -->
-    <SolidColorBrush x:Key="SettingsSidebarSurfaceBrush" Color="#38080D16" />
-    <SolidColorBrush x:Key="SettingsCanvasBrush" Color="#D90D121C" />
-    <SolidColorBrush x:Key="SettingsCardBrush" Color="#0DFFFFFF" />
-    <SolidColorBrush x:Key="SettingsCardHoverBrush" Color="#14FFFFFF" />
-    <SolidColorBrush x:Key="SettingsCardBorderBrush" Color="#14FFFFFF" />
-    <SolidColorBrush x:Key="SettingsCardTopHighlightBrush" Color="#1FFFFFFF" />
-    <SolidColorBrush x:Key="SettingsInsetSurfaceBrush" Color="#3B05080F" />
-    <SolidColorBrush x:Key="SettingsDividerBrush" Color="#10FFFFFF" />
-    <SolidColorBrush x:Key="SettingsRowSelectedBrush" Color="#1EFFFFFF" />
-    <SolidColorBrush x:Key="SettingsBadgeBgBrush" Color="#12FFFFFF" />
-    <SolidColorBrush x:Key="SettingsBadgeBorderBrush" Color="#18FFFFFF" />
+    <!--
+        Settings surface, button, segment, input, and list-row styles.
+        All brushes resolve through ThemeTokens.xaml so theme switches repaint live.
+    -->
 
     <!-- ── Frosted Cards & Sections ── -->
     <Style x:Key="SettingsCardStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource SettingsCardBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource SettingsCardBorderBrush}" />
+        <Setter Property="Background" Value="{ThemeResource SettingsCardBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource SettingsCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="10" />
         <Setter Property="Padding" Value="16,14" />
     </Style>
 
     <Style x:Key="SettingsGroupCardStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource SettingsCardBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource SettingsCardBorderBrush}" />
+        <Setter Property="Background" Value="{ThemeResource SettingsCardBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource SettingsCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="10" />
         <Setter Property="Padding" Value="0" />
     </Style>
 
     <Style x:Key="SettingsCardHeaderStyle" TargetType="Border">
-        <Setter Property="Background" Value="#06FFFFFF" />
-        <Setter Property="BorderBrush" Value="{StaticResource SettingsDividerBrush}" />
+        <Setter Property="Background" Value="{ThemeResource SettingsSubHeaderBgBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource SettingsDividerBrush}" />
         <Setter Property="BorderThickness" Value="0,0,0,1" />
         <Setter Property="Padding" Value="16,11" />
     </Style>
 
     <Style x:Key="SettingsCardFooterStyle" TargetType="Border">
-        <Setter Property="Background" Value="#05FFFFFF" />
-        <Setter Property="BorderBrush" Value="{StaticResource SettingsDividerBrush}" />
+        <Setter Property="Background" Value="{ThemeResource SettingsSubFooterBgBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource SettingsDividerBrush}" />
         <Setter Property="BorderThickness" Value="0,1,0,0" />
         <Setter Property="Padding" Value="16,11" />
     </Style>
 
     <Style x:Key="SettingsListContainerStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource SettingsInsetSurfaceBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource SettingsCardBorderBrush}" />
+        <Setter Property="Background" Value="{ThemeResource SettingsInsetSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource SettingsCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="4" />
     </Style>
 
     <Style x:Key="SettingsMonoContainerStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource SettingsInsetSurfaceBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource SettingsCardBorderBrush}" />
+        <Setter Property="Background" Value="{ThemeResource SettingsInsetSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource SettingsCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="12,10" />
     </Style>
 
     <Style x:Key="SettingsSegmentContainerStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource SettingsInsetSurfaceBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource SettingsCardBorderBrush}" />
+        <Setter Property="Background" Value="{ThemeResource SettingsInsetSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource SettingsCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="3" />
     </Style>
 
-    <!-- ── Scoped Frosted Buttons (replaces harsh navy & neon-black buttons in Settings) ── -->
+    <!-- ── Scoped Frosted Buttons ── -->
     <Style x:Key="SettingsPrimaryButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="#14B8A6" />
-        <Setter Property="BorderBrush" Value="#29FFFFFF" />
+        <Setter Property="Background" Value="{ThemeResource ActionFillBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource ActionBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="7" />
         <Setter Property="Padding" Value="13,5" />
         <Setter Property="MinHeight" Value="29" />
-        <Setter Property="Foreground" Value="#FFFFFF" />
+        <Setter Property="Foreground" Value="{ThemeResource ActionInkBrush}" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="FontWeight" Value="SemiBold" />
         <Setter Property="Template">
@@ -93,14 +85,14 @@
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#1CCBB7" />
-                                        <Setter Target="ContentPresenter.BorderBrush" Value="#38FFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource ActionHoverBrush}" />
+                                        <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource ActionBorderHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#1AA090" />
-                                        <Setter Target="ContentPresenter.BorderBrush" Value="#1EFFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource ActionPressedBrush}" />
+                                        <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource ActionBorderBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
@@ -130,13 +122,13 @@
     </Style>
 
     <Style x:Key="SettingsSecondaryButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="#14FFFFFF" />
-        <Setter Property="BorderBrush" Value="#1AFFFFFF" />
+        <Setter Property="Background" Value="{ThemeResource ControlFillBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="7" />
         <Setter Property="Padding" Value="12,5" />
         <Setter Property="MinHeight" Value="29" />
-        <Setter Property="Foreground" Value="#F1F5F9" />
+        <Setter Property="Foreground" Value="{ThemeResource Text1Brush}" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="Template">
@@ -148,15 +140,15 @@
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#1EFFFFFF" />
-                                        <Setter Target="ContentPresenter.BorderBrush" Value="#28FFFFFF" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource ControlHoverBrush}" />
+                                        <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource ControlBorderHoverBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#0EFFFFFF" />
-                                        <Setter Target="ContentPresenter.BorderBrush" Value="#16FFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource ControlPressedBrush}" />
+                                        <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
@@ -192,7 +184,7 @@
         <Setter Property="CornerRadius" Value="7" />
         <Setter Property="Padding" Value="9,4" />
         <Setter Property="MinHeight" Value="28" />
-        <Setter Property="Foreground" Value="#B8C5D8" />
+        <Setter Property="Foreground" Value="{ThemeResource TextButtonBrush}" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="Template">
             <Setter.Value>
@@ -203,14 +195,14 @@
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#12FFFFFF" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource ControlSubtleHoverBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#0AFFFFFF" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#F1F5F9" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource ControlPressedBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource Text1Brush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
@@ -240,13 +232,13 @@
     </Style>
 
     <Style x:Key="SettingsDangerButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="#1CF25555" />
-        <Setter Property="BorderBrush" Value="#40F25555" />
+        <Setter Property="Background" Value="{ThemeResource RiskHighBgBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource RiskHighBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="7" />
         <Setter Property="Padding" Value="11,5" />
         <Setter Property="MinHeight" Value="29" />
-        <Setter Property="Foreground" Value="#FF9494" />
+        <Setter Property="Foreground" Value="{ThemeResource DangerTextBrush}" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="Template">
@@ -258,16 +250,16 @@
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#30F25555" />
-                                        <Setter Target="ContentPresenter.BorderBrush" Value="#66F25555" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#FFB8B8" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource RiskHighBgBrush}" />
+                                        <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource RiskHighBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource DangerTextHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#3CF25555" />
-                                        <Setter Target="ContentPresenter.BorderBrush" Value="#75F25555" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#FFB8B8" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource RiskHighBgBrush}" />
+                                        <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource RiskHighBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource DangerTextHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
@@ -298,32 +290,32 @@
 
     <!-- ── Pills, Badges & Banners ── -->
     <Style x:Key="SettingsWarningBannerStyle" TargetType="Border">
-        <Setter Property="Background" Value="#1CFFB224" />
-        <Setter Property="BorderBrush" Value="#48FFB224" />
+        <Setter Property="Background" Value="{ThemeResource RiskMediumBgBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource RiskMediumBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="12,10" />
     </Style>
 
     <Style x:Key="SettingsStatusPillStyle" TargetType="Border">
-        <Setter Property="Background" Value="#10FFFFFF" />
-        <Setter Property="BorderBrush" Value="#18FFFFFF" />
+        <Setter Property="Background" Value="{ThemeResource ControlSubtleFillBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="99" />
         <Setter Property="Padding" Value="10,4" />
     </Style>
 
     <Style x:Key="SettingsBadgeStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource SettingsBadgeBgBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource SettingsBadgeBorderBrush}" />
+        <Setter Property="Background" Value="{ThemeResource SettingsBadgeBgBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource SettingsBadgeBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="99" />
         <Setter Property="Padding" Value="8,2" />
     </Style>
 
     <Style x:Key="SettingsKeycapStyle" TargetType="Border">
-        <Setter Property="Background" Value="{StaticResource SettingsInsetSurfaceBrush}" />
-        <Setter Property="BorderBrush" Value="#20FFFFFF" />
+        <Setter Property="Background" Value="{ThemeResource KeycapBgBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource KeycapBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="5" />
         <Setter Property="Padding" Value="7,2" />
@@ -332,11 +324,11 @@
     <Style x:Key="SettingsSectionTitleStyle" TargetType="TextBlock">
         <Setter Property="FontSize" Value="12" />
         <Setter Property="FontWeight" Value="SemiBold" />
-        <Setter Property="Foreground" Value="{StaticResource Text3Brush}" />
+        <Setter Property="Foreground" Value="{ThemeResource Text3Brush}" />
         <Setter Property="Margin" Value="6,2,0,7" />
     </Style>
 
-    <!-- ── Segmented Controls (macOS pill switcher) ── -->
+    <!-- ── Segmented Controls ── -->
     <Style x:Key="SettingsSegmentToggleStyle" TargetType="ToggleButton">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderBrush" Value="Transparent" />
@@ -344,7 +336,7 @@
         <Setter Property="CornerRadius" Value="6" />
         <Setter Property="Padding" Value="14,5" />
         <Setter Property="MinHeight" Value="29" />
-        <Setter Property="Foreground" Value="{StaticResource Text2Brush}" />
+        <Setter Property="Foreground" Value="{ThemeResource Text2Brush}" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -358,13 +350,13 @@
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#12FFFFFF" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#E6EDF5" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource SettingsNavHoverBgBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource Text1Brush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#0AFFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource ControlPressedBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
@@ -374,28 +366,28 @@
                                 </VisualState>
                                 <VisualState x:Name="Checked">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#20FFFFFF" />
-                                        <Setter Target="ContentPresenter.BorderBrush" Value="#24FFFFFF" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource SettingsNavActiveBgBrush}" />
+                                        <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource ControlBorderHoverBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="CheckedPointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#28FFFFFF" />
-                                        <Setter Target="ContentPresenter.BorderBrush" Value="#2EFFFFFF" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource SettingsNavActiveBgBrush}" />
+                                        <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource ControlBorderHoverBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="CheckedPressed">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#1AFFFFFF" />
-                                        <Setter Target="ContentPresenter.BorderBrush" Value="#22FFFFFF" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource SettingsRowSelectedBrush}" />
+                                        <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="CheckedDisabled">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#20FFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource SettingsNavActiveBgBrush}" />
                                         <Setter Target="ContentPresenter.Opacity" Value="0.6" />
                                     </VisualState.Setters>
                                 </VisualState>
@@ -428,7 +420,7 @@
         <Setter Property="CornerRadius" Value="6" />
         <Setter Property="Padding" Value="14,5" />
         <Setter Property="MinHeight" Value="29" />
-        <Setter Property="Foreground" Value="{StaticResource Text2Brush}" />
+        <Setter Property="Foreground" Value="{ThemeResource Text2Brush}" />
         <Setter Property="FontSize" Value="12.5" />
         <Setter Property="FontWeight" Value="Medium" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -442,21 +434,21 @@
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#12FFFFFF" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#E6EDF5" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource SettingsNavHoverBgBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource Text1Brush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#0AFFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource ControlPressedBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <!-- Active segment uses IsEnabled=False to prevent redundant re-clicks. -->
                                 <VisualState x:Name="Disabled">
                                     <VisualState.Setters>
-                                        <Setter Target="ContentPresenter.Background" Value="#20FFFFFF" />
-                                        <Setter Target="ContentPresenter.BorderBrush" Value="#24FFFFFF" />
-                                        <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF" />
+                                        <Setter Target="ContentPresenter.Background" Value="{ThemeResource SettingsNavActiveBgBrush}" />
+                                        <Setter Target="ContentPresenter.BorderBrush" Value="{ThemeResource ControlBorderHoverBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                             </VisualStateGroup>
@@ -482,15 +474,15 @@
 
     <!-- ── Underline-free Rounded Inputs & Search Box ── -->
     <Style x:Key="SettingsTextInputStyle" TargetType="TextBox">
-        <Setter Property="Background" Value="{StaticResource SettingsInsetSurfaceBrush}" />
-        <Setter Property="BorderBrush" Value="#18FFFFFF" />
+        <Setter Property="Background" Value="{ThemeResource InputBgBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource ControlBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="7" />
         <Setter Property="MinHeight" Value="32" />
         <Setter Property="Padding" Value="10,6" />
         <Setter Property="FontSize" Value="12.5" />
-        <Setter Property="Foreground" Value="{StaticResource Text1Brush}" />
-        <Setter Property="SelectionHighlightColor" Value="{StaticResource ActionBrush}" />
+        <Setter Property="Foreground" Value="{ThemeResource Text1Brush}" />
+        <Setter Property="SelectionHighlightColor" Value="{ThemeResource ActionBrush}" />
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="TextBox">
@@ -500,14 +492,14 @@
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="BorderElement.Background" Value="#4D070B14" />
-                                        <Setter Target="BorderElement.BorderBrush" Value="#26FFFFFF" />
+                                        <Setter Target="BorderElement.Background" Value="{ThemeResource InputHoverBrush}" />
+                                        <Setter Target="BorderElement.BorderBrush" Value="{ThemeResource ControlBorderHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Focused">
                                     <VisualState.Setters>
-                                        <Setter Target="BorderElement.Background" Value="#5E080D16" />
-                                        <Setter Target="BorderElement.BorderBrush" Value="#662DD4BF" />
+                                        <Setter Target="BorderElement.Background" Value="{ThemeResource InputFocusBrush}" />
+                                        <Setter Target="BorderElement.BorderBrush" Value="{ThemeResource ActionBorderHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Disabled">
@@ -538,7 +530,7 @@
                         <TextBlock x:Name="PlaceholderTextContentPresenter"
                                    Text="{TemplateBinding PlaceholderText}"
                                    Margin="{TemplateBinding Padding}"
-                                   Foreground="{StaticResource Text3Brush}"
+                                   Foreground="{ThemeResource Text3Brush}"
                                    FontSize="{TemplateBinding FontSize}"
                                    VerticalAlignment="Center"
                                    TextTrimming="CharacterEllipsis"
@@ -560,13 +552,13 @@
         <Setter Property="Padding" Value="30,6,28,6" />
     </Style>
 
-    <!-- ── Refined List Row (replaces default WinUI selection bar) ── -->
+    <!-- ── Refined List Row ── -->
     <Style x:Key="SettingsDataRowStyle" TargetType="ListViewItem">
         <Setter Property="MinHeight" Value="42" />
         <Setter Property="Padding" Value="10,7" />
         <Setter Property="Margin" Value="2,1" />
         <Setter Property="CornerRadius" Value="7" />
-        <Setter Property="Foreground" Value="{StaticResource Text1Brush}" />
+        <Setter Property="Foreground" Value="{ThemeResource Text1Brush}" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />
@@ -579,27 +571,27 @@
                                 <VisualState x:Name="Normal" />
                                 <VisualState x:Name="PointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="RowSurface.Background" Value="#0FFFFFFF" />
+                                        <Setter Target="RowSurface.Background" Value="{ThemeResource RowHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Pressed">
                                     <VisualState.Setters>
-                                        <Setter Target="RowSurface.Background" Value="#16FFFFFF" />
+                                        <Setter Target="RowSurface.Background" Value="{ThemeResource RowPressedBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Selected">
                                     <VisualState.Setters>
-                                        <Setter Target="RowSurface.Background" Value="#1AFFFFFF" />
+                                        <Setter Target="RowSurface.Background" Value="{ThemeResource RowSelectedBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="SelectedPointerOver">
                                     <VisualState.Setters>
-                                        <Setter Target="RowSurface.Background" Value="#22FFFFFF" />
+                                        <Setter Target="RowSurface.Background" Value="{ThemeResource RowSelectedHoverBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="SelectedPressed">
                                     <VisualState.Setters>
-                                        <Setter Target="RowSurface.Background" Value="#1EFFFFFF" />
+                                        <Setter Target="RowSurface.Background" Value="{ThemeResource RowSelectedPressedBrush}" />
                                     </VisualState.Setters>
                                 </VisualState>
                                 <VisualState x:Name="Disabled">

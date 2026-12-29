@@ -172,7 +172,7 @@
             </Grid>
             <StackPanel Grid.Row="3" x:Name="HostSingleBar" x:FieldModifier="internal" Spacing="6">
                 <Border x:Name="HostSelectionDetail" x:FieldModifier="internal"
-                        Background="#0BFFFFFF" BorderBrush="#14FFFFFF" BorderThickness="1"
+                        Background="{ThemeResource SettingsCardBrush}" BorderBrush="{ThemeResource SettingsCardBorderBrush}" BorderThickness="1"
                         CornerRadius="8" Padding="10,8"
                         Visibility="Collapsed" AutomationProperties.AutomationId="HostSelectionDetail">
                     <Grid ColumnSpacing="4">

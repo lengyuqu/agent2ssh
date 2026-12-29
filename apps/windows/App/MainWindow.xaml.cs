@@ -58,7 +58,9 @@ public sealed partial class MainWindow : Window
         Active = this;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
+        UiTheme.Initialize(DispatcherQueue);
         UiTheme.ApplyWindowChrome(this, customTitleBar: true);
+        UiTheme.ThemeChanged += OnThemeChanged;
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.PreferredMinimumWidth = 720;
@@ -126,6 +128,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             closed = true;
+            UiTheme.ThemeChanged -= OnThemeChanged;
             StopAutoBackup();
             finding?.Cancel();
             redraw.Stop();
@@ -171,6 +174,17 @@ public sealed partial class MainWindow : Window
 
     // Window resizes reflow the shell but never write a preference: a snapped or narrow
     // window is a temporary layout decision, not a user choice.
+    private void OnThemeChanged()
+    {
+        if (closed) return;
+        Root.Background = UiTheme.CurrentPalette.UseMicaBackdrop ? UiTheme.TransparentBrush : UiTheme.Canvas0Brush;
+        TerminalPage.Background = UiTheme.SharedBrush("TerminalCanvasBrush", UiTheme.ActiveTerminalPalette.Background);
+        LayoutHostSidebar();
+        RefreshVisiblePanes();
+        demoSurface.Preview.Invalidate();
+        RefreshAppearanceThemePreviews();
+    }
+
     private void OnShellResized()
     {
         ReflowWorkspaceOverlay();

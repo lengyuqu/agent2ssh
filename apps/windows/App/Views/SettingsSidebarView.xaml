@@ -10,7 +10,7 @@
             <Setter Property="Padding" Value="8,5,10,5"/>
             <Setter Property="Margin" Value="2,1"/>
             <Setter Property="CornerRadius" Value="7"/>
-            <Setter Property="Foreground" Value="#C8D3E3"/>
+            <Setter Property="Foreground" Value="{ThemeResource TextButtonBrush}"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="UseSystemFocusVisuals" Value="True"/>
@@ -23,32 +23,32 @@
                                     <VisualState x:Name="Normal"/>
                                     <VisualState x:Name="PointerOver">
                                         <VisualState.Setters>
-                                            <Setter Target="ItemSurface.Background" Value="#10FFFFFF"/>
-                                            <Setter Target="ContentPresenter.Foreground" Value="#F1F5F9"/>
+                                            <Setter Target="ItemSurface.Background" Value="{ThemeResource RowHoverBrush}"/>
+                                            <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource Text1Brush}"/>
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="Pressed">
                                         <VisualState.Setters>
-                                            <Setter Target="ItemSurface.Background" Value="#18FFFFFF"/>
-                                            <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF"/>
+                                            <Setter Target="ItemSurface.Background" Value="{ThemeResource RowPressedBrush}"/>
+                                            <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}"/>
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="Selected">
                                         <VisualState.Setters>
-                                            <Setter Target="ItemSurface.Background" Value="{StaticResource SettingsRowSelectedBrush}"/>
-                                            <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF"/>
+                                            <Setter Target="ItemSurface.Background" Value="{ThemeResource SettingsRowSelectedBrush}"/>
+                                            <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource Text1Brush}"/>
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="SelectedPointerOver">
                                         <VisualState.Setters>
-                                            <Setter Target="ItemSurface.Background" Value="#26FFFFFF"/>
-                                            <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF"/>
+                                            <Setter Target="ItemSurface.Background" Value="{ThemeResource RowSelectedHoverBrush}"/>
+                                            <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}"/>
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="SelectedPressed">
                                         <VisualState.Setters>
-                                            <Setter Target="ItemSurface.Background" Value="#22FFFFFF"/>
-                                            <Setter Target="ContentPresenter.Foreground" Value="#FFFFFF"/>
+                                            <Setter Target="ItemSurface.Background" Value="{ThemeResource RowSelectedBrush}"/>
+                                            <Setter Target="ContentPresenter.Foreground" Value="{ThemeResource TextHoverBrush}"/>
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="Disabled">

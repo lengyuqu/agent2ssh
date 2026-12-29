@@ -12,6 +12,7 @@
   <ItemGroup>
     <Compile Include="../Daemon/*.cs" LinkBase="Daemon" />
     <!-- The layout model is pure state: it must stay testable without a window. -->
+    <Compile Include="../App/AppearanceThemeModel.cs" LinkBase="App" />
     <Compile Include="../App/LayoutPreferences.cs" LinkBase="App" />
     <Compile Include="../App/FilePanelLayout.cs" LinkBase="App" />
     <Compile Include="../App/HostDirectoryView.cs" LinkBase="App" />

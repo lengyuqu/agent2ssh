@@ -22,8 +22,8 @@
                 </Grid.RowDefinitions>
                 <StackPanel Orientation="Horizontal" Spacing="9" Margin="14,0,12,0" VerticalAlignment="Center">
                     <Border Width="22" Height="22" CornerRadius="6"
-                            Background="#24FFFFFF"
-                            BorderBrush="#22FFFFFF" BorderThickness="1">
+                            Background="{ThemeResource ActionFillBrush}"
+                            BorderBrush="{ThemeResource ActionBorderBrush}" BorderThickness="1">
                         <FontIcon Glyph="&#xE713;" FontSize="11.5" Foreground="White"
                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
@@ -476,8 +476,8 @@
                                       IsExpanded="False"
                                       Style="{StaticResource SettingsExpanderStyle}">
                                 <StackPanel Margin="-14,-8,-14,-14">
-                                    <Border Padding="16,10" Background="#05FFFFFF"
-                                            BorderBrush="{StaticResource SettingsDividerBrush}" BorderThickness="0,0,0,1">
+                                    <Border Padding="16,10" Background="{ThemeResource SettingsSubFooterBgBrush}"
+                                            BorderBrush="{ThemeResource SettingsDividerBrush}" BorderThickness="0,0,0,1">
                                         <Grid ColumnSpacing="10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
@@ -903,7 +903,7 @@
                                                     </Grid.ColumnDefinitions>
                                                     <Border Width="10" Height="10" CornerRadius="5"
                                                             Background="{Binding SafeColorHex, Converter={StaticResource HexToBrushConverter}}"
-                                                            BorderBrush="#33FFFFFF" BorderThickness="1"
+                                                            BorderBrush="{ThemeResource EdgeBrush}" BorderThickness="1"
                                                             VerticalAlignment="Center"/>
                                                     <StackPanel Grid.Column="1" Spacing="1">
                                                         <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Medium"

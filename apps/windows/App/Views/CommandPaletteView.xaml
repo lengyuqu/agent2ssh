@@ -5,7 +5,7 @@
           Background="{StaticResource OverlayScrimBrush}" Visibility="Collapsed" TabFocusNavigation="Cycle"
           AutomationProperties.AutomationId="CommandPaletteOverlay" AutomationProperties.Name="命令面板">
         <Border Background="{StaticResource SurfaceOverlayBrush}"
-                BorderBrush="#24FFFFFF" BorderThickness="1"
+                BorderBrush="{ThemeResource FlyoutBorderBrush}" BorderThickness="1"
                 CornerRadius="14"
                 Width="640" MaxHeight="520" HorizontalAlignment="Center" VerticalAlignment="Top"
                 Margin="0,84,0,24">

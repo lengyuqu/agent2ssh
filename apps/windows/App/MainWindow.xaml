@@ -295,18 +295,18 @@
             <!-- Col 1: VS Code style Command Palette trigger pill (kept outside TitleRegion so SetTitleBar never swallows clicks) -->
             <Button Grid.Column="1" x:Name="TopPaletteButton" Click="OpenPaletteMenu"
                     VerticalAlignment="Center" Margin="6,0,6,0" Height="26" MinHeight="26" Padding="9,0"
-                    CornerRadius="7" Background="#0DFFFFFF" BorderBrush="#1AFFFFFF" BorderThickness="1"
+                    CornerRadius="7" Background="{ThemeResource ControlSubtleFillBrush}" BorderBrush="{ThemeResource ControlBorderBrush}" BorderThickness="1"
                     AutomationProperties.AutomationId="TopPaletteButton"
                     AutomationProperties.Name="打开命令面板"
                     ToolTipService.ToolTip="打开全局命令面板 · Ctrl+Shift+P">
                 <StackPanel Orientation="Horizontal" Spacing="7">
-                    <FontIcon Glyph="&#xE721;" FontSize="11" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
+                    <FontIcon Glyph="&#xE721;" FontSize="11" Foreground="{ThemeResource Text3Brush}" VerticalAlignment="Center"/>
                     <TextBlock x:Name="TopPaletteHint" Text="搜索命令、主机…" FontSize="11.5"
-                               Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                    <Border x:Name="TopPaletteKeycap" Background="#12FFFFFF" BorderBrush="#1AFFFFFF" BorderThickness="1"
+                               Foreground="{ThemeResource Text2Brush}" VerticalAlignment="Center"/>
+                    <Border x:Name="TopPaletteKeycap" Background="{ThemeResource KeycapBgBrush}" BorderBrush="{ThemeResource KeycapBorderBrush}" BorderThickness="1"
                             CornerRadius="4" Padding="5,1" Margin="4,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="Ctrl+Shift+P" FontSize="10" FontFamily="Cascadia Mono"
-                                   Foreground="{StaticResource Text3Brush}"/>
+                                   Foreground="{ThemeResource Text3Brush}"/>
                     </Border>
                 </StackPanel>
             </Button>
@@ -336,7 +336,7 @@
                            TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
                 <Button x:Name="LayoutButton" Padding="9,3" MinHeight="26"
                         AutomationProperties.AutomationId="LayoutButton"
-                        Background="#12FFFFFF" BorderBrush="#1BFFFFFF" BorderThickness="1"
+                        Background="{ThemeResource ControlFillBrush}" BorderBrush="{ThemeResource ControlBorderBrush}" BorderThickness="1"
                         CornerRadius="7" AutomationProperties.Name="布局与工具栏"
                         ToolTipService.ToolTip="布局与工具栏 · Ctrl+Shift+L">
                 <StackPanel Orientation="Horizontal" Spacing="6">
@@ -454,25 +454,13 @@
                      CloseButtonOverlayMode="Always" IsAddTabButtonVisible="False"
                      TabCloseRequested="CloseTerminalTab" SelectionChanged="TerminalTabChanged"
                      AutomationProperties.Name="终端标签" AutomationProperties.AutomationId="TerminalTabStrip">
-                <TabView.Resources>
-                    <SolidColorBrush x:Key="TabViewBackground" Color="Transparent"/>
-                    <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent"/>
-                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#12FFFFFF"/>
-                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#0CFFFFFF"/>
-                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#1AFFFFFF"/>
-                    <SolidColorBrush x:Key="SolidBackgroundFillColorBaseBrush" Color="#1AFFFFFF"/>
-                    <SolidColorBrush x:Key="LayerOnMicaBaseAltFillColorDefaultBrush" Color="#1AFFFFFF"/>
-                    <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#94A3B8"/>
-                    <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#F8FAFC"/>
-                    <SolidColorBrush x:Key="TabViewBorderBrush" Color="#12FFFFFF"/>
-                </TabView.Resources>
                 <TabViewItem x:Name="DemoTab" Header="工作区" IsClosable="False"
                              AutomationProperties.AutomationId="TerminalOfflineTab"/>
                 <TabView.TabStripFooter>
                     <Button x:Name="NewTerminalButton" HorizontalAlignment="Left" VerticalAlignment="Center"
                             Margin="6,0,4,0" Padding="8,3" MinHeight="26" CornerRadius="7"
-                            Background="{StaticResource ActionSubtleBrush}" BorderBrush="{StaticResource ActionBorderBrush}"
-                            BorderThickness="1" Foreground="#5EEAD4"
+                            Background="{ThemeResource ActionSubtleBrush}" BorderBrush="{ThemeResource ActionBorderBrush}"
+                            BorderThickness="1" Foreground="{ThemeResource ActionTextBrush}"
                             AutomationProperties.AutomationId="NewTerminalButton"
                             AutomationProperties.Name="新建终端"
                             ToolTipService.ToolTip="新建终端标签页（可为当前主机新建或选择其他主机） · Ctrl+Shift+T">
@@ -632,7 +620,7 @@
                         AutomationProperties.Name="粘贴">
                     <FontIcon Glyph="&#xE77F;" FontSize="13.5" AutomationProperties.Name="粘贴"/>
                 </Button>
-                <Border Background="#10FFFFFF" BorderBrush="#18FFFFFF" BorderThickness="1" CornerRadius="7"
+                <Border Background="{ThemeResource ControlSubtleFillBrush}" BorderBrush="{ThemeResource ControlBorderBrush}" BorderThickness="1" CornerRadius="7"
                         Margin="2,0,0,0" Padding="1">
                     <StackPanel Orientation="Horizontal" Spacing="0">
                         <Button x:Name="Smaller" Click="Zoom" Style="{StaticResource GhostButtonStyle}"
@@ -929,7 +917,7 @@
         </Grid>
 
         <Grid Grid.Row="6" Grid.Column="2" x:Name="FootBar" Padding="14,0"
-              Background="#CC080C14"
+              Background="{ThemeResource FootBarBrush}"
               BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
             <Grid x:Name="FootStatus" ColumnSpacing="12" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>

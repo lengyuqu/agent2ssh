@@ -86,7 +86,13 @@ public sealed partial class RecordingWindow : Window
         clock.Tick += (_, _) => Advance();
         PlayPause.Click += (_, _) => TogglePlay();
         Scrubber.ValueChanged += (_, args) => Seek(args.NewValue);
-        Closed += (_, _) => { openWindows.Remove(this); closed = true; clock.Stop(); vt.Dispose(); surface.Dispose(); };
+        UiTheme.ThemeChanged += OnThemeChanged;
+        Closed += (_, _) => { openWindows.Remove(this); closed = true; UiTheme.ThemeChanged -= OnThemeChanged; clock.Stop(); vt.Dispose(); surface.Dispose(); };
+    }
+
+    private void OnThemeChanged()
+    {
+        if (!closed) surface.Preview.Invalidate();
     }
 
     private static string ForwardMetrics(long bytes) => ForwardStatus.Bytes(bytes);
