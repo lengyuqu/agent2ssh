@@ -5686,3 +5686,11 @@
 "搜索并选择主机，按回车连接。" = "Search for a host, select it, then press Return to connect.";
 "正在接收键盘输入" = "Receiving keyboard input";
 "活动分屏" = "Active split pane";
+"本机 Shell 已结束。重新打开将启动新进程。" = "The local shell has ended. Reopening starts a new process.";
+"打开新 Shell" = "Open New Shell";
+"本机终端响应与请求不匹配。" = "The local terminal response does not match the request.";
+"请核对输入行。如需清除残留输入，可按 Control-C。" = "Check the input line. Press Control-C to clear any remaining input.";
+"配置主机后即可打开 SSH 终端。" = "Configure a host to open an SSH terminal.";
+"命令在本机运行，识别出的命令可能需要审批。" = "Commands run on this Mac. Recognized commands may require approval.";
+"打开本机终端" = "Open Local Terminal";
+"请在 SSH 终端打开文件面板。" = "Open the Files panel in an SSH terminal.";

@@ -59,7 +59,7 @@ struct TerminalFilePanelAction {
     }
 
     var help: String { hasDraft ? TerminalSession.FileAvailability.available.help : availability.help }
-    var isOpen: Bool { layout.visible(.files) && (hasDraft || workspace.supportsTerminalFiles) }
+    var isOpen: Bool { layout.visible(.files) && (hasDraft || (workspace.terminal?.isLocalShell != true && workspace.supportsTerminalFiles)) }
     var canToggle: Bool {
         workspace.isPresentedService && workspace.tabs.displayed && workspace.terminal != nil
             && (isOpen || hasDraft || availability == .available)
@@ -111,11 +111,11 @@ struct TerminalPage: View {
                     .id(tab.id)
                     .frame(minHeight: 138, maxHeight: .infinity)
                 let draft = workspace.remoteEditors.visibleDraft(in: layout)
-                if filesShown && (workspace.supportsTerminalFiles || draft?.fileSide == .local
+                if filesShown && ((!session.isLocalShell && workspace.supportsTerminalFiles) || draft?.fileSide == .local
                                   || draft?.openedFromRecovery == true) {
                     divider(mainHeight: height, limit: fileLimit)
                     TerminalFilesView(session: session, workspace: workspace, layout: layout,
-                                      enabled: workspace.supportsTerminalFiles) {
+                                      enabled: !session.isLocalShell && workspace.supportsTerminalFiles) {
                         layout.set(.files, shown: false)
                         session.focus()
                     }
@@ -175,19 +175,19 @@ struct TerminalPage: View {
                     }
                     .controlSize(.small)
                 } else {
-                    Text(workspace.restoredPaneNotice(session) ?? session.error ?? L("SSH 连接已结束，仍可查看输出。"))
+                    Text(workspace.restoredPaneNotice(session) ?? session.error ?? session.closedMessage)
                         .textSelection(.enabled)
                         .accessibilityIdentifier("terminal-error")
                     if !session.isClosed {
-                        Text(L("请核对远端输入行。如需清除残留输入，可按 Control-C。"))
+                        Text(L("请核对输入行。如需清除残留输入，可按 Control-C。"))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
             Spacer()
             if session.isClosed {
-                if workspace.canReconnectRestoredPane(session) || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches)) {
-                    Button(L("重新连接")) { workspace.openTerminal(for: session.host, reopening: session) }
+                if workspace.canReopen(session) {
+                    Button(session.reopenLabel) { workspace.openTerminal(for: session.host, reopening: session) }
                         .disabled(!workspace.available)
                         .accessibilityIdentifier(session.recoveryIntent == nil ? "reopen-terminal" : "work-recovery-reconnect")
                 } else {
@@ -237,7 +237,7 @@ struct TerminalPage: View {
                         .accessibilityIdentifier("welcome-error")
                 case .empty:
                     Text(presentation.showsCreate || presentation.showsImport || workspace.canImportNetcatty
-                         ? L("配置一台主机后即可打开终端。")
+                         ? L("配置主机后即可打开 SSH 终端。")
                          : L("当前 daemon 缺少主机写入与导入能力；更新 daemon 后可从主机栏新增或导入主机。"))
                         .accessibilityIdentifier("welcome-empty-detail")
                 case .hosts:
@@ -281,6 +281,13 @@ struct TerminalPage: View {
                     }
                 }
             }.controlSize(density.controlSize)
+            if workspace.remoteServiceName == nil && workspace.available {
+                Button(L("打开本机终端"), systemImage: "terminal") { workspace.openLocalTerminal() }
+                    .disabled(workspace.localTerminalUnavailable != nil)
+                    .accessibilityIdentifier("welcome-local-terminal")
+                Text(workspace.localTerminalUnavailable ?? L("命令在本机运行，识别出的命令可能需要审批。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if case .hosts = state {
                 hint("⌘F", L("搜索主机"))
             }
@@ -430,9 +437,16 @@ struct TerminalTabBar: View {
     private var newTerminalMenu: some View {
         let sections = HostDirectory(hosts: workspace.hosts, groups: workspace.hostGroups, query: "").sections
         let current = workspace.terminal.flatMap { session in
-            workspace.canReconnectRestoredPane(session) || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches)) ? session : nil
+            !session.isLocalShell && workspace.canReopen(session) ? session : nil
         }
         return Menu {
+            if workspace.remoteServiceName == nil {
+                Button(L("打开本机终端"), systemImage: "desktopcomputer") { workspace.openLocalTerminal() }
+                    .disabled(workspace.localTerminalUnavailable != nil)
+                    .accessibilityIdentifier("new-local-terminal")
+                if let reason = workspace.localTerminalUnavailable { Text(reason) }
+                Divider()
+            }
             if let current {
                 Button(L("为 \(current.host) 新建终端  ⌘T"), systemImage: "plus.square") {
                     newTab()
@@ -657,6 +671,15 @@ struct TerminalTabBar: View {
                     }
                     .disabled(!workspace.canSplit(direction))
                 }
+                if workspace.remoteServiceName == nil, workspace.terminal?.isLocalShell != true {
+                    Divider()
+                    ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
+                        Button(L("\(direction.title)：\(L("本机"))"), systemImage: direction.icon) {
+                            workspace.openLocalTerminal(split: direction)
+                        }
+                        .disabled(workspace.localTerminalUnavailable != nil || !workspace.tabs.canSplit(direction))
+                    }
+                }
                 if let selected, workspace.terminal?.matches(selected) != true {
                     Divider()
                     ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
@@ -776,7 +799,10 @@ struct TerminalTabBar: View {
         .contentShape(Rectangle())
         .help("\(title) · \(state.summary)")
         .contextMenu {
-            if workspace.hosts.contains(where: tab.active.matches) {
+            if tab.active.isLocalShell {
+                Button(L("打开本机终端")) { workspace.openLocalTerminal() }
+                    .disabled(workspace.localTerminalUnavailable != nil)
+            } else if workspace.hosts.contains(where: tab.active.matches) {
                 Button(L("为 \(tab.active.host) 新建标签页")) { workspace.openTerminal(for: tab.active.host, newTab: true) }
             }
             Button(L("命名标签页…")) { renaming = tab }

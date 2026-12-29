@@ -44,6 +44,28 @@ final class TerminalTabs {
         return pane
     }
 
+    func openLocal(reopening old: TerminalSession? = nil,
+                   split direction: TerminalSplitDirection? = nil) -> TerminalSession? {
+        if let old {
+            guard old.isLocalShell, old.isClosed, let tab = containing(old) else { return nil }
+            let pane = TerminalSession(target: .local, number: old.number)
+            recentPanes.removeAll { $0 == old.id }
+            tab.replace(old, with: .pane(pane))
+            tab.reveal(pane, replacing: old)
+            activate(pane, in: tab)
+            return pane
+        }
+        let pane = TerminalSession(target: .local, number: nextNumber(for: "local"))
+        if let direction {
+            guard let tab = currentTab, canSplit(direction) else { return nil }
+            tab.replace(tab.active, with: .split(TerminalSplit(direction, .pane(tab.active), .pane(pane))))
+            activate(pane, in: tab)
+        } else {
+            appendTab(for: pane)
+        }
+        return pane
+    }
+
     func canSplit(_ direction: TerminalSplitDirection) -> Bool {
         currentTab?.canSplit(direction, in: viewport) == true
     }
@@ -64,10 +86,14 @@ final class TerminalTabs {
     }
 
     private func makePane(for profile: Host) -> TerminalSession {
-        let tabNumbers = tabs.filter { $0.originHost == profile.name }.map(\.originNumber)
-        let paneNumbers = sessions.filter { $0.host == profile.name }.map(\.number)
-        let quickNumbers = quickPane.flatMap { $0.host == profile.name ? [$0.number] : nil } ?? []
-        return TerminalSession(profile: profile, number: ((tabNumbers + paneNumbers + quickNumbers).max() ?? 0) + 1)
+        TerminalSession(profile: profile, number: nextNumber(for: profile.name))
+    }
+
+    private func nextNumber(for name: String) -> Int {
+        let tabNumbers = tabs.filter { $0.originHost == name }.map(\.originNumber)
+        let paneNumbers = sessions.filter { $0.host == name }.map(\.number)
+        let quickNumbers = quickPane.flatMap { $0.host == name ? [$0.number] : nil } ?? []
+        return ((tabNumbers + paneNumbers + quickNumbers).max() ?? 0) + 1
     }
 
     private func appendTab(for pane: TerminalSession) {
@@ -265,7 +291,7 @@ final class TerminalTab: Identifiable {
     var defaultTitle: String { active.title }
     var nickname = ""
     var title: String { nickname.isEmpty ? defaultTitle : "\(defaultTitle) · \(nickname)" }
-    var stripTitle: String { nickname.isEmpty ? active.host : "\(active.host) · \(nickname)" }
+    var stripTitle: String { nickname.isEmpty ? active.displayHost : "\(active.displayHost) · \(nickname)" }
     var layout: TerminalLayout
     var active: TerminalSession
     var sessions: [TerminalSession] { layout.sessions }
@@ -375,7 +401,8 @@ extension TerminalTab {
     var workDraft: TerminalWorkDraft.Tab {
         let panes = sessions
         return .init(nickname: nickname, originHost: originHost, originNumber: originNumber,
-                     panes: panes.map { .init(host: $0.host, number: $0.number, route: $0.recoveryRouteDigest, remoteInstance: $0.recoveryRemoteInstance) },
+                     panes: panes.map { .init(host: $0.host, number: $0.number, route: $0.recoveryRouteDigest, remoteInstance: $0.recoveryRemoteInstance,
+                                          localShell: $0.isLocalShell ? true : nil) },
                      tree: layout.workTree(panes: panes), active: panes.firstIndex { $0 === active } ?? 0,
                      preset: preset?.rawValue,
                      slots: slots.map { pane in panes.firstIndex { $0 === pane } },

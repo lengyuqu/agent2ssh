@@ -111,7 +111,7 @@ private struct TerminalSplitPane: View {
                     Text(L("已恢复离线布局"))
                         .font(.callout).foregroundStyle(.secondary)
                     if workspace.canReconnectRestoredPane(session) {
-                        Button(L("重新连接")) {
+                        Button(session.reopenLabel) {
                             workspace.openTerminal(for: session.host, reopening: session)
                         }
                         .accessibilityIdentifier("work-recovery-reconnect")
@@ -316,16 +316,15 @@ private struct TerminalSplitPane: View {
                 }
                 .controlSize(.small)
             } else {
-                Text(workspace.restoredPaneNotice(session) ?? session.error ?? L("SSH 连接已结束，仍可查看输出。"))
+                Text(workspace.restoredPaneNotice(session) ?? session.error ?? session.closedMessage)
                     .textSelection(.enabled)
             }
             if !session.isClosed && session.connectionFailure == nil {
-                Text(L("请核对远端输入行。如需清除残留输入，可按 Control-C。"))
+                Text(L("请核对输入行。如需清除残留输入，可按 Control-C。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if session.isClosed && (workspace.canReconnectRestoredPane(session)
-                                    || (session.recoveryIntent == nil && workspace.hosts.contains(where: session.matches))) {
-                Button(L("重新连接")) {
+            if session.isClosed && workspace.canReopen(session) {
+                Button(session.reopenLabel) {
                     showStatus = false
                     workspace.openTerminal(for: session.host, reopening: session)
                 }

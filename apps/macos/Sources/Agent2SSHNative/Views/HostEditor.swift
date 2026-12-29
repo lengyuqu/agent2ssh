@@ -672,7 +672,7 @@ private struct ActiveSessionsNote: View {
     let workspace: Workspace
     let host: Host
     var body: some View {
-        let sessions = workspace.tabs.live.filter { $0.host == host.name }
+        let sessions = workspace.tabs.live.filter { $0.sshHost == host.name }
         if !sessions.isEmpty {
             let addresses = Set(sessions.map(\.address)).sorted().joined(separator: L("、"))
             Text(L("\(sessions.count) 个已打开的终端将继续连接原地址 \(addresses)。"))
