@@ -217,44 +217,48 @@ private struct TerminalSplitPane: View {
         .onHover { hovering = $0 }
     }
 
+    private var paneTarget: some View {
+        let spoken: [String?] = [selection.detail, session.status, session.address, session.error]
+        let hint: [String?] = [selection.detail, session.sessionDetail, session.address, session.displayCwd, session.status]
+        return Button { workspace.selectTerminal(session) } label: {
+            HStack(spacing: 5) {
+                Image(systemName: selection.icon)
+                    .font(.system(size: 12))
+                    .foregroundStyle(selectionColor)
+                    .accessibilityHidden(true)
+                Text(session.sessionDetail)
+                    .font(.system(size: 12, weight: active ? .semibold : .regular))
+                    .lineLimit(1).truncationMode(.middle)
+                    .layoutPriority(1)
+                // The real connection target, so two panes of the same
+                // alias are still distinguishable at a glance.
+                Text(session.address)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                // The shell's own reported directory, when it sends OSC 7.
+                // Absent otherwise — never a placeholder, and never probed.
+                if let cwd = session.displayCwd {
+                    Text(cwd)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .accessibilityIdentifier("pane-cwd-\(session.host)-\(session.number)")
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(L("聚焦 \(session.sessionDetail)"))
+        .accessibilityValue(spoken.compactMap { $0 }.joined(separator: " · "))
+        .accessibilityIdentifier("focus-pane-\(session.host)-\(session.number)")
+        .accessibilityAddTraits(active ? [.isSelected] : [])
+        .help(hint.compactMap { $0 }.joined(separator: " · "))
+    }
+
     private var header: some View {
         HStack(spacing: 6) {
-            Button { workspace.selectTerminal(session) } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: selection.icon)
-                        .font(.system(size: 12))
-                        .foregroundStyle(selectionColor)
-                        .accessibilityHidden(true)
-                    Text(session.sessionDetail)
-                        .font(.system(size: 12, weight: active ? .semibold : .regular))
-                        .lineLimit(1).truncationMode(.middle)
-                        .layoutPriority(1)
-                    // The real connection target, so two panes of the same
-                    // alias are still distinguishable at a glance.
-                    Text(session.address)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1).truncationMode(.middle)
-                    // The shell's own reported directory, when it sends OSC 7.
-                    // Absent otherwise — never a placeholder, and never probed.
-                    if let cwd = session.displayCwd {
-                        Text(cwd)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1).truncationMode(.middle)
-                            .accessibilityIdentifier("pane-cwd-\(session.host)-\(session.number)")
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel(L("聚焦 \(session.sessionDetail)"))
-            .accessibilityValue([selection.detail, session.status, session.address, session.error]
-                .compactMap { $0 }.joined(separator: " · "))
-            .accessibilityIdentifier("focus-pane-\(session.host)-\(session.number)")
-            .accessibilityAddTraits(active ? [.isSelected] : [])
-            .help([selection.detail, session.sessionDetail, session.address, session.displayCwd, session.status]
-                .compactMap { $0 }.joined(separator: " · "))
+            paneTarget
             if let slot {
                 TerminalSlotMenu(tab: tab, slot: slot, workspace: workspace)
             }
@@ -289,7 +293,7 @@ private struct TerminalSplitPane: View {
         .padding(.horizontal, 8)
         .frame(height: 26)
         .background {
-            NativeAppColors.chrome
+            Rectangle().fill(NativeAppColors.chrome)
             if active { selectionColor.opacity(selection == .receivingInput ? 0.14 : 0.07) }
         }
     }
