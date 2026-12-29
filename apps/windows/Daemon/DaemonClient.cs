@@ -337,7 +337,10 @@ internal sealed partial class DaemonClient : IDisposable
 
     internal const string LocalUnsupported = "当前服务不支持本机终端，请升级并重启本机 daemon。";
 
-    internal async Task ConnectLocal(ClientWebSocket socket, Guid? instance, CancellationToken ct)
+    internal const string NamedTerminalCapability = "terminal.local.environments";
+    internal const string NamedTerminalUnsupported = "当前服务仅支持默认 Shell，请升级并重启本机 daemon。";
+
+    private async Task VerifyLocalTerminal(Guid? instance, bool named, CancellationToken ct)
     {
         if (!Endpoint.IsLoopback || instance == null || instance == Guid.Empty || instance != DiscoveryInstanceId)
             throw new DaemonInstanceChangedException();
@@ -346,8 +349,29 @@ internal sealed partial class DaemonClient : IDisposable
         if (!health.TryGetProperty("capabilities", out var caps) || caps.ValueKind != JsonValueKind.Array ||
             !caps.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String && v.GetString() == "terminal.local"))
             throw new InvalidDataException(LocalUnsupported);
-        socket.Options.SetRequestHeader("X-Agent2SSH-Workflow-Instance", instance.Value.ToString("D"));
-        await Attach(socket, "local-terminal", "local", ct);
+        if (named && !caps.EnumerateArray().Any(v => v.ValueKind == JsonValueKind.String &&
+                v.GetString() == NamedTerminalCapability))
+            throw new InvalidDataException(NamedTerminalUnsupported);
+    }
+
+    internal async Task<LocalEnvironment[]> TerminalEnvironments(Guid? instance, CancellationToken ct)
+    {
+        await VerifyLocalTerminal(instance, true, ct).ConfigureAwait(false);
+        // Never use ExecutionEnvironments: it supplements the list with WSL
+        // distributions inferred by this client, not confirmed by the daemon.
+        var rows = await LocalEnvironments(ct).ConfigureAwait(false);
+        await VerifyLocalTerminal(instance, true, ct).ConfigureAwait(false);
+        return LocalTerminalCatalog.Choices(rows);
+    }
+
+    internal async Task<string?> ConnectLocal(ClientWebSocket socket, Guid? instance, string id, CancellationToken ct)
+    {
+        string? environmentBase = null;
+        if (id == "local") await VerifyLocalTerminal(instance, false, ct);
+        else environmentBase = LocalTerminalCatalog.Require(await TerminalEnvironments(instance, ct), id).Base;
+        socket.Options.SetRequestHeader("X-Agent2SSH-Workflow-Instance", instance!.Value.ToString("D"));
+        await Attach(socket, "local-terminal", id, ct);
+        return environmentBase;
     }
 
     internal async Task Connect(ClientWebSocket socket, string alias, CancellationToken ct,

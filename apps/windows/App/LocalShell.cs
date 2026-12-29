@@ -16,6 +16,7 @@ public sealed partial class MainWindow
 
     private void BindLocalShell()
     {
+        BindEnvironmentPicker();
         var row = HostSidebarViewHost.LocalShellRow;
         row.Click += (_, _) =>
         {
@@ -48,6 +49,7 @@ public sealed partial class MainWindow
         var row = HostSidebarViewHost.LocalShellRow;
         if (HostList.SelectedItem is Item || batchMode) localShellSelected = false;
         row.IsEnabled = !batchMode;
+        SyncEnvironmentPicker();
         row.IsChecked = localShellSelected;
         string hint = LocalShellHint();
         ToolTipService.SetToolTip(row, hint);
@@ -59,7 +61,7 @@ public sealed partial class MainWindow
         OpenHostSplit.IsEnabled = CanOpenNewTerminal() && currentPane is { IsLocal: true };
     }
 
-    private void OpenLocalShell(bool alwaysNew, TerminalPane? split = null, bool right = false)
+    private void OpenLocalShell(bool alwaysNew, TerminalPane? split = null, bool right = false, string id = "local")
     {
         if (closed || exiting || closeDialog) return;
         if (split != null && (split != currentPane || !split.IsLocal || split.Source != client)) return;
@@ -70,13 +72,18 @@ public sealed partial class MainWindow
             SetStatusMessage(LocalShellHint());
             return;
         }
-        if (!alwaysNew && Panes.Where(p => p.IsShell && p.CanReturn && p.Source == source &&
+        if (id != "local" && (!source.Supports(DaemonClient.NamedTerminalCapability) || !LocalTerminalCatalog.IsNamedId(id)))
+        {
+            SetStatusMessage(DaemonClient.NamedTerminalUnsupported);
+            return;
+        }
+        if (!alwaysNew && Panes.Where(p => p.IsShell && p.Session.Alias == id && p.CanReturn && p.Source == source &&
             p.Session.Instance == source.DiscoveryInstanceId).MaxBy(p => p.LastActive) is { } existing)
         {
             SelectTerminalTab(existing);
             return;
         }
-        try { MountTerminalPane(source, null, split, right); }
+        try { MountTerminalPane(source, null, split, right, localEnvironment: id); }
         catch (Exception error) { SetStatusMessage(error.Message); }
     }
 
@@ -89,7 +96,8 @@ public sealed partial class MainWindow
             await pane.Source.VerifyTerminalWorkspace(budget.Token);
             var content = await pane.Source.Recording(id, budget.Token);
             if (closed || pane.Source != client || !Panes.Contains(pane) || pane.Group.Active != pane) return;
-            if (content.Info.Id != id) throw new InvalidOperationException("录屏标识已变化");
+            if (content.Info.Id != id || content.Info.Host != pane.Session.Alias)
+                throw new InvalidOperationException("录屏标识或目标已变化");
             new RecordingWindow(content.Info, content.Content).Activate();
         }
         catch (Exception e) { if (!closed && Panes.Contains(pane)) WarnTab(pane, $"打开回放失败 · {e.Message}"); }

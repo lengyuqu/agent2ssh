@@ -83,7 +83,7 @@ public sealed partial class MainWindow
         if (currentPane is not { } pane) return;
         bool right = Equals((sender as FrameworkElement)?.Tag, "right");
         if (!pane.IsLocal) _ = OpenAnotherRegisteredPane(pane, split: true, right: right);
-        else if (pane.IsShell) OpenLocalShell(true, pane, right);
+        else if (pane.IsShell) OpenLocalShell(true, pane, right, pane.Session.Alias);
         else SplitPane(inventory?.Hosts.FirstOrDefault(host => host.Name == pane.Host?.Name), right);
     }
 

@@ -423,7 +423,7 @@
                                                       HorizontalAlignment="Center" VerticalAlignment="Center"
                                                       AutomationProperties.AccessibilityView="Raw"/>
                                         </Border>
-                                        <TextBlock Grid.Column="1" Text="{Binding Host}" FontSize="13" FontWeight="Medium"
+                                        <TextBlock Grid.Column="1" Text="{Binding Target}" FontSize="13" FontWeight="Medium"
                                                    Foreground="{StaticResource Text1Brush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                         <Border Grid.Column="2" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
                                             <TextBlock Text="{Binding DisplayMeta}" FontSize="11" FontFamily="Cascadia Mono"

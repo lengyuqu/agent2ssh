@@ -224,7 +224,35 @@ public sealed partial class ExecutionWindow
     internal static async Task<bool> PrefillTopologyHost(DaemonClient source, HostEntry[] hosts, HostProxy[] proxies, string alias) =>
         await OpenSshDraft(source, hosts, proxies, SharedHostRoute.Create(alias, hosts, proxies), alias);
 
-    internal async Task<bool> PrefillAudit(string? target, string command)
+    internal async Task<bool> PrefillTerminal(DaemonClient source, string id, string? command, Func<bool> current)
+    {
+        if (closed || client != source || DraftTransitionBusy || !current()) return false;
+        var original = ReadDraftPosition();
+        var input = ReadDraftInput();
+        try
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await source.VerifyTerminalWorkspace(budget.Token);
+            var catalog = await source.LocalEnvironments(budget.Token);
+            await source.VerifyTerminalWorkspace(budget.Token);
+            if (closed || !current() || original != ReadDraftPosition() || input != ReadDraftInput() ||
+                catalog.Count(row => row.Id == id) != 1 || !catalog.Any(row => row.Id == id && row.Valid && row.Available != false))
+                return false;
+            var requested = original with { Mode = 0, Local = true, Host = null, Environment = id, Capture = null };
+            return await ChangeDraft(requested, command, destinationCurrent: current, updateDirectory: () =>
+            {
+                catalogGeneration++;
+                LocalTarget.ItemsSource = catalog;
+            });
+        }
+        catch (Exception e)
+        {
+            if (!closed && current()) ResultStatus.Text = $"无法核对本机环境 {id} · {e.Message}";
+            return false;
+        }
+    }
+
+    internal async Task<bool> PrefillAudit(string? target, string command, bool ambiguous = false, Func<bool>? current = null)
     {
         if (closed || DraftTransitionBusy) return false;
         string id = target?.Trim() ?? "";
@@ -237,13 +265,13 @@ public sealed partial class ExecutionWindow
             catch (Exception) { catalog = []; }
             if (closed || DraftTransitionBusy || revision != previewGeneration) return false;
         }
-        bool mapped = local
+        bool mapped = !ambiguous && (local
             ? catalog?.Any(item => item.Id == id && item.Valid) ?? id == "local"
-            : hosts.Any(host => host.Name == id);
+            : hosts.Any(host => host.Name == id));
         var requested = ReadDraftPosition() with { Mode = 0, Local = local,
             Host = mapped && !local ? id : null, Environment = mapped && local ? id : null, Capture = null };
         return await ChangeDraft(requested, command, mapped ? null :
-            $"审计目标「{id}」不可映射或已失效，请重新选择；未执行命令。",
+            $"审计目标「{id}」来源不明或已失效，请重新选择，未执行命令。", destinationCurrent: current,
             updateDirectory: catalog == null ? null : () =>
             {
                 catalogGeneration++;

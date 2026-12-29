@@ -76,9 +76,23 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (pane.Host == null) { ReportExecutionEntry("本机 Shell 不支持 SSH 执行草稿。"); return; }
         bool Current() => !closed && !exiting && !closeDialog && source == client &&
             generation == executionEntryGeneration && pane == currentPane && TerminalPage.Visibility == Visibility.Visible;
+        if (pane.Session.LocalEnvironmentId is { } id)
+        {
+            if (pane.Source != source || !pane.Session.Writable || pane.Session.Instance != source.DiscoveryInstanceId)
+            {
+                ReportExecutionEntry("原本机终端或服务已变化，请重新选择目标。");
+                return;
+            }
+            var window = ExecutionWindow.Show(source, snapshot.Hosts);
+            string? selected = SelectionText();
+            if (!await window.PrefillTerminal(source, id, string.IsNullOrWhiteSpace(selected) ? null : selected,
+                () => Current() && pane.Session.Writable) && Current())
+                ReportExecutionEntry($"环境 {id} 已失效或原草稿仍在使用，未切换执行目标。");
+            return;
+        }
+        if (pane.Host == null) return;
         if (pane.Source != source)
         {
             if (pane.IsLocal) await ExecutionWindow.OpenSshDraft(source, snapshot.Hosts, null, null, pane.Host.Name, originCurrent: Current);

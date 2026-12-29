@@ -51,7 +51,7 @@ public sealed partial class RecordingWindow : Window
         InitializeComponent();
         openWindows.Add(this);
         var source = serviceAlias == null ? "" : $"登记服务「{serviceAlias}」 · ";
-        Title = $"回放 · {source}{info.Host}";
+        Title = $"回放 · {source}{info.Target}";
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleRegion);
         UiTheme.ApplyWindowChrome(this, customTitleBar: true);
@@ -84,7 +84,7 @@ public sealed partial class RecordingWindow : Window
         };
         Host.Children.Add(surface);
 
-        RecordingLabel.Text = $"{source}{info.Host} · {info.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
+        RecordingLabel.Text = $"{source}{info.Target} · {info.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}";
         Metadata.Text = $"{RecordingInfo.FormatDuration(info.DurationSeconds)} · {info.Width}×{info.Height} · " +
             $"{ForwardMetrics(info.SizeBytes)} · {frames.Count} 帧";
         TotalLabel.Text = RecordingInfo.FormatDuration(CastModel.Total(frames));

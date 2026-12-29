@@ -36,6 +36,10 @@ internal sealed record AuditEntry(DateTimeOffset Ts, string Host, string Command
     internal JsonElement Raw { get; init; }
     internal bool TerminalInput => Action == "terminal_send" ||
         (Action == null && DurationMs == 0 && Command.StartsWith("terminal command ", StringComparison.Ordinal));
+    internal string InsertableCommand => TerminalInput && Command.StartsWith("terminal command ", StringComparison.Ordinal)
+        ? Command["terminal command ".Length..] : Command;
+    internal string? TargetKind => Raw.ValueKind == JsonValueKind.Object && Raw.TryGetProperty("target_kind", out var kind)
+        && kind.ValueKind == JsonValueKind.String ? kind.GetString() : null;
     internal bool Prevented => Decision is "rejected" or "timed_out" or "blocked";
 }
 

@@ -84,6 +84,18 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(rename, "TabContextRename");
         rename.Click += RenameTabFromMenu;
         menu.Items.Add(rename);
+        var reopen = new MenuFlyoutItem { Text = "新开同一环境进程" };
+        AutomationProperties.SetAutomationId(reopen, "ReopenLocalEnvironment");
+        TerminalPane? originalShell = null;
+        menu.Opening += (_, _) =>
+        {
+            originalShell = group.Active;
+            reopen.Visibility = originalShell.IsShell ? Visibility.Visible : Visibility.Collapsed;
+            reopen.IsEnabled = originalShell.Source == client && CanOpenNewTerminal();
+            reopen.Text = $"新开 {originalShell.Session.Alias} 进程";
+        };
+        reopen.Click += (_, _) => { if (originalShell == group.Active) ReopenLocalShell(originalShell); };
+        menu.Items.Add(reopen);
         var replay = new MenuFlyoutItem { Text = "回放当前窗格录屏…" };
         AutomationProperties.SetAutomationId(replay, "ReplayTerminalRecording");
         TerminalPane? recorded = null;

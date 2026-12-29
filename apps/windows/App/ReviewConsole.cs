@@ -848,7 +848,7 @@ public sealed partial class MainWindow
     private void CopyAuditCommand(AuditEntry entry)
     {
         var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
-        data.SetText(entry.Command);
+        data.SetText(entry.InsertableCommand);
         Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
         AuditStatus.Text = $"已复制 {entry.Host} 的命令";
     }
@@ -872,12 +872,14 @@ public sealed partial class MainWindow
         if (entry.Raw.ValueKind == JsonValueKind.Object && entry.Raw.TryGetProperty("terminal_id", out var id) &&
             id.ValueKind == JsonValueKind.String && id.TryGetGuid(out var terminal))
         {
-            int index = Array.FindIndex(targets, p => p.Session.Id == terminal && p.Session.Alias == entry.Host);
+            int index = Array.FindIndex(targets, p => p.Session.Id == terminal && p.Session.Alias == entry.Host &&
+                (entry.TargetKind == null || entry.TargetKind == (p.IsShell ? "local" : "ssh")));
             if (index < 0) { AuditStatus.Text = "原终端已失效，未回填"; return; }
             picker.SelectedIndex = index;
             picker.IsEnabled = false;
         }
-        string preview = entry.Command.Length <= 200 ? entry.Command : entry.Command[..200] + "…";
+        string command = entry.InsertableCommand;
+        string preview = command.Length <= 200 ? command : command[..200] + "…";
         if (!await ConfirmManagement("回填审计命令", "键入命令",
                 $"仅插入所选窗格，不自动回车。\n\n{preview}", () => picker.SelectedIndex < 0
                     ? throw new InvalidOperationException("请先选择目标窗格。") : Task.CompletedTask,
@@ -889,7 +891,7 @@ public sealed partial class MainWindow
         SelectTerminalTab(tab);
         FocusTerminal();
         CommitText();
-        if (!AcceptInput || currentPane != tab || !tab.Session.Insert(entry.Command))
+        if (!AcceptInput || currentPane != tab || !tab.Session.Insert(command))
         {
             WarnTab(tab, "终端未接受回填，请核对输入行。");
             return;
@@ -913,7 +915,10 @@ public sealed partial class MainWindow
             return;
         }
 
-        bool applied = await window.PrefillAudit(entry.Host, entry.Command);
+        // Old terminal audit entries identify neither the service type nor the pane.
+        // Never preselect local:foo for an SSH alias with the same spelling.
+        bool ambiguous = entry.TerminalInput && ExecutionModel.IsLocal(entry.Host) && entry.TargetKind != "local";
+        bool applied = await window.PrefillAudit(entry.Host, entry.InsertableCommand, ambiguous, () => !closed && client == source);
         if (!closed && source == client)
             AuditStatus.Text = applied ? $"已在执行窗口填入 {entry.Host} 的命令" : "已保留当前执行草稿或任务。";
     }
