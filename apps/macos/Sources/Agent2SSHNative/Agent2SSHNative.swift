@@ -1572,14 +1572,52 @@ struct SettingsView: View {
     @State private var configSection: ConfigSyncSettingsView.Section = .snapshots
     @State private var algorithmsExpanded = false
     @State private var approvalPreviewInput = ApprovalPolicyPreviewInput()
-    @FocusState private var searchFocused: Bool
+    @State private var searchSelection = SettingsSearchSelection()
+    @State private var searchFocus = SettingsSearchFocus()
+    @State private var searchResultUnavailable = false
 
     private var searchResults: [SettingsSearchResult] {
         let sections = SettingsGroup.allCases.flatMap(\.sections)
             .filter { Self.isSectionAvailable($0, for: workspace) }
-        return SettingsSearchResult.matches(search, in: sections) { section in
+        return SettingsSearchResult.matches(search, in: sections, targetAvailable: isTargetAvailable) { section in
             [Self.meta(for: section, language: .zhHans).title, Self.meta(for: section, language: .en).title]
         }
+    }
+
+    private func isTargetAvailable(_ target: SettingsSearchTarget) -> Bool {
+        guard let capability = target.requiredCapability else { return true }
+        if capability == .webdavSync { return workspace.webdav.supportsWebDAV }
+        return workspace.supports(capability)
+    }
+
+    private func updateSearch(_ query: String) {
+        search = query
+        searchSelection.reconcile(with: searchResults)
+        searchResultUnavailable = false
+    }
+
+    private func handleSearchKey(_ key: SettingsSearchKey) {
+        switch key {
+        case .focus: break
+        case .move(let offset):
+            searchResultUnavailable = false
+            searchSelection.move(offset, in: searchResults)
+        case .open:
+            openSearchResult()
+        case .escape:
+            if search.isEmpty { searchFocus.leave(restore: true) }
+            else { updateSearch("") }
+        }
+    }
+
+    private func openSearchResult(_ requestedID: SettingsSearchResult.ID? = nil) {
+        let results = searchResults
+        guard let result = searchSelection.selected(in: results, requestedID: requestedID) else {
+            if requestedID != nil || searchSelection.id != nil { searchResultUnavailable = true }
+            searchSelection.reconcile(with: results)
+            return
+        }
+        navigate(to: result.section, target: result.target)
     }
 
     private func navigate(to section: SettingsSection, target: SettingsSearchTarget? = nil) {
@@ -1588,8 +1626,8 @@ struct SettingsView: View {
         if target == .algorithms { algorithmsExpanded = true }
         location = target.map { SettingsLocation(target: $0) }
         workspace.settingsSection = section
-        search = ""
-        searchFocused = false
+        updateSearch("")
+        searchFocus.leave()
     }
 
     private var selection: Binding<SettingsSection?> {
@@ -1653,17 +1691,11 @@ struct SettingsView: View {
             VStack(spacing: 4) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField(L("搜索设置"), text: $search)
-                        .textFieldStyle(.plain)
-                        .focused($searchFocused)
-                        .accessibilityIdentifier("settings-search")
-                        .onSubmit {
-                            if let first = searchResults.first {
-                                navigate(to: first.section, target: first.target)
-                            }
-                        }
+                    SettingsSearchField(label: L("搜索设置"), query: search, focus: searchFocus,
+                                        updateQuery: updateSearch, onKey: handleSearchKey)
+                        .fixedSize(horizontal: false, vertical: true)
                     if !search.isEmpty {
-                        Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        Button { updateSearch("") } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.borderless)
                             .accessibilityLabel(L("清除设置搜索"))
                             .accessibilityIdentifier("settings-search-clear")
@@ -1673,6 +1705,12 @@ struct SettingsView: View {
                 .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                 .padding(.horizontal, 10)
                 .padding(.top, 8)
+                if searchResultUnavailable {
+                    Text(L("此设置已不可用。"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings-search-unavailable")
+                }
                 sidebarList
             }
             .nativeSidebarTheme()
@@ -1692,6 +1730,7 @@ struct SettingsView: View {
         .task(id: workspace.hostRevision) { validateSelection() }
         .onChange(of: workspace.available) { _, _ in validateSelection() }
         .onChange(of: workspace.hostCapabilities) { _, _ in validateSelection() }
+        .onChange(of: searchResults) { _, results in searchSelection.reconcile(with: results) }
         .onChange(of: workspace.settingsSection) { _, section in
             if location?.target.section != section { location = nil }
         }
@@ -1718,35 +1757,52 @@ struct SettingsView: View {
             .scrollContentBackground(NativeAppColors.palette == nil ? .automatic : .hidden)
         } else {
             let results = searchResults
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 5) {
-                    if results.isEmpty {
-                        Text(L("没有匹配的设置"))
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("settings-search-empty")
-                    }
-                    ForEach(results) { result in
-                        let info = Self.meta(for: result.section)
-                        Button { navigate(to: result.section, target: result.target) } label: {
-                            Label {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(result.target?.title ?? info.title)
-                                    if result.target != nil {
-                                        Text(info.title).font(.caption).foregroundStyle(.secondary)
+            let selectedID = searchSelection.id
+            ScrollViewReader { reader in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 5) {
+                        if results.isEmpty {
+                            Text(L("没有匹配的设置"))
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("settings-search-empty")
+                        }
+                        ForEach(results) { result in
+                            let info = Self.meta(for: result.section)
+                            let selected = selectedID == result.id
+                            Button { openSearchResult(result.id) } label: {
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(result.target?.title ?? info.title)
+                                        if result.target != nil {
+                                            Text(info.title).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                    }
+                                } icon: {
+                                    Image(systemName: info.icon)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(5)
+                                .background {
+                                    if selected {
+                                        RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.17))
                                     }
                                 }
-                            } icon: {
-                                Image(systemName: info.icon)
+                                .contentShape(Rectangle())
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .accessibilityIdentifier("settings-search-result-\(result.id)")
+                            .id(result.id)
                         }
-                        .buttonStyle(.plain)
-                        .padding(.vertical, 3)
-                        .accessibilityIdentifier("settings-search-result-\(result.id)")
                     }
+                    .padding(12)
                 }
-                .padding(12)
+                .onChange(of: selectedID, initial: true) { _, id in
+                    if let id { reader.scrollTo(id) }
+                }
+                .onChange(of: results) { _, _ in
+                    if let selectedID { reader.scrollTo(selectedID) }
+                }
             }
         }
     }
