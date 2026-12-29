@@ -3,7 +3,7 @@
 param([Parameter(Mandatory)][string]$Package, [switch]$Window, [switch]$ViewOnly,
       [switch]$Review, [switch]$Container, [switch]$Lifecycle, [string]$TauriExecutable,
       [ValidateRange(1,20)][int]$LifecycleRounds=20, [switch]$Management, [string]$ManagementPython='python.exe',
-      [switch]$Tabs, [switch]$SftpTabs, [switch]$Splits, [switch]$Workspace, [switch]$Switch,
+      [switch]$Tabs, [switch]$LocalPeer, [switch]$SftpTabs, [switch]$Splits, [switch]$Workspace, [switch]$Switch,
       [switch]$P1, [switch]$Resume, [switch]$ResumeFault, [switch]$Large, [switch]$Broadcast, [switch]$BroadcastUi, [switch]$Session, [switch]$Recording, [switch]$Diagnostics, [switch]$Posture, [switch]$Playbook, [switch]$LocalEnv, [switch]$Agent, [switch]$Speed, [switch]$ApprovalPath, [switch]$ReviewFaultsOnly, [string]$SwitchOutput, [string]$P1Output)
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +11,7 @@ $pkg = (Resolve-Path -LiteralPath $Package).Path
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 if ($Management -and !$Container) { throw '-Management uses the isolated rotatable OpenSSH container' }
 if ($Switch -and !$Container) { throw '-Switch uses two isolated OpenSSH containers' }
-$twoServers = $SftpTabs -or $Splits -or $Workspace -or $Switch -or $P1 -or $Resume -or $ResumeFault -or $Large -or $Broadcast -or $BroadcastUi -or $Session -or $Recording -or $Diagnostics -or $Posture -or $Playbook -or $LocalEnv -or $Agent -or $Speed -or $ApprovalPath
+$twoServers = $LocalPeer -or $SftpTabs -or $Splits -or $Workspace -or $Switch -or $P1 -or $Resume -or $ResumeFault -or $Large -or $Broadcast -or $BroadcastUi -or $Session -or $Recording -or $Diagnostics -or $Posture -or $Playbook -or $LocalEnv -or $Agent -or $Speed -or $ApprovalPath
 if ($twoServers -and !$Container) { throw '-SftpTabs, -Splits and -Workspace use two isolated OpenSSH containers' }
 if ($Lifecycle) {
     if (!$TauriExecutable) { throw '-Lifecycle requires a Tauri Release executable for the handoff check' }
@@ -176,7 +176,7 @@ default_host_per_minute = 120
 default_tag_per_minute = 120
 "@ | Set-Content "$test/execution_limits.toml"
         if ($P1 -and $P1Output) { $env:AGENT2SSH_TEST_P1_SCREENSHOT = $P1Output }
-        $mode = if ($Switch) { '-SwitchFixture' } elseif ($ApprovalPath) { '-ApprovalPathFixture' } elseif ($Speed) { '-SpeedFixture' } elseif ($Agent) { '-AgentFixture' } elseif ($LocalEnv) { '-LocalEnvFixture' } elseif ($Playbook) { '-PlaybookFixture' } elseif ($Posture) { '-PostureFixture' } elseif ($Diagnostics) { '-DiagnosticsFixture' } elseif ($Recording) { '-RecordingFixture' } elseif ($BroadcastUi) { '-BroadcastUiFixture' } elseif ($Broadcast) { '-BroadcastFixture' } elseif ($Session) { '-SessionFixture' } elseif ($Large) { '-LargeFixture' } elseif ($ResumeFault) { '-ResumeFaultFixture' } elseif ($Resume) { '-ResumeFixture' } elseif ($P1) { '-P1Fixture' } elseif ($Workspace) { '-WorkspaceFixture' } elseif ($Splits) { '-SplitFixture' } elseif ($SftpTabs) { '-SftpFixture' } else { '-TabsFixture' }
+        $mode = if ($LocalPeer) { '-LocalPeerFixture' } elseif ($Switch) { '-SwitchFixture' } elseif ($ApprovalPath) { '-ApprovalPathFixture' } elseif ($Speed) { '-SpeedFixture' } elseif ($Agent) { '-AgentFixture' } elseif ($LocalEnv) { '-LocalEnvFixture' } elseif ($Playbook) { '-PlaybookFixture' } elseif ($Posture) { '-PostureFixture' } elseif ($Diagnostics) { '-DiagnosticsFixture' } elseif ($Recording) { '-RecordingFixture' } elseif ($BroadcastUi) { '-BroadcastUiFixture' } elseif ($Broadcast) { '-BroadcastFixture' } elseif ($Session) { '-SessionFixture' } elseif ($Large) { '-LargeFixture' } elseif ($ResumeFault) { '-ResumeFaultFixture' } elseif ($Resume) { '-ResumeFixture' } elseif ($P1) { '-P1Fixture' } elseif ($Workspace) { '-WorkspaceFixture' } elseif ($Splits) { '-SplitFixture' } elseif ($SftpTabs) { '-SftpFixture' } else { '-TabsFixture' }
         $viewArgs = @('-NoProfile','-File',"$PSScriptRoot/test-view.ps1",'-Package',$pkg,$mode)
         if ($Switch -and $SwitchOutput) { $viewArgs += @('-SwitchOutput', $SwitchOutput) }
         $result = Invoke-FixtureProcess 'pwsh' $viewArgs

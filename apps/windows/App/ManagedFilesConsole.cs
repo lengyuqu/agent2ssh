@@ -87,6 +87,7 @@ internal sealed class WindowManagedBatchHost : IManagedFileBatchHost
     }
 
     internal FileTransferBinding? Origin { get; }
+    internal ShellFilePeer? ShellOrigin { get; init; }
 
     public bool Available => !window.ClosedWindow && ReferenceEquals(window.HostClient, client);
 
@@ -100,6 +101,7 @@ internal sealed class WindowManagedBatchHost : IManagedFileBatchHost
     public async Task VerifyRoutesAsync(SharedHostRoute[] routes, Guid expected, CancellationToken ct)
     {
         Require(expected);
+        if (ShellOrigin != null) await client.VerifyTerminalWorkspace(ct);
         await client.VerifySharedHostRoutes(routes, ct);
         Require(expected);
     }
@@ -726,7 +728,7 @@ public sealed partial class MainWindow
     }
 
     private async Task<string> ShowManagedCopyPreview(ManagedFileBatchPlan plan, DaemonClient source,
-        Func<bool> isCurrent, FileTransferBinding? origin, Action? refresh = null)
+        Func<bool> isCurrent, FileTransferBinding? origin, Action? refresh = null, ShellFilePeer? shellOrigin = null)
     {
         if (!source.Supports("sftp.managed_transfers"))
             return "当前 daemon 未声明 sftp.managed_transfers，无法使用托管传输。";
@@ -789,7 +791,7 @@ public sealed partial class MainWindow
         if (!accepted || selected == null) return "已取消，未派发任何文件。";
         RequireCurrent();
         if (selected.ItemCount == 0) return "没有需要复制的项目。";
-        var host = new WindowManagedBatchHost(this, source, plan.Revision, origin, refresh);
+        var host = new WindowManagedBatchHost(this, source, plan.Revision, origin, refresh) { ShellOrigin = shellOrigin };
         int workers = Math.Clamp(concurrency.SelectedIndex + 1, 1, 3);
         var run = managedBatches.CreateAndStart(selected, workers, host);
         PublishManagedBatchUi();
@@ -816,8 +818,13 @@ public sealed partial class MainWindow
         }
     }
 
-    internal async Task<string> PreviewIndependentTransferAsync(ManagedFileBatchSource source,
-        ManagedFileEndpoint destination, string destinationDirectory, Func<bool> isCurrent, Action refresh)
+    internal Task<string> PreviewIndependentTransferAsync(ManagedFileBatchSource source,
+        ManagedFileEndpoint destination, string destinationDirectory, Func<bool> isCurrent, Action refresh) =>
+        PreviewIndependentTransferAsync(source, destination, destinationDirectory, isCurrent, refresh, null);
+
+    private async Task<string> PreviewIndependentTransferAsync(ManagedFileBatchSource source,
+        ManagedFileEndpoint destination, string destinationDirectory, Func<bool> isCurrent, Action refresh,
+        ShellFilePeer? shellOrigin)
     {
         if (managedPlanBusy || editDialogOpen || closeDialog || exiting || gateDialog != null)
             return "已有传输预览或确认窗口，请关闭后重试。";
@@ -832,7 +839,7 @@ public sealed partial class MainWindow
                 source, destination, destinationDirectory, CancellationToken.None);
             if (closed || !ReferenceEquals(client, daemon) || !isCurrent()) return "源、目标或服务已变化，请重新选择。";
             Activate();
-            return await ShowManagedCopyPreview(plan, daemon, isCurrent, origin: null, refresh: refresh);
+            return await ShowManagedCopyPreview(plan, daemon, isCurrent, origin: null, refresh: refresh, shellOrigin: shellOrigin);
         }
         catch (Exception error)
         {
@@ -977,8 +984,9 @@ public sealed partial class MainWindow
         bool visible = FilesVisible(tab);
         var run = visible
             ? managedBatches.Runs.FirstOrDefault(candidate =>
-                candidate.Host is WindowManagedBatchHost { Origin: { } origin } &&
-                WorkspaceTransferModel.Owns(origin, CurrentFileBinding(tab)))
+                candidate.Host is WindowManagedBatchHost host && (host.ShellOrigin is { } peer
+                    ? ShellPeerCurrent(tab, peer)
+                    : host.Origin is { } origin && WorkspaceTransferModel.Owns(origin, CurrentFileBinding(tab))))
             : null;
         if (run == null)
         {

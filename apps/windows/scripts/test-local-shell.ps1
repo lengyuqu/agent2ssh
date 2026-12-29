@@ -1,7 +1,7 @@
 #requires -Version 7.3
 # Run in a separate pwsh process on an interactive desktop.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [switch]$SshRegression)
+param([Parameter(Mandatory)][string]$Package, [switch]$SshRegression, [switch]$PeerTransfer)
 $ErrorActionPreference = 'Stop'
 $pkg = (Resolve-Path -LiteralPath $Package).Path
 $cli = Join-Path $pkg 'tools/agent2ssh.exe'
@@ -40,6 +40,10 @@ try {
             $child.WaitForExit()
             if ($child.ExitCode) { throw "Fixture daemon stop failed ($dir)" }
         }
+    }
+    if ($PeerTransfer) {
+        pwsh -NoProfile -File "$PSScriptRoot/test-pty.ps1" -Package $pkg -Container -LocalPeer
+        if ($LASTEXITCODE) { throw "Local shell to SSH transfer regression failed" }
     }
     if ($SshRegression) {
         $failed = @()

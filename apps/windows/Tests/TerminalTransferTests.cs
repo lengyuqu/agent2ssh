@@ -499,8 +499,58 @@ internal static class TerminalTransferTests
         Check(rows[1].Reason == "原终端连接已失效" && rows[2].Reason == "原终端连接已失效", "reason shown on restart rows");
     }
 
+    private static void ShellPeerIdentity()
+    {
+        Guid instance = Guid.NewGuid(), revision = Guid.NewGuid(), shell = Guid.NewGuid(), ssh = Guid.NewGuid();
+        var host = new HostEntry("local", "127.0.0.1", "w4", 2222);
+        var route = SharedHostRoute.Create(host.Name, [host], [])!;
+        var peer = new ShellFilePeer(instance, revision, 1, shell, "local:alpha", route, 2, ssh);
+        var binding = peer.Borrow("http://127.0.0.1:7722/", 100);
+        Check(binding.TerminalId == ssh && binding.PaneId == 1 && binding.Host == "local",
+            "file API addresses B while task stays with A");
+        Check(peer.OwnerMatches(instance, revision, 1, shell, "local:alpha") &&
+            !peer.OwnerMatches(Guid.NewGuid(), revision, 1, shell, "local:alpha") &&
+            !peer.OwnerMatches(instance, Guid.NewGuid(), 1, shell, "local:alpha") &&
+            !peer.OwnerMatches(instance, revision, 1, shell, "local:beta") &&
+            !peer.OwnerMatches(instance, revision, 1, Guid.NewGuid(), "local:alpha"), "local shell endpoint changed");
+        Check(peer.AttachmentMatches(2, ssh, route) && !peer.AttachmentMatches(3, ssh, route) &&
+            !peer.AttachmentMatches(2, Guid.NewGuid(), route) &&
+            !peer.AttachmentMatches(2, ssh, SharedHostRoute.Create(host.Name, [host with { Port = 2223 }], [])),
+            "borrow never follows a new pane, PTY or route");
+        Check(!binding.Matches(binding with { Peer = peer with { } }) &&
+            !binding.Matches(binding with { Peer = null }), "reselecting the same endpoint does not revive an old binding");
+        foreach (var bad in new[] { peer with { SshTerminal = shell }, peer with { SshView = 1 },
+            peer with { SshTerminal = null, SshView = null } })
+        {
+            try { bad.Borrow(binding.Endpoint, 100); throw new InvalidDataException("invalid SFTP attachment"); }
+            catch (InvalidOperationException) { }
+        }
+        var local = new TerminalFileBrowser(@"C:\test", false);
+        var remote = new TerminalFileBrowser("/test", true);
+        var entry = File("中文 x");
+        local.SetListing(new(local.Path, [entry]), false);
+        remote.SetListing(new(remote.Path, []), false);
+        var captured = new ShellFileSelection(peer, true, new(local.Path, local.Entries), new(remote.Path, remote.Entries),
+            local.Revision, remote.Revision, 1, 2, 3, [entry]);
+        bool Current() => captured.Current(peer, local, remote, 1, 2, 3, [entry]);
+        Check(Current() && !captured.Current(peer, local, remote, 2, 2, 3, [entry]) &&
+            !captured.Current(peer, local, remote, 1, 2, 3, []), "selection drift expires a confirmation");
+        Check(captured.Unchanged(captured.Local, captured.Remote) &&
+            !captured.Unchanged(captured.Local, new(remote.Path, [entry])) &&
+            !captured.Unchanged(new(local.Path, [entry with { Size = 999 }]), captured.Remote),
+            "late collision or changed source file");
+        var download = captured with { Upload = false, Remote = new(remote.Path, [entry]), Local = new(local.Path, []) };
+        Check(download.Unchanged(download.Local, download.Remote) &&
+            !download.Unchanged(new(local.Path, [File("中文 X")]), download.Remote), "Windows case-insensitive collision");
+        remote.SetDraft("/other");
+        remote.SetDraft("/test");
+        Check(!Current(), "editing and restoring the same path invalidates confirmation");
+        Console.WriteLine("PASS W4 separate owner/attachment, same-name SSH, revision drift, conflict and both directions");
+    }
+
     internal static void Verify()
     {
+        ShellPeerIdentity();
         RequestShape();
         BatchIdentity();
         MultiFileInterruptAndContinue();

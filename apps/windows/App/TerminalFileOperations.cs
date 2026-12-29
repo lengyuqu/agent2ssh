@@ -151,13 +151,13 @@ public sealed partial class MainWindow
     }
 
     private async Task<FileTransferPlan?> PreviewSerialTransfer(TerminalPane tab, FileTransferPlan plan,
-        FileDragSnapshot? drag)
+        FileDragSnapshot? drag, string? endpoint = null)
     {
         string direction = plan.Upload ? "上传" : "下载";
         var fields = new StackPanel { Spacing = 8 };
         var summary = new TextBlock
         {
-            Text = $"{direction} · {tab.Label}\n源：{(plan.Upload ? plan.Local : plan.Remote)}\n" +
+            Text = $"{direction} · {endpoint ?? tab.Label}\n源：{(plan.Upload ? plan.Local : plan.Remote)}\n" +
                 $"目标：{(plan.Upload ? plan.Remote : plan.Local)}\n{plan.Entries.Length} 项\n" +
                 string.Join("\n", plan.Entries.Take(12).Select(entry => entry.Name)) +
                 (plan.Entries.Length > 12 ? "\n…" : ""),
@@ -170,7 +170,7 @@ public sealed partial class MainWindow
         if (approved.Count > 0)
             AddFileReplacementChoices(fields, plan.Entries.Where(entry => approved.Contains(entry.Name))
                 .Select(entry => (entry.Name, entry.Name)).ToArray(), approved, "FileSerial");
-        bool accepted = await EditDialog($"{direction} · {tab.Label}", "开始传输", fields, () =>
+        bool accepted = await EditDialog($"{direction} · {endpoint ?? tab.Label}", "开始传输", fields, () =>
         {
             RequireFileDrag(tab, drag);
             return Task.CompletedTask;
@@ -186,9 +186,11 @@ public sealed partial class MainWindow
         return null;
     }
 
-    private static FileTransferPlan PlanTransfer(TerminalFileWorkspace files, TerminalFileEntry[] entries, bool upload)
+    private static FileTransferPlan PlanTransfer(TerminalFileWorkspace files, TerminalFileEntry[] entries, bool upload,
+        TerminalFileBrowser? peer = null)
     {
-        var destination = files.Browser(upload);
+        var remote = peer ?? files.Remote;
+        var destination = upload ? remote : files.Local;
         var equality = upload ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
         var replacements = new HashSet<string>(StringComparer.Ordinal);
         var names = new HashSet<string>(equality);
@@ -196,14 +198,14 @@ public sealed partial class MainWindow
         {
             if (!entry.Transferable) throw new IOException($"无法复制链接或特殊文件 · {entry.Name}");
             _ = WindowsTerminalFiles.Join(false, files.Local.Path, entry.Name);
-            _ = WindowsTerminalFiles.Join(true, files.Remote.Path, entry.Name);
+            _ = WindowsTerminalFiles.Join(true, remote.Path, entry.Name);
             if (!names.Add(entry.Name)) throw new IOException($"多个源文件对应同一个目标名 · {entry.Name}");
             var existing = destination.Entries.FirstOrDefault(item => equality.Equals(item.Name, entry.Name));
             if (existing == null) continue;
             if (!entry.Regular || !existing.Regular) throw new IOException($"目标已有同名目录或链接 · {entry.Name}");
             replacements.Add(entry.Name);
         }
-        return new(upload, files.Local.Path, files.Remote.Path, entries, replacements);
+        return new(upload, files.Local.Path, remote.Path, entries, replacements);
     }
 
     /// <summary>
@@ -262,7 +264,8 @@ public sealed partial class MainWindow
             {
                 // A completion must not replace an edit or cancel newer navigation.
                 if (files.Local.Settled) _ = ReadFiles(tab, files.Local, files.Local.Path);
-                if (files.Remote.Settled && FileApi(tab) != null && job.RefreshAfter <= DateTime.UtcNow)
+                if (tab.IsShell && job.RefreshAfter <= DateTime.UtcNow) RefreshShellPeer(tab, task.Binding.Peer);
+                else if (files.Remote.Settled && FileApi(tab) != null && job.RefreshAfter <= DateTime.UtcNow)
                     _ = ReadFiles(tab, files.Remote, files.Remote.Path);
             }
             SyncFiles();
@@ -419,14 +422,14 @@ public sealed partial class MainWindow
     {
         if (tab.Files.Working || tab.Files.Task is not { } task) return;
         var files = tab.Files;
-        if (!BindingAlive(tab, task))
+        if (!TransferStillBound(tab, task))
         {
             task.InvalidateConnection("原终端连接已失效，无法在这条连接上继续。请重新开始。");
             ReportFileStatus(tab, "原终端连接已失效 · 需重新开始");
             SyncFiles();
             return;
         }
-        if (FileApi(tab) is not { } api) { ReportFileStatus(tab, "等待 SSH 终端连接"); return; }
+        if (TransferApi(tab) is not { } api) { ReportFileStatus(tab, "等待 SSH 终端连接"); return; }
         if (directoryMerges.TryGetValue(task, out var merge))
         {
             await ContinueDirectoryMerge(tab, api, task, merge);
@@ -449,14 +452,14 @@ public sealed partial class MainWindow
     internal async void RestartFileTransfer(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab || tab.Files.Working || tab.Files.Task is not { } task || task.IsDirectoryMerge) return;
-        if (!BindingAlive(tab, task))
+        if (!TransferStillBound(tab, task))
         {
             task.InvalidateConnection("原终端连接已失效，无法在这条连接上继续。请重新开始传输。");
             ReportFileStatus(tab, "原终端连接已失效 · 需重新开始");
             SyncFiles();
             return;
         }
-        if (FileApi(tab) is not { } api) { ReportFileStatus(tab, "等待 SSH 终端连接"); return; }
+        if (TransferApi(tab) is not { } api) { ReportFileStatus(tab, "等待 SSH 终端连接"); return; }
         var file = task.Files.FirstOrDefault(item => item.State == TransferFileState.RestartRequired);
         if (file == null)
         {
@@ -495,7 +498,7 @@ public sealed partial class MainWindow
                 ReportFileStatus(tab, task.CanVerify ? "核对完成 · 有合并结果仍待确认" : "核对完成 · 可继续合并");
                 return;
             }
-            await ReconcileUnknown(task, tab.Source, BindingAlive(tab, task) ? FileApi(tab) : null);
+            await ReconcileUnknown(task, tab.Source, TransferStillBound(tab, task) ? TransferApi(tab) : null);
             int pending = task.Files.Count(file => file.State == TransferFileState.Unconfirmed);
             int done = task.Files.Count(file => file.State == TransferFileState.Done);
             string message = pending > 0
@@ -629,8 +632,8 @@ public sealed partial class MainWindow
     {
         job.Stop.Token.ThrowIfCancellationRequested();
         if (tab.Files.Closed) throw new TransferConnectionLostException("此窗格已关闭，无法继续传输");
-        if (FileApi(tab) == null) throw new TransferConnectionLostException("原终端已断开，请核对文件");
-        if (!BindingAlive(tab, job.Task))
+        if (TransferApi(tab) == null) throw new TransferConnectionLostException("原终端已断开，请核对文件");
+        if (!TransferStillBound(tab, job.Task))
             throw new TransferConnectionLostException("原终端连接已失效，请重新开始传输");
     }
 
@@ -639,6 +642,11 @@ public sealed partial class MainWindow
         for (int waited = 0; ; waited++)
         {
             RequireTransfer(tab, job);
+            if (job.Task.Binding.Peer is { } peer)
+            {
+                await VerifyShellPeer(tab, peer, job.Stop.Token);
+                RequireTransfer(tab, job);
+            }
             try { return await step(); }
             catch (TerminalFileRateLimitException error) when (canWait && waited < 3)
             {
@@ -721,7 +729,7 @@ public sealed partial class MainWindow
         TransferFile file, string label, CancellationToken ct)
     {
         bool cancelSent = false;
-        while (!ct.IsCancellationRequested && !tab.Files.Closed)
+        while (!ct.IsCancellationRequested && (!tab.Files.Closed || job.Task.Binding.Peer != null))
         {
             try
             {
