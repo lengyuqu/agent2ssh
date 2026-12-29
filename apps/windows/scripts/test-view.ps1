@@ -1,7 +1,7 @@
 #requires -Version 7.3
 # Interactive Win11 desktop. Keep the test window in front while keys are sent.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [switch]$LocalShellFixture, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture, [switch]$ReviewFaultsOnly,
+param([Parameter(Mandatory)][string]$Package, [switch]$LocalShellFixture, [switch]$LocalPeerFixture, [switch]$ChineseIme, [switch]$RemoteFixture, [switch]$ReviewFixture, [switch]$ReviewFaultsOnly,
       [int]$LifecycleRound, [string]$TauriExecutable, [switch]$ManagementFixture, [switch]$TabsFixture,
       [switch]$SftpFixture, [switch]$SplitFixture, [switch]$WorkspaceFixture, [switch]$SwitchFixture,
       [switch]$P1Fixture, [switch]$ResumeFixture, [switch]$ResumeFaultFixture, [switch]$LargeFixture, [switch]$BroadcastFixture, [switch]$BroadcastUiFixture, [switch]$SessionFixture, [switch]$RecordingFixture, [switch]$DiagnosticsFixture, [switch]$PostureFixture, [switch]$PlaybookFixture, [switch]$LocalEnvFixture, [switch]$AgentFixture, [switch]$SpeedFixture, [switch]$ApprovalPathFixture, [switch]$P3Fixture, [string]$SwitchOutput)
@@ -947,7 +947,7 @@ try {
 
     Activate-TestWindow
     Hold-Foreground
-    if ($LocalShellFixture -or $SplitFixture -or $BroadcastUiFixture -or $RecordingFixture) {
+    if ($LocalPeerFixture -or $LocalShellFixture -or $SplitFixture -or $BroadcastUiFixture -or $RecordingFixture) {
         $addr = $env:AGENT2SSH_DAEMON_ADDR
         if ($addr -notmatch '^127\.0\.0\.1:\d+$' -or !$env:AGENT2SSH_CONFIG_DIR) { throw 'Expected isolated fixture' }
         Wait-Review {
@@ -960,6 +960,13 @@ try {
             throw 'Unexpected client or daemon identity'
         }
         Write-Host "UI $($app.Id) $($app.Path) daemon $($daemon.Id) $($daemon.Path) instance=$($identity.instance_id) config=$($identity.config_dir) layout=$layoutState"
+    }
+    if ($LocalPeerFixture) {
+        . "$PSScriptRoot/tabs-view.ps1"
+        . "$PSScriptRoot/sftp-view.ps1"
+        . "$PSScriptRoot/local-peer-view.ps1"
+        Test-LocalPeer
+        return
     }
     if ($LocalShellFixture) {
         Show-FixtureHosts
