@@ -755,7 +755,7 @@ enum PaletteModel {
         var items = navigation
         let online = workspace.available
         let offlineReason = L("本地 daemon 离线或尚未就绪")
-        let selectedHost = workspace.selected ?? workspace.terminal?.host
+        let selectedHost = workspace.selected ?? workspace.terminal?.sshHost
 
         // Pages
         items.append(PaletteCommand(id: "page:terminal", group: .pages, title: L("终端"),
@@ -1045,7 +1045,8 @@ enum PaletteModel {
             id: "action:new-tab", group: .other, title: L("新建终端标签页"),
             detail: L("为当前主机再开一个独立终端"), shortcut: "⌘T", systemImage: "plus.square.on.square",
             keywords: ["tab", "new", L("标签"), L("新建")],
-            availability: workspace.terminal != nil ? .enabled : .disabled(L("当前没有活动终端")),
+            availability: workspace.terminal != nil || (workspace.localTerminalUnavailable == nil
+                && (workspace.localTerminalSelected || workspace.hosts.isEmpty)) ? .enabled : .disabled(L("当前没有活动终端")),
             destination: .newTab))
         items.append(PaletteCommand(
             id: "action:split-right", group: .other, title: L("向右分屏"),
@@ -1121,7 +1122,7 @@ enum PaletteModel {
     private static func map(_ destination: McpPaletteDestination,
                             tool: String, argument: String?,
                             workspace: Workspace?) -> PaletteDestination {
-        let userHost = workspace?.selected ?? workspace?.terminal?.host
+        let userHost = workspace?.selected ?? workspace?.terminal?.sshHost
         let host = userHost.flatMap { name in
             workspace?.hosts.contains(where: { $0.name == name }) == true ? name : nil
         }

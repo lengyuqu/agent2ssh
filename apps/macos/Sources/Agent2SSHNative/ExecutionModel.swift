@@ -792,21 +792,25 @@ final class ExecutionModel {
         schedulePreview()
     }
 
-    /// The console provides only the active SSH context. If the existing draft
-    /// was aimed somewhere else, require a target choice without editing the draft.
-    func prepareConsoleLaunch(activeHost: String?) {
-        let active = activeHost.flatMap { name in
-            SingleTarget.host(name).hostField != nil && hosts.contains { $0.name == name } ? name : nil
+    /// Preserve the pane's target kind. An absent pane and an attached local
+    /// shell both have no SSH alias, but only the latter names an exec target.
+    func prepareConsoleLaunch(activeTarget: SingleTarget) {
+        let active: String?
+        if case .host(let name) = activeTarget, activeTarget.hostField != nil,
+           hosts.contains(where: { $0.name == name }) {
+            active = name
+        } else {
+            active = nil
         }
         if active != consoleSSHHost && !batchSelection.isEmpty { batchSelectionNeedsReview = true }
         consoleSSHHost = active
         if mode != .batch || batchWorkSnapshot == nil { setMode(.single) }
-        let target = active.map(SingleTarget.host) ?? .unselected
+        let target = active.map(SingleTarget.host) ?? (activeTarget == .local && !sshOnly ? .local : .unselected)
         let hasDraft = !singleCommand.isEmpty || singleWorkSnapshot != nil
             || !stdinText.isEmpty || stdinFileURL != nil || stdinFileLoading || force
             || !reasonText.isEmpty || !changeIdText.isEmpty || !sideEffectText.isEmpty
         if hasDraft {
-            if active == nil || singleTarget != target { singleTargetNeedsConfirmation = true }
+            if target == .unselected || singleTarget != target { singleTargetNeedsConfirmation = true }
         } else {
             setSingleTarget(target)
         }
@@ -2040,13 +2044,13 @@ final class ExecutionCoordinator {
             showWindow()
             return
         }
-        let activeHost: String?
+        let activeTarget: SingleTarget
         if terminalPageDisplayed, workspace.tabs.displayed, workspace.isPresentedService, workspace.available,
            let pane = workspace.terminal, pane.visible, pane.isAttached,
            ModuleNavigationScope(workspace, pane: pane).matches(workspace, module: .execute) {
-            activeHost = pane.host
+            activeTarget = pane.executionTarget
         } else {
-            activeHost = nil
+            activeTarget = .unselected
         }
         let workbench: ExecutionModel
         if let model {
@@ -2057,7 +2061,7 @@ final class ExecutionCoordinator {
             workbench.attachWorkRecovery(workspace.workRecovery)
             model = workbench
         }
-        workbench.prepareConsoleLaunch(activeHost: activeHost)
+        workbench.prepareConsoleLaunch(activeTarget: activeTarget)
         showWindow()
     }
 

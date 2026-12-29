@@ -114,7 +114,7 @@ struct HostBatchDeleteSheet: View {
     /// keep running is the honest counterpart to deleting their profiles.
     @ViewBuilder private var sessionsNote: some View {
         let names = Set(plan.targets.map(\.host.name))
-        let sessions = workspace.tabs.live.filter { names.contains($0.host) }
+        let sessions = workspace.tabs.live.filter { $0.sshHost.map(names.contains) == true }
         if !sessions.isEmpty {
             let addresses = Set(sessions.map(\.address)).sorted().joined(separator: L("、"))
             Text(L("\(sessions.count) 个已打开的终端会继续连接原地址 \(addresses)；删除主机不会关闭终端，也不会取消文件传输。"))

@@ -66,7 +66,7 @@ final class Workspace {
               let daemon, let revision, remoteServiceName != nil, remoteAllowsTerminal,
               containers.containers.contains(target), !target.isStopped else { return }
         let identity = ContainerCaptureTarget(target)
-        let session = TerminalSession(profile: Host(name: identity.host, host: target.containerName), number: 1)
+        let session = TerminalSession(target: .container(Host(name: identity.host, host: target.containerName)), number: 1)
         session.view.copyCenter = clipboard
         session.allowsClipboardOffers = false
         session.view.setAccessibilityLabel(L("容器终端") + " " + target.containerName)
@@ -136,7 +136,22 @@ final class Workspace {
         settingsSection = .trust
         return true
     }
-    var selected: String?
+    var selected: String? {
+        didSet { if selected != nil { localTerminalSelected = false } }
+    }
+    private(set) var localTerminalSelected = false
+    func selectLocalTerminalRow() {
+        selected = nil
+        localTerminalSelected = true
+    }
+
+    private func selectResource(for session: TerminalSession) {
+        if session.isLocalShell { selectLocalTerminalRow() }
+        else {
+            localTerminalSelected = false
+            selected = hosts.first(where: session.matches)?.name
+        }
+    }
     var searchFocus = UUID()
 
     // A child window may outlive the service that produced its inspection.
@@ -3014,7 +3029,7 @@ final class Workspace {
         }
         let session = tabs.current
         return SnippetPlan(snippet: snippet, insertion: insertion, entryPoint: entryPoint,
-                           target: session?.id, host: session?.host,
+                           target: session?.id, host: session?.displayHost,
                            composing: session?.view.isComposing ?? false)
     }
 
@@ -3125,7 +3140,32 @@ final class Workspace {
         }
     }
 
+    var localTerminalUnavailable: String? {
+        guard remoteServiceName == nil, isPresentedService, available, daemon != nil, revision != nil else {
+            return L("服务不可用")
+        }
+        guard hostCapabilities.contains("terminal.local"), daemonHealth?.instanceId.flatMap(UUID.init(uuidString:)) != nil else {
+            return L("当前 daemon 不支持这项功能。更新 daemon 后可用，其他功能不受影响。")
+        }
+        return nil
+    }
+
+    func canReopen(_ pane: TerminalSession) -> Bool {
+        if pane.isLocalShell { return localTerminalUnavailable == nil }
+        return canReconnectRestoredPane(pane) || (pane.recoveryIntent == nil && hosts.contains(where: pane.matches))
+    }
+
+    func openLocalTerminal(reopening old: TerminalSession? = nil, split direction: TerminalSplitDirection? = nil) {
+        if let reason = localTerminalUnavailable { noteError(reason); return }
+        guard let daemon, let revision, let pane = tabs.openLocal(reopening: old, split: direction) else { return }
+        selectLocalTerminalRow()
+        mainPageRequest = .terminal
+        configureTerminalView(pane)
+        pane.start(on: daemon, revision: revision, capabilities: hostCapabilities)
+    }
+
     func canReconnectRestoredPane(_ pane: TerminalSession) -> Bool {
+        if pane.isLocalShell { return pane.recoveryIntent != nil && localTerminalUnavailable == nil }
         guard remoteAllowsTerminal, available, hostsLoaded, hostCapabilities.contains("terminal.bound_route"),
               let intent = pane.recoveryIntent,
               let digest = intent.route, let route = sharedHostRoute(pane.host),
@@ -3138,6 +3178,7 @@ final class Workspace {
 
     func restoredPaneNotice(_ pane: TerminalSession) -> String? {
         guard pane.recoveryIntent != nil, !canReconnectRestoredPane(pane) else { return nil }
+        if pane.isLocalShell { return localTerminalUnavailable }
         if !available { return L("daemon 未连接。") }
         if !hostCapabilities.contains("terminal.bound_route") {
             return L("当前 daemon 不支持这项功能。更新 daemon 后可用，其他功能不受影响。")
@@ -3225,6 +3266,10 @@ final class Workspace {
 
     func openTerminal(for host: String, newTab: Bool = false, reopening: TerminalSession? = nil,
                       expectedRoute: SharedHostRoute? = nil) {
+        if let reopening, reopening.isLocalShell {
+            openLocalTerminal(reopening: reopening)
+            return
+        }
         if let reopening, reopening.recoveryIntent != nil {
             reconnectRestoredPane(reopening)
             return
@@ -3248,15 +3293,38 @@ final class Workspace {
     func canSplit(_ direction: TerminalSplitDirection, host: String? = nil) -> Bool {
         guard remoteAllowsTerminal, available, tabs.displayed, tabs.canSplit(direction) else { return false }
         if let host { return hosts.contains { $0.name == host } }
+        if terminal?.isLocalShell == true { return localTerminalUnavailable == nil }
         return terminal.map { session in hosts.contains(where: session.matches) } ?? false
     }
 
     func splitTerminal(_ direction: TerminalSplitDirection, host: String? = nil) {
-        guard canSplit(direction, host: host), let daemon, let revision,
+        guard canSplit(direction, host: host) else { return }
+        if host == nil, terminal?.isLocalShell == true {
+            openLocalTerminal(split: direction)
+            return
+        }
+        guard let daemon, let revision,
               let profile = hosts.first(where: { $0.name == (host ?? terminal?.host) }),
               let session = tabs.split(profile, direction: direction) else { return }
         selected = profile.name
         startTerminal(session, on: daemon, revision: revision)
+    }
+
+    private func configureTerminalView(_ session: TerminalSession) {
+        session.view.activatePane = { [weak self, weak session] in
+            guard let self, let session, tabs.focusFromView(session) else { return }
+            selectResource(for: session)
+        }
+        session.view.copyCenter = clipboard
+        session.view.copyReport = { [weak self] message, isError in
+            guard let self else { return }
+            if isError { self.noteError(message) } else { self.noteAction(message) }
+        }
+        session.view.highlightRules = rules.highlightRules
+        session.view.runSelection = { [weak self, weak session] text in
+            guard let self, let session, !session.isClosed else { return }
+            self.execution.launch(target: session.executionTarget, command: text)
+        }
     }
 
     private func startTerminal(_ session: TerminalSession, on daemon: Daemon, revision: UUID,
@@ -3271,22 +3339,7 @@ final class Workspace {
             return FileDraftRecord.routeSHA256(route)
         }
         session.recoveryRemoteInstance = remoteServiceName == nil ? nil : daemonHealth?.instanceId
-        session.view.activatePane = { [weak self, weak session] in
-            guard let self, let session, tabs.focusFromView(session) else { return }
-            selected = hosts.first(where: session.matches)?.name
-        }
-        session.view.copyCenter = clipboard
-        session.view.copyReport = { [weak self] message, isError in
-            guard let self else { return }
-            if isError { self.noteError(message) } else { self.noteAction(message) }
-        }
-        session.view.highlightRules = rules.highlightRules
-        // Selecting terminal output can carry that text into the execution
-        // window as an unsubmitted draft; it never executes by itself.
-        session.view.runSelection = { [weak self, weak session] text in
-            guard let self, let session, !session.isClosed else { return }
-            self.execution.launch(host: session.host, command: text)
-        }
+        configureTerminalView(session)
         let expectedFileRoute = remoteServiceName == nil ? nil : sharedHostRoute(session.host).map(RemoteEditorRoutePayload.init)
         let terminalRoute = restoredRoute ?? (hasSharedCapability("terminal.bound_route") ? expectedFileRoute : nil)
         let attempt = beginRecentSSHAttempt(session.host)
@@ -3307,11 +3360,11 @@ final class Workspace {
     func broadcastCandidates() -> [BroadcastCandidate] {
         guard let revision else { return [] }
         return tabs.sessions.compactMap { session in
-            guard !session.isClosed, let id = session.terminalId, !id.isEmpty else { return nil }
+            guard session.isAttached, let id = session.terminalId, !id.isEmpty else { return nil }
             let tab = tabs.tabs.first { $0.sessions.contains { $0 === session } }
             return BroadcastCandidate(
                 terminalId: id, host: session.host, address: session.address,
-                tabTitle: tab?.title ?? session.title,
+                tabTitle: session.host == "local" ? session.displayHost : (tab?.title ?? session.title),
                 paneNumber: session.number, revision: revision)
         }
     }
@@ -3418,7 +3471,7 @@ final class Workspace {
     func selectTerminal(_ session: TerminalSession) {
         guard tabs.containing(session) != nil else { return }
         tabs.activate(session)
-        selected = hosts.first(where: session.matches)?.name
+        selectResource(for: session)
     }
 
     func selectTab(_ tab: TerminalTab) {
@@ -3433,14 +3486,14 @@ final class Workspace {
     func removeTerminal(_ session: TerminalSession) {
         let active = session === terminal
         tabs.remove(session)
-        if active { selected = terminal.flatMap { pane in hosts.first(where: pane.matches)?.name } ?? selected }
+        if active, let terminal { selectResource(for: terminal) }
         broadcastLiveDidChange()
     }
 
     func removeTab(_ tab: TerminalTab) {
         let active = tab === tabs.currentTab
         tabs.remove(tab)
-        if active, let terminal { selected = hosts.first(where: terminal.matches)?.name }
+        if active, let terminal { selectResource(for: terminal) }
         broadcastLiveDidChange()
     }
 

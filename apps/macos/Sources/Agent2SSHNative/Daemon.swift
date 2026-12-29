@@ -881,6 +881,28 @@ actor Daemon {
         return request
     }
 
+    func localTerminalRequest(revision: UUID?) throws -> URLRequest {
+        try requireRevision(revision)
+        guard remoteWorkflow == nil, let health = credentials?.health else { throw Self.bindingChanged }
+        return try Self.localTerminalHandshake(try authenticated(""), health: health, revision: revision)
+    }
+
+    static func localTerminalHandshake(_ authenticated: URLRequest, health: Health, revision: UUID?) throws -> URLRequest {
+        guard let revision, health.revision == revision, health.supports("terminal.local"),
+              let instance = health.instanceId, UUID(uuidString: instance) != nil,
+              let url = authenticated.url, url.path.isEmpty || url.path == "/",
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw Self.bindingChanged
+        }
+        var request = authenticated
+        request.setValue(instance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
+        components.scheme = "ws"
+        components.path = "/local-terminal"
+        components.queryItems = [URLQueryItem(name: "host", value: "local")]
+        request.url = components.url
+        return request
+    }
+
     func terminalRequest(host: String, revision: UUID? = nil,
                          restoredRoute: RemoteEditorRoutePayload? = nil, container: ContainerCaptureTarget? = nil) throws -> URLRequest {
         try requireRevision(revision ?? credentials?.health.revision)

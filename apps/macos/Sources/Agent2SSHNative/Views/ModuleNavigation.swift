@@ -121,7 +121,7 @@ struct ModuleNavigationScope {
         self.workspace = workspace
         instance = workspace.instanceToken
         self.pane = pane
-        self.host = pane?.host ?? host
+        self.host = pane?.sshHost ?? host
         route = self.host.flatMap(workspace.sharedHostRoute).map(RemoteEditorRoutePayload.init)
     }
 

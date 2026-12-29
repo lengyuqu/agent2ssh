@@ -32,6 +32,10 @@ pub struct RecordingConfig {
 pub struct RecordingInfo {
     pub id: String,
     pub host: String,
+    /// The program name, never its path. A host alias alone cannot
+    /// distinguish a local shell from an SSH profile named "local".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_shell: Option<String>,
     pub created_at: DateTime<Utc>,
     pub duration_seconds: f64,
     pub width: u32,
@@ -53,6 +57,12 @@ struct CastHeader {
     height: u32,
     timestamp: i64,
     host: String,
+    #[serde(
+        rename = "localShell",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    local_shell: Option<String>,
 }
 
 pub struct Recorder {
@@ -150,6 +160,15 @@ fn checked_existing_path(id: &str) -> Result<PathBuf> {
 
 impl Recorder {
     pub fn new(host: &str, cols: u32, rows: u32) -> Result<Self> {
+        Self::for_terminal(host, None, cols, rows)
+    }
+
+    pub fn for_terminal(
+        host: &str,
+        local_shell: Option<&str>,
+        cols: u32,
+        rows: u32,
+    ) -> Result<Self> {
         let directory = ensure_recordings_dir()?;
         let id = Uuid::new_v4();
         let path = directory.join(format!("{id}.cast"));
@@ -169,6 +188,7 @@ impl Recorder {
             height: rows,
             timestamp: Utc::now().timestamp(),
             host: host.to_string(),
+            local_shell: local_shell.map(str::to_owned),
         };
         writeln!(writer, "{}", serde_json::to_string(&header)?)?;
         writer.flush()?;
@@ -261,6 +281,7 @@ fn inspect_recording(path: &Path) -> Result<RecordingInfo> {
     Ok(RecordingInfo {
         id: id.to_string(),
         host: header.host,
+        local_shell: header.local_shell,
         created_at,
         duration_seconds,
         width: header.width,

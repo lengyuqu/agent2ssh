@@ -458,7 +458,7 @@ where
     F: FnOnce(ApprovalPrompt) -> Fut,
     Fut: Future<Output = Result<ApprovalOutcome, String>>,
 {
-    authorize_with_approval(input, approval, true).await
+    authorize_with_approval(input, approval, AuthorizationTarget::Exec).await
 }
 
 /// A PTY frame can contain several commands and may be withheld as a unit.
@@ -471,13 +471,40 @@ where
     F: FnOnce(ApprovalPrompt) -> Fut,
     Fut: Future<Output = Result<ApprovalOutcome, String>>,
 {
-    authorize_with_approval(input, approval, false).await
+    authorize_with_approval(input, approval, AuthorizationTarget::Terminal).await
+}
+
+/// A local PTY has no SSH profile. Keep the actual target explicit even
+/// when an SSH alias is also called "local".
+pub async fn authorize_local_terminal_command<F, Fut>(
+    mut input: CommandAuthorizationInput<'_>,
+    approval: F,
+) -> Result<CommandAuthorization, CommandAuthorizationError>
+where
+    F: FnOnce(ApprovalPrompt) -> Fut,
+    Fut: Future<Output = Result<ApprovalOutcome, String>>,
+{
+    if input.host != crate::types::LOCAL_TARGET_ID {
+        return Err(CommandAuthorizationError::ScopeDenied(
+            "Invalid local terminal target".into(),
+        ));
+    }
+    input.tags = &[];
+    input.risk_override = None;
+    authorize_with_approval(input, approval, AuthorizationTarget::LocalTerminal).await
+}
+
+#[derive(PartialEq)]
+enum AuthorizationTarget {
+    Exec,
+    Terminal,
+    LocalTerminal,
 }
 
 async fn authorize_with_approval<F, Fut>(
     input: CommandAuthorizationInput<'_>,
     approval: F,
-    remember_for_exec_audit: bool,
+    target: AuthorizationTarget,
 ) -> Result<CommandAuthorization, CommandAuthorizationError>
 where
     F: FnOnce(ApprovalPrompt) -> Fut,
@@ -490,7 +517,9 @@ where
         effective_command_risk(input.command).await,
         input.risk_override,
     );
-    if !host_allows_source(input.host, input.source) {
+    let remember_for_exec_audit = target == AuthorizationTarget::Exec;
+    if target != AuthorizationTarget::LocalTerminal && !host_allows_source(input.host, input.source)
+    {
         let message = "host is restricted to human operators";
         append_decided_exec_audit(
             input.source,

@@ -216,6 +216,11 @@ struct BroadcastSheet: View {
         }
     }
 
+    private func targetLabel(host: String, id: String) -> String {
+        guard host == "local" else { return host }
+        return model.candidates.first { $0.terminalId == id && $0.host == host }?.label ?? "local · \(id.prefix(8))"
+    }
+
     private func verdictRow(_ verdict: BroadcastVerdict, ran: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: ran
@@ -223,7 +228,7 @@ struct BroadcastSheet: View {
                   : (verdict.authorized == true ? "checkmark.circle" : "exclamationmark.circle"))
                 .font(.caption2)
                 .foregroundStyle(ran && verdict.sent == true ? Color.green : Color.secondary)
-            Text(verdict.host).font(.caption)
+            Text(targetLabel(host: verdict.host, id: verdict.terminalId)).font(.caption)
             if let risk = verdict.riskLevel {
                 Text(risk).font(.caption2).foregroundStyle(.secondary)
             }
@@ -279,7 +284,7 @@ struct BroadcastSheet: View {
         } message: { snapshot in
             Text(L("命令：\(snapshot.command)\n\n目标：\n")
                  + snapshot.targets.map { target in
-                     L("· \(target.host)（\(String(target.terminalId.prefix(8)))）")
+                     L("· \(targetLabel(host: target.host, id: target.terminalId))（\(String(target.terminalId.prefix(8)))）")
                  }.joined(separator: "\n")
                  + L("\n\n本地服务会在每个终端末尾追加一次回车，命令可能立即执行。")
                  + L("\n远端可能已有未提交的半行或正在运行的程序。")

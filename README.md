@@ -6,6 +6,8 @@ Agent2SSH is a personal SSH workspace for you and your agents. Use the native ma
 
 ## Everyday workflow
 
+On macOS, double-click the local computer at the top of the host list to start your default shell. You can put it beside an SSH terminal in a split. The [macOS guide](apps/macos/README.md) covers approvals, recording and session lifetime.
+
 1. Open the native client and add or import an SSH host. Open a terminal by host alias, then use tabs and splits to work across sessions. The SFTP panel follows the active pane and uses its SSH connection.
 2. Ask an agent to run `hostname` on that alias with the MCP tool `ssh_exec`. The tool prefers the local daemon, so it can use the same host configuration.
 3. When policy requires approval, review the command and its target in the native client. Approve or reject it there and check the result in the audit view.

@@ -283,7 +283,11 @@ struct MainWindow: View {
                 guard let request else { return }
                 workspace.mainPageRequest = nil
                 page = request
-                if request == .terminal { workspace.terminal?.focus() }
+                if request == .terminal {
+                    navigationHosts = false
+                    overlays.sidebarOverlayRequested = false
+                    workspace.terminal?.focus()
+                }
             }
             .focusedSceneValue(\.consoleActions, actions)
             .focusedSceneValue(\.moduleNavigation, moduleNavigation)
@@ -823,9 +827,9 @@ struct MainWindow: View {
             },
             openExecution: { workspace.execution.launchFromConsole(terminalPageDisplayed: page == .terminal) },
             openPlaybooks: { workspace.playbooks.launch() },
-            openBinaryFile: { showBinaryFile(.read, host: workspace.selected ?? workspace.terminal?.host) },
+            openBinaryFile: { showBinaryFile(.read, host: workspace.selected ?? workspace.terminal?.sshHost) },
             openOrderedSFTPBatch: {
-                orderedSFTPBatch.open(workspace: workspace, host: workspace.selected ?? workspace.terminal?.host)
+                orderedSFTPBatch.open(workspace: workspace, host: workspace.selected ?? workspace.terminal?.sshHost)
             },
             openBroadcast: { workspace.openBroadcast() }
         )
@@ -1064,13 +1068,25 @@ struct MainWindow: View {
         case .openBroadcast:
             workspace.openBroadcast()
         case .insertSnippet(let snippet):
-            guard workspace.snippets.snippets.contains(snippet) else {
-                workspace.noteAction(L("该命令片段已不存在。"))
-                return
+            // closeCommandPalette queues restoration of the first responder.
+            // Capture the pane now, then deliver behind that restoration, never
+            // to a different tab that happens to be active on the next turn.
+            let pane = workspace.terminal
+            let terminalID = pane?.terminalId
+            let revision = workspace.hostRevision
+            DispatchQueue.main.async {
+                guard !commandPaletteOpen, workspace.isPresentedService,
+                      workspace.hostRevision == revision, let pane,
+                      workspace.terminal === pane, pane.terminalId == terminalID else {
+                    workspace.noteAction(SnippetInsertionOutcome.targetChanged.message)
+                    return
+                }
+                guard workspace.snippets.snippets.contains(snippet) else {
+                    workspace.noteAction(L("该命令片段已不存在。"))
+                    return
+                }
+                workspace.insertSnippet(snippet, from: .other, pageDisplayed: page == .terminal)
             }
-            // The single snippet pipeline: no trailing Enter, multi-line
-            // preview and target validation all happen inside the workspace.
-            workspace.insertSnippet(snippet, from: .other, pageDisplayed: page == .terminal)
         case .searchHosts:
             searchHosts()
         case .toggleSidebar:
@@ -1532,7 +1548,11 @@ struct MainWindow: View {
     }
 
     private func newTab() {
-        if let current = workspace.terminal {
+        if workspace.terminal?.isLocalShell == true ||
+            (workspace.terminal == nil && workspace.remoteServiceName == nil &&
+             (workspace.localTerminalSelected || (workspace.hosts.isEmpty && workspace.localTerminalUnavailable == nil))) {
+            workspace.openLocalTerminal()
+        } else if let current = workspace.terminal {
             guard workspace.hosts.contains(where: current.matches) else { searchHosts(); return }
             open(current.host, true)
         } else if let name = workspace.selected {

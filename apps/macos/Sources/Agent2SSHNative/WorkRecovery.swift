@@ -125,6 +125,7 @@ struct TerminalWorkDraft: Codable, Equatable, Sendable {
         var number: Int
         var route: String?
         var remoteInstance: String?
+        var localShell: Bool? = nil
     }
 
     indirect enum Tree: Codable, Equatable, Sendable {
@@ -158,7 +159,8 @@ struct TerminalWorkDraft: Codable, Equatable, Sendable {
             let assigned = slots.compactMap { $0 }
             guard !panes.isEmpty, panes.count <= 48, Set(indices) == Set(panes.indices),
                   indices.count == panes.count, panes.indices.contains(active),
-                  panes.allSatisfy({ !$0.host.isEmpty && (1...1_000_000).contains($0.number) }),
+                  panes.allSatisfy({ !$0.host.isEmpty && (1...1_000_000).contains($0.number)
+                      && ($0.localShell != true || ($0.host == "local" && $0.route == nil && $0.remoteInstance == nil)) }),
                   (1...1_000_000).contains(originNumber), nickname.utf8.count <= 4096,
                   assigned.allSatisfy(panes.indices.contains), Set(assigned).count == assigned.count,
                   presetRatios.values.allSatisfy({ $0.count <= 3 && $0.allSatisfy { (0...1).contains($0) } }) else {

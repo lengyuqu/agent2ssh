@@ -70,7 +70,7 @@ enum AuditReplay: Equatable, Sendable {
     /// `exec` is the only one that is, and it is also what older entries get when
     /// the field is absent.
     static let nonCommandActions: Set<String> = [
-        "terminal_send",
+        "terminal_send", "terminal_open",
         "sftp_upload", "sftp_download", "sftp_mkdir", "sftp_rename", "sftp_remove",
         "sftp_list", "sftp_stat", "sftp_read", "sftp_walk",
         "forward_add", "forward_remove", "forward_start", "forward_stop", "forward_list",
