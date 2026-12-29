@@ -170,6 +170,8 @@ fontdb = "0.24"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_Foundation",
     "Win32_System_Threading",
     # `netcatty_import`: Electron's `safeStorage` on Windows is DPAPI, so the
