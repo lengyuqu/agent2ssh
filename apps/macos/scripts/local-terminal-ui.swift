@@ -235,7 +235,8 @@ case "files":
   guard let terminal = byID("terminal") else { fail("Cannot refocus terminal") }
   click(terminal)
   submit(". '\(base.path)/report'")
-  press("toggle-terminal-files")
+  // Restoring a saved layout can already have opened the drawer.
+  if byID("file-local-list") == nil { press("toggle-terminal-files") }
   guard until({ byID("file-local-entry-local-probe.txt") != nil }) else {
     fail("Missing local home listing")
   }

@@ -27,7 +27,7 @@ PROJECT_MODE = "development"
 
 选择 `local:project` 后，标签、审批和审计都使用该环境 ID。默认 Shell 仍可从「本机」直接打开。命名环境需要服务提供 `terminal.local.environments`。
 
-本机终端由本机 daemon 启动，初始目录是运行账户的主目录。默认程序沿用本机执行的 Shell 选择规则，包括 daemon 启动时的 `AGENT2SSH_LOCAL_SHELL`。如果服务未提供 `terminal.local` 能力，请使用与客户端配套的新版 daemon。登记服务不提供此入口。
+本机终端由本机 daemon 启动，未指定工作目录时从运行账户的主目录启动。默认程序沿用本机执行的 Shell 选择规则，包括 daemon 启动时的 `AGENT2SSH_LOCAL_SHELL`。如果服务未提供 `terminal.local` 能力，请使用与客户端配套的新版 daemon。登记服务不提供此入口。
 
 终端对识别出的命令按策略检查，可能需要审批。插入片段或审计命令后自行按回车。广播会追加回车，发送前请核对每个目标。审计中的打开终端和输入交付记录不能证明命令执行成功。开启录屏后，每个窗格单独录制终端输出。
 
@@ -45,7 +45,9 @@ PROJECT_MODE = "development"
 
 在本机终端展开下方文件面板，即可浏览此 Mac。没有配置 SSH 主机时也能使用。终端如果通过 OSC 7 报告了可识别的本机目录，可手动定位到该目录。终端中的 `cd` 不会自动改变文件面板的路径。
 
-要传文件，先选一个已连接的 SSH 窗格，或在独立文件管理中选定 SSH 目标。确认前核对两端目录和传输方向。切换焦点不会改变已经提交的目标。原连接断开或路由改变后，请重新选择并核对结果，再决定是否重试。
+要传文件，点击「选择远端」，选择已连接的 SSH 窗格即可复用这条连接。也可在菜单中选择「独立文件连接」下的 SSH 目标。确认前核对两端目录和传输方向。切换焦点不会改变已经提交的目标。原连接断开或路由改变后，请重新选择并核对结果，再决定是否重试。
+
+在隔离窗口中复验用 `python3 -B apps/macos/scripts/local-terminal-ui.py --named --files`，会通过命令面板打开具名环境，核对目录、审计插入和录屏。先完成 `swift test --package-path apps/macos --disable-automatic-resolution --no-parallel` 构建测试包后，用装有 `websocket-client` 的 Python 运行 `python3 -B apps/macos/scripts/l2-peer-transfer-live.py`，可在两个临时回环 SSH 服务上验证连接计数、双向传输、审批等待期间断连和取消。
 
 ### 外观和工作台状态
 
