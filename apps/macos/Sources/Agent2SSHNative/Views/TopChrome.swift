@@ -86,7 +86,7 @@ struct TopChrome: View {
         .padding(.horizontal, 10)
         .frame(height: stripHeight)
         .background(NativeAppColors.chrome)
-        .overlay(alignment: .bottom) { Divider() }
+        .overlay(alignment: .bottom) { NativeAppColors.line.frame(height: 1).allowsHitTesting(false) }
         .popover(isPresented: $paletteOpen, arrowEdge: .bottom) {
             LayoutPalette(layout: layout)
         }

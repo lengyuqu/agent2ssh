@@ -572,7 +572,7 @@ struct HostSidebar: View {
         }
         .padding(.horizontal, rowInset)
         .frame(height: density.stripHeight)
-        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
         .overlay {
             RoundedRectangle(cornerRadius: 8)
                 .strokeBorder(searchFocused ? NativeAppColors.sidebarAccent : NativeAppColors.line,

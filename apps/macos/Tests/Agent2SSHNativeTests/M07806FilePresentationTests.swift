@@ -20,7 +20,7 @@ struct M07806FilePresentationTests {
         #expect(name.accessibilityHelp() == row.detail)
 
         cell.setFrameSize(NSSize(width: 270, height: 24))
-        #expect(columns.allSatisfy(\.isHidden))
+        #expect(columns.allSatisfy { $0.isHidden })
         cell.setFrameSize(NSSize(width: 340, height: 24))
         #expect(columns.map(\.isHidden) == [false, true])
         cell.setFrameSize(NSSize(width: 480, height: 24))
@@ -50,6 +50,27 @@ struct M07806FilePresentationTests {
         cell.setInteractive(true)
         #expect(name.textColor == .labelColor)
         #expect(cell.imageView?.contentTintColor == .controlAccentColor)
+    }
+
+    @Test func metadataStaysAtTheTrailingEdgeAcrossFilenameLengths() throws {
+        for width in [CGFloat(360), CGFloat(520)] {
+            let cell = IndependentFileTableCell()
+            cell.setFrameSize(NSSize(width: width, height: 24))
+            let stack = try #require(cell.subviews.first as? NSStackView)
+            var positions: [CGFloat] = []
+            for name in ["a", String(repeating: "很长的文件名", count: 9) + ".json"] {
+                cell.configure(entry: FileEntry(name: name, kind: .regular, size: 123,
+                                               modifiedUnix: 1_700_000_000), paneID: "fixture", interactive: true)
+                cell.layoutSubtreeIfNeeded()
+                let text = stack.arrangedSubviews.compactMap { $0 as? NSTextField }.filter { !$0.isHidden }
+                let last = try #require(text.last)
+                let right = cell.convert(last.bounds, from: last).maxX
+                #expect(abs(right - (width - 6)) <= 1)
+                let size = try #require(text.dropFirst().first)
+                positions.append(size.frame.maxX)
+            }
+            #expect(abs(positions[0] - positions[1]) <= 1)
+        }
     }
 
     @Test func resizedSplitOnlyDropsMetadataOnTheNarrowSide() {

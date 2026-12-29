@@ -645,7 +645,9 @@ import Testing
         #expect(source.contains(id), "缺少列 \(id)")
     }
     // A missing timestamp is an em dash, not a fabricated date.
-    #expect(source.contains("guard let unix = entry.modifiedUnix else { return \"—\" }"))
+    let unknown = FileEntry(name: "untimed", kind: .regular, size: 0, modifiedUnix: nil)
+    #expect(FileRowPresentation(entry: unknown).modified == nil)
+    #expect(source.contains("Text(presentation.modified ?? \"—\")"))
 }
 
 // MARK: - Helper

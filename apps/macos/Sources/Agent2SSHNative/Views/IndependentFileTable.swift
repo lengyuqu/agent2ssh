@@ -324,6 +324,9 @@ final class IndependentFileTableCell: NSTableCellView {
         }
         let content = NSStackView(views: [glyph, name, size, modified])
         content.orientation = .horizontal
+        // Stretch the name between the icon and the trailing metadata instead
+        // of allowing the default leading gravity area to hug each filename.
+        content.distribution = .fill
         content.spacing = 6
         content.alignment = .centerY
         content.translatesAutoresizingMaskIntoConstraints = false
