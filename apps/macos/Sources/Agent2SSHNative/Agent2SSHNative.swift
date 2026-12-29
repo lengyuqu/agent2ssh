@@ -11,6 +11,9 @@ struct Agent2SSHNativeApp: App {
                 .frame(minWidth: 950, minHeight: 500)
                 .background(WindowCloseHook(lifecycle: app))
                 .nativeAppTheme()
+                // The first row is the title bar. Let it share the system
+                // window buttons' vertical space instead of reserving it twice.
+                .ignoresSafeArea(.container, edges: .top)
         }
         .defaultSize(width: 1_190, height: 680)
         .windowStyle(.hiddenTitleBar)
@@ -386,7 +389,8 @@ struct MainWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            windowTopBar
+            // The sidebar material can extend into the top safe area.
+            windowTopBar.zIndex(1)
             WorkRecoveryArea(workspace: workspace.remoteWorkflow.active ?? workspace)
                 .id(ObjectIdentifier(workspace.remoteWorkflow.active ?? workspace))
             if let remote = workspace.remoteWorkflow.active {
@@ -526,7 +530,10 @@ struct MainWindow: View {
                     .fixedSize(horizontal: !remote, vertical: false)
             }
         }
+        .padding(.leading, ChromeMetrics.windowButtonsWidth)
+        .frame(minHeight: ChromeMetrics.titleBarHeight)
         .background(NativeAppColors.chrome)
+        .overlay(alignment: .bottom) { NativeAppColors.line.frame(height: 1).allowsHitTesting(false) }
     }
 
     private var chrome: some View {

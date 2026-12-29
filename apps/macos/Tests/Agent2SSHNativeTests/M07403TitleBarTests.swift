@@ -23,13 +23,13 @@ struct M07403TitleBarTests {
                     open: { _, _ in }, search: {}, newTab: {}))
             )
             let window = HStack(spacing: 0) {
-                chrome
+                chrome.padding(.leading, ChromeMetrics.windowButtonsWidth)
                 // Reserve the width of the service switcher and its error button.
                 Color.clear.frame(width: 52, height: 24)
             }
             let size = NSHostingController(rootView: window).sizeThatFits(in: NSSize(width: 950, height: 90))
             #expect(size.width <= 950, "The title row overflowed in \(mode)")
-            #expect(size.height <= 38, "The title row grew in \(mode)")
+            #expect(size.height == 30, "The title row grew in \(mode)")
         }
     }
 

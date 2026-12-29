@@ -1,6 +1,10 @@
 import SwiftUI
 
 enum ChromeMetrics {
+    // Use one traffic-light row across layout modes so switching modes
+    // leaves window controls, tabs and tools on the same baseline.
+    static let titleBarHeight: CGFloat = 30
+    static let windowButtonsWidth: CGFloat = 66
     static let toolbarControl: CGFloat = 24
     static let footerControl: CGFloat = 18
     static let countLimit = 99

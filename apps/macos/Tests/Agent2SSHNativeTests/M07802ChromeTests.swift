@@ -49,9 +49,10 @@ struct M07802ChromeTests {
             let toolbar = TopChrome(workspace: local, layout: layout, page: .constant(.terminal),
                                     paletteOpen: .constant(false), toggleSidebar: {}, toggleApprovals: {},
                                     leaveFocus: {}, focusToolsOpen: toolsOpen)
-            let size = NSHostingController(rootView: toolbar).sizeThatFits(in: proposed)
+            let row = toolbar.padding(.leading, ChromeMetrics.windowButtonsWidth)
+            let size = NSHostingController(rootView: row).sizeThatFits(in: proposed)
             #expect(size.width <= proposed.width)
-            #expect(size.height == (mode == .standard ? 38 : 34))
+            #expect(size.height == 30)
         }
         if mode != .focus {
             let rail = WorkbenchRail(page: .constant(.credentials), mode: mode, credentialsWaiting: .max)

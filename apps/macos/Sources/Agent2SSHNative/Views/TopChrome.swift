@@ -55,8 +55,6 @@ struct TopChrome: View {
 
     var body: some View {
         HStack(spacing: mode.density == .compact || mode == .focus ? 6 : 8) {
-            // The traffic lights float over this strip in the hidden title bar.
-            Color.clear.frame(width: 70).accessibilityHidden(true)
             if showsTools {
                 sidebarButton
                 if let terminalTabs {
@@ -84,9 +82,7 @@ struct TopChrome: View {
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: stripHeight)
-        .background(NativeAppColors.chrome)
-        .overlay(alignment: .bottom) { NativeAppColors.line.frame(height: 1).allowsHitTesting(false) }
+        .frame(height: ChromeMetrics.titleBarHeight)
         .popover(isPresented: $paletteOpen, arrowEdge: .bottom) {
             LayoutPalette(layout: layout)
         }
@@ -179,10 +175,6 @@ struct TopChrome: View {
         .help(title)
         .accessibilityLabel(title)
         .accessibilityIdentifier("focus-toggle-tools")
-    }
-
-    private var stripHeight: CGFloat {
-        mode == .standard ? 38 : 34
     }
 
     private func toolbarIcon(_ name: String) -> some View {

@@ -393,7 +393,7 @@ struct TerminalTabBar: View {
     @State private var dropTarget: UUID?
 
     private var density: LayoutDensity { inToolbar ? .compact : layout.mode.density }
-    private var rowHeight: CGFloat { density.tabHeight + 4 }
+    private var rowHeight: CGFloat { inToolbar ? ChromeMetrics.titleBarHeight : density.tabHeight + 4 }
 
     var body: some View {
         HStack(alignment: inToolbar ? .center : .bottom, spacing: 6) {
