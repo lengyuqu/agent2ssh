@@ -176,9 +176,11 @@ struct AuditEntry: Decodable, Identifiable, Sendable {
     let originalCommand: String?
     let riskUnclassified: Bool?
 
+    var terminalOpen: Bool { action == "terminal_open" }
+
     // Older daemons use a prefixed command and exit_code=0 for a PTY write.
     var terminalInput: Bool {
-        action == "terminal_send" || (durationMs == 0 && command.hasPrefix("terminal command "))
+        action == "terminal_send" || (!terminalOpen && durationMs == 0 && command.hasPrefix("terminal command "))
     }
     var prevented: Bool {
         switch decision {
@@ -195,5 +197,5 @@ struct AuditEntry: Decodable, Identifiable, Sendable {
         if let exitCode { return exitCode == 0 ? "success" : "error" }
         return "unknown"
     }
-    var executionExitCode: Int? { terminalInput || prevented ? nil : exitCode }
+    var executionExitCode: Int? { terminalOpen || terminalInput || prevented ? nil : exitCode }
 }
