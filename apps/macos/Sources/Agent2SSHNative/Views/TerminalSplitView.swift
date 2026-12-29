@@ -173,7 +173,8 @@ private struct TerminalSplitPane: View {
                     showStatus = true
                 }
                 .buttonStyle(.bordered).controlSize(.small)
-                .help(session.connectionFailure?.title ?? session.error ?? session.status)
+                .help(session.sessionDetail + " · " + (session.connectionFailure?.title ?? session.error ?? session.status))
+                .accessibilityValue(session.sessionDetail)
                 .accessibilityIdentifier("status-pane-\(session.host)-\(session.number)")
                 .popover(isPresented: $showStatus) { status }
                 .padding(6)
@@ -273,7 +274,8 @@ private struct TerminalSplitPane: View {
                     showStatus = true
                 }
                 .foregroundStyle(session.error == nil ? Color.secondary : .orange)
-                .help(session.connectionFailure?.title ?? session.error ?? session.status)
+                .help(session.sessionDetail + " · " + (session.connectionFailure?.title ?? session.error ?? session.status))
+                .accessibilityValue(session.sessionDetail)
                 .accessibilityIdentifier("status-pane-\(session.host)-\(session.number)")
                 .popover(isPresented: $showStatus) { status }
             }
@@ -322,6 +324,10 @@ private struct TerminalSplitPane: View {
             if !session.isClosed && session.connectionFailure == nil {
                 Text(L("请核对输入行。如需清除残留输入，可按 Control-C。"))
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if session.isClosed, session.recoveryIntent == nil, let id = session.localEnvironmentID,
+               let reason = workspace.localTerminalUnavailable(environmentID: id) {
+                Text(reason).font(.caption).foregroundStyle(.secondary)
             }
             if session.isClosed && workspace.canReopen(session) {
                 Button(session.reopenLabel) {

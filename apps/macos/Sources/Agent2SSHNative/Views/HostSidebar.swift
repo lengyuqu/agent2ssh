@@ -745,6 +745,8 @@ struct HostSidebar: View {
             .buttonStyle(.borderless)
             .accessibilityIdentifier("open-local-terminal")
             .disabled(unavailable != nil)
+            LocalTerminalEnvironmentMenu(workspace: workspace, source: "sidebar", iconOnly: true)
+                .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)

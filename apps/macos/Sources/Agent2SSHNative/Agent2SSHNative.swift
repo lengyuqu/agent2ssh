@@ -949,6 +949,12 @@ struct MainWindow: View {
             openSettings()
             return
         }
+        if case .localEnvironment(let choice) = destination {
+            guard ModuleNavigationInput.allowsNavigation() else { return }
+            closeCommandPalette(restoreFocus: false)
+            choice.open(in: workspace)
+            return
+        }
         closeCommandPalette()
         switch destination {
         case .page(let destinationPage):
@@ -1103,7 +1109,12 @@ struct MainWindow: View {
             workspace.splitTerminal(direction)
         case .refresh:
             workspace.refresh()
-        case .module, .remote, .webDavSync:
+        case .refreshLocalEnvironments(let scope):
+            Task {
+                guard scope.matches(workspace), LocalTerminalPicker(workspace).canRefresh else { return }
+                await workspace.refreshLocalEnvironments()
+            }
+        case .module, .remote, .webDavSync, .localEnvironment:
             break
         }
     }
