@@ -15,7 +15,7 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="审批" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
+                        <TextBlock Text="审批" FontSize="14.5" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
                         <Button Grid.Column="1" x:Name="ReviewCloseButton" x:FieldModifier="internal" Click="CloseReview"
                                 Style="{StaticResource GhostButtonStyle}" MinHeight="26" Padding="7,3"
                                 AutomationProperties.Name="收起审批侧栏"
@@ -31,29 +31,35 @@
                            TextWrapping="Wrap" Foreground="{StaticResource Text2Brush}" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
                 <!-- PW11: the approval posture. The full posture raises no cards, so it needs a
                      standing warning — the operator must never wonder why nothing asks. -->
-                <StackPanel Grid.Row="2" Margin="14,0,14,8" Spacing="4" x:Name="ApprovalModeRow" x:FieldModifier="internal">
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Text="审批姿态" FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                        <ComboBox Grid.Column="1" x:Name="ApprovalModePicker" x:FieldModifier="internal" HorizontalAlignment="Stretch"
-                                  SelectionChanged="ApprovalModeChanged"
-                                  AutomationProperties.AutomationId="ApprovalModePicker"
-                                  AutomationProperties.Name="审批姿态"/>
-                    </Grid>
-                    <TextBlock x:Name="ApprovalModeDetail" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
-                               AutomationProperties.AutomationId="ApprovalModeDetail"/>
-                    <Border x:Name="ApprovalModeWarning" x:FieldModifier="internal" Visibility="Collapsed"
-                            Background="{StaticResource RiskMediumBgBrush}"
-                            BorderBrush="{StaticResource RiskMediumBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="9,6"
-                            AutomationProperties.AutomationId="ApprovalModeWarning">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <FontIcon Glyph="&#xE7BA;" FontSize="12" Foreground="{StaticResource RiskMediumBrush}" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="ApprovalModeWarningText" x:FieldModifier="internal" Text="全部放行：不再弹出审批卡，禁止规则仍生效"
-                                       FontSize="11" Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap" VerticalAlignment="Center"
-                                       AutomationProperties.AutomationId="ApprovalModeWarningText"/>
+                <StackPanel Grid.Row="2" Margin="14,0,14,8" x:Name="ApprovalModeRow" x:FieldModifier="internal">
+                    <Border Background="{StaticResource SettingsCardBrush}"
+                            BorderBrush="{StaticResource SettingsCardBorderBrush}" BorderThickness="1"
+                            CornerRadius="10" Padding="12,10">
+                        <StackPanel Spacing="6">
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="审批姿态" FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                <ComboBox Grid.Column="1" x:Name="ApprovalModePicker" x:FieldModifier="internal" HorizontalAlignment="Stretch"
+                                          SelectionChanged="ApprovalModeChanged"
+                                          AutomationProperties.AutomationId="ApprovalModePicker"
+                                          AutomationProperties.Name="审批姿态"/>
+                            </Grid>
+                            <TextBlock x:Name="ApprovalModeDetail" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="ApprovalModeDetail"/>
+                            <Border x:Name="ApprovalModeWarning" x:FieldModifier="internal" Visibility="Collapsed"
+                                    Background="{StaticResource RiskMediumBgBrush}"
+                                    BorderBrush="{StaticResource RiskMediumBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="9,6"
+                                    AutomationProperties.AutomationId="ApprovalModeWarning">
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <FontIcon Glyph="&#xE7BA;" FontSize="12" Foreground="{StaticResource RiskMediumBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="ApprovalModeWarningText" x:FieldModifier="internal" Text="全部放行：不再弹出审批卡，禁止规则仍生效"
+                                               FontSize="11" Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap" VerticalAlignment="Center"
+                                               AutomationProperties.AutomationId="ApprovalModeWarningText"/>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -133,14 +139,17 @@
                         </Grid>
                         <TextBlock x:Name="ApprovalLocateStatus" x:FieldModifier="internal" TextWrapping="Wrap" AutomationProperties.AutomationId="ApprovalLocateStatus"
                                    AutomationProperties.LiveSetting="Polite"/>
-                        <TextBlock x:Name="ApprovalHeading" x:FieldModifier="internal" Text="待审批" FontSize="16" FontWeight="SemiBold"
+                        <TextBlock x:Name="ApprovalHeading" x:FieldModifier="internal" Text="待审批" FontSize="13.5" FontWeight="SemiBold"
                                    AutomationProperties.LiveSetting="Polite"/>
                         <Button x:Name="ApprovalKeyboardList" x:FieldModifier="internal" Click="ApprovalKeyboardClick"
                                 GotFocus="ApprovalKeyboardFocused" PreviewKeyDown="ApprovalKeyboardKeyDown"
-                                HorizontalAlignment="Stretch"
+                                Style="{StaticResource GhostButtonStyle}"
+                                Background="#09FFFFFF" BorderBrush="#14FFFFFF" BorderThickness="1"
+                                CornerRadius="8" Padding="10,7"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                                 AutomationProperties.AutomationId="ApprovalKeyboardList">
                             <TextBlock Text="↑↓ 选择 · Enter 复核&#x0a;Ctrl+Enter 批准 · 退格拒绝"
-                                       TextWrapping="Wrap" FontSize="12"/>
+                                       TextWrapping="Wrap" FontSize="11.5" Foreground="{StaticResource Text2Brush}"/>
                         </Button>
                         <TextBlock x:Name="ApprovalKeyboardSelected" x:FieldModifier="internal" TextWrapping="Wrap" Visibility="Collapsed"
                                    AutomationProperties.AutomationId="ApprovalKeyboardSelected"

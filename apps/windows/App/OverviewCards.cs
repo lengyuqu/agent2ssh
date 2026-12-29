@@ -120,9 +120,18 @@ internal sealed class OverviewCards : Grid
         detail.Foreground = UiTheme.Text2Brush;
         var scope = Text(id + "Scope", 11);
         scope.Foreground = UiTheme.Text3Brush;
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(caption);
+        state.VerticalAlignment = VerticalAlignment.Center;
+        SetColumn(state, 1);
+        header.Children.Add(state);
+        var openButton = ActionButton(id + "Open", action, () => navigate(kind));
+        openButton.Margin = new Thickness(0, 4, 0, 0);
+        openButton.HorizontalAlignment = HorizontalAlignment.Left;
         var content = new StackPanel { Spacing = 6 };
-        foreach (var element in new FrameworkElement[] { caption, state, value, detail, scope,
-            ActionButton(id + "Open", action, () => navigate(kind)) })
+        foreach (var element in new FrameworkElement[] { header, value, detail, scope, openButton })
             content.Children.Add(element);
         var frame = UiTheme.Card(content, new Thickness(14, 12, 14, 12));
         AutomationProperties.SetAutomationId(frame, id + "Card");

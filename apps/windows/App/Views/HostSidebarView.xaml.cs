@@ -20,7 +20,6 @@ public sealed partial class HostSidebarView : UserControl
     private void ClearBatch(object sender, RoutedEventArgs e) => owner?.ClearBatch(sender, e);
     private void CreateHost(object sender, RoutedEventArgs e) => owner?.CreateHost(sender, e);
     private void DeleteBatch(object sender, RoutedEventArgs e) => owner?.DeleteBatch(sender, e);
-    private void DeleteHost(object sender, RoutedEventArgs e) => owner?.DeleteHost(sender, e);
     private void DiscoverClick(object sender, RoutedEventArgs e) => owner?.DiscoverClick(sender, e);
     private void DoubleOpen(object sender, DoubleTappedRoutedEventArgs e) => owner?.DoubleOpen(sender, e);
     private void EditHost(object sender, RoutedEventArgs e) => owner?.EditHost(sender, e);
@@ -52,22 +51,18 @@ public sealed partial class HostSidebarView : UserControl
     private void HostAliasRowDataChanged(FrameworkElement sender, DataContextChangedEventArgs args) =>
         RenderHostAlias((Grid)sender);
 
-    private void HostActionsOpening(object sender, object e) => owner?.HostActionsOpening(sender, e);
     private void HostRowChanged(ListViewBase sender, ContainerContentChangingEventArgs args) => owner?.HostRowChanged(sender, args);
     private void HostSearchKey(object sender, KeyRoutedEventArgs e) => owner?.HostSearchKey(sender, e);
     private void ImportHosts(object sender, RoutedEventArgs e) => owner?.ImportHosts(sender, e);
     private void ImportNetcatty(object sender, RoutedEventArgs e) => owner?.ImportNetcatty(sender, e);
     private void OpenSelected(object sender, RoutedEventArgs e) => owner?.OpenSelected(sender, e);
-    private void OpenSelectedHostView(object sender, RoutedEventArgs e) => owner?.OpenSelectedHostView(sender, e);
     private void OpenSelectedInNewTab(object sender, RoutedEventArgs e) => owner?.OpenSelectedInNewTab(sender, e);
     private void ResetHostFilters(object sender, RoutedEventArgs e) => owner?.ResetHostFilters(sender, e);
-    private void ShowFingerprint(object sender, RoutedEventArgs e) => owner?.ShowFingerprint(sender, e);
     private void ShowHostFields(object sender, RoutedEventArgs e) => owner?.ShowHostFields(sender, e);
     private void ShowHostFilters(object sender, RoutedEventArgs e) => owner?.ShowHostFilters(sender, e);
     private void ShowHostSort(object sender, RoutedEventArgs e) => owner?.ShowHostSort(sender, e);
     private void ShowTopology(object sender, RoutedEventArgs e) => owner?.ShowTopology(sender, e);
     private void SplitSelectedHost(object sender, RoutedEventArgs e) => owner?.SplitSelectedHost(sender, e);
     private void ToggleBatchMode(object sender, RoutedEventArgs e) => owner?.ToggleBatchMode(sender, e);
-    private void ToggleRetained(object sender, RoutedEventArgs e) => owner?.ToggleRetained(sender, e);
     private void UnbindHostSortRefresh(object sender, RoutedEventArgs e) => owner?.UnbindHostSortRefresh(sender, e);
 }

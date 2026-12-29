@@ -6,18 +6,20 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <Grid x:Name="ActivityToolbar" x:FieldModifier="internal" Margin="24,12,24,0" ColumnSpacing="10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="ActivityConnectionStatus" x:FieldModifier="internal" Text="尚未连接本地 daemon" TextWrapping="Wrap"
-                               MaxLines="2" TextTrimming="CharacterEllipsis"
-                               Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
-                    <Button Grid.Column="1" x:Name="ReviewRefresh" x:FieldModifier="internal" Click="RefreshConsole" Content="刷新状态" IsEnabled="False"/>
-                    <Button Grid.Column="2" x:Name="ReviewDiscover" x:FieldModifier="internal" Click="DiscoverClick" Content="重新发现"/>
-                </Grid>
+                <Border BorderBrush="{StaticResource SettingsDividerBrush}" BorderThickness="0,0,0,1" Padding="24,10">
+                    <Grid x:Name="ActivityToolbar" x:FieldModifier="internal" ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ActivityConnectionStatus" x:FieldModifier="internal" Text="尚未连接本地 daemon" TextWrapping="Wrap"
+                                   MaxLines="2" TextTrimming="CharacterEllipsis"
+                                   Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                        <Button Grid.Column="1" x:Name="ReviewRefresh" x:FieldModifier="internal" Click="RefreshConsole" Content="刷新状态" IsEnabled="False"/>
+                        <Button Grid.Column="2" x:Name="ReviewDiscover" x:FieldModifier="internal" Click="DiscoverClick" Content="重新发现"/>
+                    </Grid>
+                </Border>
                 <Pivot Grid.Row="1" x:Name="ReviewTabs" x:FieldModifier="internal" Margin="12,0" SelectionChanged="ReviewTabChanged">
                     <Pivot.HeaderTemplate>
                         <DataTemplate>
@@ -111,60 +113,65 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="*"/>
                             </Grid.RowDefinitions>
-                            <StackPanel x:Name="AuditFilterRow" x:FieldModifier="internal" Spacing="6">
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="AuditHost" x:FieldModifier="internal" PlaceholderText="主机别名" TextChanged="AuditFilterChanged"
-                                             AutomationProperties.AutomationId="AuditHost" AutomationProperties.Name="按主机别名筛选审计"/>
-                                    <TextBox Grid.Column="1" x:Name="AuditSearch" x:FieldModifier="internal" PlaceholderText="搜索命令、主机或原因" TextChanged="AuditFilterChanged"
-                                             AutomationProperties.AutomationId="AuditSearch" AutomationProperties.Name="搜索审计内容"/>
-                                    <ComboBox Grid.Column="2" x:Name="AuditSource" x:FieldModifier="internal" SelectionChanged="AuditFilterChanged"
-                                              AutomationProperties.AutomationId="AuditSource" AutomationProperties.Name="按来源筛选审计"/>
-                                    <ComboBox Grid.Column="3" x:Name="AuditDecision" x:FieldModifier="internal" SelectionChanged="AuditFilterChanged"
-                                              AutomationProperties.AutomationId="AuditDecision" AutomationProperties.Name="按决定筛选审计"/>
-                                    <Button Grid.Column="4" x:Name="AuditRefresh" x:FieldModifier="internal" Content="查询" Click="RefreshAudit"
-                                            AutomationProperties.AutomationId="AuditRefresh"/>
-                                </Grid>
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <ComboBox x:Name="AuditWindow" x:FieldModifier="internal" SelectionChanged="AuditFilterChanged"
-                                              AutomationProperties.AutomationId="AuditWindow" AutomationProperties.Name="审计时间预设"/>
-                                    <TextBox Grid.Column="1" x:Name="AuditSince" x:FieldModifier="internal" PlaceholderText="开始 YYYY-MM-DD" TextChanged="AuditFilterChanged"
-                                             AutomationProperties.AutomationId="AuditSince" AutomationProperties.Name="审计开始时间"/>
-                                    <TextBox Grid.Column="2" x:Name="AuditUntil" x:FieldModifier="internal" PlaceholderText="结束 YYYY-MM-DD" TextChanged="AuditFilterChanged"
-                                             AutomationProperties.AutomationId="AuditUntil" AutomationProperties.Name="审计结束时间"/>
-                                    <ComboBox Grid.Column="3" x:Name="AuditResult" x:FieldModifier="internal" SelectionChanged="AuditResultChanged"
-                                              AutomationProperties.AutomationId="AuditResult" AutomationProperties.Name="本地结果筛选"/>
-                                </Grid>
-                            </StackPanel>
-                            <StackPanel Grid.Row="1" Spacing="5">
+                            <Border Style="{StaticResource SettingsCardStyle}" Padding="12,10">
+                                <StackPanel Spacing="8">
+                                    <StackPanel x:Name="AuditFilterRow" x:FieldModifier="internal" Spacing="6">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBox x:Name="AuditHost" x:FieldModifier="internal" PlaceholderText="主机别名" TextChanged="AuditFilterChanged"
+                                                     AutomationProperties.AutomationId="AuditHost" AutomationProperties.Name="按主机别名筛选审计"/>
+                                            <TextBox Grid.Column="1" x:Name="AuditSearch" x:FieldModifier="internal" PlaceholderText="搜索命令、主机或原因" TextChanged="AuditFilterChanged"
+                                                     AutomationProperties.AutomationId="AuditSearch" AutomationProperties.Name="搜索审计内容"/>
+                                            <ComboBox Grid.Column="2" x:Name="AuditSource" x:FieldModifier="internal" SelectionChanged="AuditFilterChanged"
+                                                      AutomationProperties.AutomationId="AuditSource" AutomationProperties.Name="按来源筛选审计"/>
+                                            <ComboBox Grid.Column="3" x:Name="AuditDecision" x:FieldModifier="internal" SelectionChanged="AuditFilterChanged"
+                                                      AutomationProperties.AutomationId="AuditDecision" AutomationProperties.Name="按决定筛选审计"/>
+                                            <Button Grid.Column="4" x:Name="AuditRefresh" x:FieldModifier="internal" Content="查询" Style="{StaticResource PrimaryButtonStyle}" Click="RefreshAudit"
+                                                    AutomationProperties.AutomationId="AuditRefresh"/>
+                                        </Grid>
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <ComboBox x:Name="AuditWindow" x:FieldModifier="internal" SelectionChanged="AuditFilterChanged"
+                                                      AutomationProperties.AutomationId="AuditWindow" AutomationProperties.Name="审计时间预设"/>
+                                            <TextBox Grid.Column="1" x:Name="AuditSince" x:FieldModifier="internal" PlaceholderText="开始 YYYY-MM-DD" TextChanged="AuditFilterChanged"
+                                                     AutomationProperties.AutomationId="AuditSince" AutomationProperties.Name="审计开始时间"/>
+                                            <TextBox Grid.Column="2" x:Name="AuditUntil" x:FieldModifier="internal" PlaceholderText="结束 YYYY-MM-DD" TextChanged="AuditFilterChanged"
+                                                     AutomationProperties.AutomationId="AuditUntil" AutomationProperties.Name="审计结束时间"/>
+                                            <ComboBox Grid.Column="3" x:Name="AuditResult" x:FieldModifier="internal" SelectionChanged="AuditResultChanged"
+                                                      AutomationProperties.AutomationId="AuditResult" AutomationProperties.Name="本地结果筛选"/>
+                                        </Grid>
+                                    </StackPanel>
+                                    <Border Height="1" Background="{StaticResource SettingsDividerBrush}"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="6">
+                                        <Button x:Name="AuditColumnsButton" x:FieldModifier="internal" Content="显示列" AutomationProperties.AutomationId="AuditColumns">
+                                            <Button.Flyout><MenuFlyout/></Button.Flyout>
+                                        </Button>
+                                        <Button x:Name="AuditCopySelection" x:FieldModifier="internal" Content="复制所选 JSON" Click="CopyAuditSelection" IsEnabled="False"
+                                                AutomationProperties.AutomationId="AuditCopySelection"/>
+                                        <ComboBox x:Name="AuditFormatPicker" x:FieldModifier="internal" AutomationProperties.AutomationId="AuditFormat" AutomationProperties.Name="导出格式"/>
+                                        <Button x:Name="AuditExportVisible" x:FieldModifier="internal" Content="导出可见" Click="ExportVisibleAudit" IsEnabled="False"
+                                                AutomationProperties.AutomationId="AuditExportVisible"/>
+                                        <Button x:Name="AuditExportServer" x:FieldModifier="internal" Content="服务端导出" Click="ExportServerAudit" IsEnabled="False"
+                                                AutomationProperties.AutomationId="AuditExportServer"/>
+                                        <Button x:Name="AuditCancel" x:FieldModifier="internal" Content="取消" Click="CancelAudit" IsEnabled="False"
+                                                AutomationProperties.AutomationId="AuditCancel"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <StackPanel Grid.Row="1" Spacing="4">
                                 <TextBlock x:Name="AuditStatus" x:FieldModifier="internal" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
                                            AutomationProperties.AutomationId="AuditStatus" AutomationProperties.LiveSetting="Polite"/>
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <Button x:Name="AuditColumnsButton" x:FieldModifier="internal" Content="显示列" AutomationProperties.AutomationId="AuditColumns">
-                                        <Button.Flyout><MenuFlyout/></Button.Flyout>
-                                    </Button>
-                                    <Button x:Name="AuditCopySelection" x:FieldModifier="internal" Content="复制所选 JSON" Click="CopyAuditSelection" IsEnabled="False"
-                                            AutomationProperties.AutomationId="AuditCopySelection"/>
-                                    <ComboBox x:Name="AuditFormatPicker" x:FieldModifier="internal" AutomationProperties.AutomationId="AuditFormat" AutomationProperties.Name="导出格式"/>
-                                    <Button x:Name="AuditExportVisible" x:FieldModifier="internal" Content="导出可见" Click="ExportVisibleAudit" IsEnabled="False"
-                                            AutomationProperties.AutomationId="AuditExportVisible"/>
-                                    <Button x:Name="AuditExportServer" x:FieldModifier="internal" Content="服务端导出" Click="ExportServerAudit" IsEnabled="False"
-                                            AutomationProperties.AutomationId="AuditExportServer"/>
-                                    <Button x:Name="AuditCancel" x:FieldModifier="internal" Content="取消" Click="CancelAudit" IsEnabled="False"
-                                            AutomationProperties.AutomationId="AuditCancel"/>
-                                </StackPanel>
                                 <TextBlock x:Name="AuditExportStatus" x:FieldModifier="internal" TextWrapping="Wrap" AutomationProperties.AutomationId="AuditExportStatus"
                                            AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>
@@ -234,7 +241,7 @@
                                 <TextBlock x:Name="TunnelStatus" x:FieldModifier="internal" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
                                            VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
                                            AutomationProperties.AutomationId="TunnelStatus"/>
-                                <Button Grid.Column="1" x:Name="TunnelCreate" x:FieldModifier="internal" Content="新建隧道…" Click="CreateTunnel"
+                                <Button Grid.Column="1" x:Name="TunnelCreate" x:FieldModifier="internal" Content="新建隧道…" Style="{StaticResource PrimaryButtonStyle}" Click="CreateTunnel"
                                         IsEnabled="False" AutomationProperties.AutomationId="TunnelCreate"/>
                                 <Button Grid.Column="2" x:Name="TunnelStart" x:FieldModifier="internal" Content="启动" Click="StartTunnel"
                                         IsEnabled="False" AutomationProperties.AutomationId="TunnelStart"/>
@@ -242,7 +249,7 @@
                                         IsEnabled="False" AutomationProperties.AutomationId="TunnelStop"/>
                                 <Button Grid.Column="4" x:Name="TunnelEdit" x:FieldModifier="internal" Content="编辑" Click="EditTunnel"
                                         IsEnabled="False" AutomationProperties.AutomationId="TunnelEdit"/>
-                                <Button Grid.Column="5" x:Name="TunnelDelete" x:FieldModifier="internal" Content="删除" Click="DeleteTunnel"
+                                <Button Grid.Column="5" x:Name="TunnelDelete" x:FieldModifier="internal" Content="删除" Style="{StaticResource DangerButtonStyle}" Click="DeleteTunnel"
                                         IsEnabled="False" AutomationProperties.AutomationId="TunnelDelete"/>
                             </Grid>
                             <Grid Grid.Row="1" ColumnSpacing="8">
@@ -317,22 +324,27 @@
                                            AutomationProperties.LiveSetting="Polite"
                                            AutomationProperties.AutomationId="TunnelNotice"/>
                             </StackPanel>
-                            <ListView Grid.Row="4" x:Name="TunnelList" x:FieldModifier="internal" SelectionMode="Extended"
-                                      SelectionChanged="TunnelSelectionChanged" ContainerContentChanging="TunnelRowChanging"
-                                      AutomationProperties.Name="隧道规则列表" AutomationProperties.AutomationId="TunnelList">
-                                <ListView.ItemTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Spacing="2" Margin="0,2">
-                                            <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                            <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="{StaticResource Text2Brush}"
-                                                       TextTrimming="CharacterEllipsis"/>
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
-                            <TextBlock Grid.Row="5" x:Name="TunnelDetail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="12"
-                                       Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                       AutomationProperties.AutomationId="TunnelDetail"/>
+                            <Border Grid.Row="4" Style="{StaticResource SettingsListContainerStyle}">
+                                <ListView x:Name="TunnelList" x:FieldModifier="internal" SelectionMode="Extended"
+                                          ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                          SelectionChanged="TunnelSelectionChanged" ContainerContentChanging="TunnelRowChanging"
+                                          AutomationProperties.Name="隧道规则列表" AutomationProperties.AutomationId="TunnelList">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Spacing="2" Margin="0,2">
+                                                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Text="{Binding Detail}" FontSize="12" Foreground="{StaticResource Text2Brush}"
+                                                           TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                            </Border>
+                            <Border Grid.Row="5" Style="{StaticResource SettingsMonoContainerStyle}">
+                                <TextBlock x:Name="TunnelDetail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="12"
+                                           Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                           AutomationProperties.AutomationId="TunnelDetail"/>
+                            </Border>
                         </Grid>
                     </PivotItem>
                     <!-- PW15: both session kinds are daemon-owned, so this section observes and
@@ -391,7 +403,7 @@
                                     <Button Grid.Column="2" x:Name="SessionReadOnce" x:FieldModifier="internal" Content="读取一次…" Click="ReadPtyOnce"
                                             IsEnabled="False" AutomationProperties.AutomationId="SessionReadOnce"
                                             ToolTipService.ToolTip="读取并取走缓冲输出，其他客户端将看不到这些内容"/>
-                                    <Button Grid.Column="3" x:Name="SessionClose" x:FieldModifier="internal" Content="关闭会话…" Click="CloseDaemonSession"
+                                    <Button Grid.Column="3" x:Name="SessionClose" x:FieldModifier="internal" Content="关闭会话…" Style="{StaticResource DangerButtonStyle}" Click="CloseDaemonSession"
                                             IsEnabled="False" AutomationProperties.AutomationId="SessionClose"/>
                                 </Grid>
                                 <Grid Grid.Row="1" ColumnSpacing="10" MaxHeight="180">
@@ -401,23 +413,32 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Spacing="4">
                                         <TextBlock Text="持久 PTY 会话" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
-                                        <ListView x:Name="SessionList" x:FieldModifier="internal" SelectionMode="Single" MaxHeight="150"
-                                                  SelectionChanged="SessionSelectionChanged"
-                                                  AutomationProperties.Name="持久 PTY 会话列表"/>
+                                        <Border Style="{StaticResource SettingsListContainerStyle}">
+                                            <ListView x:Name="SessionList" x:FieldModifier="internal" SelectionMode="Single" MaxHeight="142"
+                                                      ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                                      SelectionChanged="SessionSelectionChanged"
+                                                      AutomationProperties.Name="持久 PTY 会话列表"/>
+                                        </Border>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Spacing="4">
                                         <TextBlock Text="常驻 shell" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
-                                        <ListView x:Name="ResidentList" x:FieldModifier="internal" SelectionMode="Single" MaxHeight="150"
-                                                  SelectionChanged="ResidentSelectionChanged"
-                                                  AutomationProperties.Name="常驻 shell 列表"/>
+                                        <Border Style="{StaticResource SettingsListContainerStyle}">
+                                            <ListView x:Name="ResidentList" x:FieldModifier="internal" SelectionMode="Single" MaxHeight="142"
+                                                      ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                                      SelectionChanged="ResidentSelectionChanged"
+                                                      AutomationProperties.Name="常驻 shell 列表"/>
+                                        </Border>
                                     </StackPanel>
                                 </Grid>
-                                <ScrollViewer Grid.Row="2">
-                                    <TextBlock x:Name="SessionTail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="12"
-                                               TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                               AutomationProperties.AutomationId="SessionTail"/>
-                                </ScrollViewer>
+                                <Border Grid.Row="2" Style="{StaticResource SettingsMonoContainerStyle}">
+                                    <ScrollViewer>
+                                        <TextBlock x:Name="SessionTail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="12"
+                                                   TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                                   AutomationProperties.AutomationId="SessionTail"/>
+                                    </ScrollViewer>
+                                </Border>
                                 <Button Grid.Row="3" x:Name="ResidentClose" x:FieldModifier="internal" Content="关闭常驻 shell…"
+                                        Style="{StaticResource DangerButtonStyle}"
                                         Click="CloseResidentSession" IsEnabled="False"
                                         HorizontalAlignment="Left" AutomationProperties.AutomationId="ResidentClose"/>
                             </Grid>
@@ -430,21 +451,25 @@
                                 <TextBlock x:Name="SessionOccupancyLimits" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="11"
                                            Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                            AutomationProperties.AutomationId="SessionOccupancyLimits"/>
-                                <ListView Grid.Row="1" x:Name="SessionOccupancyList" x:FieldModifier="internal" SelectionMode="Single"
-                                          SelectionChanged="SessionOccupancySelectionChanged"
-                                          AutomationProperties.AutomationId="SessionOccupancyList"
-                                          AutomationProperties.Name="会话占用列表">
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate>
-                                            <StackPanel Spacing="2" Margin="0,2">
-                                                <TextBlock Text="{Binding Host}" FontWeight="SemiBold"/>
-                                                <TextBlock Text="{Binding Source}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
-                                                <TextBlock Text="{Binding Kind}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
+                                <Border Grid.Row="1" Style="{StaticResource SettingsListContainerStyle}">
+                                    <ListView x:Name="SessionOccupancyList" x:FieldModifier="internal" SelectionMode="Single"
+                                              ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                              SelectionChanged="SessionOccupancySelectionChanged"
+                                              AutomationProperties.AutomationId="SessionOccupancyList"
+                                              AutomationProperties.Name="会话占用列表">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Spacing="2" Margin="0,2">
+                                                    <TextBlock Text="{Binding Host}" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding Source}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
+                                                    <TextBlock Text="{Binding Kind}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </Border>
                                 <Button Grid.Row="2" x:Name="SessionOccupancyClose" x:FieldModifier="internal" Content="关闭所选占用会话…"
+                                        Style="{StaticResource DangerButtonStyle}"
                                         Click="CloseOccupiedSession" IsEnabled="False" HorizontalAlignment="Left"
                                         AutomationProperties.AutomationId="SessionOccupancyClose"/>
                             </Grid>
@@ -454,20 +479,23 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
-                                <ListView x:Name="ConnectionList" x:FieldModifier="internal" SelectionMode="Single"
-                                          SelectionChanged="ConnectionSelectionChanged"
-                                          AutomationProperties.AutomationId="ConnectionList"
-                                          AutomationProperties.Name="SSH 连接列表">
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate>
-                                            <StackPanel Spacing="2" Margin="0,2">
-                                                <TextBlock Text="{Binding Host}" FontWeight="SemiBold"/>
-                                                <TextBlock Text="{Binding StateTitle}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
-                                                <TextBlock Text="{Binding ChannelSummary}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
+                                <Border Style="{StaticResource SettingsListContainerStyle}">
+                                    <ListView x:Name="ConnectionList" x:FieldModifier="internal" SelectionMode="Single"
+                                              ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                              SelectionChanged="ConnectionSelectionChanged"
+                                              AutomationProperties.AutomationId="ConnectionList"
+                                              AutomationProperties.Name="SSH 连接列表">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Spacing="2" Margin="0,2">
+                                                    <TextBlock Text="{Binding Host}" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding StateTitle}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
+                                                    <TextBlock Text="{Binding ChannelSummary}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </Border>
                                 <TextBox Grid.Row="1" x:Name="ConnectionDetail" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
                                          TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="11" MinHeight="110"
                                          AutomationProperties.AutomationId="ConnectionDetail"
@@ -477,6 +505,7 @@
                                             Click="ReconnectConnectionClick" IsEnabled="False"
                                             AutomationProperties.AutomationId="ConnectionReconnect"/>
                                     <Button x:Name="ConnectionDisconnect" x:FieldModifier="internal" Content="断开保持"
+                                            Style="{StaticResource DangerButtonStyle}"
                                             Click="DisconnectConnectionClick" IsEnabled="False"
                                             AutomationProperties.AutomationId="ConnectionDisconnect"/>
                                 </StackPanel>
@@ -524,10 +553,17 @@
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="ContainerSearch" x:FieldModifier="internal" PlaceholderText="搜索名称、ID、镜像、状态、上下文或命名空间"
-                                             TextChanged="ContainerSearchChanged"
-                                             AutomationProperties.AutomationId="ContainerSearch"
-                                             AutomationProperties.Name="搜索容器"/>
+                                    <Grid>
+                                        <TextBox x:Name="ContainerSearch" x:FieldModifier="internal" PlaceholderText="搜索名称、ID、镜像、状态、上下文或命名空间"
+                                                 Style="{StaticResource SettingsSearchBoxStyle}" Padding="28,6,10,6"
+                                                 TextChanged="ContainerSearchChanged"
+                                                 AutomationProperties.AutomationId="ContainerSearch"
+                                                 AutomationProperties.Name="搜索容器"/>
+                                        <FontIcon Glyph="&#xE721;" FontSize="11.5" Margin="10,0,0,0"
+                                                  HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False"
+                                                  Foreground="{StaticResource Text3Brush}"
+                                                  AutomationProperties.AccessibilityView="Raw"/>
+                                    </Grid>
                                     <ComboBox Grid.Column="1" x:Name="ContainerRuntimeFilter" x:FieldModifier="internal" MinWidth="128"
                                               SelectionChanged="ContainerFilterChanged"
                                               AutomationProperties.AutomationId="ContainerRuntimeFilter"
@@ -571,32 +607,39 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="420"/>
                                     </Grid.ColumnDefinitions>
-                                    <ListView x:Name="ContainerList" x:FieldModifier="internal" SelectionMode="Single"
-                                              SelectionChanged="ContainerSelectionChanged"
-                                              AutomationProperties.AutomationId="ContainerList"
-                                              AutomationProperties.Name="容器列表">
-                                        <ListView.ItemTemplate>
-                                            <DataTemplate>
-                                                <TextBlock Text="{Binding Display}" TextWrapping="Wrap" FontSize="12"/>
-                                            </DataTemplate>
-                                        </ListView.ItemTemplate>
-                                    </ListView>
-                                    <StackPanel Grid.Column="1" Spacing="6">
-                                        <TextBox x:Name="ContainerDetail" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
-                                                 TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="11"
-                                                 MinHeight="120" AutomationProperties.AutomationId="ContainerDetail"
-                                                 AutomationProperties.Name="容器详情与 exec 命令"/>
-                                        <Button x:Name="ContainerCopyExec" x:FieldModifier="internal" Content="复制 PowerShell exec 命令"
-                                                Click="CopyContainerExecClick" IsEnabled="False"
-                                                HorizontalAlignment="Left" AutomationProperties.AutomationId="ContainerCopyExec"/>
-                                        <Button x:Name="ContainerCapture" x:FieldModifier="internal" Content="在执行工作台捕获输出…"
-                                                Click="CaptureContainerClick" IsEnabled="False"
-                                                HorizontalAlignment="Left" AutomationProperties.AutomationId="ContainerCapture"/>
-                                        <TextBlock x:Name="ContainerCaptureHint" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
-                                                   AutomationProperties.AutomationId="ContainerCaptureHint"/>
-                                        <TextBlock x:Name="ContainerCopyNote" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
-                                                   AutomationProperties.AutomationId="ContainerCopyNote"/>
-                                    </StackPanel>
+                                    <Border Style="{StaticResource SettingsListContainerStyle}">
+                                        <ListView x:Name="ContainerList" x:FieldModifier="internal" SelectionMode="Single"
+                                                  ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                                  SelectionChanged="ContainerSelectionChanged"
+                                                  AutomationProperties.AutomationId="ContainerList"
+                                                  AutomationProperties.Name="容器列表">
+                                            <ListView.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding Display}" TextWrapping="Wrap" FontSize="12"/>
+                                                </DataTemplate>
+                                            </ListView.ItemTemplate>
+                                        </ListView>
+                                    </Border>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsCardStyle}" Padding="12,10">
+                                        <StackPanel Spacing="8">
+                                            <TextBox x:Name="ContainerDetail" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
+                                                     TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="11"
+                                                     MinHeight="120" AutomationProperties.AutomationId="ContainerDetail"
+                                                     AutomationProperties.Name="容器详情与 exec 命令"/>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="ContainerCopyExec" x:FieldModifier="internal" Content="复制 PowerShell exec 命令"
+                                                        Click="CopyContainerExecClick" IsEnabled="False"
+                                                        AutomationProperties.AutomationId="ContainerCopyExec"/>
+                                                <Button x:Name="ContainerCapture" x:FieldModifier="internal" Content="在执行工作台捕获输出…"
+                                                        Click="CaptureContainerClick" IsEnabled="False"
+                                                        AutomationProperties.AutomationId="ContainerCapture"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="ContainerCaptureHint" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="ContainerCaptureHint"/>
+                                            <TextBlock x:Name="ContainerCopyNote" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
+                                                       AutomationProperties.AutomationId="ContainerCopyNote"/>
+                                        </StackPanel>
+                                    </Border>
                                 </Grid>
                             </Grid>
                         </Grid>
@@ -651,45 +694,50 @@
                                     <Button Grid.Column="1" Content="只读查询" Click="LookupTaskBatchClick" AutomationProperties.AutomationId="TaskBatchLookup"/>
                                   </Grid>
                                   <TextBox Grid.Row="1" x:Name="TaskBatchResult" x:FieldModifier="internal" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MaxHeight="130" AutomationProperties.AutomationId="TaskBatchResult"/>
-                                <ListView Grid.Row="2" x:Name="SharedTaskList" x:FieldModifier="internal" SelectionMode="Single"
-                                          SelectionChanged="SharedTaskSelectionChanged"
-                                          AutomationProperties.AutomationId="SharedTaskList"
-                                          AutomationProperties.Name="后台执行任务列表">
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate>
-                                            <StackPanel Spacing="2" Margin="0,2">
-                                                <TextBlock Text="{Binding Host}" FontWeight="SemiBold"/>
-                                                <TextBlock Text="{Binding Command}" FontFamily="Cascadia Mono" FontSize="11"
-                                                           TextTrimming="CharacterEllipsis"/>
-                                                <TextBlock Text="{Binding StatusTitle}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
+                                <Border Grid.Row="2" Style="{StaticResource SettingsListContainerStyle}">
+                                    <ListView x:Name="SharedTaskList" x:FieldModifier="internal" SelectionMode="Single"
+                                              ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                              SelectionChanged="SharedTaskSelectionChanged"
+                                              AutomationProperties.AutomationId="SharedTaskList"
+                                              AutomationProperties.Name="后台执行任务列表">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Spacing="2" Margin="0,2">
+                                                    <TextBlock Text="{Binding Host}" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding Command}" FontFamily="Cascadia Mono" FontSize="11"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding StatusTitle}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </Border>
                                 </Grid>
-                                <Grid Grid.Column="1" RowSpacing="6">
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="*"/>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                    </Grid.RowDefinitions>
-                                    <TextBlock x:Name="SharedTaskHeading" x:FieldModifier="internal" FontWeight="SemiBold" TextWrapping="Wrap"
-                                               AutomationProperties.AutomationId="SharedTaskHeading"/>
-                                    <TextBlock Grid.Row="1" x:Name="SharedTaskMeta" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text2Brush}"
-                                               TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                               AutomationProperties.AutomationId="SharedTaskMeta"/>
-                                    <TextBox Grid.Row="2" x:Name="SharedTaskOutput" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
-                                             TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="11"
-                                             AutomationProperties.AutomationId="SharedTaskOutput"
-                                             AutomationProperties.Name="后台任务输出"/>
-                                    <Button Grid.Row="3" x:Name="SharedTaskStop" x:FieldModifier="internal" Content="请求停止" Click="StopSharedTaskClick"
-                                            IsEnabled="False" HorizontalAlignment="Left"
-                                            AutomationProperties.AutomationId="SharedTaskStop"/>
-                                    <TextBlock Grid.Row="4" x:Name="SharedTaskResultNote" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource RiskMediumBrush}"
-                                               TextWrapping="Wrap" AutomationProperties.AutomationId="SharedTaskResultNote"/>
-                                </Grid>
+                                <Border Grid.Column="1" Style="{StaticResource SettingsCardStyle}" Padding="12,10">
+                                    <Grid RowSpacing="6">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+                                        <TextBlock x:Name="SharedTaskHeading" x:FieldModifier="internal" FontWeight="SemiBold" TextWrapping="Wrap"
+                                                   AutomationProperties.AutomationId="SharedTaskHeading"/>
+                                        <TextBlock Grid.Row="1" x:Name="SharedTaskMeta" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text2Brush}"
+                                                   TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                                   AutomationProperties.AutomationId="SharedTaskMeta"/>
+                                        <TextBox Grid.Row="2" x:Name="SharedTaskOutput" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
+                                                 TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="11"
+                                                 AutomationProperties.AutomationId="SharedTaskOutput"
+                                                 AutomationProperties.Name="后台任务输出"/>
+                                        <Button Grid.Row="3" x:Name="SharedTaskStop" x:FieldModifier="internal" Content="请求停止" Style="{StaticResource DangerButtonStyle}" Click="StopSharedTaskClick"
+                                                IsEnabled="False" HorizontalAlignment="Left"
+                                                AutomationProperties.AutomationId="SharedTaskStop"/>
+                                        <TextBlock Grid.Row="4" x:Name="SharedTaskResultNote" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource RiskMediumBrush}"
+                                                   TextWrapping="Wrap" AutomationProperties.AutomationId="SharedTaskResultNote"/>
+                                    </Grid>
+                                </Border>
                             </Grid>
                             <Grid Grid.Row="2" x:Name="TransferJobsPanel" x:FieldModifier="internal" Visibility="Collapsed" RowSpacing="6">
                                 <Grid.RowDefinitions>
@@ -706,20 +754,23 @@
                                               AutomationProperties.Name="并行批量传输队列">
                                     <StackPanel x:Name="ManagedBatchList" x:FieldModifier="internal" Spacing="6"/>
                                 </ScrollViewer>
-                                <ListView Grid.Row="2" x:Name="TransferTaskList" x:FieldModifier="internal" SelectionMode="Single"
-                                          SelectionChanged="TransferTaskSelectionChanged"
-                                          AutomationProperties.AutomationId="TransferTaskList"
-                                          AutomationProperties.Name="托管传输任务列表">
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate>
-                                            <StackPanel Spacing="2" Margin="0,2">
-                                                <TextBlock Text="{Binding Summary}" FontWeight="SemiBold"/>
-                                                <TextBlock Text="{Binding Detail}" FontSize="11" Foreground="{StaticResource Text2Brush}"
-                                                           TextWrapping="Wrap"/>
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
+                                <Border Grid.Row="2" Style="{StaticResource SettingsListContainerStyle}">
+                                    <ListView x:Name="TransferTaskList" x:FieldModifier="internal" SelectionMode="Single"
+                                              ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                              SelectionChanged="TransferTaskSelectionChanged"
+                                              AutomationProperties.AutomationId="TransferTaskList"
+                                              AutomationProperties.Name="托管传输任务列表">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Spacing="2" Margin="0,2">
+                                                    <TextBlock Text="{Binding Summary}" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding Detail}" FontSize="11" Foreground="{StaticResource Text2Brush}"
+                                                               TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </Border>
                                 <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="8">
                                     <Button x:Name="TransferPause" x:FieldModifier="internal" Content="暂停" Click="PauseTransferClick"
                                             IsEnabled="False" AutomationProperties.AutomationId="TransferPause"/>
@@ -735,16 +786,19 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="1.2*"/>
                                 </Grid.ColumnDefinitions>
-                                <ListView x:Name="PlaybookRunsList" x:FieldModifier="internal" SelectionMode="Single"
-                                          SelectionChanged="PlaybookJobSelectionChanged"
-                                          AutomationProperties.AutomationId="PlaybookRunsList"
-                                          AutomationProperties.Name="后台剧本运行列表">
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate>
-                                            <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontSize="12" Margin="0,2"/>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
+                                <Border Style="{StaticResource SettingsListContainerStyle}">
+                                    <ListView x:Name="PlaybookRunsList" x:FieldModifier="internal" SelectionMode="Single"
+                                              ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
+                                              SelectionChanged="PlaybookJobSelectionChanged"
+                                              AutomationProperties.AutomationId="PlaybookRunsList"
+                                              AutomationProperties.Name="后台剧本运行列表">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate>
+                                                <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontSize="12" Margin="0,2"/>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </Border>
                                 <TextBox Grid.Column="1" x:Name="PlaybookRunOutput" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
                                          TextWrapping="Wrap" FontFamily="Cascadia Mono" FontSize="11"
                                          AutomationProperties.AutomationId="PlaybookRunOutput"

@@ -76,7 +76,8 @@
                                         <ComboBoxItem Content="3"/>
                                                             </ComboBox>
                                 </StackPanel>
-                                <TextBlock Text="本机文件" FontWeight="SemiBold"/>
+                                <Border Height="1" Background="{StaticResource SettingsDividerBrush}" Margin="0,2"/>
+                                <TextBlock Text="本机文件" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
                                 <StackPanel Orientation="Horizontal" Spacing="4">
                                     <Button x:Name="FileLocalNew" x:FieldModifier="internal" AutomationProperties.AutomationId="FileLocalNew" Content="新建目录" Tag="local" Click="CreateFileDirectory" MinHeight="28" Padding="9,3"/>
                                     <Button x:Name="FileLocalRename" x:FieldModifier="internal" AutomationProperties.AutomationId="FileLocalRename" Content="重命名" Tag="local" Click="RenameFileEntry" MinHeight="28" Padding="9,3"/>
@@ -89,7 +90,8 @@
                                         IsEnabled="False" AutomationProperties.AutomationId="FileMergeUpload"
                                         ToolTipService.ToolTip="递归预览并串行合并所选本机目录"/>
                                 </StackPanel>
-                                <TextBlock Text="远端文件" FontWeight="SemiBold"/>
+                                <Border Height="1" Background="{StaticResource SettingsDividerBrush}" Margin="0,2"/>
+                                <TextBlock Text="远端文件" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
                                 <StackPanel Orientation="Horizontal" Spacing="4">
                                     <Button x:Name="FileRemoteNew" x:FieldModifier="internal" AutomationProperties.AutomationId="FileRemoteNew" Content="新建目录" Tag="remote" Click="CreateFileDirectory" MinHeight="28" Padding="9,3"/>
                                     <Button x:Name="FileRemoteRename" x:FieldModifier="internal" AutomationProperties.AutomationId="FileRemoteRename" Content="重命名" Tag="remote" Click="RenameFileEntry" MinHeight="28" Padding="9,3"/>
@@ -128,11 +130,11 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Button x:Name="FileLocalUp" x:FieldModifier="internal" Padding="6,3" FontSize="12" Content="↑" Tag="local" Click="FileUp" AutomationProperties.Name="本机上一级"/>
+                <Button x:Name="FileLocalUp" x:FieldModifier="internal" MinHeight="28" Padding="6,3" FontSize="12" Content="↑" Tag="local" Click="FileUp" AutomationProperties.Name="本机上一级"/>
                 <TextBox x:Name="FileLocalPath" x:FieldModifier="internal" Grid.Column="1" Tag="local" KeyDown="FilePathKey"
                     Style="{StaticResource SettingsTextInputStyle}" MinHeight="28" Padding="8,4" FontSize="12"
                     MinWidth="0" TextChanging="FilePathChanging" AutomationProperties.Name="本机目录"/>
-                <Button x:Name="FileLocalGo" x:FieldModifier="internal" Grid.Column="2" Padding="6,3" FontSize="12" Content="前往" Tag="local" Click="FileGo"/>
+                <Button x:Name="FileLocalGo" x:FieldModifier="internal" Grid.Column="2" MinHeight="28" Padding="6,3" FontSize="12" Content="前往" Tag="local" Click="FileGo"/>
             </Grid>
             <TextBlock x:Name="LocalConfirmedPath" Text="本机 · 尚未读取目录" Visibility="Collapsed"
                        FontSize="11.5" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"
@@ -176,14 +178,14 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <Button x:Name="FileRemoteUp" x:FieldModifier="internal" Padding="6,3" FontSize="12" Content="↑" Tag="remote" Click="FileUp" AutomationProperties.Name="远端上一级"/>
+                <Button x:Name="FileRemoteUp" x:FieldModifier="internal" MinHeight="28" Padding="6,3" FontSize="12" Content="↑" Tag="remote" Click="FileUp" AutomationProperties.Name="远端上一级"/>
                 <TextBox x:Name="FileRemotePath" x:FieldModifier="internal" Grid.Column="1" Tag="remote" KeyDown="FilePathKey"
                     Style="{StaticResource SettingsTextInputStyle}" MinHeight="28" Padding="8,4" FontSize="12"
                     MinWidth="0" TextChanging="FilePathChanging" AutomationProperties.Name="远端目录"/>
-                <Button x:Name="FileRemoteGo" x:FieldModifier="internal" Grid.Column="2" Padding="6,3" FontSize="12" Content="前往" Tag="remote" Click="FileGo"/>
-                <Button x:Name="FileTerminalDirectory" x:FieldModifier="internal" Grid.Column="3" Content="⌂" Padding="6,3" FontSize="13"
+                <Button x:Name="FileRemoteGo" x:FieldModifier="internal" Grid.Column="2" MinHeight="28" Padding="6,3" FontSize="12" Content="前往" Tag="remote" Click="FileGo"/>
+                <Button x:Name="FileTerminalDirectory" x:FieldModifier="internal" Grid.Column="3" Content="⌂" MinHeight="28" Padding="6,3" FontSize="13"
                     AutomationProperties.Name="终端目录" ToolTipService.ToolTip="打开终端当前目录" Click="OpenTerminalDirectory"/>
-                <Button x:Name="FileAdvancedMenu" x:FieldModifier="internal" Grid.Column="4" Content="高级…" Padding="6,3" FontSize="12" IsEnabled="False"
+                <Button x:Name="FileAdvancedMenu" x:FieldModifier="internal" Grid.Column="4" Content="高级…" MinHeight="28" Padding="6,3" FontSize="12" IsEnabled="False"
                     AutomationProperties.AutomationId="FileAdvancedMenu" AutomationProperties.Name="高级 SFTP">
                                             <Button.Flyout>
                                                 <MenuFlyout>
@@ -362,14 +364,18 @@
                             <Button Grid.Column="4" Content="关闭查找" Click="ClosePreviewFind"
                                     AutomationProperties.AutomationId="FilePreviewFindClose"/>
                         </Grid>
-                        <RichEditBox Grid.Row="3" x:Name="FilePreviewText" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
-                                     TextWrapping="NoWrap" FontFamily="Cascadia Mono" FontSize="12"
-                                     IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
-                                     Background="{StaticResource Canvas0Brush}" BorderThickness="0"
-                                     ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                                     CopyingToClipboard="CopyPreviewSelection"
-                                     AutomationProperties.AutomationId="FilePreviewText"
-                                     AutomationProperties.Name="文件预览"/>
+                        <Border Grid.Row="3" Background="{StaticResource TerminalCanvasBrush}"
+                                BorderBrush="{StaticResource SettingsCardBorderBrush}" BorderThickness="1"
+                                CornerRadius="8" Padding="4">
+                            <RichEditBox x:Name="FilePreviewText" x:FieldModifier="internal" IsReadOnly="True" AcceptsReturn="True"
+                                         TextWrapping="NoWrap" FontFamily="Cascadia Mono" FontSize="12"
+                                         IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
+                                         Background="Transparent" BorderThickness="0"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                         CopyingToClipboard="CopyPreviewSelection"
+                                         AutomationProperties.AutomationId="FilePreviewText"
+                                         AutomationProperties.Name="文件预览"/>
+                        </Border>
                         <TextBlock Grid.Row="4" x:Name="FilePreviewNote" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text3Brush}"
                                    TextWrapping="Wrap" AutomationProperties.AutomationId="FilePreviewNote"/>
                     </Grid>

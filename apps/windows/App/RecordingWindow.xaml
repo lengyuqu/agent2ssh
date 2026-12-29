@@ -34,35 +34,43 @@
                        AutomationProperties.AutomationId="RecordingStatus" AutomationProperties.LiveSetting="Polite"/>
         </Grid>
         <Border Grid.Row="2" Margin="14,0" Background="{StaticResource Canvas0Brush}" BorderBrush="{StaticResource EdgeBrush}" BorderThickness="1"
-                CornerRadius="8">
+                CornerRadius="10">
             <Grid x:Name="Host"/>
         </Border>
-        <Grid Grid.Row="3" Margin="14,10,14,12" ColumnSpacing="10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <Button x:Name="PlayPause" Content="播放" Width="76"
-                    Style="{StaticResource PrimaryButtonStyle}"
-                    AutomationProperties.AutomationId="RecordingPlayPause"
-                    AutomationProperties.Name="播放或暂停回放"/>
-            <ComboBox Grid.Column="1" x:Name="SpeedPicker" MinWidth="78" VerticalAlignment="Center"
-                      SelectedIndex="1" SelectionChanged="SpeedChanged"
-                      AutomationProperties.AutomationId="RecordingSpeed"
-                      AutomationProperties.Name="回放倍速"/>
-            <Slider Grid.Column="2" x:Name="Scrubber" Minimum="0" Maximum="1" StepFrequency="0.1"
-                    VerticalAlignment="Center" AutomationProperties.AutomationId="RecordingScrubber"
-                    AutomationProperties.Name="回放进度"/>
-            <TextBlock Grid.Column="3" x:Name="PositionLabel" FontFamily="Cascadia Mono" FontSize="12"
-                       VerticalAlignment="Center" Foreground="{StaticResource Text2Brush}"
-                       AutomationProperties.AutomationId="RecordingPosition"/>
-            <TextBlock Grid.Column="4" x:Name="TotalLabel" FontFamily="Cascadia Mono" FontSize="12"
-                       VerticalAlignment="Center" Foreground="{StaticResource Text3Brush}" Visibility="Collapsed"/>
-            <Button Grid.Column="4" Content="关闭" Click="CloseWindow" VerticalAlignment="Center"
-                    AutomationProperties.AutomationId="RecordingClose"/>
-        </Grid>
+        <Border Grid.Row="3" Margin="14,10,14,14"
+                Background="{StaticResource SettingsCardBrush}"
+                BorderBrush="{StaticResource SettingsCardBorderBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="12,8">
+            <Grid ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="PlayPause" Content="播放" Width="76"
+                        Style="{StaticResource PrimaryButtonStyle}"
+                        AutomationProperties.AutomationId="RecordingPlayPause"
+                        AutomationProperties.Name="播放或暂停回放"/>
+                <ComboBox Grid.Column="1" x:Name="SpeedPicker" MinWidth="76" VerticalAlignment="Center"
+                          SelectedIndex="1" SelectionChanged="SpeedChanged"
+                          AutomationProperties.AutomationId="RecordingSpeed"
+                          AutomationProperties.Name="回放倍速"/>
+                <Slider Grid.Column="2" x:Name="Scrubber" Minimum="0" Maximum="1" StepFrequency="0.1"
+                        HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                        AutomationProperties.AutomationId="RecordingScrubber"
+                        AutomationProperties.Name="回放进度"/>
+                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <TextBlock x:Name="PositionLabel" FontFamily="Cascadia Mono" FontSize="12"
+                               VerticalAlignment="Center" Foreground="{StaticResource Text2Brush}"
+                               AutomationProperties.AutomationId="RecordingPosition"/>
+                    <TextBlock x:Name="TotalLabel" FontFamily="Cascadia Mono" FontSize="12"
+                               VerticalAlignment="Center" Foreground="{StaticResource Text3Brush}" Visibility="Collapsed"/>
+                </StackPanel>
+                <Button Grid.Column="4" Content="关闭" Click="CloseWindow" VerticalAlignment="Center"
+                        AutomationProperties.AutomationId="RecordingClose"/>
+            </Grid>
+        </Border>
     </Grid>
 </Window>

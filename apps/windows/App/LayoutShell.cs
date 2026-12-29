@@ -74,10 +74,13 @@ public sealed partial class MainWindow
             TerminalFilesViewHost.ApplyLayoutPreferences(set);
             NavColumn.Width = new GridLength(nav ? WorkspaceLayout.NavigationWidth : 0);
             TitleRow.Height = new GridLength(WorkspaceLayout.TitleHeight(mode));
+            TabStripRow.Height = new GridLength(tabsShown ? (set.Condensed(LayoutRegion.Tabs) ? 32 : 36) : 0);
+            TabStripBar.Visibility = tabsShown ? Visibility.Visible : Visibility.Collapsed;
             SshTabs.Height = set.Condensed(LayoutRegion.Tabs) ? 32 : 36;
             NewTerminalLabel.Visibility = set.Condensed(LayoutRegion.Tabs) ? Visibility.Collapsed : Visibility.Visible;
             TitleBrandText.Visibility = TitleSlash.Visibility = remotePage ? Visibility.Visible : Visibility.Collapsed;
-            TitleLeft.Visibility = mode == LayoutMode.Focus && !nav ? Visibility.Collapsed : Visibility.Visible;
+            // Keep the top-level menus, sidebar toggle, and tabless switcher reachable in every mode.
+            TitleLeft.Visibility = Visibility.Visible;
             ResidentTarget.Visibility = terminal && !tabsShown ? Visibility.Visible : Visibility.Collapsed;
             TitleLabel.Visibility = remotePage || (tabsShown && TerminalContentVisible)
                 ? Visibility.Visible : Visibility.Collapsed;
@@ -113,10 +116,6 @@ public sealed partial class MainWindow
             ToolTipService.SetToolTip(LayoutButton, $"布局与工具栏 · Ctrl+Shift+L · 当前{ModeTitle(mode)}模式");
             AutomationProperties.SetHelpText(LayoutButton, $"布局与工具栏，当前{ModeTitle(mode)}模式");
             ExitFocus.Visibility = mode == LayoutMode.Focus ? Visibility.Visible : Visibility.Collapsed;
-            // The title menu is the recovery entry once the rail is gone. It stays available in
-            // every mode because it also carries commands the rail has no page for (tunnel,
-            // execution, tab naming); with the rail shown it is simply a second path to them.
-            PageMenu.Visibility = Visibility.Visible;
             MenuFiles.Text = filesOpen ? "收起终端文件" : "终端文件";
             UpdateResidentTarget();
             UpdateResidentApprovals();
@@ -134,11 +133,18 @@ public sealed partial class MainWindow
 
     private void ClampTabStripWidth()
     {
+        if (TabStripBar.ActualWidth > 0)
+        {
+            double tabsAvailable = TabStripBar.ActualWidth - TabQuickActions.ActualWidth - 20;
+            SshTabs.MaxWidth = Math.Max(88, tabsAvailable);
+        }
         if (TopChromeGrid.ActualWidth <= 0) return;
-        double available = TopChromeGrid.ActualWidth - TitleActions.ActualWidth - TitleActions.Margin.Right -
-            TitleLeft.ActualWidth - TitleLeft.Margin.Left - TitleLeft.Margin.Right - 40;
-        SshTabs.MaxWidth = Math.Max(88, available);
-        ResidentTarget.MaxWidth = Math.Clamp(available, 64, 260);
+        double topWidth = TopChromeGrid.ActualWidth;
+        double remaining = topWidth - TitleActions.ActualWidth - TitleActions.Margin.Right -
+            TitleLeft.ActualWidth - TitleLeft.Margin.Left - TitleLeft.Margin.Right;
+        TopPaletteKeycap.Visibility = topWidth < 960 || remaining < 240 ? Visibility.Collapsed : Visibility.Visible;
+        TopPaletteHint.Visibility = topWidth < 780 || remaining < 150 ? Visibility.Collapsed : Visibility.Visible;
+        ResidentTarget.MaxWidth = Math.Clamp(Math.Max(80, topWidth - 520), 64, 220);
     }
 
     private void UpdateTitlePresentation()
@@ -465,6 +471,8 @@ public sealed partial class MainWindow
         AddLayoutGroup("审批与活动", LayoutRegion.Review, LayoutRegion.Gate, LayoutRegion.Activity, LayoutRegion.Audit, LayoutRegion.Creds);
         TitleActions.SizeChanged += (_, _) => ClampTabStripWidth();
         TitleLeft.SizeChanged += (_, _) => ClampTabStripWidth();
+        TabStripBar.SizeChanged += (_, _) => ClampTabStripWidth();
+        TabQuickActions.SizeChanged += (_, _) => ClampTabStripWidth();
         BindGrip(LeftGrip, LayoutRegion.Side);
         BindGrip(RightGrip, LayoutRegion.Review);
         BindGrip(BottomGrip, LayoutRegion.Files);

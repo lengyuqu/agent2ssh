@@ -49,6 +49,8 @@ public sealed partial class MainWindow
     {
         if (HostSidebar == null) return;
         bool open = sidebarOpen;
+        HostsTab.Background = open ? UiTheme.Canvas3Brush : UiTheme.TransparentBrush;
+        HostsTab.Foreground = open ? UiTheme.Text1Brush : UiTheme.Text2Brush;
         ToolTipService.SetToolTip(HostsTab, open ? "收起主机侧栏 · Ctrl+Shift+H" : "显示主机侧栏 · Ctrl+Shift+H");
         AutomationProperties.SetHelpText(HostsTab, open ? "主机侧栏已展开" : "主机侧栏已收起");
         MenuHosts.Text = open ? "收起主机侧栏" : "显示主机侧栏";
@@ -229,15 +231,19 @@ public sealed partial class MainWindow
 
     private ListViewItem HostGroupHeading(HostSidebarGroup group, bool filtering)
     {
-        var heading = new Button
+        var heading = UiTheme.StyleButton(new Button
         {
             Content = $"{(group.Expanded ? "▾" : "▸")}  {group.Title}（{group.Hosts.Length}）",
             Tag = group.Id,
-            Padding = new Thickness(0, 4, 0, 4),
+            FontSize = 11.5,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = UiTheme.Text2Brush,
+            MinHeight = 26,
+            Padding = new Thickness(6, 3, 6, 3),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             IsEnabled = !filtering
-        };
+        }, "GhostButtonStyle");
         string state = filtering ? "筛选期间已展开" : group.Expanded ? "收起分组" : "展开分组";
         AutomationProperties.SetName(heading, $"{state} · {group.Title} · {group.Hosts.Length} 台");
         AutomationProperties.SetAutomationId(heading, "HostGroup-" + group.Id);
@@ -247,7 +253,11 @@ public sealed partial class MainWindow
         {
             Content = heading,
             IsTabStop = false,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch
+            MinHeight = 26,
+            Padding = new Thickness(0),
+            Margin = new Thickness(2, 6, 2, 1),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Center
         };
     }
 
@@ -440,12 +450,18 @@ public sealed partial class MainWindow
         var right = new MenuFlyoutItem { Text = "向右分屏" };
         var below = new MenuFlyoutItem { Text = "向下分屏" };
         var tunnel = new MenuFlyoutItem { Text = "新建隧道…" };
+        var tunnels = new MenuFlyoutItem { Text = "查看隧道" };
         var execute = new MenuFlyoutItem { Text = "执行命令…" };
         var files = new MenuFlyoutItem { Text = "查看文件" };
+        var ping = new MenuFlyoutItem { Text = "检查连通性…" };
         var edit = new MenuFlyoutItem { Text = "编辑主机" };
+        var retain = new MenuFlyoutItem { Text = "保持连接" };
+        var fingerprint = new MenuFlyoutItem { Text = "核对指纹" };
         var trust = new MenuFlyoutItem { Text = "移除 OpenSSH 信任记录…" };
         var remove = new MenuFlyoutItem { Text = "删除主机", Foreground = UiTheme.RiskHighBrush };
         AutomationProperties.SetAutomationId(edit, "SidebarContextEdit");
+        AutomationProperties.SetAutomationId(retain, "SidebarContextRetain");
+        AutomationProperties.SetAutomationId(fingerprint, "SidebarContextFingerprint");
         AutomationProperties.SetAutomationId(trust, "SidebarContextSystemTrust");
         AutomationProperties.SetAutomationId(remove, "SidebarContextDelete");
         var original = client;
@@ -453,8 +469,10 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(right, "SidebarContextRight");
         AutomationProperties.SetAutomationId(below, "SidebarContextBelow");
         AutomationProperties.SetAutomationId(tunnel, "SidebarContextTunnel");
+        AutomationProperties.SetAutomationId(tunnels, "SidebarContextTunnels");
         AutomationProperties.SetAutomationId(execute, "SidebarContextExecute");
         AutomationProperties.SetAutomationId(files, "SidebarContextFiles");
+        AutomationProperties.SetAutomationId(ping, "SidebarContextPing");
         menu.Items.Add(open);
         menu.Items.Add(newTab);
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -462,10 +480,14 @@ public sealed partial class MainWindow
         menu.Items.Add(below);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(tunnel);
+        menu.Items.Add(tunnels);
         menu.Items.Add(execute);
         menu.Items.Add(files);
+        menu.Items.Add(ping);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(edit);
+        menu.Items.Add(retain);
+        menu.Items.Add(fingerprint);
         menu.Items.Add(trust);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(remove);
@@ -478,11 +500,19 @@ public sealed partial class MainWindow
             right.IsEnabled = below.IsEnabled = newTab.IsEnabled && currentPane is { IsLocal: true };
             tunnel.IsEnabled = TunnelCapable && !tunnelBusy;
             execute.IsEnabled = ExecutionCapable;
-            bool canWrite = original != null && original == client && !managementBusy && Supports("hosts.write");
+            bool live = original != null && original == client && !managementBusy;
+            tunnels.IsEnabled = live && !batchMode;
+            ping.IsEnabled = live && !batchMode;
+            bool retained = IsRetained(item.Host.Name);
+            retain.Text = retained ? "解除保持" : "保持连接";
+            retain.IsEnabled = live && (retained || CanOpenNewTerminal());
+            fingerprint.IsEnabled = live && Supports("hosts.fingerprint") &&
+                item.Host.Name is not ("." or "..");
+            bool canWrite = live && Supports("hosts.write");
             edit.IsEnabled = canWrite;
             remove.IsEnabled = canWrite && item.Host.Name is not ("." or ".." or "import");
-            trust.IsEnabled = original != null && original == client && original.Endpoint.IsLoopback &&
-                Supports("known-hosts.system-forget") && MayOpenServiceTools && !managementBusy;
+            trust.IsEnabled = live && original!.Endpoint.IsLoopback &&
+                Supports("known-hosts.system-forget") && MayOpenServiceTools;
         };
         open.Click += (_, _) => OpenTerminal(item.Host, alwaysNew: false);
         newTab.Click += (_, _) => OpenTerminal(item.Host, alwaysNew: true);
@@ -490,13 +520,33 @@ public sealed partial class MainWindow
         below.Click += (_, _) => SplitPane(item.Host, right: false);
         tunnel.Tag = item.Host;
         tunnel.Click += (_, _) => CreateTunnelForHost(tunnel, new RoutedEventArgs());
+        tunnels.Click += (_, _) =>
+        {
+            if (original != null && original == client && !managementBusy && !batchMode)
+                OpenTunnelsForHost(item.Host);
+        };
         execute.Tag = item.Host;
         execute.Click += (_, _) => ShowExecutionForHost(item.Host);
         files.Click += (_, _) => OpenFilesForHost(item.Host);
+        ping.Click += (_, _) =>
+        {
+            if (original != null && original == client && !managementBusy && !batchMode)
+                ShowHostPing(item.Host);
+        };
         edit.Click += async (_, _) =>
         {
             if (original != null && original == client && !managementBusy)
                 await EditHostEntry(item.Host);
+        };
+        retain.Click += async (_, _) =>
+        {
+            if (original != null && original == client && !managementBusy)
+                await ToggleRetainedForHost(item.Host);
+        };
+        fingerprint.Click += async (_, _) =>
+        {
+            if (original != null && original == client && !managementBusy)
+                await ShowFingerprintForHost(item.Host);
         };
         trust.Click += async (_, _) =>
         {

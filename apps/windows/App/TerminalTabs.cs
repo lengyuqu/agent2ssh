@@ -180,7 +180,7 @@ public sealed partial class MainWindow
         {
             Text = "新增主机…",
             Icon = new FontIcon { Glyph = "\uE968" },
-            IsEnabled = HostCreate.IsEnabled
+            IsEnabled = HostCreateItem.IsEnabled
         };
         AutomationProperties.SetAutomationId(createItem, "NewTerminalAddHost");
         createItem.Click += (_, _) => CreateHost(sender, new RoutedEventArgs());

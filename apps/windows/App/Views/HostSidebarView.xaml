@@ -53,33 +53,18 @@
                 </StackPanel>
                 <Button Grid.Column="1" x:Name="Discover" x:FieldModifier="internal" Content="刷新" Style="{StaticResource GhostButtonStyle}"
                         MinHeight="26" Padding="6,3" FontSize="12" Click="DiscoverClick"/>
-                <Button Grid.Column="2" x:Name="HostCreate" x:FieldModifier="internal" Content="+" Style="{StaticResource GhostButtonStyle}"
-                        MinHeight="26" Padding="7,3" MinWidth="26" Click="CreateHost" IsEnabled="False"
-                        AutomationProperties.Name="新增主机" ToolTipService.ToolTip="新增主机"/>
-                <!-- PW04: a toggle rather than a separate page, so the list keeps its search,
-                     grouping and context menu while a batch is collected. -->
-                <ToggleButton Grid.Column="3" x:Name="HostMultiSelect" x:FieldModifier="internal" Content="多选" Style="{StaticResource ToolbarToggleStyle}"
-                              MinHeight="26" Padding="6,3" Click="ToggleBatchMode"
-                              AutomationProperties.Name="多选主机" ToolTipService.ToolTip="多选主机以批量删除"/>
-                <Button Grid.Column="4" x:Name="HostActions" x:FieldModifier="internal" Content="···" Style="{StaticResource GhostButtonStyle}"
-                        MinHeight="26" Padding="6,3" AutomationProperties.Name="主机管理操作">
+                <Button Grid.Column="2" x:Name="HostCreate" x:FieldModifier="internal" Style="{StaticResource GhostButtonStyle}"
+                        MinHeight="26" MinWidth="26" Padding="6,3" IsEnabled="False"
+                        AutomationProperties.Name="新增或导入主机" ToolTipService.ToolTip="新增或导入主机">
+                    <FontIcon Glyph="&#xE710;" FontSize="11.5"/>
                     <Button.Flyout>
-                        <MenuFlyout Opening="HostActionsOpening">
-                            <MenuFlyoutItem x:Name="HostPingForSelection" x:FieldModifier="internal" Text="检查连通性…" Click="OpenSelectedHostView"
-                                            AutomationProperties.AutomationId="HostPingForSelection"/>
-                            <MenuFlyoutItem x:Name="HostFilesForSelection" x:FieldModifier="internal" Text="查看文件" Click="OpenSelectedHostView"
-                                            AutomationProperties.AutomationId="HostFilesForSelection"/>
-                            <MenuFlyoutItem x:Name="HostTunnelsForSelection" x:FieldModifier="internal" Text="查看隧道" Click="OpenSelectedHostView"
-                                            AutomationProperties.AutomationId="HostTunnelsForSelection"/>
-                            <MenuFlyoutSeparator/>
-                            <MenuFlyoutItem x:Name="HostEdit" x:FieldModifier="internal" Text="编辑主机" Click="EditHost" IsEnabled="False"
-                                            AutomationProperties.AutomationId="HostEdit"/>
-                            <MenuFlyoutItem x:Name="HostFingerprint" x:FieldModifier="internal" Text="核对指纹" Click="ShowFingerprint" IsEnabled="False"
-                                            AutomationProperties.AutomationId="HostFingerprint"/>
-                            <MenuFlyoutItem x:Name="HostRetain" x:FieldModifier="internal" Text="保持连接" Click="ToggleRetained" IsEnabled="False"
-                                            AutomationProperties.AutomationId="HostRetain"/>
-                            <MenuFlyoutItem Text="连接拓扑…" Click="ShowTopology"
-                                            AutomationProperties.AutomationId="HostTopology"/>
+                        <MenuFlyout>
+                            <MenuFlyoutItem x:Name="HostCreateItem" x:FieldModifier="internal" Text="新增主机…" Click="CreateHost" IsEnabled="False"
+                                            AutomationProperties.AutomationId="HostCreateItem">
+                                <MenuFlyoutItem.Icon>
+                                    <FontIcon Glyph="&#xE710;"/>
+                                </MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
                             <MenuFlyoutSeparator/>
                             <MenuFlyoutItem x:Name="HostImport" x:FieldModifier="internal" Text="导入 OpenSSH 配置" Click="ImportHosts" IsEnabled="False"
                                             AutomationProperties.AutomationId="HostImport"/>
@@ -87,10 +72,19 @@
                             <MenuFlyoutItem x:Name="HostImportNetcatty" x:FieldModifier="internal" Text="导入 Netcatty 备份…"
                                             Click="ImportNetcatty" Visibility="Collapsed"
                                             AutomationProperties.AutomationId="HostImportNetcatty"/>
-                            <MenuFlyoutItem x:Name="HostDelete" x:FieldModifier="internal" Text="删除主机" Click="DeleteHost" IsEnabled="False"
-                                            AutomationProperties.AutomationId="HostDelete"/>
                         </MenuFlyout>
                     </Button.Flyout>
+                </Button>
+                <!-- PW04: a toggle rather than a separate page, so the list keeps its search,
+                     grouping and context menu while a batch is collected. -->
+                <ToggleButton Grid.Column="3" x:Name="HostMultiSelect" x:FieldModifier="internal" Content="多选" Style="{StaticResource ToolbarToggleStyle}"
+                              MinHeight="26" Padding="6,3" Click="ToggleBatchMode"
+                              AutomationProperties.Name="多选主机" ToolTipService.ToolTip="多选主机以批量删除"/>
+                <Button Grid.Column="4" x:Name="HostTopology" x:FieldModifier="internal" Style="{StaticResource GhostButtonStyle}"
+                        MinHeight="26" MinWidth="26" Padding="5,3" Click="ShowTopology"
+                        AutomationProperties.AutomationId="HostTopology"
+                        AutomationProperties.Name="连接拓扑" ToolTipService.ToolTip="连接拓扑…">
+                    <FontIcon Glyph="&#xE968;" FontSize="12.5"/>
                 </Button>
             </Grid>
             <StackPanel Grid.Row="1" Spacing="5">

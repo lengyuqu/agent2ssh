@@ -6,6 +6,7 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+                <ResourceDictionary Source="Styles/ControlTemplates.xaml" />
                 <ResourceDictionary Source="Styles/SettingsStyles.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
@@ -17,6 +18,21 @@
                     <Color x:Key="SystemAccentColorLight2">#5EEAD4</Color>
                     <Color x:Key="SystemAccentColorDark1">#0F9F8F</Color>
                     <Color x:Key="SystemAccentColorDark2">#0D8578</Color>
+                    <CornerRadius x:Key="ControlCornerRadius">7</CornerRadius>
+                    <CornerRadius x:Key="OverlayCornerRadius">10</CornerRadius>
+                    <Thickness x:Key="TextControlBorderThemeThickness">1</Thickness>
+                    <Thickness x:Key="TextControlBorderThemeThicknessFocused">1</Thickness>
+                    <CornerRadius x:Key="ListViewItemCornerRadius">7</CornerRadius>
+                    <x:Double x:Key="ListViewItemMinHeight">32</x:Double>
+                    <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
+                    <x:Double x:Key="ExpanderMinHeight">40</x:Double>
+                    <Thickness x:Key="ExpanderHeaderPadding">14,0,10,0</Thickness>
+                    <Thickness x:Key="ExpanderContentPadding">14,12</Thickness>
+                    <x:Double x:Key="MenuFlyoutThemeMinHeight">28</x:Double>
+                    <Thickness x:Key="MenuFlyoutItemThemePadding">10,6,10,6</Thickness>
+                    <Thickness x:Key="MenuFlyoutItemThemePaddingNarrow">10,5,10,5</Thickness>
+                    <Thickness x:Key="MenuFlyoutItemMargin">4,1,4,1</Thickness>
+                    <Thickness x:Key="PivotHeaderItemMargin">10,0,10,0</Thickness>
                     <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#14B8A6" />
                     <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#1CCBB7" />
                     <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#0F9F8F" />
@@ -29,24 +45,54 @@
                     <Color x:Key="ControlStrongStrokeColorDefault">#24FFFFFF</Color>
                     <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush" Color="#1AFFFFFF" />
                     <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="#2AFFFFFF" />
+                    <SolidColorBrush x:Key="TextControlForeground" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="#64748B" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="#7C8CA4" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#7C8CA4" />
+                    <SolidColorBrush x:Key="TextControlHeaderForeground" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="TextControlButtonBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="TextControlButtonBackgroundPointerOver" Color="#16FFFFFF" />
+                    <SolidColorBrush x:Key="TextControlButtonBackgroundPressed" Color="#0EFFFFFF" />
+                    <SolidColorBrush x:Key="TextControlButtonForeground" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="TextControlButtonForegroundPointerOver" Color="#F1F5F9" />
                     <SolidColorBrush x:Key="TextControlBackground" Color="#3B05080F" />
                     <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#4D070B14" />
                     <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#5E080D16" />
                     <SolidColorBrush x:Key="TextControlBorderBrush" Color="#18FFFFFF" />
                     <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#28FFFFFF" />
-                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#662DD4BF" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#782DD4BF" />
                     <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="#10FFFFFF" />
                     <SolidColorBrush x:Key="TextControlElevationBorderBrush" Color="#18FFFFFF" />
-                    <SolidColorBrush x:Key="TextControlElevationBorderFocusedBrush" Color="#662DD4BF" />
+                    <SolidColorBrush x:Key="TextControlElevationBorderFocusedBrush" Color="#782DD4BF" />
                     <SolidColorBrush x:Key="CardBackgroundFillColorDefaultBrush" Color="#0DFFFFFF" />
                     <SolidColorBrush x:Key="CardStrokeColorDefaultBrush" Color="#14FFFFFF" />
-                    <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#F4121721" />
-                    <SolidColorBrush x:Key="FlyoutBorderThemeBrush" Color="#22FFFFFF" />
-                    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#F4121721" />
-                    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#22FFFFFF" />
-                    <SolidColorBrush x:Key="ContentDialogBackground" Color="#F6131823" />
+                    <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#F7111622" />
+                    <SolidColorBrush x:Key="FlyoutBorderThemeBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#F7111622" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#16FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#0EFFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutSeparatorBackground" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutSubItemBackgroundPointerOver" Color="#16FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutSubItemBackgroundPressed" Color="#0EFFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutSubItemForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutSubItemForegroundPressed" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ToggleMenuFlyoutItemBackgroundPointerOver" Color="#16FFFFFF" />
+                    <SolidColorBrush x:Key="ToggleMenuFlyoutItemBackgroundPressed" Color="#0EFFFFFF" />
+                    <SolidColorBrush x:Key="ToolTipBackground" Color="#F7111622" />
+                    <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="ToolTipForeground" Color="#E2E8F0" />
+                    <x:Double x:Key="SliderTrackThemeHeight">4</x:Double>
+                    <CornerRadius x:Key="SliderThumbCornerRadius">99</CornerRadius>
+                    <SolidColorBrush x:Key="ContentDialogBackground" Color="#F7111622" />
                     <SolidColorBrush x:Key="ContentDialogBorderBrush" Color="#24FFFFFF" />
-                    <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#F6131823" />
+                    <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#F7111622" />
+                    <SolidColorBrush x:Key="ContentDialogSeparatorBorderBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ContentDialogSmokeFill" Color="#9904070D" />
                     <SolidColorBrush x:Key="TabViewBackground" Color="Transparent" />
                     <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent" />
                     <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#12FFFFFF" />
@@ -60,22 +106,69 @@
                     <SolidColorBrush x:Key="PivotHeaderForegroundUnselectedBrush" Color="#94A3B8" />
                     <SolidColorBrush x:Key="PivotHeaderForegroundPointerOverBrush" Color="#E2E8F0" />
                     <SolidColorBrush x:Key="PivotHeaderForegroundSelectedBrush" Color="#F8FAFC" />
+                    <SolidColorBrush x:Key="PivotHeaderItemForegroundUnselected" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="PivotHeaderItemForegroundUnselectedPointerOver" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="PivotHeaderItemForegroundSelected" Color="#F8FAFC" />
                     <SolidColorBrush x:Key="PivotHeaderItemSelectedPipeFill" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderForeground" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ExpanderHeaderForegroundPointerOver" Color="#FFFFFF" />
                     <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="#0DFFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBackgroundPointerOver" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBackgroundPressed" Color="#0AFFFFFF" />
                     <SolidColorBrush x:Key="ExpanderContentBackground" Color="#07FFFFFF" />
                     <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBorderPointerOverBrush" Color="#22FFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBorderPressedBrush" Color="#18FFFFFF" />
                     <SolidColorBrush x:Key="ExpanderContentBorderBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderChevronBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="ExpanderChevronPointerOverBackground" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderChevronPressedBackground" Color="#0CFFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderChevronBorderBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="ExpanderChevronPointerOverBorderBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="ExpanderChevronPressedBorderBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="ExpanderChevronForeground" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="ExpanderChevronPointerOverForeground" Color="#F1F5F9" />
                     <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="#0FFFFFFF" />
+                    <SolidColorBrush x:Key="ListViewItemBackgroundPressed" Color="#16FFFFFF" />
                     <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#1AFFFFFF" />
                     <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPointerOver" Color="#22FFFFFF" />
+                    <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPressed" Color="#1EFFFFFF" />
+                    <SolidColorBrush x:Key="ListViewItemForeground" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="ListViewItemForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="ListViewItemCheckBoxBrush" Color="#14B8A6" />
+                    <SolidColorBrush x:Key="ListViewItemCheckBoxSelectedBrush" Color="#14B8A6" />
+                    <SolidColorBrush x:Key="ListViewItemCheckBoxSelectedPointerOverBrush" Color="#1CCBB7" />
+                    <SolidColorBrush x:Key="ListViewItemCheckBrush" Color="#FFFFFF" />
                     <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="SliderTrackFill" Color="#22FFFFFF" />
+                    <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="#2EFFFFFF" />
+                    <SolidColorBrush x:Key="SliderTrackValueFill" Color="#14B8A6" />
+                    <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#1CCBB7" />
+                    <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#0F9F8F" />
+                    <SolidColorBrush x:Key="SliderThumbBackground" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="SliderOuterThumbBackground" Color="#14B8A6" />
+                    <SolidColorBrush x:Key="ScrollBarThumbFill" Color="#2EFFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarThumbFillPointerOver" Color="#48FFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarThumbFillPressed" Color="#60FFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#26FFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent" />
+                    <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="#0AFFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarButtonBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="ScrollBarButtonBackgroundPointerOver" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarButtonForeground" Color="#64748B" />
+                    <SolidColorBrush x:Key="ScrollBarButtonForegroundPointerOver" Color="#CBD5E1" />
+                    <SolidColorBrush x:Key="NumberBoxPopupBackground" Color="#F7111622" />
+                    <SolidColorBrush x:Key="NumberBoxPopupBorderBrush" Color="#24FFFFFF" />
                     <SolidColorBrush x:Key="ComboBoxBackground" Color="#12FFFFFF" />
                     <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="#1CFFFFFF" />
                     <SolidColorBrush x:Key="ComboBoxBackgroundPressed" Color="#0CFFFFFF" />
                     <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#1AFFFFFF" />
                     <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#2AFFFFFF" />
-                    <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#F4121721" />
-                    <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#22FFFFFF" />
+                    <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#F7111622" />
+                    <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#24FFFFFF" />
                     <SolidColorBrush x:Key="ButtonBackground" Color="#12FFFFFF" />
                     <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#1CFFFFFF" />
                     <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#0CFFFFFF" />
@@ -108,6 +201,21 @@
                     <Color x:Key="SystemAccentColorLight2">#5EEAD4</Color>
                     <Color x:Key="SystemAccentColorDark1">#0F9F8F</Color>
                     <Color x:Key="SystemAccentColorDark2">#0D8578</Color>
+                    <CornerRadius x:Key="ControlCornerRadius">7</CornerRadius>
+                    <CornerRadius x:Key="OverlayCornerRadius">10</CornerRadius>
+                    <Thickness x:Key="TextControlBorderThemeThickness">1</Thickness>
+                    <Thickness x:Key="TextControlBorderThemeThicknessFocused">1</Thickness>
+                    <CornerRadius x:Key="ListViewItemCornerRadius">7</CornerRadius>
+                    <x:Double x:Key="ListViewItemMinHeight">32</x:Double>
+                    <x:Boolean x:Key="ListViewItemSelectionIndicatorVisualEnabled">False</x:Boolean>
+                    <x:Double x:Key="ExpanderMinHeight">40</x:Double>
+                    <Thickness x:Key="ExpanderHeaderPadding">14,0,10,0</Thickness>
+                    <Thickness x:Key="ExpanderContentPadding">14,12</Thickness>
+                    <x:Double x:Key="MenuFlyoutThemeMinHeight">28</x:Double>
+                    <Thickness x:Key="MenuFlyoutItemThemePadding">10,6,10,6</Thickness>
+                    <Thickness x:Key="MenuFlyoutItemThemePaddingNarrow">10,5,10,5</Thickness>
+                    <Thickness x:Key="MenuFlyoutItemMargin">4,1,4,1</Thickness>
+                    <Thickness x:Key="PivotHeaderItemMargin">10,0,10,0</Thickness>
                     <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#14B8A6" />
                     <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#1CCBB7" />
                     <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#0F9F8F" />
@@ -120,24 +228,54 @@
                     <Color x:Key="ControlStrongStrokeColorDefault">#24FFFFFF</Color>
                     <SolidColorBrush x:Key="ControlStrokeColorDefaultBrush" Color="#1AFFFFFF" />
                     <SolidColorBrush x:Key="ControlStrokeColorSecondaryBrush" Color="#2AFFFFFF" />
+                    <SolidColorBrush x:Key="TextControlForeground" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="#64748B" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForegroundPointerOver" Color="#7C8CA4" />
+                    <SolidColorBrush x:Key="TextControlPlaceholderForegroundFocused" Color="#7C8CA4" />
+                    <SolidColorBrush x:Key="TextControlHeaderForeground" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="TextControlButtonBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="TextControlButtonBackgroundPointerOver" Color="#16FFFFFF" />
+                    <SolidColorBrush x:Key="TextControlButtonBackgroundPressed" Color="#0EFFFFFF" />
+                    <SolidColorBrush x:Key="TextControlButtonForeground" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="TextControlButtonForegroundPointerOver" Color="#F1F5F9" />
                     <SolidColorBrush x:Key="TextControlBackground" Color="#3B05080F" />
                     <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#4D070B14" />
                     <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#5E080D16" />
                     <SolidColorBrush x:Key="TextControlBorderBrush" Color="#18FFFFFF" />
                     <SolidColorBrush x:Key="TextControlBorderBrushPointerOver" Color="#28FFFFFF" />
-                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#662DD4BF" />
+                    <SolidColorBrush x:Key="TextControlBorderBrushFocused" Color="#782DD4BF" />
                     <SolidColorBrush x:Key="TextControlBorderBrushDisabled" Color="#10FFFFFF" />
                     <SolidColorBrush x:Key="TextControlElevationBorderBrush" Color="#18FFFFFF" />
-                    <SolidColorBrush x:Key="TextControlElevationBorderFocusedBrush" Color="#662DD4BF" />
+                    <SolidColorBrush x:Key="TextControlElevationBorderFocusedBrush" Color="#782DD4BF" />
                     <SolidColorBrush x:Key="CardBackgroundFillColorDefaultBrush" Color="#0DFFFFFF" />
                     <SolidColorBrush x:Key="CardStrokeColorDefaultBrush" Color="#14FFFFFF" />
-                    <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#F4121721" />
-                    <SolidColorBrush x:Key="FlyoutBorderThemeBrush" Color="#22FFFFFF" />
-                    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#F4121721" />
-                    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#22FFFFFF" />
-                    <SolidColorBrush x:Key="ContentDialogBackground" Color="#F6131823" />
+                    <SolidColorBrush x:Key="FlyoutPresenterBackground" Color="#F7111622" />
+                    <SolidColorBrush x:Key="FlyoutBorderThemeBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBackground" Color="#F7111622" />
+                    <SolidColorBrush x:Key="MenuFlyoutPresenterBorderBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPointerOver" Color="#16FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutItemBackgroundPressed" Color="#0EFFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutItemForeground" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="MenuFlyoutItemForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutSeparatorBackground" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutSubItemBackgroundPointerOver" Color="#16FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutSubItemBackgroundPressed" Color="#0EFFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutSubItemForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="MenuFlyoutSubItemForegroundPressed" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ToggleMenuFlyoutItemBackgroundPointerOver" Color="#16FFFFFF" />
+                    <SolidColorBrush x:Key="ToggleMenuFlyoutItemBackgroundPressed" Color="#0EFFFFFF" />
+                    <SolidColorBrush x:Key="ToolTipBackground" Color="#F7111622" />
+                    <SolidColorBrush x:Key="ToolTipBorderBrush" Color="#24FFFFFF" />
+                    <SolidColorBrush x:Key="ToolTipForeground" Color="#E2E8F0" />
+                    <x:Double x:Key="SliderTrackThemeHeight">4</x:Double>
+                    <CornerRadius x:Key="SliderThumbCornerRadius">99</CornerRadius>
+                    <SolidColorBrush x:Key="ContentDialogBackground" Color="#F7111622" />
                     <SolidColorBrush x:Key="ContentDialogBorderBrush" Color="#24FFFFFF" />
-                    <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#F6131823" />
+                    <SolidColorBrush x:Key="ContentDialogTopOverlay" Color="#F7111622" />
+                    <SolidColorBrush x:Key="ContentDialogSeparatorBorderBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ContentDialogSmokeFill" Color="#9904070D" />
                     <SolidColorBrush x:Key="TabViewBackground" Color="Transparent" />
                     <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent" />
                     <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#12FFFFFF" />
@@ -151,22 +289,69 @@
                     <SolidColorBrush x:Key="PivotHeaderForegroundUnselectedBrush" Color="#94A3B8" />
                     <SolidColorBrush x:Key="PivotHeaderForegroundPointerOverBrush" Color="#E2E8F0" />
                     <SolidColorBrush x:Key="PivotHeaderForegroundSelectedBrush" Color="#F8FAFC" />
+                    <SolidColorBrush x:Key="PivotHeaderItemForegroundUnselected" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="PivotHeaderItemForegroundUnselectedPointerOver" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="PivotHeaderItemForegroundSelected" Color="#F8FAFC" />
                     <SolidColorBrush x:Key="PivotHeaderItemSelectedPipeFill" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderForeground" Color="#F1F5F9" />
+                    <SolidColorBrush x:Key="ExpanderHeaderForegroundPointerOver" Color="#FFFFFF" />
                     <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="#0DFFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBackgroundPointerOver" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBackgroundPressed" Color="#0AFFFFFF" />
                     <SolidColorBrush x:Key="ExpanderContentBackground" Color="#07FFFFFF" />
                     <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBorderPointerOverBrush" Color="#22FFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderHeaderBorderPressedBrush" Color="#18FFFFFF" />
                     <SolidColorBrush x:Key="ExpanderContentBorderBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderChevronBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="ExpanderChevronPointerOverBackground" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderChevronPressedBackground" Color="#0CFFFFFF" />
+                    <SolidColorBrush x:Key="ExpanderChevronBorderBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="ExpanderChevronPointerOverBorderBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="ExpanderChevronPressedBorderBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="ExpanderChevronForeground" Color="#94A3B8" />
+                    <SolidColorBrush x:Key="ExpanderChevronPointerOverForeground" Color="#F1F5F9" />
                     <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="#0FFFFFFF" />
+                    <SolidColorBrush x:Key="ListViewItemBackgroundPressed" Color="#16FFFFFF" />
                     <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="#1AFFFFFF" />
                     <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPointerOver" Color="#22FFFFFF" />
+                    <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPressed" Color="#1EFFFFFF" />
+                    <SolidColorBrush x:Key="ListViewItemForeground" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="ListViewItemForegroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="ListViewItemForegroundSelected" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="ListViewItemCheckBoxBrush" Color="#14B8A6" />
+                    <SolidColorBrush x:Key="ListViewItemCheckBoxSelectedBrush" Color="#14B8A6" />
+                    <SolidColorBrush x:Key="ListViewItemCheckBoxSelectedPointerOverBrush" Color="#1CCBB7" />
+                    <SolidColorBrush x:Key="ListViewItemCheckBrush" Color="#FFFFFF" />
                     <SolidColorBrush x:Key="ListViewItemSelectionIndicatorBrush" Color="#2DD4BF" />
+                    <SolidColorBrush x:Key="SliderTrackFill" Color="#22FFFFFF" />
+                    <SolidColorBrush x:Key="SliderTrackFillPointerOver" Color="#2EFFFFFF" />
+                    <SolidColorBrush x:Key="SliderTrackValueFill" Color="#14B8A6" />
+                    <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#1CCBB7" />
+                    <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#0F9F8F" />
+                    <SolidColorBrush x:Key="SliderThumbBackground" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#E2E8F0" />
+                    <SolidColorBrush x:Key="SliderOuterThumbBackground" Color="#14B8A6" />
+                    <SolidColorBrush x:Key="ScrollBarThumbFill" Color="#2EFFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarThumbFillPointerOver" Color="#48FFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarThumbFillPressed" Color="#60FFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarPanningThumbBackground" Color="#26FFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarTrackFill" Color="Transparent" />
+                    <SolidColorBrush x:Key="ScrollBarTrackFillPointerOver" Color="#0AFFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarButtonBackground" Color="Transparent" />
+                    <SolidColorBrush x:Key="ScrollBarButtonBackgroundPointerOver" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="ScrollBarButtonForeground" Color="#64748B" />
+                    <SolidColorBrush x:Key="ScrollBarButtonForegroundPointerOver" Color="#CBD5E1" />
+                    <SolidColorBrush x:Key="NumberBoxPopupBackground" Color="#F7111622" />
+                    <SolidColorBrush x:Key="NumberBoxPopupBorderBrush" Color="#24FFFFFF" />
                     <SolidColorBrush x:Key="ComboBoxBackground" Color="#12FFFFFF" />
                     <SolidColorBrush x:Key="ComboBoxBackgroundPointerOver" Color="#1CFFFFFF" />
                     <SolidColorBrush x:Key="ComboBoxBackgroundPressed" Color="#0CFFFFFF" />
                     <SolidColorBrush x:Key="ComboBoxBorderBrush" Color="#1AFFFFFF" />
                     <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#2AFFFFFF" />
-                    <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#F4121721" />
-                    <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#22FFFFFF" />
+                    <SolidColorBrush x:Key="ComboBoxDropDownBackground" Color="#F7111622" />
+                    <SolidColorBrush x:Key="ComboBoxDropDownBorderBrush" Color="#24FFFFFF" />
                     <SolidColorBrush x:Key="ButtonBackground" Color="#12FFFFFF" />
                     <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#1CFFFFFF" />
                     <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#0CFFFFFF" />
@@ -261,17 +446,6 @@
             <SolidColorBrush x:Key="OverlayScrimBrush" Color="{StaticResource OverlayScrimColor}" />
 
             <!-- ── Unified Button / Control Styles ── -->
-            <Style TargetType="Button">
-                <Setter Property="Background" Value="#12FFFFFF" />
-                <Setter Property="BorderBrush" Value="#1AFFFFFF" />
-                <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="7" />
-                <Setter Property="Padding" Value="12,5" />
-                <Setter Property="MinHeight" Value="29" />
-                <Setter Property="Foreground" Value="#F1F5F9" />
-                <Setter Property="FontSize" Value="12.5" />
-            </Style>
-
             <Style x:Key="PrimaryButtonStyle" TargetType="Button">
                 <Setter Property="Background" Value="#14B8A6" />
                 <Setter Property="BorderBrush" Value="#29FFFFFF" />
@@ -583,7 +757,100 @@
                 <Setter Property="Padding" Value="16,14" />
             </Style>
 
-            <Style x:Key="MonoCodeBoxStyle" TargetType="TextBox">
+            <!-- ── Styles derived from XamlControlsResources or sibling dictionaries ── -->
+            <Style x:Key="AppListViewItemStyle" TargetType="ListViewItem">
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="Padding" Value="10,4" />
+                <Setter Property="CornerRadius" Value="7" />
+            </Style>
+            <Style TargetType="ListViewItem" BasedOn="{StaticResource AppListViewItemStyle}" />
+
+            <Style x:Key="AppExpanderStyle" TargetType="Expander">
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="CornerRadius" Value="10" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="FontWeight" Value="Medium" />
+                <Setter Property="Padding" Value="14,12" />
+                <Setter Property="MinHeight" Value="40" />
+            </Style>
+            <Style TargetType="Expander" BasedOn="{StaticResource AppExpanderStyle}" />
+
+            <Style TargetType="MenuFlyoutItem">
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="CornerRadius" Value="6" />
+            </Style>
+            <Style TargetType="MenuFlyoutPresenter">
+                <Setter Property="CornerRadius" Value="10" />
+                <Setter Property="Padding" Value="0,4,0,4" />
+            </Style>
+            <Style TargetType="FlyoutPresenter">
+                <Setter Property="CornerRadius" Value="10" />
+                <Setter Property="Padding" Value="14,12" />
+            </Style>
+            <Style TargetType="PivotHeaderItem">
+                <Setter Property="Height" Value="36" />
+                <Setter Property="FontSize" Value="13.5" />
+            </Style>
+            <Style TargetType="ToolTip">
+                <Setter Property="CornerRadius" Value="7" />
+                <Setter Property="Padding" Value="9,5" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Foreground" Value="#E2E8F0" />
+            </Style>
+            <Style TargetType="ToggleMenuFlyoutItem">
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="CornerRadius" Value="6" />
+            </Style>
+            <Style TargetType="MenuFlyoutSubItem">
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="CornerRadius" Value="6" />
+            </Style>
+            <Style TargetType="Slider">
+                <Setter Property="MinHeight" Value="28" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <Style TargetType="RichEditBox">
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="SelectionHighlightColor" Value="#2DD4BF" />
+            </Style>
+
+            <Style x:Key="SettingsMonoReadOnlyBoxStyle" TargetType="TextBox" BasedOn="{StaticResource AppTextBoxStyle}">
+                <Setter Property="Background" Value="{StaticResource SettingsInsetSurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource SettingsCardBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="Padding" Value="11,8" />
+                <Setter Property="FontFamily" Value="Cascadia Mono" />
+                <Setter Property="FontSize" Value="11.5" />
+                <Setter Property="Foreground" Value="{StaticResource Text2Brush}" />
+            </Style>
+
+            <Style x:Key="SettingsCompactSwitchStyle" TargetType="ToggleSwitch" BasedOn="{StaticResource AppToggleSwitchStyle}">
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="OnContent" Value="" />
+                <Setter Property="OffContent" Value="" />
+                <Setter Property="Padding" Value="0" />
+            </Style>
+
+            <Style x:Key="SettingsExpanderStyle" TargetType="Expander" BasedOn="{StaticResource AppExpanderStyle}">
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="CornerRadius" Value="10" />
+                <Setter Property="Background" Value="{StaticResource SettingsCardBrush}" />
+                <Setter Property="BorderBrush" Value="{StaticResource SettingsCardBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+            </Style>
+
+            <Style TargetType="ContentDialog">
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="PrimaryButtonStyle" Value="{StaticResource PrimaryButtonStyle}" />
+                <Setter Property="SecondaryButtonStyle" Value="{StaticResource AppButtonStyle}" />
+                <Setter Property="CloseButtonStyle" Value="{StaticResource AppButtonStyle}" />
+            </Style>
+
+            <Style x:Key="MonoCodeBoxStyle" TargetType="TextBox" BasedOn="{StaticResource AppTextBoxStyle}">
                 <Setter Property="FontFamily" Value="Cascadia Mono" />
                 <Setter Property="FontSize" Value="12" />
                 <Setter Property="Background" Value="{StaticResource InputBgBrush}" />
@@ -591,22 +858,6 @@
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="CornerRadius" Value="8" />
                 <Setter Property="Foreground" Value="{StaticResource Text2Brush}" />
-            </Style>
-
-            <Style TargetType="TextBox">
-                <Setter Property="Background" Value="{StaticResource InputBgBrush}" />
-                <Setter Property="BorderBrush" Value="{StaticResource EdgeBrush}" />
-                <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="7" />
-                <Setter Property="Foreground" Value="{StaticResource Text1Brush}" />
-            </Style>
-
-            <Style TargetType="PasswordBox">
-                <Setter Property="Background" Value="{StaticResource InputBgBrush}" />
-                <Setter Property="BorderBrush" Value="{StaticResource EdgeBrush}" />
-                <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="7" />
-                <Setter Property="Foreground" Value="{StaticResource Text1Brush}" />
             </Style>
 
             <Style x:Key="SegmentedRadioStyle" TargetType="RadioButton">

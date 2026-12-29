@@ -29,6 +29,8 @@ public sealed partial class ManagementPageView : UserControl
     private void AgentMcpUndetectedClick(object sender, RoutedEventArgs e) => owner?.AgentMcpUndetectedClick(sender, e);
     private void AgentMcpSelectionChanged(object sender, SelectionChangedEventArgs e) => owner?.AgentMcpSelectionChanged(sender, e);
     private void AgentPaneLoaded(object sender, RoutedEventArgs e) => owner?.AgentPaneLoaded(sender, e);
+    private void AgentSkillSearchChanged(object sender, TextChangedEventArgs e) => owner?.AgentSkillSearchChanged(sender, e);
+    private void AgentSkillUndetectedClick(object sender, RoutedEventArgs e) => owner?.AgentSkillUndetectedClick(sender, e);
     private void AgentSkillSelectionChanged(object sender, SelectionChangedEventArgs e) => owner?.AgentSkillSelectionChanged(sender, e);
     private void ClearDiagnostics(object sender, RoutedEventArgs e) => owner?.ClearDiagnostics(sender, e);
     private void CopyMcpCommandClick(object sender, RoutedEventArgs e) => owner?.CopyMcpCommandClick(sender, e);

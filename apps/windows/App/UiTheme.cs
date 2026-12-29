@@ -77,9 +77,9 @@ internal static class UiTheme
                 bar.ButtonInactiveBackgroundColor = Colors.Transparent;
                 bar.ButtonForegroundColor = Color.FromArgb(0xFF, 0xC8, 0xD5, 0xE8);
                 bar.ButtonInactiveForegroundColor = Text3;
-                bar.ButtonHoverBackgroundColor = Color.FromArgb(0xFF, 0x22, 0x30, 0x47);
+                bar.ButtonHoverBackgroundColor = Color.FromArgb(0xFF, 0x1E, 0x26, 0x36);
                 bar.ButtonHoverForegroundColor = Colors.White;
-                bar.ButtonPressedBackgroundColor = Color.FromArgb(0xFF, 0x15, 0x1F, 0x2E);
+                bar.ButtonPressedBackgroundColor = Color.FromArgb(0xFF, 0x14, 0x1A, 0x26);
                 bar.ButtonPressedForegroundColor = Colors.White;
             }
             else
@@ -92,9 +92,9 @@ internal static class UiTheme
                 bar.ButtonInactiveBackgroundColor = Canvas0;
                 bar.ButtonForegroundColor = Color.FromArgb(0xFF, 0xC8, 0xD5, 0xE8);
                 bar.ButtonInactiveForegroundColor = Text3;
-                bar.ButtonHoverBackgroundColor = Color.FromArgb(0xFF, 0x22, 0x30, 0x47);
+                bar.ButtonHoverBackgroundColor = Color.FromArgb(0xFF, 0x1E, 0x26, 0x36);
                 bar.ButtonHoverForegroundColor = Colors.White;
-                bar.ButtonPressedBackgroundColor = Color.FromArgb(0xFF, 0x15, 0x1F, 0x2E);
+                bar.ButtonPressedBackgroundColor = Color.FromArgb(0xFF, 0x14, 0x1A, 0x26);
                 bar.ButtonPressedForegroundColor = Colors.White;
             }
         }

@@ -76,6 +76,8 @@ pub struct McpClientCandidate {
     pub detection_paths: Vec<PathBuf>,
     /// Executable names that count as an install when one of them is on `PATH`.
     pub cli_names: &'static [&'static str],
+    /// Selected skill directory for this client, when the client has a skill loader.
+    pub skill_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -594,6 +596,8 @@ pub fn mcp_client_candidates() -> Vec<McpClientCandidate> {
             format: spec.mcp_format,
             detection_paths: spec.detection_paths,
             cli_names: spec.cli_names,
+            skill_dir: (!spec.skill_dirs.is_empty())
+                .then(|| select_installed_skill_dir(&spec.skill_dirs)),
         })
         .collect()
 }
@@ -612,12 +616,47 @@ fn find_candidate(client_id: &str) -> Result<McpClientCandidate> {
         })
 }
 
-fn resolve_path_command(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|dir| dir.join(name))
-            .find(|candidate| candidate.is_file())
+fn resolve_command_in(
+    name: &str,
+    paths: &std::ffi::OsStr,
+    pathext: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let has_ext = Path::new(name).extension().is_some();
+    let exts: Vec<String> = if cfg!(windows) && !has_ext {
+        let raw = pathext
+            .and_then(|v| v.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(".EXE;.CMD;.BAT;.COM");
+        let mut list = vec![String::new()];
+        for ext in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let normalized = if ext.starts_with('.') {
+                ext.to_ascii_lowercase()
+            } else {
+                format!(".{}", ext.to_ascii_lowercase())
+            };
+            if !list
+                .iter()
+                .any(|seen| seen.eq_ignore_ascii_case(&normalized))
+            {
+                list.push(normalized);
+            }
+        }
+        list
+    } else {
+        vec![String::new()]
+    };
+    std::env::split_paths(paths).find_map(|dir| {
+        exts.iter().find_map(|ext| {
+            let candidate = dir.join(format!("{name}{ext}"));
+            candidate.is_file().then_some(candidate)
+        })
     })
+}
+
+fn resolve_path_command(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    let pathext = std::env::var_os("PATHEXT");
+    resolve_command_in(name, &paths, pathext.as_deref())
 }
 
 /// Prefer the `agent2ssh-mcp` binary sitting next to the running executable
@@ -650,7 +689,10 @@ fn client_detected(candidate: &McpClientCandidate) -> bool {
         &candidate.detection_paths,
         candidate.cli_names,
         Some(&candidate.config_path),
-    )
+    ) || candidate
+        .skill_dir
+        .as_ref()
+        .is_some_and(|dir| dir.join("SKILL.md").is_file())
 }
 
 type ConfiguredEntry = (bool, Option<String>, Option<String>, Option<String>);
@@ -1427,6 +1469,7 @@ struct SkillHarness {
     id: &'static str,
     name: &'static str,
     dir: PathBuf,
+    mcp_config_path: PathBuf,
     detection_paths: Vec<PathBuf>,
     cli_names: &'static [&'static str],
 }
@@ -1442,6 +1485,7 @@ fn skill_harnesses() -> Vec<SkillHarness> {
                 id: spec.id,
                 name: spec.name,
                 dir: select_installed_skill_dir(&spec.skill_dirs),
+                mcp_config_path: select_existing_file(&spec.mcp_configs),
                 detection_paths: spec.detection_paths,
                 cli_names: spec.cli_names,
             })
@@ -1454,7 +1498,11 @@ fn skill_harness_status(harness: &SkillHarness) -> SkillHarnessStatus {
     SkillHarnessStatus {
         id: harness.id.to_string(),
         name: harness.name.to_string(),
-        detected: path_or_cli_detected(&harness.detection_paths, harness.cli_names, None),
+        detected: path_or_cli_detected(
+            &harness.detection_paths,
+            harness.cli_names,
+            Some(&harness.mcp_config_path),
+        ) || status.installed,
         dir: status.dir,
         path: status.path,
         installed: status.installed,
@@ -2149,5 +2197,76 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), harnesses.len());
+    }
+
+    #[test]
+    fn mcp_and_skill_integrations_agree_on_detected() {
+        let mcp = list_mcp_integrations().unwrap();
+        let skills = list_skill_integrations().unwrap();
+        assert!(!skills.is_empty());
+        for skill in skills {
+            let client = mcp
+                .iter()
+                .find(|item| item.id == skill.harness_id)
+                .unwrap_or_else(|| panic!("missing MCP client for skill '{}'", skill.harness_id));
+            assert_eq!(
+                skill.detected, client.detected,
+                "detected mismatch for '{}': skill={}, mcp={}",
+                skill.harness_id, skill.detected, client.detected
+            );
+        }
+    }
+
+    #[test]
+    fn detection_checks_config_skill_and_pathext() {
+        let root = temp_dir("detect-parity");
+        let missing = root.join("missing");
+        let config = root.join("mcp.json");
+        std::fs::write(&config, "{}").unwrap();
+        let skill_dir = root.join("skills").join(SKILL_DIR_NAME);
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(skill_dir.join("SKILL.md"), "---\nversion: 1.0\n---\n").unwrap();
+
+        let candidate = McpClientCandidate {
+            id: "probe",
+            name: "Probe",
+            source: "probe",
+            config_path: config.clone(),
+            format: McpConfigFormat::Json,
+            detection_paths: vec![missing.clone()],
+            cli_names: &[],
+            skill_dir: Some(skill_dir.clone()),
+        };
+        assert!(client_detected(&candidate));
+
+        let skill_only_candidate = McpClientCandidate {
+            config_path: missing.join("mcp.json"),
+            ..candidate
+        };
+        assert!(client_detected(&skill_only_candidate));
+
+        let harness = SkillHarness {
+            id: "probe",
+            name: "Probe",
+            dir: missing.join("skills"),
+            mcp_config_path: config,
+            detection_paths: vec![missing.clone()],
+            cli_names: &[],
+        };
+        assert!(skill_harness_status(&harness).detected);
+
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let cmd_name = if cfg!(windows) {
+            "probe-cli.cmd"
+        } else {
+            "probe-cli"
+        };
+        std::fs::write(bin_dir.join(cmd_name), "echo ok").unwrap();
+        let path_env = std::env::join_paths([&bin_dir]).unwrap();
+        let pathext = std::ffi::OsStr::new(".EXE;.CMD");
+        assert!(resolve_command_in("probe-cli", &path_env, Some(pathext)).is_some());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

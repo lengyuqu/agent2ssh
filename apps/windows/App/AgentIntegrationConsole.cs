@@ -86,6 +86,13 @@ public sealed partial class MainWindow
         PaintAgentIntegration();
     }
     internal void AgentMcpUndetectedClick(object sender, RoutedEventArgs e) => PaintAgentIntegration();
+    internal void AgentSkillSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        var view = ManagementPageViewHost;
+        if (view.AgentSkillList != null) view.AgentSkillList.SelectedItem = null;
+        PaintAgentIntegration();
+    }
+    internal void AgentSkillUndetectedClick(object sender, RoutedEventArgs e) => PaintAgentIntegration();
 
     private void PrepareAgentSource(DaemonClient source)
     {
@@ -178,14 +185,16 @@ public sealed partial class MainWindow
             view.AgentSkillRefresh.IsEnabled = source?.Supports(agentSkills.Capability) == true && !agentSkills.Busy;
             view.AgentCliRefresh.IsEnabled = source?.Supports(agentCli.Capability) == true && !agentCli.Busy;
             int mcpCount = agentMcp.Value.Length;
+            int mcpDetected = agentMcp.Value.Count(item => item.Detected);
             int skillCount = agentSkills.Value.Length;
+            int skillDetected = agentSkills.Value.Count(item => item.Detected);
             ShowText(AgentStatus, agentSection switch
             {
                 "cli" => DescribeAgentSection(source, agentCli, "命令行工具状态已读取"),
                 "skills" => DescribeAgentSection(source, agentSkills,
-                    skillCount == 0 ? "daemon 没有返回任何 Skill 目标。" : $"{skillCount} 个 Skill 目标"),
+                    skillCount == 0 ? "daemon 没有返回任何 Skill 目标。" : $"已检测到 {skillDetected} / 共 {skillCount} 个 Skill 目标"),
                 _ => DescribeAgentSection(source, agentMcp,
-                    mcpCount == 0 ? "daemon 没有返回任何 MCP 客户端。" : $"{mcpCount} 个 MCP 客户端"),
+                    mcpCount == 0 ? "daemon 没有返回任何 MCP 客户端。" : $"已检测到 {mcpDetected} / 共 {mcpCount} 个 MCP 客户端"),
             });
             PaintAgentMcp(source);
             PaintAgentSkills(source);
@@ -241,26 +250,40 @@ public sealed partial class MainWindow
 
     private McpIntegration? SelectedAgentMcp => (AgentMcpList.SelectedItem as AgentMcpRow)?.Client;
 
+    private SkillIntegration? SelectedAgentSkill => (AgentSkillList.SelectedItem as AgentSkillRow)?.Skill;
+
     private void PaintAgentSkills(DaemonClient? source)
     {
-        var ordered = agentSkills.Value.OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase)
-            .ThenBy(item => item.HarnessId, StringComparer.Ordinal).ToArray();
-        if (AgentSkillList.ItemsSource is not SkillIntegration[] current || !current.SequenceEqual(ordered))
+        var view = ManagementPageViewHost;
+        bool expanded = view.AgentSkillUndetected.IsChecked == true;
+        var presentation = SkillHarnessPresentation.Create(agentSkills.Value, view.AgentSkillSearch.Text, expanded);
+        var rows = presentation.Rows;
+        if (AgentSkillList.ItemsSource is not AgentSkillRow[] current || !current.SequenceEqual(rows))
         {
-            var selectedId = (AgentSkillList.SelectedItem as SkillIntegration)?.HarnessId;
-            AgentSkillList.ItemsSource = ordered;
-            AgentSkillList.SelectedItem = ordered.FirstOrDefault(item => item.HarnessId == selectedId);
+            string? selectedId = SelectedAgentSkill?.HarnessId;
+            AgentSkillList.ItemsSource = rows;
+            AgentSkillList.SelectedItem = rows.FirstOrDefault(row => row.Skill.HarnessId == selectedId);
         }
-        var chosen = AgentSkillList.SelectedItem as SkillIntegration;
+
+        view.AgentSkillUndetected.Visibility = !presentation.IsSearching && presentation.UndetectedCount > 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        string foldText = $"{(expanded ? "收起" : "显示")}未检测到安装的 Agent（{presentation.UndetectedCount}）";
+        view.AgentSkillUndetectedLabel.Text = foldText;
+        AutomationProperties.SetName(view.AgentSkillUndetected, foldText);
+        var empty = view.AgentSkillEmpty;
+        empty.Visibility = rows.Length == 0 && agentSkills.Value.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowText(empty, presentation.IsSearching ? "没有匹配的 Agent。" : "当前没有检测到安装或已安装 Skill 的 Agent。");
+
+        var chosen = SelectedAgentSkill;
         bool canWrite = CanWriteAgentSection(source, agentSkills);
         AgentSkillInstall.Content = chosen is { Updatable: true } ? "更新 Skill…"
             : chosen is { Installed: true } ? "重新安装…" : "安装 Skill…";
         AgentSkillInstall.IsEnabled = canWrite && chosen is { Detected: true };
         AgentSkillRemove.IsEnabled = canWrite && chosen is { Installed: true };
-        ShowText(ManagementPageViewHost.AgentSkillTarget, chosen is { } skill
+        ShowText(view.AgentSkillTarget, chosen is { } skill
             ? $"{skill.Name}（{skill.HarnessId}）" : "选择 Agent 以查看 Skill 版本和操作");
-        ShowText(AgentSkillDetail, chosen == null ? "" : $"内置版本 {chosen.BundledVersion}\n" +
-            $"已安装版本 {chosen.InstalledVersion ?? "未安装"}\n安装路径 {chosen.InstallPath ?? "（daemon 未提供）"}");
+        ShowText(AgentSkillDetail, chosen == null ? "" : $"状态 {AgentSkillRow.Status(chosen)}\n" +
+            $"内置版本 {chosen.BundledVersion}\n已安装版本 {chosen.InstalledVersion ?? "未安装"}\n安装路径 {chosen.InstallPath ?? "（daemon 未提供）"}");
         AgentSkillDetail.Visibility = chosen != null ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -352,7 +375,7 @@ public sealed partial class MainWindow
 
     internal async void InstallSkill(object sender, RoutedEventArgs e)
     {
-        if (AgentSkillList.SelectedItem is not SkillIntegration { Detected: true } chosen) return;
+        if (SelectedAgentSkill is not { Detected: true } chosen) return;
         string label = chosen.Updatable ? "更新" : chosen.Installed ? "重新安装" : "安装";
         string path = chosen.InstallPath is { } installedPath ? $"\n安装目录 {installedPath}" : "";
         await ApplyAgentSkill(chosen, $"{label} {chosen.Name} 的 Skill？", label,
@@ -362,7 +385,7 @@ public sealed partial class MainWindow
 
     internal async void RemoveSkill(object sender, RoutedEventArgs e)
     {
-        if (AgentSkillList.SelectedItem is not SkillIntegration { Installed: true } chosen) return;
+        if (SelectedAgentSkill is not { Installed: true } chosen) return;
         await ApplyAgentSkill(chosen, $"卸载 {chosen.Name} 的 Skill？", "卸载",
             $"将卸载 {chosen.InstallPath ?? chosen.Name} 的 Agent2SSH Skill。目录内其他内容会保留。",
             $"已卸载 {chosen.Name} 的 skill", (source, ct) => source.UninstallSkill(chosen.HarnessId, ct));

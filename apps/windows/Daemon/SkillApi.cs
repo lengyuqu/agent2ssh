@@ -22,9 +22,11 @@ internal sealed record SkillIntegration(
 {
     internal bool Installed => InstalledVersion != null;
 
-    /// <summary>Not detected / installed / can update — the state the row has to show.</summary>
-    public string StateLabel => State;
-    internal string State => !Detected ? "未检测到" : !Installed ? "未安装" : Updatable ? "可更新" : "已是最新";
+    /// <summary>Not detected / detected not installed / installed / can update — matches MCP wording.</summary>
+    public string StateLabel => State + (!Detected && Installed ? " · 未检测到安装" : "");
+    internal string State => Installed
+        ? (Updatable ? "已安装，可更新" : "已是最新")
+        : (Detected ? "已检测，未安装" : "未检测到安装");
 
     internal string Version => InstalledVersion is { } installed
         ? $"{installed}{(Updatable ? $" → {BundledVersion}" : "")}"

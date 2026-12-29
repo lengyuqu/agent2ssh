@@ -11,7 +11,7 @@
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition x:Name="TitleRow" Height="40"/>
-            <RowDefinition Height="0"/>
+            <RowDefinition x:Name="TabStripRow" Height="36"/>
             <RowDefinition x:Name="ToolsRow" Height="38"/>
             <RowDefinition Height="0"/>
             <RowDefinition x:Name="ContentRow" Height="*"/>
@@ -19,8 +19,8 @@
             <RowDefinition x:Name="FootRow" Height="28"/>
         </Grid.RowDefinitions>
 
-        <!-- nav: the page rail. Collapsing it keeps every destination in the title menu. -->
-        <Grid x:Name="NavRail" Grid.RowSpan="7" Width="60" Background="{StaticResource Canvas0MicaBrush}"
+        <!-- nav: the page rail. Collapsing it keeps every destination in the top menu bar. -->
+        <Grid x:Name="NavRail" Grid.Row="1" Grid.RowSpan="6" Width="60" Background="{StaticResource Canvas0MicaBrush}"
               BorderThickness="0,0,1,0" BorderBrush="{StaticResource LineBrush}">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -121,87 +121,161 @@
             </Button>
         </Grid>
 
-        <!-- Single-row merged title bar + session tab strip (Windows Terminal / Edge style). -->
-        <Grid x:Name="TopChromeGrid" Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2"
+        <!-- Row 0: Full-width VS Code / Windows 11 style title & menu bar. -->
+        <Grid x:Name="TopChromeGrid" Grid.Row="0" Grid.Column="0" Grid.ColumnSpan="3"
               AutomationProperties.AutomationId="ResidentBar">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*" MinWidth="48"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <Border Grid.ColumnSpan="3"
+            <Border Grid.ColumnSpan="4"
                     Background="{StaticResource Canvas0MicaBrush}"
                     BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
                     IsHitTestVisible="False"/>
 
-            <!-- Col 0: Host sidebar toggle + compact brand mark -->
-            <StackPanel x:Name="TitleLeft" Orientation="Horizontal" Spacing="4" Margin="8,0,4,0" VerticalAlignment="Center">
-                <Button x:Name="HostsTab" Click="ToggleHostSidebar"
-                        Style="{StaticResource GhostButtonStyle}" VerticalAlignment="Center"
-                        MinHeight="28" Padding="8,4"
-                        AutomationProperties.Name="主机侧栏" ToolTipService.ToolTip="显示主机侧栏 · Ctrl+Shift+H">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon Glyph="&#xE700;" FontSize="13"/>
-                        <TextBlock Text="主机" FontSize="12.5" FontWeight="Medium"/>
-                    </StackPanel>
-                </Button>
-                <Border Width="22" Height="22" CornerRadius="6"
+            <!-- Col 0: Brand mark + sidebar toggle + 4 compact top-level menus + tabless fallback target -->
+            <StackPanel x:Name="TitleLeft" Orientation="Horizontal" Spacing="2" Margin="10,0,6,0" VerticalAlignment="Center">
+                <Border Width="22" Height="22" CornerRadius="6" Margin="0,0,6,0"
                         Background="{StaticResource ActionSubtleBrush}"
                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1"
                         VerticalAlignment="Center">
                     <TextBlock Text="&gt;_" FontFamily="Cascadia Mono" Foreground="{StaticResource ActionBrush}"
                                FontSize="10.5" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>
-            </StackPanel>
-
-            <!-- Col 1: Tabs (left, capped dynamically) + draggable TitleRegion (right, stretches) -->
-            <Grid Grid.Column="1">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*" MinWidth="36"/>
-                </Grid.ColumnDefinitions>
-                <TabView x:Name="SshTabs" Height="36" VerticalAlignment="Bottom" HorizontalAlignment="Left"
-                         TabWidthMode="SizeToContent" CanDragTabs="False" CanReorderTabs="False"
-                         CloseButtonOverlayMode="Always" IsAddTabButtonVisible="False"
-                         TabCloseRequested="CloseTerminalTab" SelectionChanged="TerminalTabChanged"
-                         AutomationProperties.Name="终端标签" AutomationProperties.AutomationId="TerminalTabStrip">
-                    <TabView.Resources>
-                        <SolidColorBrush x:Key="TabViewBackground" Color="Transparent"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#12FFFFFF"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#0CFFFFFF"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#1AFFFFFF"/>
-                        <SolidColorBrush x:Key="SolidBackgroundFillColorBaseBrush" Color="#1AFFFFFF"/>
-                        <SolidColorBrush x:Key="LayerOnMicaBaseAltFillColorDefaultBrush" Color="#1AFFFFFF"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#94A3B8"/>
-                        <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#F8FAFC"/>
-                        <SolidColorBrush x:Key="TabViewBorderBrush" Color="#12FFFFFF"/>
-                    </TabView.Resources>
-                    <TabViewItem x:Name="DemoTab" Header="工作区" IsClosable="False"
-                                 AutomationProperties.AutomationId="TerminalOfflineTab"/>
-                    <TabView.TabStripFooter>
-                        <Button x:Name="NewTerminalButton" HorizontalAlignment="Left" VerticalAlignment="Center"
-                                Margin="6,0,4,0" Padding="8,3" MinHeight="26" CornerRadius="7"
-                                Background="{StaticResource ActionSubtleBrush}" BorderBrush="{StaticResource ActionBorderBrush}"
-                                BorderThickness="1" Foreground="#5EEAD4"
-                                AutomationProperties.AutomationId="NewTerminalButton"
-                                AutomationProperties.Name="新建终端"
-                                ToolTipService.ToolTip="新建终端标签页（可为当前主机新建或选择其他主机） · Ctrl+Shift+T">
-                            <StackPanel Orientation="Horizontal" Spacing="5">
-                                <FontIcon Glyph="&#xE710;" FontSize="11" VerticalAlignment="Center"/>
-                                <TextBlock x:Name="NewTerminalLabel" Text="新建终端" FontSize="12" FontWeight="SemiBold"
-                                           VerticalAlignment="Center"/>
-                                <FontIcon Glyph="&#xE70D;" FontSize="9" VerticalAlignment="Center"/>
-                            </StackPanel>
-                            <Button.Flyout>
-                                <MenuFlyout x:Name="NewTerminalMenu" Placement="BottomEdgeAlignedLeft"
-                                            Opening="PopulateNewTerminalMenu"/>
-                            </Button.Flyout>
-                        </Button>
-                    </TabView.TabStripFooter>
-                </TabView>
+                <Button x:Name="HostsTab" Click="ToggleHostSidebar"
+                        Style="{StaticResource GhostButtonStyle}" VerticalAlignment="Center"
+                        Width="28" Height="26" MinHeight="26" Padding="0" Margin="0,0,4,0"
+                        AutomationProperties.Name="主机侧栏" ToolTipService.ToolTip="显示主机侧栏 · Ctrl+Shift+H">
+                    <FontIcon x:Name="HostsTabIcon" Glyph="&#xE90C;" FontSize="14"/>
+                </Button>
+                <Button x:Name="TopMenuTerminal" Content="终端" Style="{StaticResource GhostButtonStyle}"
+                        MinHeight="26" Padding="8,3" FontSize="12.5"
+                        AutomationProperties.AutomationId="TopMenuTerminal" AutomationProperties.Name="终端菜单">
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedLeft" Opening="PageMenuOpening">
+                            <MenuFlyoutItem Text="新建终端…" Click="NewTerminalFromLayoutMenu"
+                                            AutomationProperties.AutomationId="MenuNewTerminal"
+                                            KeyboardAcceleratorTextOverride="Ctrl+Shift+T"/>
+                            <MenuFlyoutItem x:Name="MenuRenameTab" Text="重命名标签…" Click="RenameCurrentTab"
+                                            AutomationProperties.AutomationId="MenuRenameTab"/>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem x:Name="MenuSplit" Text="分屏" Click="SplitCurrentHost"
+                                            AutomationProperties.AutomationId="MenuSplit"
+                                            KeyboardAcceleratorTextOverride="Ctrl+Shift+D"/>
+                            <MenuFlyoutItem x:Name="MenuFiles" Text="终端文件" Click="ToggleFiles"
+                                            AutomationProperties.AutomationId="MenuFiles"
+                                            KeyboardAcceleratorTextOverride="Ctrl+Shift+F"/>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem x:Name="MenuCopy" Text="复制" Click="Copy"
+                                            AutomationProperties.AutomationId="MenuCopy"/>
+                            <MenuFlyoutItem x:Name="MenuPaste" Text="粘贴" Click="Paste"
+                                            AutomationProperties.AutomationId="MenuPaste"/>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem Text="离线终端演示…" Click="OpenOfflineDemo"
+                                            AutomationProperties.AutomationId="OpenOfflineDemo"/>
+                            <MenuFlyoutSubItem Text="终端显示与会话" AutomationProperties.AutomationId="MenuSessionTools">
+                                <MenuFlyoutItem Text="增大字号" Click="ZoomInFromMenu" AutomationProperties.AutomationId="MenuFontLarger"/>
+                                <MenuFlyoutItem Text="减小字号" Click="ZoomOutFromMenu" AutomationProperties.AutomationId="MenuFontSmaller"/>
+                                <MenuFlyoutItem Text="还原字号" Click="ZoomResetFromMenu" AutomationProperties.AutomationId="MenuFontReset"/>
+                                <MenuFlyoutSeparator/>
+                                <MenuFlyoutItem x:Name="MenuDisconnect" Text="断开当前终端…" Click="DisconnectPty"
+                                                AutomationProperties.AutomationId="MenuDisconnect"/>
+                            </MenuFlyoutSubItem>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+                <Button x:Name="TopMenuTools" Content="工具" Style="{StaticResource GhostButtonStyle}"
+                        MinHeight="26" Padding="8,3" FontSize="12.5"
+                        AutomationProperties.AutomationId="TopMenuTools" AutomationProperties.Name="工具菜单">
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                            <MenuFlyoutItem x:Name="MenuPalette" Text="命令面板" Click="OpenPaletteMenu"
+                                            AutomationProperties.AutomationId="MenuPalette"
+                                            KeyboardAcceleratorTextOverride="Ctrl+Shift+P"/>
+                            <MenuFlyoutItem x:Name="MenuExecute" Text="执行命令…" Click="ShowExecution"
+                                            AutomationProperties.AutomationId="MenuExecute"/>
+                            <MenuFlyoutItem x:Name="MenuSnippets" Text="命令片段" Click="ShowSnippets"
+                                            AutomationProperties.AutomationId="MenuSnippets"/>
+                            <MenuFlyoutItem x:Name="MenuTunnels" Text="隧道" Click="ShowTunnels"
+                                            AutomationProperties.AutomationId="MenuTunnels"/>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutSubItem Text="登记服务操作" AutomationProperties.AutomationId="MenuRegisteredActions">
+                                <MenuFlyoutItem x:Name="MenuRegisteredPalette" Text="命令面板…" Click="OpenRegisteredPaletteClick"
+                                                AutomationProperties.AutomationId="MenuRegisteredPalette"/>
+                                <MenuFlyoutItem x:Name="MenuRegisteredFiles" Text="文件…" Click="OpenRegisteredFilesClick"
+                                                AutomationProperties.AutomationId="MenuRegisteredFiles"/>
+                                <MenuFlyoutItem x:Name="MenuRegisteredManagement" Text="管理…" Click="OpenRegisteredManagementClick"
+                                                AutomationProperties.AutomationId="MenuRegisteredManagement"/>
+                                <MenuFlyoutItem x:Name="MenuRegisteredTeam" Text="团队配置…" Click="OpenRegisteredTeamClick"
+                                                AutomationProperties.AutomationId="MenuRegisteredTeam"/>
+                                <MenuFlyoutItem x:Name="MenuRegisteredSync" Text=" SSH 同步与诊断…" Click="OpenRegisteredSyncClick"
+                                                AutomationProperties.AutomationId="MenuRegisteredSync"/>
+                                <MenuFlyoutItem x:Name="MenuRegisteredCredentials" Text="凭据…" Click="OpenRegisteredCredentialsClick"
+                                                AutomationProperties.AutomationId="MenuRegisteredCredentials"/>
+                                <MenuFlyoutItem x:Name="MenuRegisteredNotifications" Text="通知…" Click="OpenRegisteredNotificationsClick"
+                                                AutomationProperties.AutomationId="MenuRegisteredNotifications"/>
+                                <MenuFlyoutItem x:Name="MenuRegisteredActivity" Text="活动…" Click="OpenRegisteredActivityClick"
+                                                AutomationProperties.AutomationId="MenuRegisteredActivity"/>
+                                <MenuFlyoutItem x:Name="MenuRegisteredConnections" Text="连接…" Click="OpenRegisteredConnectionsClick"
+                                                AutomationProperties.AutomationId="MenuRegisteredConnections"/>
+                                <MenuFlyoutItem x:Name="MenuRegisteredKeys" Text="密钥…" Click="OpenRegisteredKeysClick"
+                                                AutomationProperties.AutomationId="MenuRegisteredKeys"/>
+                            </MenuFlyoutSubItem>
+                            <MenuFlyoutItem x:Name="MenuWebDavQuickSync" Text="WebDAV 立即同步…" Click="OpenWebDavQuickSyncClick"
+                                            AutomationProperties.AutomationId="MenuWebDavQuickSync"/>
+                            <MenuFlyoutSeparator/>
+                            <MenuFlyoutItem x:Name="MenuSettings" Text="设置…" Click="OpenSettingsClick"
+                                            AutomationProperties.AutomationId="MenuSettings"
+                                            KeyboardAcceleratorTextOverride="Ctrl+,"/>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+                <Button x:Name="TopMenuView" Content="视图" Style="{StaticResource GhostButtonStyle}"
+                        MinHeight="26" Padding="8,3" FontSize="12.5"
+                        AutomationProperties.AutomationId="TopMenuView" AutomationProperties.Name="视图菜单">
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                            <MenuFlyoutItem x:Name="MenuHosts" Text="主机侧栏" Click="ToggleHostSidebar"
+                                            AutomationProperties.AutomationId="MenuHosts"
+                                            KeyboardAcceleratorTextOverride="Ctrl+Shift+H"/>
+                            <MenuFlyoutItem x:Name="MenuLayout" Text="布局与工具栏" Click="OpenLayoutFlyout"
+                                            AutomationProperties.AutomationId="MenuLayout"
+                                            KeyboardAcceleratorTextOverride="Ctrl+Shift+L"/>
+                            <MenuFlyoutItem x:Name="MenuFullscreen" Text="全屏" Click="Fullscreen"
+                                            AutomationProperties.AutomationId="MenuFullscreen"
+                                            KeyboardAcceleratorTextOverride="F11"/>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+                <Button x:Name="TopMenuNav" Content="导航" Style="{StaticResource GhostButtonStyle}"
+                        MinHeight="26" Padding="8,3" FontSize="12.5"
+                        AutomationProperties.AutomationId="TopMenuNav" AutomationProperties.Name="导航菜单">
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                            <MenuFlyoutItem x:Name="MenuTerminal" Text="终端" Click="ShowTerminal"
+                                            AutomationProperties.AutomationId="MenuTerminal"
+                                            KeyboardAcceleratorTextOverride="Ctrl+Tab"/>
+                            <MenuFlyoutItem Text="独立文件管理…" Click="OpenIndependentFilesClick"
+                                            AutomationProperties.AutomationId="MenuIndependentFiles"/>
+                            <MenuFlyoutItem x:Name="MenuActivity" Text="活动" Click="ResumeActivity"
+                                            AutomationProperties.AutomationId="MenuActivity"/>
+                            <MenuFlyoutItem Text="活动事件" Click="ShowActivity"
+                                            AutomationProperties.AutomationId="MenuActivityEvents"/>
+                            <MenuFlyoutItem x:Name="MenuApprovals" Text="审批" Click="ShowApprovals"
+                                            AutomationProperties.AutomationId="MenuApprovals"/>
+                            <MenuFlyoutItem Text="审计记录" Click="ShowWorkbenchAudit"
+                                            AutomationProperties.AutomationId="MenuAudit"/>
+                            <MenuFlyoutItem Text="凭据管理" Click="ShowWorkbenchCredentials"
+                                            AutomationProperties.AutomationId="MenuCredentials"/>
+                            <MenuFlyoutItem x:Name="MenuRegisteredHub" Text="登记服务工作台" Click="ShowServices"
+                                            AutomationProperties.AutomationId="MenuRegisteredHub"/>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
                 <Button x:Name="ResidentTarget" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Center"
-                        Margin="4,0" Style="{StaticResource GhostButtonStyle}" MinHeight="28" Padding="6,3"
+                        Margin="4,0,0,0" Style="{StaticResource GhostButtonStyle}" MinHeight="26" Padding="6,3"
                         AutomationProperties.AutomationId="ResidentTarget">
                     <Grid ColumnSpacing="5">
                         <Grid.ColumnDefinitions>
@@ -216,25 +290,46 @@
                         <MenuFlyout x:Name="ResidentTargetMenu" Opening="PopulateResidentTargets"/>
                     </Button.Flyout>
                 </Button>
-                <Grid Grid.Column="1" x:Name="TitleRegion" Background="Transparent"
-                      Padding="8,0,8,0" ColumnSpacing="6">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="TitleBrandText" Text="Agent2SSH" FontSize="12.5" FontWeight="SemiBold"
-                               Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center" Visibility="Collapsed"/>
-                    <TextBlock Grid.Column="1" x:Name="TitleSlash" Text="/" Foreground="{StaticResource Text3Brush}"
-                               VerticalAlignment="Center" Visibility="Collapsed"/>
-                    <TextBlock Grid.Column="2" x:Name="TitleLabel" Text="工作区" FontSize="11.5"
-                               Foreground="{StaticResource Text3Brush}"
-                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                </Grid>
+            </StackPanel>
+
+            <!-- Col 1: VS Code style Command Palette trigger pill (kept outside TitleRegion so SetTitleBar never swallows clicks) -->
+            <Button Grid.Column="1" x:Name="TopPaletteButton" Click="OpenPaletteMenu"
+                    VerticalAlignment="Center" Margin="6,0,6,0" Height="26" MinHeight="26" Padding="9,0"
+                    CornerRadius="7" Background="#0DFFFFFF" BorderBrush="#1AFFFFFF" BorderThickness="1"
+                    AutomationProperties.AutomationId="TopPaletteButton"
+                    AutomationProperties.Name="打开命令面板"
+                    ToolTipService.ToolTip="打开全局命令面板 · Ctrl+Shift+P">
+                <StackPanel Orientation="Horizontal" Spacing="7">
+                    <FontIcon Glyph="&#xE721;" FontSize="11" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TopPaletteHint" Text="搜索命令、主机…" FontSize="11.5"
+                               Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                    <Border x:Name="TopPaletteKeycap" Background="#12FFFFFF" BorderBrush="#1AFFFFFF" BorderThickness="1"
+                            CornerRadius="4" Padding="5,1" Margin="4,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="Ctrl+Shift+P" FontSize="10" FontFamily="Cascadia Mono"
+                                   Foreground="{StaticResource Text3Brush}"/>
+                    </Border>
+                </StackPanel>
+            </Button>
+
+            <!-- Col 2: Pure non-interactive draggable TitleRegion -->
+            <Grid Grid.Column="2" x:Name="TitleRegion" Background="Transparent"
+                  Padding="6,0" ColumnSpacing="6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="TitleBrandText" Text="Agent2SSH" FontSize="12.5" FontWeight="SemiBold"
+                           Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center" Visibility="Collapsed"/>
+                <TextBlock Grid.Column="1" x:Name="TitleSlash" Text="/" Foreground="{StaticResource Text3Brush}"
+                           VerticalAlignment="Center" Visibility="Collapsed"/>
+                <TextBlock Grid.Column="2" x:Name="TitleLabel" Text="工作区" FontSize="11.5"
+                           Foreground="{StaticResource Text3Brush}"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
             </Grid>
 
-            <!-- Col 2: Right utility actions (leaving room for native caption buttons) -->
-            <StackPanel x:Name="TitleActions" Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center"
+            <!-- Col 3: Right utility actions (leaving room for native caption buttons) -->
+            <StackPanel x:Name="TitleActions" Grid.Column="3" HorizontalAlignment="Right" VerticalAlignment="Center"
                         Margin="0,0,144,0" Orientation="Horizontal" Spacing="4">
                 <TextBlock x:Name="LayoutNotice" VerticalAlignment="Center" IsHitTestVisible="False"
                            MaxWidth="160" Foreground="{StaticResource RiskMediumBrush}" FontSize="11.5" Visibility="Collapsed"
@@ -258,8 +353,10 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="布局与工具栏" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="1" Text="Ctrl+Shift+L" FontSize="12" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
+                                <TextBlock Text="布局与工具栏" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" VerticalAlignment="Center">
+                                    <TextBlock Text="Ctrl+Shift+L" FontSize="11" FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"/>
+                                </Border>
                             </Grid>
                             <Border Style="{StaticResource SettingsSegmentContainerStyle}" HorizontalAlignment="Left">
                                 <StackPanel Orientation="Horizontal" Spacing="2">
@@ -297,6 +394,7 @@
                                 <CheckBox Grid.Column="2" x:Name="EdgePeekBox" Content="靠近边缘预览" Click="EdgePeekClick"
                                           AutomationProperties.Name="靠近边缘预览"/>
                             </Grid>
+                            <Border Height="1" Background="{StaticResource SettingsDividerBrush}"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -334,109 +432,90 @@
                     <TextBlock Text="退出专注" FontSize="12"/>
                 </StackPanel>
             </Button>
-            <!-- The overflow menu is the recovery entry for a collapsed rail and for focus
-                 mode, so every destination stays reachable without the navigation column. -->
-            <Button x:Name="PageMenu" Style="{StaticResource GhostButtonStyle}" MinHeight="26" Padding="7,3"
-                    AutomationProperties.Name="页面与工具菜单" ToolTipService.ToolTip="页面与工具（含设置 Ctrl+,）">
-                <FontIcon Glyph="&#xE712;" FontSize="14"/>
-                <Button.Flyout>
-                    <MenuFlyout Placement="BottomEdgeAlignedRight" Opening="PageMenuOpening">
-                        <MenuFlyoutItem x:Name="MenuTerminal" Text="终端" Click="ShowTerminal"
-                                        AutomationProperties.AutomationId="MenuTerminal"
-                                        KeyboardAcceleratorTextOverride="Ctrl+Tab"/>
-                        <MenuFlyoutItem x:Name="MenuActivity" Text="活动" Click="ResumeActivity"
-                                        AutomationProperties.AutomationId="MenuActivity"/>
-                        <MenuFlyoutItem Text="活动事件" Click="ShowActivity" AutomationProperties.AutomationId="MenuActivityEvents"/>
-                        <MenuFlyoutItem Text="独立文件管理…" Click="OpenIndependentFilesClick"
-                                        AutomationProperties.AutomationId="MenuIndependentFiles"/>
-                        <MenuFlyoutItem Text="审计记录" Click="ShowWorkbenchAudit" AutomationProperties.AutomationId="MenuAudit"/>
-                        <MenuFlyoutItem Text="凭据管理" Click="ShowWorkbenchCredentials" AutomationProperties.AutomationId="MenuCredentials"/>
-                        <MenuFlyoutItem x:Name="MenuApprovals" Text="审批" Click="ShowApprovals"
-                                        AutomationProperties.AutomationId="MenuApprovals"/>
-                        <MenuFlyoutItem x:Name="MenuRegisteredHub" Text="登记服务工作台" Click="ShowServices"
-                                        AutomationProperties.AutomationId="MenuRegisteredHub"/>
-                        <MenuFlyoutSeparator/>
-                        <MenuFlyoutItem x:Name="MenuSnippets" Text="命令片段" Click="ShowSnippets"
-                                        AutomationProperties.AutomationId="MenuSnippets"/>
-                        <MenuFlyoutItem x:Name="MenuTunnels" Text="隧道" Click="ShowTunnels"
-                                        AutomationProperties.AutomationId="MenuTunnels"/>
-                        <MenuFlyoutItem x:Name="MenuExecute" Text="执行命令…" Click="ShowExecution"
-                                        AutomationProperties.AutomationId="MenuExecute"/>
-                        <MenuFlyoutItem x:Name="MenuPalette" Text="命令面板" Click="OpenPaletteMenu"
-                                        AutomationProperties.AutomationId="MenuPalette"
-                                        KeyboardAcceleratorTextOverride="Ctrl+Shift+P"/>
-                        <MenuFlyoutSeparator/>
-                        <MenuFlyoutSubItem Text="登记服务操作" AutomationProperties.AutomationId="MenuRegisteredActions">
-                            <MenuFlyoutItem x:Name="MenuRegisteredPalette" Text="命令面板…" Click="OpenRegisteredPaletteClick"
-                                            AutomationProperties.AutomationId="MenuRegisteredPalette"/>
-                            <MenuFlyoutItem x:Name="MenuRegisteredFiles" Text="文件…" Click="OpenRegisteredFilesClick"
-                                            AutomationProperties.AutomationId="MenuRegisteredFiles"/>
-                            <MenuFlyoutItem x:Name="MenuRegisteredManagement" Text="管理…" Click="OpenRegisteredManagementClick"
-                                            AutomationProperties.AutomationId="MenuRegisteredManagement"/>
-                            <MenuFlyoutItem x:Name="MenuRegisteredTeam" Text="团队配置…" Click="OpenRegisteredTeamClick"
-                                            AutomationProperties.AutomationId="MenuRegisteredTeam"/>
-                            <MenuFlyoutItem x:Name="MenuRegisteredSync" Text=" SSH 同步与诊断…" Click="OpenRegisteredSyncClick"
-                                            AutomationProperties.AutomationId="MenuRegisteredSync"/>
-                            <MenuFlyoutItem x:Name="MenuRegisteredCredentials" Text="凭据…" Click="OpenRegisteredCredentialsClick"
-                                            AutomationProperties.AutomationId="MenuRegisteredCredentials"/>
-                            <MenuFlyoutItem x:Name="MenuRegisteredNotifications" Text="通知…" Click="OpenRegisteredNotificationsClick"
-                                            AutomationProperties.AutomationId="MenuRegisteredNotifications"/>
-                            <MenuFlyoutItem x:Name="MenuRegisteredActivity" Text="活动…" Click="OpenRegisteredActivityClick"
-                                            AutomationProperties.AutomationId="MenuRegisteredActivity"/>
-                            <MenuFlyoutItem x:Name="MenuRegisteredConnections" Text="连接…" Click="OpenRegisteredConnectionsClick"
-                                            AutomationProperties.AutomationId="MenuRegisteredConnections"/>
-                            <MenuFlyoutItem x:Name="MenuRegisteredKeys" Text="密钥…" Click="OpenRegisteredKeysClick"
-                                            AutomationProperties.AutomationId="MenuRegisteredKeys"/>
-                        </MenuFlyoutSubItem>
-                        <MenuFlyoutSeparator/>
-                        <MenuFlyoutItem x:Name="MenuWebDavQuickSync" Text="WebDAV 立即同步…" Click="OpenWebDavQuickSyncClick"
-                                        AutomationProperties.AutomationId="MenuWebDavQuickSync"/>
-                        <MenuFlyoutItem x:Name="MenuSettings" Text="设置…" Click="OpenSettingsClick"
-                                        AutomationProperties.AutomationId="MenuSettings"
-                                        KeyboardAcceleratorTextOverride="Ctrl+,"/>
-                        <MenuFlyoutSeparator/>
-                        <MenuFlyoutItem Text="新建终端…" Click="NewTerminalFromLayoutMenu"
-                                        AutomationProperties.AutomationId="MenuNewTerminal" KeyboardAcceleratorTextOverride="Ctrl+Shift+T"/>
-                        <MenuFlyoutItem x:Name="MenuRenameTab" Text="重命名标签…" Click="RenameCurrentTab"
-                                        AutomationProperties.AutomationId="MenuRenameTab"/>
-                        <MenuFlyoutSeparator/>
-                        <MenuFlyoutItem x:Name="MenuHosts" Text="主机侧栏" Click="ToggleHostSidebar"
-                                        AutomationProperties.AutomationId="MenuHosts"
-                                        KeyboardAcceleratorTextOverride="Ctrl+Shift+H"/>
-                        <MenuFlyoutItem x:Name="MenuFiles" Text="终端文件" Click="ToggleFiles"
-                                        AutomationProperties.AutomationId="MenuFiles"
-                                        KeyboardAcceleratorTextOverride="Ctrl+Shift+F"/>
-                        <MenuFlyoutItem x:Name="MenuSplit" Text="分屏" Click="SplitCurrentHost"
-                                        AutomationProperties.AutomationId="MenuSplit"
-                                        KeyboardAcceleratorTextOverride="Ctrl+Shift+D"/>
-                        <MenuFlyoutItem x:Name="MenuCopy" Text="复制" Click="Copy"
-                                        AutomationProperties.AutomationId="MenuCopy"/>
-                        <MenuFlyoutItem x:Name="MenuPaste" Text="粘贴" Click="Paste"
-                                        AutomationProperties.AutomationId="MenuPaste"/>
-                        <MenuFlyoutSeparator/>
-                        <MenuFlyoutItem Text="离线终端演示…" Click="OpenOfflineDemo" AutomationProperties.AutomationId="OpenOfflineDemo"/>
-                        <MenuFlyoutSubItem Text="终端显示与会话" AutomationProperties.AutomationId="MenuSessionTools">
-                            <MenuFlyoutItem Text="增大字号" Click="ZoomInFromMenu" AutomationProperties.AutomationId="MenuFontLarger"/>
-                            <MenuFlyoutItem Text="减小字号" Click="ZoomOutFromMenu" AutomationProperties.AutomationId="MenuFontSmaller"/>
-                            <MenuFlyoutItem Text="还原字号" Click="ZoomResetFromMenu" AutomationProperties.AutomationId="MenuFontReset"/>
-                            <MenuFlyoutSeparator/>
-                            <MenuFlyoutItem x:Name="MenuDisconnect" Text="断开当前终端…" Click="DisconnectPty"
-                                            AutomationProperties.AutomationId="MenuDisconnect"/>
-                        </MenuFlyoutSubItem>
-                        <MenuFlyoutItem x:Name="MenuLayout" Text="布局与工具栏" Click="OpenLayoutFlyout"
-                                        AutomationProperties.AutomationId="MenuLayout"
-                                        KeyboardAcceleratorTextOverride="Ctrl+Shift+L"/>
-                        <MenuFlyoutItem x:Name="MenuFullscreen" Text="全屏" Click="Fullscreen"
-                                        AutomationProperties.AutomationId="MenuFullscreen"
-                                        KeyboardAcceleratorTextOverride="F11"/>
-                    </MenuFlyout>
-                </Button.Flyout>
-            </Button>
             <Button x:Name="Full" Click="Fullscreen" Style="{StaticResource GhostButtonStyle}" MinHeight="26" Padding="7,3"
                     ToolTipService.ToolTip="切换全屏   F11"
                     AutomationProperties.Name="全屏">
                 <FontIcon x:Name="FullIcon" Glyph="&#xE740;" FontSize="13.5" AutomationProperties.Name="全屏"/>
             </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- Row 1: Session tab strip + quick-action icon buttons. -->
+        <Grid Grid.Row="1" Grid.Column="2" x:Name="TabStripBar"
+              Background="{StaticResource SidebarBrush}"
+              BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1"
+              Padding="6,0,8,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TabView x:Name="SshTabs" Height="36" VerticalAlignment="Bottom" HorizontalAlignment="Left"
+                     TabWidthMode="SizeToContent" CanDragTabs="False" CanReorderTabs="False"
+                     CloseButtonOverlayMode="Always" IsAddTabButtonVisible="False"
+                     TabCloseRequested="CloseTerminalTab" SelectionChanged="TerminalTabChanged"
+                     AutomationProperties.Name="终端标签" AutomationProperties.AutomationId="TerminalTabStrip">
+                <TabView.Resources>
+                    <SolidColorBrush x:Key="TabViewBackground" Color="Transparent"/>
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackground" Color="Transparent"/>
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPointerOver" Color="#12FFFFFF"/>
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundPressed" Color="#0CFFFFFF"/>
+                    <SolidColorBrush x:Key="TabViewItemHeaderBackgroundSelected" Color="#1AFFFFFF"/>
+                    <SolidColorBrush x:Key="SolidBackgroundFillColorBaseBrush" Color="#1AFFFFFF"/>
+                    <SolidColorBrush x:Key="LayerOnMicaBaseAltFillColorDefaultBrush" Color="#1AFFFFFF"/>
+                    <SolidColorBrush x:Key="TabViewItemHeaderForeground" Color="#94A3B8"/>
+                    <SolidColorBrush x:Key="TabViewItemHeaderForegroundSelected" Color="#F8FAFC"/>
+                    <SolidColorBrush x:Key="TabViewBorderBrush" Color="#12FFFFFF"/>
+                </TabView.Resources>
+                <TabViewItem x:Name="DemoTab" Header="工作区" IsClosable="False"
+                             AutomationProperties.AutomationId="TerminalOfflineTab"/>
+                <TabView.TabStripFooter>
+                    <Button x:Name="NewTerminalButton" HorizontalAlignment="Left" VerticalAlignment="Center"
+                            Margin="6,0,4,0" Padding="8,3" MinHeight="26" CornerRadius="7"
+                            Background="{StaticResource ActionSubtleBrush}" BorderBrush="{StaticResource ActionBorderBrush}"
+                            BorderThickness="1" Foreground="#5EEAD4"
+                            AutomationProperties.AutomationId="NewTerminalButton"
+                            AutomationProperties.Name="新建终端"
+                            ToolTipService.ToolTip="新建终端标签页（可为当前主机新建或选择其他主机） · Ctrl+Shift+T">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <FontIcon Glyph="&#xE710;" FontSize="11" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="NewTerminalLabel" Text="新建终端" FontSize="12" FontWeight="SemiBold"
+                                       VerticalAlignment="Center"/>
+                            <FontIcon Glyph="&#xE70D;" FontSize="9" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <Button.Flyout>
+                            <MenuFlyout x:Name="NewTerminalMenu" Placement="BottomEdgeAlignedLeft"
+                                        Opening="PopulateNewTerminalMenu"/>
+                        </Button.Flyout>
+                    </Button>
+                </TabView.TabStripFooter>
+            </TabView>
+            <StackPanel Grid.Column="1" x:Name="TabQuickActions" Orientation="Horizontal" Spacing="2"
+                        VerticalAlignment="Center">
+                <Border Width="1" Height="16" Background="{StaticResource EdgeBrush}" Margin="4,0,6,0"/>
+                <Button x:Name="QuickSnippetsButton" Click="ShowSnippets" Style="{StaticResource GhostButtonStyle}"
+                        MinHeight="26" MinWidth="28" Padding="6,3"
+                        AutomationProperties.AutomationId="QuickSnippetsButton"
+                        AutomationProperties.Name="命令片段" ToolTipService.ToolTip="命令片段">
+                    <FontIcon Glyph="&#xE943;" FontSize="13"/>
+                </Button>
+                <Button x:Name="QuickTunnelsButton" Click="ShowTunnels" Style="{StaticResource GhostButtonStyle}"
+                        MinHeight="26" MinWidth="28" Padding="6,3"
+                        AutomationProperties.AutomationId="QuickTunnelsButton"
+                        AutomationProperties.Name="隧道" ToolTipService.ToolTip="隧道">
+                    <FontIcon Glyph="&#xE968;" FontSize="13"/>
+                </Button>
+                <Button x:Name="QuickExecuteButton" Click="ShowExecution" Style="{StaticResource GhostButtonStyle}"
+                        MinHeight="26" MinWidth="28" Padding="6,3"
+                        AutomationProperties.AutomationId="QuickExecuteButton"
+                        AutomationProperties.Name="执行命令" ToolTipService.ToolTip="执行命令…">
+                    <FontIcon Glyph="&#xE768;" FontSize="12"/>
+                </Button>
+                <Button x:Name="QuickSyncButton" Click="OpenWebDavQuickSyncClick" Style="{StaticResource GhostButtonStyle}"
+                        MinHeight="26" MinWidth="28" Padding="6,3"
+                        AutomationProperties.AutomationId="QuickSyncButton"
+                        AutomationProperties.Name="WebDAV 立即同步" ToolTipService.ToolTip="WebDAV 立即同步…">
+                    <FontIcon Glyph="&#xE895;" FontSize="13"/>
+                </Button>
             </StackPanel>
         </Grid>
 
@@ -621,7 +700,7 @@
                         CornerRadius="14" Padding="28,24" Margin="18" MinWidth="300" MaxWidth="460"
                         AutomationProperties.AutomationId="WorkspaceWelcome">
                     <StackPanel Spacing="12">
-                        <TextBlock x:Name="WorkspaceWelcomeTitle" FontSize="20" FontWeight="SemiBold"
+                        <TextBlock x:Name="WorkspaceWelcomeTitle" FontSize="18" FontWeight="SemiBold"
                                    Foreground="{StaticResource Text1Brush}"
                                    AutomationProperties.AutomationId="WorkspaceWelcomeTitle"/>
                         <TextBlock x:Name="WorkspaceWelcomeDetail" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
@@ -777,10 +856,10 @@
             </Grid>
         </Grid>
 
-        <Border Grid.Row="1" Grid.RowSpan="5" Grid.Column="1" Grid.ColumnSpan="2" Canvas.ZIndex="2" x:Name="SidebarBackdrop"
+        <Border Grid.Row="1" Grid.RowSpan="6" Grid.Column="1" Grid.ColumnSpan="2" Canvas.ZIndex="2" x:Name="SidebarBackdrop"
                 Background="{StaticResource OverlayScrimBrush}" Visibility="Collapsed" Tapped="WorkspaceBackdropTapped"
                 AutomationProperties.AutomationId="SidebarBackdrop"/>
-        <Grid Grid.Row="1" Grid.RowSpan="5" Grid.Column="1" x:Name="HostSidebar"
+        <Grid Grid.Row="1" Grid.RowSpan="6" Grid.Column="1" x:Name="HostSidebar"
               Width="260" HorizontalAlignment="Left" Visibility="Collapsed">
             <views:HostSidebarView x:Name="HostSidebarViewHost"/>
         </Grid>

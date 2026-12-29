@@ -347,12 +347,6 @@ public sealed partial class MainWindow
         }
     }
 
-    internal async void DeleteHost(object sender, RoutedEventArgs e)
-    {
-        if (HostList.SelectedItem is Item item)
-            await DeleteHostEntry(item.Host);
-    }
-
     private Task DeleteHostEntry(HostEntry host) =>
         RunManagement(async (source, ct) =>
         {
@@ -368,12 +362,12 @@ public sealed partial class MainWindow
                 }, ct);
         });
 
-    internal async void ShowFingerprint(object sender, RoutedEventArgs e)
+    internal async Task ShowFingerprintForHost(HostEntry host)
     {
-        if (HostList.SelectedItem is not Item item) return;
+        if (host.Name is "." or "..") return;
         await RunManagement(async (source, ct) =>
         {
-            var shown = await source.Fingerprint(item.Host.Name, ct);
+            var shown = await source.Fingerprint(host.Name, ct);
             if (string.IsNullOrEmpty(shown.HostKeyAlgorithm) || string.IsNullOrEmpty(shown.FingerprintSha256))
                 throw new InvalidOperationException("daemon 未返回可核对的 SSH 指纹");
             var summary = $"目标 · {shown.Address}\n当前 · {shown.HostKeyAlgorithm} {shown.FingerprintSha256}\n" +
@@ -393,14 +387,13 @@ public sealed partial class MainWindow
         }, refresh: false);
     }
 
-    internal async void ToggleRetained(object sender, RoutedEventArgs e)
+    internal async Task ToggleRetainedForHost(HostEntry host)
     {
-        if (HostList.SelectedItem is not Item item) return;
         await RunManagement(async (source, ct) =>
         {
-            bool retain = !IsRetained(item.Host.Name);
-            await source.Retain(item.Host.Name, retain, ct);
-            HostManagementNotice.Text = retain ? $"已保持 {item.Host.Name} 的连接" : $"已解除 {item.Host.Name} 的保持连接";
+            bool retain = !IsRetained(host.Name);
+            await source.Retain(host.Name, retain, ct);
+            HostManagementNotice.Text = retain ? $"已保持 {host.Name} 的连接" : $"已解除 {host.Name} 的保持连接";
         });
     }
 

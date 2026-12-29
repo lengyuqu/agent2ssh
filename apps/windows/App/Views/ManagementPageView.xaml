@@ -884,24 +884,43 @@
                         <Border x:Name="AgentSkillCard" x:FieldModifier="internal" Style="{StaticResource SettingsGroupCardStyle}" Visibility="Collapsed">
                             <StackPanel x:Name="AgentSkillBlock" x:FieldModifier="internal">
                                 <Border Style="{StaticResource SettingsCardHeaderStyle}">
-                                    <Grid ColumnSpacing="10">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Spacing="2">
-                                            <TextBlock Text="Skills" FontSize="14" FontWeight="SemiBold"
-                                                       Foreground="{StaticResource Text1Brush}"/>
-                                            <TextBlock Text="选择已安装的 Agent，为它安装或更新 Agent2SSH 的内置 Skill。"
-                                                       FontSize="12" LineHeight="18" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
-                                        </StackPanel>
-                                        <Button Grid.Column="1" x:Name="AgentSkillRefresh" x:FieldModifier="internal"
-                                                Content="刷新" Tag="skills" Click="AgentRefreshClick"
-                                                Style="{StaticResource SettingsGhostButtonStyle}" IsEnabled="False"
-                                                VerticalAlignment="Top"
-                                                AutomationProperties.AutomationId="AgentSkillRefresh"
-                                                AutomationProperties.Name="刷新 Skills"/>
-                                    </Grid>
+                                    <StackPanel Spacing="10">
+                                        <Grid ColumnSpacing="10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="2">
+                                                <TextBlock Text="Skills" FontSize="14" FontWeight="SemiBold"
+                                                           Foreground="{StaticResource Text1Brush}"/>
+                                                <TextBlock Text="选择已安装的 Agent，为它安装或更新 Agent2SSH 的内置 Skill。"
+                                                           FontSize="12" LineHeight="18" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                            <Button Grid.Column="1" x:Name="AgentSkillRefresh" x:FieldModifier="internal"
+                                                    Content="刷新" Tag="skills" Click="AgentRefreshClick"
+                                                    Style="{StaticResource SettingsGhostButtonStyle}" IsEnabled="False"
+                                                    VerticalAlignment="Top"
+                                                    AutomationProperties.AutomationId="AgentSkillRefresh"
+                                                    AutomationProperties.Name="刷新 Skills"/>
+                                        </Grid>
+                                        <TextBox x:Name="AgentSkillSearch" x:FieldModifier="internal"
+                                                 PlaceholderText="搜索 Agent 名称或 ID…"
+                                                 Style="{StaticResource SettingsSearchBoxStyle}" Padding="12,6,12,6"
+                                                 TextChanged="AgentSkillSearchChanged"
+                                                 AutomationProperties.AutomationId="AgentSkillSearch"
+                                                 AutomationProperties.Name="搜索 Skills"/>
+                                        <ToggleButton x:Name="AgentSkillUndetected" x:FieldModifier="internal"
+                                                      Click="AgentSkillUndetectedClick"
+                                                      Style="{StaticResource ToolbarToggleStyle}"
+                                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                                      Visibility="Collapsed"
+                                                      AutomationProperties.AutomationId="AgentSkillUndetected">
+                                            <TextBlock x:Name="AgentSkillUndetectedLabel" x:FieldModifier="internal" TextWrapping="Wrap"/>
+                                        </ToggleButton>
+                                        <TextBlock x:Name="AgentSkillEmpty" x:FieldModifier="internal" FontSize="12"
+                                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                                   Visibility="Collapsed" AutomationProperties.AutomationId="AgentSkillEmpty"/>
+                                    </StackPanel>
                                 </Border>
                                 <ListView x:Name="AgentSkillList" x:FieldModifier="internal" SelectionMode="Single"
                                           ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
@@ -918,7 +937,7 @@
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="Medium"
+                                                <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="Medium"
                                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                                 <Border Grid.Column="1" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding StateLabel}" FontSize="11"

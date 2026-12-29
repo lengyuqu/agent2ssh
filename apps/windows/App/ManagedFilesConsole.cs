@@ -1081,11 +1081,7 @@ public sealed partial class MainWindow
         stack.Children.Add(header);
         stack.Children.Add(view.Summary);
         stack.Children.Add(view.RowHost);
-        view.Root = new Border
-        {
-            Background = new SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(255, 30, 38, 52)),
-            CornerRadius = new CornerRadius(6), Padding = new Thickness(8), Child = stack
-        };
+        view.Root = UiTheme.Card(stack, new Thickness(12, 10, 12, 10));
         AutomationProperties.SetAutomationId(view.Root, $"BatchCard_{runId:D}");
         AutomationProperties.SetName(view.Root, "托管批量传输");
         return view;

@@ -555,28 +555,9 @@
         <Setter Property="FontSize" Value="12" />
     </Style>
 
-    <Style x:Key="SettingsMonoReadOnlyBoxStyle" TargetType="TextBox">
-        <Setter Property="Background" Value="{StaticResource SettingsInsetSurfaceBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource SettingsCardBorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="8" />
-        <Setter Property="Padding" Value="11,8" />
-        <Setter Property="FontFamily" Value="Cascadia Mono" />
-        <Setter Property="FontSize" Value="11.5" />
-        <Setter Property="Foreground" Value="{StaticResource Text2Brush}" />
-    </Style>
-
     <Style x:Key="SettingsSearchBoxStyle" TargetType="TextBox" BasedOn="{StaticResource SettingsTextInputStyle}">
         <Setter Property="CornerRadius" Value="8" />
         <Setter Property="Padding" Value="30,6,28,6" />
-    </Style>
-
-    <!-- ── Compact Right-Aligned ToggleSwitch ── -->
-    <Style x:Key="SettingsCompactSwitchStyle" TargetType="ToggleSwitch">
-        <Setter Property="MinWidth" Value="0" />
-        <Setter Property="OnContent" Value="" />
-        <Setter Property="OffContent" Value="" />
-        <Setter Property="Padding" Value="0" />
     </Style>
 
     <!-- ── Refined List Row (replaces default WinUI selection bar) ── -->
@@ -645,13 +626,4 @@
         </Setter>
     </Style>
 
-    <!-- ── Frosted Expander for Collapsible Advanced Settings ── -->
-    <Style x:Key="SettingsExpanderStyle" TargetType="Expander">
-        <Setter Property="HorizontalAlignment" Value="Stretch" />
-        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-        <Setter Property="CornerRadius" Value="10" />
-        <Setter Property="Background" Value="{StaticResource SettingsCardBrush}" />
-        <Setter Property="BorderBrush" Value="{StaticResource SettingsCardBorderBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
-    </Style>
 </ResourceDictionary>

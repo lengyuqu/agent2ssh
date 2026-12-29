@@ -184,32 +184,6 @@ public sealed partial class MainWindow
         if (selected != null) list.SelectedItem = items.FirstOrDefault(item => id(item) == selected);
     }
 
-    private (DaemonClient Source, HostEntry Host)? hostMenuTarget;
-
-    internal void HostActionsOpening(object sender, object e)
-    {
-        hostMenuTarget = !batchMode && !managementBusy && client is { } source &&
-            HostList.SelectedItem is Item item ? (source, item.Host) : null;
-        HostPingForSelection.IsEnabled = HostFilesForSelection.IsEnabled =
-            HostTunnelsForSelection.IsEnabled = hostMenuTarget.HasValue;
-    }
-
-    internal void OpenSelectedHostView(object sender, RoutedEventArgs e)
-    {
-        if (closed || exiting || closeDialog) return;
-        if (batchMode || managementBusy || hostMenuTarget is not { } target ||
-            client != target.Source || HostList.SelectedItem is not Item item ||
-            target.Host.ChangesConnection(item.Host) ||
-            inventory?.Hosts.Any(row => !row.ChangesConnection(target.Host)) != true)
-        {
-            SetStatusMessage("主机、连接配置或服务已变化，请重新选择主机。");
-            return;
-        }
-        if (ReferenceEquals(sender, HostPingForSelection)) ShowHostPing(target.Host);
-        else if (ReferenceEquals(sender, HostFilesForSelection)) OpenFilesForHost(target.Host);
-        else if (ReferenceEquals(sender, HostTunnelsForSelection)) OpenTunnelsForHost(target.Host);
-    }
-
     private void UpdateManagementActions()
     {
         if (CredentialsTab == null || TrustForget == null) return;
@@ -217,22 +191,17 @@ public sealed partial class MainWindow
         var selected = item?.Host;
         bool ready = !managementBusy && client != null;
         bool canWrite = ready && Supports("hosts.write");
-        HostCreate.IsEnabled = canWrite;
-        PaintWorkspaceOnboarding();
-        HostEdit.IsEnabled = canWrite && selected != null;
-        HostSidebarViewHost.HostEditSelected.IsEnabled = HostEdit.IsEnabled;
-        HostDelete.IsEnabled = canWrite && selected != null && selected.Name is not ("." or ".." or "import");
-        HostImport.IsEnabled = ready && Supports("hosts.import_path");
+        bool canImport = ready && Supports("hosts.import_path");
+        bool canImportNetcatty = ready && Supports("netcatty.import");
+        HostCreateItem.IsEnabled = canWrite;
+        HostImport.IsEnabled = canImport;
         // PW05: the Netcatty entry exists only when the daemon declares the capability, so an
         // older daemon never shows an action that would answer 404.
-        HostImportNetcatty.Visibility = ready && Supports("netcatty.import")
-            ? Visibility.Visible : Visibility.Collapsed;
-        HostImportNetcatty.IsEnabled = ready && Supports("netcatty.import");
-        HostFingerprint.IsEnabled = ready && Supports("hosts.fingerprint") &&
-            selected != null && selected.Name is not ("." or "..");
-        bool retained = selected != null && IsRetained(selected.Name);
-        HostRetain.Text = retained ? "解除保持" : "保持连接";
-        HostRetain.IsEnabled = ready && selected != null && (retained || CanOpenNewTerminal());
+        HostImportNetcatty.Visibility = canImportNetcatty ? Visibility.Visible : Visibility.Collapsed;
+        HostImportNetcatty.IsEnabled = canImportNetcatty;
+        HostCreate.IsEnabled = canWrite || canImport || canImportNetcatty;
+        PaintWorkspaceOnboarding();
+        HostSidebarViewHost.HostEditSelected.IsEnabled = canWrite && selected != null;
 
         VaultStatus.Text = credentials?.Label ?? "凭据库状态未知";
         if (credentials?.MigrationWarning is { Length: > 0 } warning) VaultStatus.Text += $"\n{warning}";

@@ -9,24 +9,26 @@
         </Grid.RowDefinitions>
 
         <!-- Header -->
-        <Grid ColumnSpacing="12">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <StackPanel Spacing="2" VerticalAlignment="Center">
-                <TextBlock Text="登记服务工作台" FontSize="18" FontWeight="SemiBold"
-                           Foreground="{StaticResource Text1Brush}"/>
-                <TextBlock x:Name="HubRegistryStatus" x:FieldModifier="internal"
-                           Text="正在读取登记服务…"
-                           FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                           AutomationProperties.AutomationId="RegisteredHubStatus"
-                           AutomationProperties.LiveSetting="Polite"/>
-            </StackPanel>
-            <Button Grid.Column="1" x:Name="HubRefreshButton" Content="刷新服务"
-                    Click="RefreshClick" VerticalAlignment="Center"
-                    AutomationProperties.AutomationId="RegisteredHubRefresh"/>
-        </Grid>
+        <Border BorderBrush="{StaticResource SettingsDividerBrush}" BorderThickness="0,0,0,1" Padding="0,0,0,12">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="2" VerticalAlignment="Center">
+                    <TextBlock Text="登记服务工作台" FontSize="18" FontWeight="SemiBold"
+                               Foreground="{StaticResource Text1Brush}"/>
+                    <TextBlock x:Name="HubRegistryStatus" x:FieldModifier="internal"
+                               Text="正在读取登记服务…"
+                               FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                               AutomationProperties.AutomationId="RegisteredHubStatus"
+                               AutomationProperties.LiveSetting="Polite"/>
+                </StackPanel>
+                <Button Grid.Column="1" x:Name="HubRefreshButton" Content="刷新服务"
+                        Click="RefreshClick" VerticalAlignment="Center"
+                        AutomationProperties.AutomationId="RegisteredHubRefresh"/>
+            </Grid>
+        </Border>
 
         <!-- Body -->
         <ScrollViewer Grid.Row="1" x:Name="HubWorkspaces" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
@@ -45,8 +47,8 @@
                     </StackPanel>
                 </Border>
                 <!-- Daily Operations -->
-                <StackPanel Spacing="8">
-                    <TextBlock Text="日常操作" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
+                <StackPanel Spacing="2">
+                    <TextBlock Text="日常操作" Style="{StaticResource SettingsSectionTitleStyle}"/>
                     <Grid ColumnSpacing="10" RowSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -56,15 +58,14 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenConnectionsClick"
+                        <Button Style="{StaticResource AppHubTileButtonStyle}" Click="OpenConnectionsClick"
                                 AutomationProperties.AutomationId="RegisteredHubConnections" AutomationProperties.Name="连接与主机"
                                 AutomationProperties.HelpText="浏览登记服务的主机与连接状态">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -74,17 +75,17 @@
                                     <TextBlock Text="连接与主机" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="浏览分组主机、查看保持状态、重连或聚焦终端" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
-                        <Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenPaletteClick"
+                        <Button Grid.Column="1" Style="{StaticResource AppHubTileButtonStyle}" Click="OpenPaletteClick"
                                 AutomationProperties.AutomationId="RegisteredHubPalette" AutomationProperties.Name="命令面板"
                                 AutomationProperties.HelpText="检索可用主机和命令">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -94,17 +95,17 @@
                                     <TextBlock Text="命令面板" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="在所选服务上检索主机与 95 个 MCP 操作表单" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
-                        <Button Grid.Row="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenFilesClick"
+                        <Button Grid.Row="1" Style="{StaticResource AppHubTileButtonStyle}" Click="OpenFilesClick"
                                 AutomationProperties.AutomationId="RegisteredHubFiles" AutomationProperties.Name="远端文件"
                                 AutomationProperties.HelpText="浏览文件与管理传输">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -114,17 +115,17 @@
                                     <TextBlock Text="远端文件" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="本机与登记服务 SSH 主机双栏传输及批处理" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
-                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenActivityClick"
+                        <Button Grid.Row="1" Grid.Column="1" Style="{StaticResource AppHubTileButtonStyle}" Click="OpenActivityClick"
                                 AutomationProperties.AutomationId="RegisteredHubActivity" AutomationProperties.Name="实时活动与拓扑"
                                 AutomationProperties.HelpText="查看登记服务的实时事件与拓扑">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -134,14 +135,15 @@
                                     <TextBlock Text="实时活动与拓扑" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="查看对端事件流、概览卡片与连接拓扑图" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
                     </Grid>
                 </StackPanel>
 
                 <!-- Security & Ops -->
-                <StackPanel Spacing="8">
-                    <TextBlock Text="安全与运维" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
+                <StackPanel Spacing="2">
+                    <TextBlock Text="安全与运维" Style="{StaticResource SettingsSectionTitleStyle}"/>
                     <Grid ColumnSpacing="10" RowSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -151,15 +153,14 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenCredentialsClick"
+                        <Button Style="{StaticResource AppHubTileButtonStyle}" Click="OpenCredentialsClick"
                                 AutomationProperties.AutomationId="RegisteredHubCredentials" AutomationProperties.Name="凭据与交互提示"
                                 AutomationProperties.HelpText="查看凭据和回应 SSH 交互提示">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -169,17 +170,17 @@
                                     <TextBlock Text="凭据与交互提示" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="查看对端凭据摘要、临时口令与 SSH 提示应答" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
-                        <Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenNotificationsClick"
+                        <Button Grid.Column="1" Style="{StaticResource AppHubTileButtonStyle}" Click="OpenNotificationsClick"
                                 AutomationProperties.AutomationId="RegisteredHubNotifications" AutomationProperties.Name="服务通知"
                                 AutomationProperties.HelpText="复核待审批与异常通知">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -189,17 +190,17 @@
                                     <TextBlock Text="服务通知" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="复核远端待审批与异常通知投递记录" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
-                        <Button Grid.Row="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenKeysClick"
+                        <Button Grid.Row="1" Style="{StaticResource AppHubTileButtonStyle}" Click="OpenKeysClick"
                                 AutomationProperties.AutomationId="RegisteredHubKeys" AutomationProperties.Name="受管密钥"
                                 AutomationProperties.HelpText="查看登记服务的 SSH 密钥">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -209,17 +210,17 @@
                                     <TextBlock Text="受管密钥" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="查看远端受管 SSH 密钥元数据与引用主机" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
-                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenTunnelsClick"
+                        <Button Grid.Row="1" Grid.Column="1" Style="{StaticResource AppHubTileButtonStyle}" Click="OpenTunnelsClick"
                                 AutomationProperties.AutomationId="RegisteredHubTunnels" AutomationProperties.Name="隧道规则"
                                 AutomationProperties.HelpText="查看登记服务的转发规则">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -229,14 +230,15 @@
                                     <TextBlock Text="隧道规则" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="查看与控制登记服务上的端口转发规则" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
                     </Grid>
                 </StackPanel>
 
                 <!-- Config & Sync -->
-                <StackPanel Spacing="8">
-                    <TextBlock Text="配置与同步" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}"/>
+                <StackPanel Spacing="2">
+                    <TextBlock Text="配置与同步" Style="{StaticResource SettingsSectionTitleStyle}"/>
                     <Grid ColumnSpacing="10" RowSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -246,15 +248,14 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <Button HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenManagementClick"
+                        <Button Style="{StaticResource AppHubTileButtonStyle}" Click="OpenManagementClick"
                                 AutomationProperties.AutomationId="RegisteredHubManagement" AutomationProperties.Name="综合管理"
                                 AutomationProperties.HelpText="管理代理、容器和服务设置">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -264,17 +265,17 @@
                                     <TextBlock Text="综合管理" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="代理、容器、审批策略、常驻 Shell 与 WebDAV" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
-                        <Button Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenTeamClick"
+                        <Button Grid.Column="1" Style="{StaticResource AppHubTileButtonStyle}" Click="OpenTeamClick"
                                 AutomationProperties.AutomationId="RegisteredHubTeam" AutomationProperties.Name="团队配置与模板"
                                 AutomationProperties.HelpText="预览团队配置和模板">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -284,17 +285,17 @@
                                     <TextBlock Text="团队配置与模板" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="预览导入导出团队 JSON 与内置策略模板" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
-                        <Button Grid.Row="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenSyncClick"
+                        <Button Grid.Row="1" Style="{StaticResource AppHubTileButtonStyle}" Click="OpenSyncClick"
                                 AutomationProperties.AutomationId="RegisteredHubSync" AutomationProperties.Name="SSH 同步与诊断"
                                 AutomationProperties.HelpText="查看同步差异和远程诊断">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -304,17 +305,17 @@
                                     <TextBlock Text="SSH 同步与诊断" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="核对对端 SSH 配置差异并运行远程 Doctor" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
-                        <Button Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Padding="14,12"
-                                Background="{StaticResource Canvas2Brush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" CornerRadius="8" Click="OpenSettingsClick"
+                        <Button Grid.Row="1" Grid.Column="1" Style="{StaticResource AppHubTileButtonStyle}" Click="OpenSettingsClick"
                                 AutomationProperties.AutomationId="RegisteredHubSettings" AutomationProperties.Name="快照与录制设置"
                                 AutomationProperties.HelpText="管理对端配置快照和终端录制">
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Width="34" Height="34" CornerRadius="8" Background="{StaticResource ActionSubtleBrush}"
                                         BorderBrush="{StaticResource ActionBorderBrush}" BorderThickness="1" VerticalAlignment="Center">
@@ -324,11 +325,12 @@
                                     <TextBlock Text="快照与录制设置" FontSize="13.5" AutomationProperties.AccessibilityView="Raw" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                                     <TextBlock Text="管理对端配置快照、终端录制与回放" FontSize="11.5" AutomationProperties.AccessibilityView="Raw" Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
+                                <FontIcon Grid.Column="2" AutomationProperties.AccessibilityView="Raw" Glyph="&#xE76C;" FontSize="10" Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Button>
                     </Grid>
                 </StackPanel>
-                <StackPanel HorizontalAlignment="Left" Spacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
                     <Button Content="服务监控…" Click="OpenMonitorClick"
                             AutomationProperties.AutomationId="RegisteredHubMonitor"/>
                     <Button Content="WebDAV 立即同步…" Click="OpenWebDavClick"
@@ -344,9 +346,11 @@
                     <TextBlock x:Name="HubGuideText" FontSize="13" Foreground="{StaticResource Text1Brush}"
                                TextWrapping="Wrap" AutomationProperties.AutomationId="RegisteredHubGuide"/>
                     <TextBlock Text="登记示例" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
-                    <TextBlock x:Name="HubRegistrationExample" FontFamily="Cascadia Mono" FontSize="12"
-                               IsTextSelectionEnabled="True" TextWrapping="Wrap"
-                               AutomationProperties.AutomationId="RegisteredHubRegistrationExample"/>
+                    <Border Style="{StaticResource SettingsMonoContainerStyle}">
+                        <TextBlock x:Name="HubRegistrationExample" FontFamily="Cascadia Mono" FontSize="12"
+                                   IsTextSelectionEnabled="True" TextWrapping="Wrap"
+                                   AutomationProperties.AutomationId="RegisteredHubRegistrationExample"/>
+                    </Border>
                     <TextBlock Text="从远端管理员获取地址和令牌。设置示例中的环境变量后重新启动应用与本机服务。也可用 agent2ssh daemon registry list 查看登记，或用 agent2ssh daemon registry apply 从标准输入提交 JSON 编辑。"
                                FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
                     <Button Content="打开登记配置目录" Click="OpenRegistryFolder"
