@@ -98,7 +98,10 @@ struct TerminalDirectoryParser {
               url.scheme == "file", url.user == nil, url.password == nil, url.port == nil,
               url.query == nil, url.fragment == nil,
               FilePath.shellQuoted(url.path) != nil else { return nil }
-        if let authority = url.percentEncodedHost, !authority.contains("%") {
+        // URLComponents drops an empty port. Compare the raw authority too, so
+        // "localhost:" and escaped host names cannot become local hints.
+        let authority = command.dropFirst("7;file://".count).prefix { $0 != "/" }
+        if String(authority) == url.percentEncodedHost, !authority.contains("%") {
             report = Report(authority: authority.lowercased(), path: url.path)
         }
         return url.path
