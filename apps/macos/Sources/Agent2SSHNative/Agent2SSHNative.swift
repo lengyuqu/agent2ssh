@@ -1068,13 +1068,25 @@ struct MainWindow: View {
         case .openBroadcast:
             workspace.openBroadcast()
         case .insertSnippet(let snippet):
-            guard workspace.snippets.snippets.contains(snippet) else {
-                workspace.noteAction(L("该命令片段已不存在。"))
-                return
+            // closeCommandPalette queues restoration of the first responder.
+            // Capture the pane now, then deliver behind that restoration, never
+            // to a different tab that happens to be active on the next turn.
+            let pane = workspace.terminal
+            let terminalID = pane?.terminalId
+            let revision = workspace.hostRevision
+            DispatchQueue.main.async {
+                guard !commandPaletteOpen, workspace.isPresentedService,
+                      workspace.hostRevision == revision, let pane,
+                      workspace.terminal === pane, pane.terminalId == terminalID else {
+                    workspace.noteAction(SnippetInsertionOutcome.targetChanged.message)
+                    return
+                }
+                guard workspace.snippets.snippets.contains(snippet) else {
+                    workspace.noteAction(L("该命令片段已不存在。"))
+                    return
+                }
+                workspace.insertSnippet(snippet, from: .other, pageDisplayed: page == .terminal)
             }
-            // The single snippet pipeline: no trailing Enter, multi-line
-            // preview and target validation all happen inside the workspace.
-            workspace.insertSnippet(snippet, from: .other, pageDisplayed: page == .terminal)
         case .searchHosts:
             searchHosts()
         case .toggleSidebar:
