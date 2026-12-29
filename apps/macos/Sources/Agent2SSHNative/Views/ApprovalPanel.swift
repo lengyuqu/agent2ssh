@@ -44,8 +44,10 @@ struct ApprovalDecisionBanner: View {
         let source = L("来源工具：\(entry.origin.source ?? L("未记录"))")
         let referenceSummary = L("\(request) · \(source)")
         HStack(alignment: .top, spacing: 6) {
-            Image(systemName: entry.outcome == .accepted ? "checkmark.circle" : "exclamationmark.triangle")
-                .foregroundStyle(entry.outcome == .accepted ? Color.secondary : .orange)
+            let status = WorkbenchStatus(decision: entry.outcome)
+            Image(systemName: status.symbol)
+                .font(.system(size: 12))
+                .foregroundStyle(status.tint)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.heading).fontWeight(.medium).lineLimit(2)
@@ -92,6 +94,7 @@ struct ApprovalPanel: View {
     var localNavigation: AnyView? = nil
     var embeddedInInspector = false
     var inspectorTabVisible = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var decisionReview = ApprovalNotificationReview()
     @State private var decisionTask: Task<Void, Never>?
     @State private var keyboardReview: Approval?
@@ -115,6 +118,8 @@ struct ApprovalPanel: View {
     /// The posture change waiting for the user's answer, if any.
     @State private var modeConfirmation = ApprovalModeConfirmationModel()
     @State private var feedbackPanelID = UUID()
+
+    private var density: LayoutDensity { layout?.mode.density ?? .regular }
 
     private var remoteFeedbackContext: ApprovalFeedbackContext? {
         guard workspace.remoteServiceName != nil else { return nil }
@@ -170,9 +175,20 @@ struct ApprovalPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                if !embeddedInInspector {
+                if embeddedInInspector {
+                    Label {
+                        WorkbenchPreviewText(value: workspace.remoteServiceName ?? L("本机"))
+                    } icon: {
+                        Image(systemName: "server.rack").accessibilityHidden(true)
+                    }
+                    .font(.caption.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
                     Label(L("待审批"), systemImage: "checkmark.shield").font(.headline)
-                    Text(workspace.approvals.count.formatted()).monospacedDigit()
+                    Text(workspace.approvals.count.formatted())
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(.quaternary, in: Capsule())
                         .accessibilityLabel(L("待审批数量"))
                         .accessibilityIdentifier("approval-count")
                 }
@@ -181,7 +197,7 @@ struct ApprovalPanel: View {
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                         .accessibilityIdentifier("approval-match-count")
                 }
-                Spacer()
+                if !embeddedInInspector { Spacer(minLength: 0) }
                 Button {
                     batchPlan = nil
                     filtering.toggle()
@@ -199,7 +215,9 @@ struct ApprovalPanel: View {
                         if workspace.remoteServiceName == nil { layout?.set(.review, shown: false) }
                     }
                 }
-            }.padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
+            }
+            .padding(.horizontal, density == .compact ? 8 : 12)
+            .padding(.vertical, 6)
             if workspace.remoteServiceName == nil {
                 localNavigation
             }
@@ -225,6 +243,7 @@ struct ApprovalPanel: View {
                       : L("已定位筛选范围外的请求 \(id)"), systemImage: "scope")
                     .font(.caption2).foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
+                    .help(L("请求 ID \(id)"))
                     .padding(.horizontal, 12).padding(.bottom, 4)
                     .accessibilityIdentifier("approval-locate-result")
             }
@@ -243,7 +262,7 @@ struct ApprovalPanel: View {
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
+                    LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(workspace.approvalFeedback.issues) { entry in
                         decisionIssue(entry)
                     }
@@ -264,7 +283,7 @@ struct ApprovalPanel: View {
                             .accessibilityIdentifier("approval-no-match")
                     }
                     history
-                    }.padding(11)
+                    }.padding(density == .compact ? 8 : 12)
                 }
                 .onChange(of: selectedApprovalID) { _, id in
                     if let id { proxy.scrollTo(id, anchor: .center) }
@@ -275,7 +294,7 @@ struct ApprovalPanel: View {
                     do {
                         try await Task.sleep(for: .milliseconds(30))
                         guard locatePresentation == locate, bindingScope == scope, inspectorTabVisible else { return }
-                        withAnimation(.easeInOut(duration: 0.25)) {
+                        withTransaction(WorkbenchLocateScroll.transaction(reduceMotion: reduceMotion)) {
                             proxy.scrollTo(id, anchor: .center)
                         }
                         try await Task.sleep(for: .seconds(2.5))
@@ -451,12 +470,12 @@ struct ApprovalPanel: View {
         rewritePlan = nil
     }
 
-    /// The highlight behind a revealed card. Deliberately restrained: a border and
-    /// a tint, not a colour change that could be mistaken for a decision.
+    /// Extend the locate outline past the card so its filled background cannot cover it.
     @ViewBuilder private func revealHighlight(_ id: String) -> some View {
         if locatePresentation?.approvalID == id {
             RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 2)
+                .strokeBorder(NativeAppColors.accent, lineWidth: 2)
+                .padding(-2)
                 .accessibilityIdentifier("approval-revealed-\(id)")
         }
     }
@@ -883,10 +902,15 @@ struct ApprovalPanel: View {
     }
 
     private func batchRow(_ outcome: ApprovalBatchOutcome) -> some View {
-        HStack(spacing: 4) {
-            Text(outcome.host).font(.caption2)
-            Text(batchText(outcome.result)).font(.caption2)
-                .foregroundStyle(outcome.result.isRejected ? Color.secondary : Color.orange)
+        let status: WorkbenchStatus = switch outcome.result {
+        case .rejected, .alreadyDecided: .completed
+        case .failed: .failed
+        case .unknown: .unconfirmed
+        case .expired, .noLongerPending, .notAttempted: .stopped
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            WorkbenchPreviewText(value: outcome.host).font(.caption.weight(.semibold))
+            WorkbenchStatusLabel(title: batchText(outcome.result), status: status)
         }
         .accessibilityIdentifier("approval-batch-outcome-\(outcome.id)")
     }
@@ -962,35 +986,48 @@ struct ApprovalPanel: View {
     private func approvalCard(_ presentation: ApprovalInboxPresentation, status: String, remaining: Int?) -> some View {
         let routeScope = SharedTaskServiceScope(workspace)
         let request = presentation.request
-        return VStack(alignment: .leading, spacing: 8) {
+        let selected = status == "pending" && selectedApprovalID == request.id
+        let busy = workspace.decisions.contains(request.id) || workspace.checkingApprovals.contains(request.id)
+        let uncertain = workspace.uncertainApprovals.contains(request.id)
+        let shape = RoundedRectangle(cornerRadius: 8)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 if status == "pending" {
                     Button {
                         selectedApprovalID = request.id
                         approvalListFocused = true
                     } label: {
-                        Text(request.host).font(.subheadline.weight(.semibold))
-                            .lineLimit(1).truncationMode(.middle).help(request.host)
+                        WorkbenchPreviewText(value: request.host).font(.subheadline.weight(.semibold))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("approval-select-\(request.id)")
-                    if selectedApprovalID == request.id {
+                    if selected {
                         Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(Color.accentColor)
+                            .font(.system(size: 12))
+                            .foregroundStyle(NativeAppColors.accent)
                             .accessibilityLabel(L("当前选择"))
                             .accessibilityIdentifier("approval-keyboard-selected-\(request.id)")
                     }
                 } else {
-                    Text(request.host).font(.subheadline.weight(.semibold))
-                        .lineLimit(1).truncationMode(.middle).help(request.host)
+                    WorkbenchPreviewText(value: request.host).font(.subheadline.weight(.semibold))
                 }
-                Spacer(minLength: 5)
-                Text(ReviewLabels.risk(request.riskLevel)).font(.caption)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(request.riskLevel == "high" ? .orange : .secondary)
+                Spacer(minLength: 4)
                 AgentReferenceButton(reference: presentation.reference, identifier: "approval-reference-\(request.id)")
             }
-            VStack(alignment: .leading, spacing: 3) {
+            if status == "pending" {
+                if uncertain {
+                    WorkbenchStatusLabel(title: L("结果待确认"), status: .unconfirmed)
+                } else if busy {
+                    WorkbenchStatusLabel(title: L("正在等待服务确认…"), status: .active)
+                } else if remaining == 0 {
+                    WorkbenchStatusLabel(title: L("本地倒计时已结束，等待确认"), status: .unconfirmed)
+                        .accessibilityIdentifier("approval-time-remaining")
+                } else {
+                    WorkbenchStatusLabel(title: L("待审批"), status: .waitingApproval)
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
                 Text(L("请求 ID \(presentation.shortID)"))
                     .monospaced().lineLimit(1).truncationMode(.middle)
                     .accessibilityLabel(L("请求 ID \(request.id)"))
@@ -1003,15 +1040,16 @@ struct ApprovalPanel: View {
                         Text(source).fixedSize(horizontal: true, vertical: false)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(service).lineLimit(1).truncationMode(.middle).help(service)
-                        Text(source).lineLimit(1).truncationMode(.middle).help(source)
+                        WorkbenchPreviewText(value: service)
+                        WorkbenchPreviewText(value: source)
                     }
                 }
+                WorkbenchPreviewText(value: ReviewLabels.risk(request.riskLevel))
+                    .foregroundStyle(request.riskLevel == "high" ? .orange : .secondary)
                 if let address = request.context?.hostAddress, !address.isEmpty {
-                    Text(L("地址 \(address)"))
-                        .lineLimit(1).truncationMode(.middle).help(address)
+                    WorkbenchPreviewText(value: L("地址 \(address)"))
                 }
-                if status == "pending" {
+                if status == "pending" && (remaining != 0 || busy || uncertain) {
                     Text(remaining.map { $0 > 0 ? L("剩余 \($0) 秒") : L("本地倒计时已结束，等待确认") } ?? L("有效期未知"))
                         .monospacedDigit()
                         .foregroundStyle(remaining == 0 ? Color.orange : .secondary)
@@ -1019,19 +1057,19 @@ struct ApprovalPanel: View {
                 }
             }
             .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            Text(L("请求原文")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            Text(request.command)
-                .font(.system(.body, design: .monospaced))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("approval-command")
+            ApprovalCommandPreview(command: request.command, compact: embeddedInInspector)
             if let rewritten = request.rewrittenCommand {
-                Text(L("批准改写为 \(rewritten)")).textSelection(.enabled)
+                WorkbenchPreviewText(value: L("批准改写为 \(rewritten)"), lines: 3, truncation: .tail)
+                    .textSelection(.enabled)
             }
             VStack(alignment: .leading, spacing: 3) {
-                if let reason = request.context?.reason { Text(L("原因  \(reason)")) }
-                if let change = request.context?.changeId { Text(L("变更编号  \(change)")) }
-                if let policy = request.context?.riskDetails?.matchedPolicy { Text(L("策略  \(policy)")) }
+                if let reason = request.context?.reason {
+                    WorkbenchPreviewText(value: L("原因  \(reason)"), lines: 2, truncation: .tail)
+                }
+                if let change = request.context?.changeId { WorkbenchPreviewText(value: L("变更编号  \(change)")) }
+                if let policy = request.context?.riskDetails?.matchedPolicy {
+                    WorkbenchPreviewText(value: L("策略  \(policy)"))
+                }
                 if request.context?.riskDetails?.riskUnclassified == true { Text(L("当前命令语言未经过风险分类")) }
             }.font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             if status == "pending" {
@@ -1045,18 +1083,18 @@ struct ApprovalPanel: View {
                 .disabled(!workspace.canOpenApprovalQuickTerminal(request))
                 .help(workspace.quickTerminalHelp(host: request.host))
                 .accessibilityIdentifier("approval-quick-terminal-\(request.id)")
-                decisionButtons(request, remaining: remaining)
+                decisionButtons(request, remaining: remaining, busy: busy, uncertain: uncertain)
                 approvalDraftActions(request)
             } else {
                 // Decision, delivery and execution result are three separate
                 // facts. An approval only ever settles the first one.
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(ReviewLabels.decision(status == "approved" && request.rewrittenCommand != nil ? "approved_rewritten" : status))
-                        .font(.caption.weight(.medium))
+                    let approved = status == "approved" || status == "approved_rewritten"
+                    let decision = status == "approved" && request.rewrittenCommand != nil ? "approved_rewritten" : status
+                    WorkbenchStatusLabel(title: ReviewLabels.decision(decision), status: approved ? .completed : .stopped)
                         .accessibilityIdentifier("approval-decision")
-                    if status == "approved" || status == "approved_rewritten" {
-                        Text(L("已提交决定 · 等待执行结果"))
-                            .font(.caption2).foregroundStyle(.secondary)
+                    if approved {
+                        WorkbenchStatusLabel(title: L("已提交决定 · 等待执行结果"), status: .unconfirmed)
                             .accessibilityIdentifier("approval-awaiting-result")
                     } else if status == "rejected" {
                         Text(L("已拒绝 · 未执行"))
@@ -1078,10 +1116,10 @@ struct ApprovalPanel: View {
                 }
             }
         }
-        .padding(11)
+        .padding(density == .compact ? 8 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
+        .background(NativeAppColors.card, in: shape)
+        .overlay { shape.strokeBorder(selected ? NativeAppColors.accent : NativeAppColors.line).allowsHitTesting(false) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("approval-card-\(request.id)")
     }
@@ -1127,15 +1165,14 @@ struct ApprovalPanel: View {
     }
 
     private func decisionIssue(_ entry: ApprovalDecisionFeedback.Entry) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Label(entry.heading, systemImage: "exclamationmark.triangle")
-                .fontWeight(.semibold)
-                .foregroundStyle(.orange)
-            Text(entry.origin.title)
-            Text(L("请求 ID \(entry.origin.requestID)"))
+        VStack(alignment: .leading, spacing: 4) {
+            WorkbenchStatusLabel(title: entry.heading, status: WorkbenchStatus(decision: entry.outcome))
+            WorkbenchPreviewText(value: entry.origin.title)
+            WorkbenchPreviewText(value: L("请求 ID \(entry.origin.requestID)"))
                 .monospaced().textSelection(.enabled)
             if let detail = entry.detail {
-                Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
+                WorkbenchPreviewText(value: detail, lines: 2, truncation: .tail)
+                    .foregroundStyle(.secondary).textSelection(.enabled)
             }
             ViewThatFits(in: .horizontal) {
                 HStack { decisionIssueActions(entry) }
@@ -1147,7 +1184,8 @@ struct ApprovalPanel: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
-        .background(.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+        .background(NativeAppColors.card, in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(NativeAppColors.line).allowsHitTesting(false) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("approval-decision-issue-\(entry.origin.requestID)")
     }
@@ -1180,10 +1218,8 @@ struct ApprovalPanel: View {
         }
     }
 
-    private func decisionButtons(_ request: Approval, remaining: Int?) -> some View {
-        let busy = workspace.decisions.contains(request.id) || workspace.checkingApprovals.contains(request.id)
-        let uncertain = workspace.uncertainApprovals.contains(request.id)
-        return VStack(alignment: .leading, spacing: 6) {
+    private func decisionButtons(_ request: Approval, remaining: Int?, busy: Bool, uncertain: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             if uncertain {
                 Button(L("结果待确认 · 重新核对")) { workspace.recheckApproval(request.id) }
                     .disabled(!workspace.available || busy)
@@ -1198,7 +1234,33 @@ struct ApprovalPanel: View {
                     .accessibilityIdentifier("approve")
             }
             .disabled(!workspace.available || busy || uncertain || (remaining ?? 0) <= 0)
-            if busy { Text(L("正在等待服务确认…")).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+private struct ApprovalCommandPreview: View {
+    let command: String
+    let compact: Bool
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(L("请求原文")).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                if compact && WorkbenchCommandPreview.offersExpansion(command) {
+                    Button(expanded ? L("收起") : L("展开"),
+                           systemImage: expanded ? "chevron.up" : "chevron.down") {
+                        expanded.toggle()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .accessibilityIdentifier("approval-command-expand")
+                }
+            }
+            WorkbenchPreviewText(value: command, lines: compact && !expanded ? 3 : nil, truncation: .tail)
+                .font(.system(compact ? .caption : .body, design: .monospaced))
+                .textSelection(.enabled)
+                .accessibilityIdentifier("approval-command")
         }
     }
 }
