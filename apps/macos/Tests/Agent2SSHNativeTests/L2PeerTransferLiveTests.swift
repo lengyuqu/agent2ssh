@@ -18,15 +18,16 @@ struct L2PeerTransferLiveTests {
 
     @Test func realBorrowedAndIndependentConnections() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["AGENT2SSH_L2_PEER_ROOT"])
-        let root = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        // Retain /private/tmp for the daemon's physical transfer paths.
+        let root = URL(fileURLWithPath: path)
         let settings = try DaemonSettings()
         try #require(root.lastPathComponent.hasPrefix("a2sf-") && root.deletingLastPathComponent().path == "/private/tmp")
-        try #require(settings.directory.resolvingSymlinksInPath().path == root.appending(path: "profile").path)
+        try #require(settings.directory.resolvingSymlinksInPath().path == root.appending(path: "profile").resolvingSymlinksInPath().path)
         try #require(settings.baseURL.host == "127.0.0.1")
         let service = Daemon(settings: settings)
         let health = try await service.prepare()
         await service.cancel()
-        try #require(URL(fileURLWithPath: health.configDir).resolvingSymlinksInPath().path == settings.directory.path)
+        try #require(URL(fileURLWithPath: health.configDir).resolvingSymlinksInPath().path == settings.directory.resolvingSymlinksInPath().path)
         _ = NSApplication.shared
         let workspace = Workspace()
         workspace.configureWorkRecovery(profile: settings.directory)
@@ -161,8 +162,19 @@ struct L2PeerTransferLiveTests {
         try #require(!original.current && original.files.task == nil && original.files.directoryPreview == nil)
         #expect(!FileManager.default.fileExists(atPath: output.appending(path: "fixture-a.txt").path))
         let again = try #require(LocalTerminalPeerTarget.choices(local, in: workspace).first { $0.loan?.pane == second.id })
-        _ = try await bindPeer(again)
+        let approvalPeer = try await bindPeer(again)
+        let approvalName = "approval-disconnect.bin"
+        try content.write(to: source.appending(path: approvalName))
+        try await navigate(source)
+        let waiting = try await preview(approvalPeer, .local, [approvalName])
+        approvalPeer.confirm(waiting, choices: [:])
+        try await checkpoint("pending")
+        let originalID = try #require(approvalPeer.files.task?.id)
         local.close()
+        try await checkpoint("closed")
+        try await until("cancel pending write") { !approvalPeer.transferring }
+        try #require(approvalPeer.files.task?.id == originalID && approvalPeer.files.task?.state != .finished)
+        #expect(!FileManager.default.fileExists(atPath: a.appending(path: approvalName).path))
         second.files.refresh(.remote)
         try await until("source closed") { !second.files.remote.loading }
         try #require(second.canUseFiles && second.files.remote.settled && second.files.remote.error == nil)
