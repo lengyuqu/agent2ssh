@@ -64,10 +64,32 @@ private struct TerminalSplitPane: View {
     let onHostAction: ((HostAction) -> Void)?
     @State private var showStatus = false
     @State private var hovering = false
+    @Environment(\.controlActiveState) private var windowState
+
+    private var selection: TerminalPaneSelection {
+        // Read the console's focus observation so a toolbar button or text
+        // field updates the marker even when the current tab stays selected.
+        let focus = ConsoleMenuWindowFocus.shared
+        _ = focus.terminalInputAvailable
+        return TerminalPaneSelection.resolve(
+            selected: active, displayed: workspace.tabs.displayed && workspace.isPresentedService,
+            attached: session.isAttached, windowIsKey: windowState == .key && focus.keyWindow === session.view.window,
+            firstResponder: session.view.holdsFirstResponder)
+    }
+
+    private var selectionColor: Color {
+        selection == .receivingInput ? NativeAppColors.accent : .secondary
+    }
+
+    private var closeButton: some View {
+        TerminalChromeCloseButton(title: L("关闭分屏 \(session.title)"),
+                                  identifier: "close-pane-\(session.host)-\(session.number)") {
+            workspace.requestClosePane(session)
+        }
+    }
 
     /// A grouped pane's header is on only when layout prefers it for this pane.
-    /// Hovering a folded pane never expands the header row (which would resize
-    /// the PTY); it reveals a lightweight floating capsule overlay instead.
+    /// Folded panes keep their controls in an overlay without resizing the PTY.
     private var headerShown: Bool {
         grouped && layout.mode != .focus && layout.headerShown(for: session.id)
     }
@@ -80,7 +102,7 @@ private struct TerminalSplitPane: View {
                 .clipped()
                 .task {
                     await Task.yield()
-                    if !Task.isCancelled { session.focus() }
+                    if active && !Task.isCancelled { session.focus() }
                 }
         }
         .overlay {
@@ -105,36 +127,34 @@ private struct TerminalSplitPane: View {
             }
         }
         .overlay {
-            if grouped && active {
-                Rectangle().strokeBorder(Color.accentColor.opacity(0.9), lineWidth: 1)
+            if grouped && selection != .unselected {
+                Rectangle()
+                    .strokeBorder(selectionColor.opacity(selection == .receivingInput ? 0.95 : 0.55),
+                                  lineWidth: selection == .receivingInput ? 2 : 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
         }
         .overlay(alignment: .topTrailing) {
-            // A folded header keeps a lightweight floating capsule in the
-            // corner so hovering never changes TerminalPane height or PTY size.
             if grouped && !headerShown && layout.mode != .focus {
                 HStack(spacing: 4) {
+                    if let detail = selection.detail {
+                        Image(systemName: selection.icon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(selectionColor)
+                            .accessibilityLabel(detail)
+                            .help(detail)
+                    }
                     RegionFoldButton(region: .headers, shown: false) {
                         layout.setPaneHeader(session.id, shown: true)
                     }
-                    Button { workspace.requestClosePane(session) } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .medium))
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L("关闭分屏 \(session.title)"))
-                    .accessibilityIdentifier("close-pane-\(session.host)-\(session.number)")
-                    .help(L("关闭分屏"))
+                    closeButton
                 }
-                .padding(.horizontal, 5).padding(.vertical, 2)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(.quaternary))
+                .padding(.horizontal, 4)
+                .background(NativeAppColors.floating, in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(NativeAppColors.line).allowsHitTesting(false) }
                 .padding(.trailing, 6).padding(.top, 4)
-                .opacity(hovering ? 1 : 0)
+                .opacity(hovering || active ? 1 : 0.75)
                 .allowsHitTesting(hovering)
                 .accessibilityIdentifier("pane-hover-capsule-\(session.host)-\(session.number)")
             }
@@ -201,12 +221,14 @@ private struct TerminalSplitPane: View {
         HStack(spacing: 6) {
             Button { workspace.selectTerminal(session) } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: active ? "circle.inset.filled" : "circle")
-                        .font(.system(size: 10))
-                        .foregroundStyle(active ? Color.accentColor : .secondary)
+                    Image(systemName: selection.icon)
+                        .font(.system(size: 12))
+                        .foregroundStyle(selectionColor)
+                        .accessibilityHidden(true)
                     Text(session.sessionDetail)
                         .font(.system(size: 12, weight: active ? .semibold : .regular))
                         .lineLimit(1).truncationMode(.middle)
+                        .layoutPriority(1)
                     // The real connection target, so two panes of the same
                     // alias are still distinguishable at a glance.
                     Text(session.address)
@@ -226,11 +248,13 @@ private struct TerminalSplitPane: View {
                 }
                 .contentShape(Rectangle())
             }
-            .accessibilityLabel(active ? L("\(session.sessionDetail)，活动分屏") : L("聚焦 \(session.sessionDetail)"))
-            .accessibilityValue(session.status)
+            .accessibilityLabel(L("聚焦 \(session.sessionDetail)"))
+            .accessibilityValue([selection.detail, session.status, session.address, session.error]
+                .compactMap { $0 }.joined(separator: " · "))
             .accessibilityIdentifier("focus-pane-\(session.host)-\(session.number)")
             .accessibilityAddTraits(active ? [.isSelected] : [])
-            .help("\(session.address) · \(session.status)")
+            .help([selection.detail, session.sessionDetail, session.address, session.displayCwd, session.status]
+                .compactMap { $0 }.joined(separator: " · "))
             if let slot {
                 TerminalSlotMenu(tab: tab, slot: slot, workspace: workspace)
             }
@@ -258,18 +282,16 @@ private struct TerminalSplitPane: View {
                 layout.setPaneHeader(session.id, shown: false)
             }
             .help(L("收起此格标题（本次会话）"))
-            Button { workspace.requestClosePane(session) } label: {
-                Image(systemName: "xmark").frame(width: 18, height: 22).contentShape(Rectangle())
-            }
-                .accessibilityLabel(L("关闭分屏 \(session.title)"))
-                .accessibilityIdentifier("close-pane-\(session.host)-\(session.number)")
-                .help(L("关闭分屏"))
+            closeButton
         }
         .font(.system(size: 11))
         .buttonStyle(.plain).labelStyle(.iconOnly)
         .padding(.horizontal, 8)
         .frame(height: 26)
-        .background(active ? Color.accentColor.opacity(0.14) : Color(NSColor.windowBackgroundColor))
+        .background {
+            NativeAppColors.chrome
+            if active { selectionColor.opacity(selection == .receivingInput ? 0.14 : 0.07) }
+        }
     }
 
     private var status: some View {

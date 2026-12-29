@@ -244,7 +244,7 @@ struct TerminalPage: View {
                     if let selected {
                         Text(selected.address).monospaced().textSelection(.enabled).foregroundStyle(.secondary)
                     } else {
-                        Text(L("双击左侧主机，或搜索后按回车连接。")).foregroundStyle(.secondary)
+                        Text(L("搜索并选择主机，按回车连接。")).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -269,26 +269,30 @@ struct TerminalPage: View {
                         Button(L("打开终端"), systemImage: "terminal") { open(selected.name, false) }
                             .buttonStyle(.borderedProminent)
                             .accessibilityIdentifier("welcome-connect")
+                    }
+                    if selected == nil {
+                        welcomeSearchButton.buttonStyle(.borderedProminent)
                     } else {
-                        Button(L("搜索主机  ⌘F"), systemImage: "magnifyingglass", action: search)
-                            .buttonStyle(.borderedProminent)
-                        if presentation.showsCreate {
-                            Button(L("新增主机"), systemImage: "plus") { action = .create }
-                                .accessibilityIdentifier("welcome-create")
-                        }
+                        welcomeSearchButton.buttonStyle(.bordered)
+                    }
+                    if presentation.showsCreate {
+                        Button(L("新增主机"), systemImage: "plus") { action = .create }
+                            .accessibilityIdentifier("welcome-create")
                     }
                 }
-            }.controlSize(.large)
+            }.controlSize(density.controlSize)
             if case .hosts = state {
-                HStack(spacing: 18) {
-                    hint("⌘T", L("新建标签页"))
-                    hint("⌘1–9", L("切换标签页"))
-                }.padding(.top, 8)
+                hint("⌘F", L("搜索主机"))
             }
         }
         .multilineTextAlignment(.center)
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var welcomeSearchButton: some View {
+        Button(L("搜索主机"), systemImage: "magnifyingglass", action: search)
+            .accessibilityIdentifier("welcome-search-hosts")
     }
 
     private func standaloneQueueTarget(current: TerminalSession) -> (session: TerminalSession, task: TransferTask)? {
@@ -383,6 +387,7 @@ struct TerminalTabBar: View {
     let newTab: () -> Void
     @Environment(\.terminalTabBarInToolbar) private var inToolbar
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.controlActiveState) private var windowState
     @State private var renaming: TerminalTab?
     @State private var tabDrag = TerminalTabDrag()
     @State private var dropTarget: UUID?
@@ -395,18 +400,12 @@ struct TerminalTabBar: View {
             if inToolbar {
                 newTerminalMenu
                 tabScroll
-                    .frame(minWidth: 105)
+                    .frame(minWidth: TerminalTabStripSizing.minimumWidth)
                 tools
                     .fixedSize(horizontal: true, vertical: false)
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 3) {
-                        ForEach(workspace.tabs.tabs) { item in
-                            tab(item)
-                        }
-                    }
-                    tabScroll
-                }
+                tabScroll
+                    .frame(minWidth: TerminalTabStripSizing.minimumWidth)
                 newTerminalMenu
                     .padding(.bottom, 3)
                 Spacer(minLength: 6)
@@ -506,17 +505,29 @@ struct TerminalTabBar: View {
     }
 
     private var tabScroll: some View {
-        ScrollViewReader { reader in
-            ScrollView(.horizontal) {
-                HStack(spacing: 3) {
-                    ForEach(workspace.tabs.tabs) { item in
-                        tab(item).id(item.id)
+        let tabs = workspace.tabs.tabs
+        let sameNames = Dictionary(grouping: tabs, by: \.stripTitle)
+        return GeometryReader { geometry in
+            let width = TerminalTabStripSizing.width(available: geometry.size.width, count: tabs.count)
+            ScrollViewReader { reader in
+                ScrollView(.horizontal) {
+                    HStack(spacing: TerminalTabStripSizing.spacing) {
+                        ForEach(tabs) { item in
+                            tab(item, duplicateTitle: (sameNames[item.stripTitle]?.count ?? 0) > 1,
+                                compact: width < TerminalTabStripSizing.detailWidth)
+                                .frame(width: width)
+                                .id(item.id)
+                        }
                     }
+                    .frame(height: geometry.size.height, alignment: inToolbar ? .center : .bottom)
                 }
-            }
-            .scrollIndicators(.hidden)
-            .onChange(of: workspace.tabs.currentTab?.id, initial: true) { _, id in
-                if let id { reader.scrollTo(id, anchor: .center) }
+                .scrollIndicators(.hidden)
+                .onChange(of: workspace.tabs.currentTab?.id, initial: true) { _, id in
+                    if let id { reader.scrollTo(id, anchor: .center) }
+                }
+                .onChange(of: width) {
+                    if let id = workspace.tabs.currentTab?.id { reader.scrollTo(id, anchor: .center) }
+                }
             }
         }
     }
@@ -683,57 +694,60 @@ struct TerminalTabBar: View {
         .help(L("隐藏的终端"))
     }
 
-    private func tab(_ tab: TerminalTab) -> some View {
-        let active = workspace.tabs.currentTab === tab
-        let sessions = tab.sessions
-        let transferring = sessions.filter { $0.files.transferring }.count
-        let summary = [L("会话 \(tab.active.number)"), tab.active.status,
-                       tab.hasMultipleSlots ? L("\(tab.displayedPaneCount) 个分屏窗格") : nil,
-                       transferring > 0 ? L("\(transferring) 个文件传输") : nil,
-                       tab.hasUnreadOutput ? L("后台有新输出") : nil]
-            .compactMap { $0 }.joined(separator: " · ")
+    private func tab(_ tab: TerminalTab, duplicateTitle: Bool, compact: Bool) -> some View {
+        let selected = workspace.tabs.currentTab === tab
+        let state = TerminalTabPresentation(tab: tab)
+        let title = tab.stripTitle
+        let closeTitle = L("关闭 \(title)") + (duplicateTitle ? " (#\(tab.active.number))" : "")
+        let shape = UnevenRoundedRectangle(topLeadingRadius: 8, bottomLeadingRadius: inToolbar ? 8 : 0,
+                                          bottomTrailingRadius: inToolbar ? 8 : 0, topTrailingRadius: 8)
         return HStack(spacing: 4) {
             Button {
                 workspace.selectTab(tab)
             } label: {
-                HStack(spacing: 6) {
-                    if sessions.contains(where: \.isOpening) {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Circle()
-                            .fill(sessions.allSatisfy(\.isClosed) ? Color.secondary : (sessions.contains { $0.error != nil } ? .orange : .mint))
-                            .frame(width: 6, height: 6)
+                HStack(spacing: 4) {
+                    if let icon = state.connectionIcon {
+                        Image(systemName: icon)
+                            .font(.system(size: 12))
+                            .foregroundStyle(state.connection == .failed ? Color.orange : .secondary)
+                            .accessibilityHidden(true)
                     }
-                    Text(tab.stripTitle)
-                        .font(.system(size: density.fontSize, weight: active ? .semibold : .regular))
+                    if state.unread {
+                        Circle().fill(.blue).frame(width: 5, height: 5)
+                            .accessibilityHidden(true)
+                    }
+                    Text(title)
+                        .font(.system(size: density.fontSize, weight: selected ? .semibold : .regular))
                         .lineLimit(1).truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if duplicateTitle {
+                        Text("#\(tab.active.number)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
                     if tab.hasMultipleSlots {
                         HStack(spacing: 2) {
                             Image(systemName: "rectangle.split.2x1")
-                            Text(tab.displayedPaneCount.formatted()).monospacedDigit()
+                            if !compact { Text(tab.displayedPaneCount.formatted()).monospacedDigit() }
                         }
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    }
-                    if transferring > 0 {
-                        Image(systemName: "arrow.up.arrow.down").font(.caption2)
-                            .accessibilityLabel(L("\(transferring) 个文件传输"))
-                    }
-                    if tab.hasUnreadOutput {
-                        Image(systemName: "circle.fill").font(.system(size: 5)).foregroundStyle(.blue)
-                            .accessibilityLabel(L("后台有新输出"))
+                        .fixedSize()
+                        .accessibilityHidden(true)
                     }
                 }
-                .frame(minWidth: 66, maxWidth: 168, minHeight: density.tabHeight - 6, alignment: .leading)
+                .frame(height: density.tabHeight - 6)
                 .contentShape(Rectangle())
             }
-            .foregroundStyle(inToolbar ? (active ? Color.primary : .secondary)
+            .buttonStyle(.plain)
+            .foregroundStyle(inToolbar ? (selected ? Color.primary : .secondary)
                              : NativeAppColors.color(\.sidebarText,
-                                                     fallback: active ? Color.white : Color.white.opacity(0.78)))
-            .accessibilityLabel(tab.stripTitle)
-            .accessibilityValue(summary)
+                                                     fallback: selected ? Color.white : Color.white.opacity(0.78)))
+            .accessibilityLabel(title)
+            .accessibilityValue(state.summary)
             .accessibilityIdentifier("tab-\(tab.originHost)-\(tab.originNumber)")
-            .accessibilityAddTraits(active ? [.isSelected] : [])
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
             .accessibilityActions { tabMoveActions(for: tab, showUnavailable: false) }
             .overlay {
                 TabPointerArea(tabID: tab.id, strip: tabDrag, instance: workspace.instanceToken,
@@ -744,30 +758,23 @@ struct TerminalTabBar: View {
                 })
                 .accessibilityHidden(true)
             }
-            Button {
+            TerminalChromeCloseButton(title: closeTitle,
+                                      identifier: selected ? "close-terminal" : "close-tab-\(tab.id)") {
                 workspace.requestCloseTab(tab)
-            } label: {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .medium))
-                    .frame(width: 19, height: 22).contentShape(Rectangle())
             }
-            .foregroundStyle(.secondary)
-            .accessibilityLabel(L("关闭 \(tab.stripTitle)"))
-            .accessibilityIdentifier(active ? "close-terminal" : "close-tab-\(tab.id)")
-            .help(L("关闭 \(tab.stripTitle)"))
         }
-        .padding(.leading, 10).padding(.trailing, 4)
-        .background(tabBackground(active: active),
-                    in: UnevenRoundedRectangle(topLeadingRadius: 8, bottomLeadingRadius: inToolbar ? 8 : 0,
-                                               bottomTrailingRadius: inToolbar ? 8 : 0, topTrailingRadius: 8))
+        .padding(.leading, 8).padding(.trailing, 4)
+        .background(tabBackground(selected: selected), in: shape)
         .overlay(alignment: .top) {
-            if dropTarget == tab.id || active {
-                Capsule().fill(NativeAppColors.sidebarAccent)
-                    .frame(height: dropTarget == tab.id ? 3 : 2).padding(.horizontal, 10)
+            if dropTarget == tab.id || selected {
+                Capsule().fill(windowState == .key || dropTarget == tab.id ? NativeAppColors.sidebarAccent : .secondary)
+                    .frame(height: dropTarget == tab.id ? 3 : 2).padding(.horizontal, 8)
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
         }
         .contentShape(Rectangle())
-        .help("\(tab.address) · \(summary)")
+        .help("\(title) · \(state.summary)")
         .contextMenu {
             if workspace.hosts.contains(where: tab.active.matches) {
                 Button(L("为 \(tab.active.host) 新建标签页")) { workspace.openTerminal(for: tab.active.host, newTab: true) }
@@ -779,12 +786,13 @@ struct TerminalTabBar: View {
         }
     }
 
-    private func tabBackground(active: Bool) -> Color {
+    private func tabBackground(selected: Bool) -> Color {
+        if selected && windowState != .key { return .primary.opacity(0.10) }
         if inToolbar {
-            return active ? NativeAppColors.selected(fallback: .accentColor.opacity(0.15)) : .primary.opacity(0.055)
+            return selected ? NativeAppColors.selected(fallback: .accentColor.opacity(0.15)) : .primary.opacity(0.055)
         }
-        return active ? NativeAppColors.color(\.selection, fallback: Color(red: 0.055, green: 0.067, blue: 0.086))
-                      : Color.white.opacity(0.055)
+        return selected ? NativeAppColors.color(\.selection, fallback: Color(red: 0.055, green: 0.067, blue: 0.086))
+                        : Color.white.opacity(0.055)
     }
 
     private func cancelTabDrag() {
