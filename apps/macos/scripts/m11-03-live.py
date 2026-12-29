@@ -192,6 +192,21 @@ def verify_activity(root, installed, common, candidate_args, profile, env):
             assert report["daemon"]["activity"]["forwards"] == 1, report
             assert report["daemon"]["activity"]["ssh_tasks"] is None, report
 
+            active["/health"]["capabilities"] = ["sessions.usage"]
+            active["/sessions/usage"] = {"sessions": [
+                {"id": "pty", "kind": "agent"},
+                {"id": "local", "kind": "terminal", "pending": True},
+                {"id": "ssh", "kind": "terminal"},
+                {"id": "file", "kind": "agent", "source": "native-file-browser"},
+            ]}
+            response_file.write_text(json.dumps(active))
+            report = invoke("preflight", fixture_args, candidate_args, env, reason="active pty_sessions: 3")
+            assert report["daemon"]["activity"]["ssh_connections"] == 2, report
+            active["/sessions/usage"] = {"sessions": [{}]}
+            response_file.write_text(json.dumps(active))
+            invoke("preflight", fixture_args, candidate_args, env, reason="unknown pty_sessions")
+            print("PASS terminal and file WebSockets counted without duplicating agent sessions", flush=True)
+
             pid_file.unlink()
             invoke("preflight", fixture_args, candidate_args, env, reason="occupied without a matching profile PID")
     response_file.unlink()

@@ -23,7 +23,7 @@ release=(--app "$candidate" --version "$version" --build "$build")
 "$python" "$upgrade" preflight "${common[@]}" "${release[@]}"
 ```
 
-预检只收集证据，退出 `0` 代表离线操作条件通过，退出 `1` 时查看 JSON `blockers`。`daemon` 提供 PID、启动时间、二进制映射的路径和 inode、监听与 `/health` 信息，以及 PTY、常驻、SSH 连接、任务、审批、传输、转发、剧本计数。`null` 表示相应活动无法确认。旧 daemon 缺少 `instance_id` 时仍报告可读取的证据，状态保持 `unverified`。预检的在线报告是瞬时观察，停机或替换前须安排停止接收新工作。
+预检只收集证据，退出 `0` 代表离线操作条件通过，退出 `1` 时查看 JSON `blockers`。`daemon` 提供 PID、启动时间、二进制映射的路径和 inode、监听与 `/health` 信息，以及 PTY、常驻、SSH 连接、任务、审批、传输、转发、剧本计数。`null` 表示相应活动无法确认。服务声明 `sessions.usage` 时，预检会按 ID 合并常规会话、交互终端和等待启动的会话，独立文件连接计入 SSH 连接。旧 daemon 缺少 `instance_id` 时仍报告可读取的证据，状态保持 `unverified`。预检的在线报告是瞬时观察，停机或替换前须安排停止接收新工作。
 
 使用应用自身退出流程及已有 daemon 停止流程。退出后重新预检，随后备份和替换。
 
