@@ -43,6 +43,16 @@ enum SettingsSearchTarget: String, CaseIterable, Hashable, Sendable {
         }
     }
 
+    var requiredCapability: AgentCapability? {
+        switch self {
+        case .webdav: .webdavSync
+        case .mcp: .mcp
+        case .cli: .cliPath
+        case .skills: .skills
+        default: nil
+        }
+    }
+
     // Keep both languages searchable regardless of the current UI language.
     var keywords: String {
         switch self {
@@ -69,12 +79,13 @@ struct SettingsSearchResult: Identifiable, Equatable {
     var id: String { target?.rawValue ?? "section-\(section.rawValue)" }
 
     static func matches(_ query: String, in sections: [SettingsSection],
+                        targetAvailable: (SettingsSearchTarget) -> Bool = { _ in true },
                         sectionTitles: (SettingsSection) -> [String]) -> [Self] {
         let words = query.split(whereSeparator: \.isWhitespace)
         guard !words.isEmpty else { return [] }
 
         let controls = SettingsSearchTarget.allCases.compactMap { target in
-            sections.contains(target.section) && matches(words, in: target.keywords)
+            sections.contains(target.section) && targetAvailable(target) && matches(words, in: target.keywords)
                 ? Self(section: target.section, target: target) : nil
         }
         let pages = sections.compactMap { section -> Self? in
@@ -89,6 +100,31 @@ struct SettingsSearchResult: Identifiable, Equatable {
         words.allSatisfy {
             text.range(of: String($0), options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]) != nil
         }
+    }
+}
+
+struct SettingsSearchSelection {
+    private(set) var id: SettingsSearchResult.ID?
+
+    func selected(in results: [SettingsSearchResult], requestedID: SettingsSearchResult.ID? = nil) -> SettingsSearchResult? {
+        let selection = requestedID ?? id
+        return results.first { $0.id == selection }
+    }
+
+    mutating func reconcile(with results: [SettingsSearchResult]) {
+        if selected(in: results) == nil { id = results.first?.id }
+    }
+
+    mutating func move(_ offset: Int, in results: [SettingsSearchResult]) {
+        guard !results.isEmpty else {
+            id = nil
+            return
+        }
+        guard let index = results.firstIndex(where: { $0.id == id }) else {
+            id = results.first?.id
+            return
+        }
+        id = results[min(max(index + offset, 0), results.count - 1)].id
     }
 }
 
