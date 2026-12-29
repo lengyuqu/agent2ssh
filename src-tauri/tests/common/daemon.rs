@@ -46,7 +46,17 @@ impl TestDaemon {
     }
 
     pub fn start_with_reuse(label: &str, environments: Option<&str>, reuse: bool) -> Self {
-        let _ = label;
+        Self::start_configured(label, environments, reuse, |_, _| {})
+    }
+
+    /// Let a fixture isolate the child's home and shell without touching
+    /// process-global environment variables in the test runner.
+    pub fn start_configured(
+        _label: &str,
+        environments: Option<&str>,
+        reuse: bool,
+        configure: impl Fn(&mut Command, &std::path::Path),
+    ) -> Self {
         #[cfg(target_os = "macos")]
         let root = PathBuf::from("/tmp");
         #[cfg(not(target_os = "macos"))]
@@ -71,7 +81,7 @@ impl TestDaemon {
         }
 
         let addr = free_loopback_addr();
-        let child = Self::spawn_with_reuse(&dir, &addr, reuse);
+        let child = Self::spawn_with_reuse(&dir, &addr, reuse, &configure);
         let mut daemon = Self {
             child,
             dir,
@@ -83,7 +93,8 @@ impl TestDaemon {
                 Ok(()) => return daemon,
                 Err((true, _)) if attempt < 4 => {
                     daemon.addr = free_loopback_addr();
-                    daemon.child = Self::spawn_with_reuse(&daemon.dir, &daemon.addr, reuse);
+                    daemon.child =
+                        Self::spawn_with_reuse(&daemon.dir, &daemon.addr, reuse, &configure);
                 }
                 Err((_, detail)) => panic!("{detail}"),
             }
@@ -92,13 +103,19 @@ impl TestDaemon {
     }
 
     pub fn spawn(dir: &std::path::Path, addr: &str) -> Child {
-        Self::spawn_with_reuse(dir, addr, true)
+        Self::spawn_with_reuse(dir, addr, true, |_, _| {})
     }
 
-    fn spawn_with_reuse(dir: &std::path::Path, addr: &str, reuse: bool) -> Child {
+    fn spawn_with_reuse(
+        dir: &std::path::Path,
+        addr: &str,
+        reuse: bool,
+        configure: impl Fn(&mut Command, &std::path::Path),
+    ) -> Child {
         let stderr =
             std::fs::File::create(dir.join("daemon.stderr")).expect("create daemon stderr");
         let mut command = Command::new(env!("CARGO_BIN_EXE_agent2ssh-daemon"));
+        configure(&mut command, dir);
         command.env_remove("AGENT2SSH_AUTO_REUSE");
         if !reuse {
             command.env("AGENT2SSH_AUTO_REUSE", "0");

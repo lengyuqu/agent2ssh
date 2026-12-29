@@ -1,11 +1,77 @@
 //! Byte-preserving PTY input and the separate text projection used for approval.
-//! Only the original WebSocket bytes go to SSH. Interpreting CR and LF even
+//! Only the original WebSocket bytes go to the PTY. Interpreting CR and LF even
 //! inside a paste preserves the existing line-by-line approval policy.
 
 use regex::bytes::Regex;
 use std::collections::VecDeque;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+
+use agent2ssh::ws_drain::ShutdownToken;
+use axum::extract::ws::{Message, WebSocket};
+use futures_util::{stream::SplitStream, StreamExt};
+
+/// A local shell belongs to its socket. While a prompt is open, remember
+/// subsequent frames in arrival order but notice a close immediately so a
+/// late approval cannot write into an abandoned terminal. Limit lookahead
+/// and let WebSocket backpressure take over when a client floods the queue.
+pub(super) struct SocketInput {
+    stream: SplitStream<WebSocket>,
+    pending: VecDeque<Message>,
+}
+
+impl SocketInput {
+    pub(super) fn new(stream: SplitStream<WebSocket>) -> Self {
+        Self {
+            stream,
+            pending: VecDeque::new(),
+        }
+    }
+
+    pub(super) async fn next(&mut self) -> Option<Result<Message, axum::Error>> {
+        if let Some(frame) = self.pending.pop_front() {
+            return Some(Ok(frame));
+        }
+        self.stream.next().await
+    }
+
+    pub(super) async fn while_connected<F: std::future::Future>(
+        &mut self,
+        authorization: F,
+        cancel: Option<ShutdownToken>,
+    ) -> Option<F::Output> {
+        let Some(cancel) = cancel else {
+            return Some(authorization.await);
+        };
+        let size = |frame: &Message| match frame {
+            Message::Text(s) => s.len(),
+            Message::Binary(b) | Message::Ping(b) | Message::Pong(b) => b.len(),
+            Message::Close(_) => 0,
+        };
+        let mut bytes: usize = self.pending.iter().map(size).sum();
+        tokio::pin!(authorization);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut authorization => return Some(result),
+                incoming = self.stream.next(), if self.pending.len() < 128 && bytes < 1024 * 1024 => {
+                    match incoming {
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => {
+                            cancel.cancel().await;
+                            // Let request_and_wait_for_approval resolve its own card.
+                            let _ = authorization.await;
+                            return None;
+                        }
+                        Some(Ok(message)) => {
+                            bytes += size(&message);
+                            self.pending.push_back(message);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 const ESC: u8 = 0x1b;
 const MAX_CSI: usize = 64;
