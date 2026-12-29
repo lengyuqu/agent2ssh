@@ -65,14 +65,23 @@ impl Rig {
     }
 
     fn open(&self, path: &str, instance: Option<&str>, route: Option<&str>) -> Result<Socket, u16> {
+        self.open_with_token(path, instance, route, Some(&self.daemon.token))
+    }
+
+    fn open_with_token(
+        &self,
+        path: &str,
+        instance: Option<&str>,
+        route: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<Socket, u16> {
         let mut request = format!("ws://{}{path}", self.daemon.addr)
             .into_client_request()
             .unwrap();
         let headers = request.headers_mut();
-        headers.insert(
-            "authorization",
-            format!("Bearer {}", self.daemon.token).parse().unwrap(),
-        );
+        if let Some(token) = token {
+            headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        }
         if let Some(id) = instance {
             headers.insert(INSTANCE, id.parse().unwrap());
         }
@@ -209,9 +218,52 @@ fn send(socket: &mut Socket, command: &str) {
 }
 
 #[test]
-fn only_the_default_local_shell_on_the_expected_instance_can_be_opened() {
+fn local_terminals_require_a_supported_target_and_bound_admin() {
     let rig = Rig::new();
-    for host in ["Local", "local:vs", "local:docker:demo", "web"] {
+    let instance = Some(rig.instance.as_str());
+    let query_token = format!("{LOCAL}&token={}", rig.daemon.token);
+    assert_eq!(
+        rig.open_with_token(&query_token, instance, None, None)
+            .unwrap_err(),
+        401
+    );
+    fs::write(
+        rig.daemon.dir.join("daemon_tokens.toml"),
+        r#"
+[[tokens]]
+name = "limited"
+token = "scoped-token"
+[tokens.scope]
+allowed_hosts = ["local", "local:zsh"]
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        rig.open_with_token(LOCAL, instance, None, Some("scoped-token"))
+            .unwrap_err(),
+        403
+    );
+    if !cfg!(target_os = "macos") {
+        assert_eq!(
+            rig.open("/local-terminal?host=local%3Azsh", instance, None)
+                .unwrap_err(),
+            400
+        );
+    }
+    for host in [
+        "Local",
+        "local:vs",
+        "local:docker:demo",
+        "web",
+        "",
+        "local:",
+        "local:unknown",
+        "local:Zsh",
+        "local:wsl:Ubuntu",
+        "local%253Azsh",
+        "local&argv=sh",
+        "local&host=local",
+    ] {
         assert_eq!(
             rig.open(
                 &format!("/local-terminal?host={host}"),
