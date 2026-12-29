@@ -1121,6 +1121,56 @@ mod interactive {
 
     #[test]
     #[serial_test::serial]
+    fn duplicate_keeps_the_first_valid_plan_and_lists_the_other_as_disabled() {
+        let env = IsolatedEnv::new("terminal-duplicate");
+        define_environments(
+            &env,
+            r#"
+            [[environment]]
+            id = "project"
+            base = "sh"
+            [environment.env]
+            SOURCE = "first"
+            [[environment]]
+            id = "project"
+            base = "bash"
+            [environment.env]
+            SOURCE = "second"
+            "#,
+        );
+        let entries = listing();
+        let rows: Vec<_> = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["id"] == "local:project")
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["terminal_available"], true);
+        assert_eq!(rows[0]["available"], true);
+        assert_eq!(rows[1]["terminal_available"], false);
+        assert_eq!(rows[1]["available"], false);
+        assert!(rows[1]["problem"].as_str().unwrap().contains("duplicate"));
+        let plan = resolve_interactive_plan("local:project").unwrap();
+        assert_eq!(plan.shell, "sh");
+        assert_eq!(plan.env, [("SOURCE".to_string(), "first".to_string())]);
+
+        define_environments(
+            &env,
+            r#"[[environment]]
+id = "project"
+base = "sh"
+[[environment]]
+id = "project"
+cwd = "relative"
+"#,
+        );
+        assert!(resolve_interactive_plan("local:project").is_err());
+        assert_eq!(row(&listing(), "local:project")["available"], false);
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn exact_platform_targets_and_default_override() {
         let env = IsolatedEnv::new("terminal-ids");
         let default = resolve_interactive_plan("local").unwrap();

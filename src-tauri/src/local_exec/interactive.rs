@@ -46,7 +46,7 @@ pub(crate) fn interactive_plan(
             .ok_or_else(|| anyhow!("expected local or local:<environment> without arguments"))?;
         if LocalEnvironment::SELECTABLE_IDS.contains(&id) {
             (super::environment_for_host(host)?.environment, None)
-        } else if let Some(reason) = registry.rejection(id) {
+        } else if let Some(reason) = registry.blocking_rejection(id) {
             bail!("environment '{id}' was rejected: {reason}");
         } else if let Some(entry) = registry.get(id) {
             if entry.base != LocalEnvironment::Default

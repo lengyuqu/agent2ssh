@@ -133,6 +133,9 @@ pub struct RejectedEnvironment {
     pub description: Option<String>,
     pub env_count: usize,
     pub reason: String,
+    // A later, otherwise valid duplicate is a listing diagnostic. It does
+    // not invalidate the first definition that the registry retained.
+    duplicate: bool,
 }
 
 /// Everything loaded from `environments.toml`.
@@ -185,6 +188,7 @@ impl EnvironmentRegistry {
                     description,
                     env_count,
                     reason,
+                    duplicate: false,
                 }),
                 Ok(environment) if !seen.insert(environment.id.clone()) => {
                     registry.rejected.push(RejectedEnvironment {
@@ -193,6 +197,7 @@ impl EnvironmentRegistry {
                         description,
                         env_count,
                         reason: "duplicate id (the first definition is kept)".to_string(),
+                        duplicate: true,
                     });
                 }
                 Ok(environment) => registry.environments.push(environment),
@@ -216,6 +221,15 @@ impl EnvironmentRegistry {
             .iter()
             .find(|rejected| rejected.id == id)
             .map(|rejected| rejected.reason.as_str())
+    }
+
+    /// Keep invalid definitions blocked, including a malformed second entry
+    /// with the same name. Only a duplicate of a validated row is harmless.
+    pub(crate) fn blocking_rejection(&self, id: &str) -> Option<&str> {
+        self.rejected
+            .iter()
+            .find(|row| row.id == id && !row.duplicate)
+            .map(|row| row.reason.as_str())
     }
 
     /// Every rejected definition, for the daemon listing that shows invalid

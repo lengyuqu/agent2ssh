@@ -1009,7 +1009,7 @@ pub(crate) fn resolve_registered_plan(
         .strip_prefix(crate::types::LOCAL_ENV_PREFIX)
         .map(|rest| rest.split_once(':').map_or(rest, |(kind, _)| kind));
     if let Some(kind) = kind.filter(|kind| !local_environments::is_reserved_id(kind)) {
-        if let Some(reason) = registry.rejection(kind) {
+        if let Some(reason) = registry.blocking_rejection(kind) {
             return Err(anyhow!(
                 "environment '{kind}' is defined in {ENVIRONMENTS_FILE} but was rejected: {reason}"
             ));
