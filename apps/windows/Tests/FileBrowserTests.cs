@@ -10,11 +10,87 @@ internal static class FileBrowserTests
 {
     internal static void Verify()
     {
+        LocalShellFiles();
+        LocalDirectoryReports();
         SortAndSelection();
         FrozenDrag();
         PreviewSyntaxAndCopy();
         PreviewSearch();
         Console.WriteLine("PASS file browser sorting, selection, drag binding and read-only preview syntax");
+    }
+
+    private static void LocalShellFiles()
+    {
+        Check(FilePanelLayout.Browsers(true, false, true, true) == (true, false, false, false) &&
+            FilePanelLayout.Browsers(true, false, false, false) == (true, false, false, false), "shell starts local only");
+        Check(FilePanelLayout.Browsers(true, true, false, false) == (true, false, true, false) &&
+            FilePanelLayout.Browsers(true, true, true, true) == (false, false, true, true) &&
+            FilePanelLayout.Browsers(true, true, true, false) == (true, false, false, true), "peer split and narrow switch");
+        Check(FilePanelLayout.Browsers(false, false, false, false) == (true, true, false, false) &&
+            FilePanelLayout.Browsers(false, false, true, true) == (false, true, false, true), "SSH layout preserved");
+        var root = Directory.CreateTempSubdirectory("a2s-w3-");
+        try
+        {
+            var first = new TerminalFileWorkspace();
+            var second = new TerminalFileWorkspace();
+            string folder = WindowsTerminalFiles.Join(false, root.FullName, "中文 空格");
+            WindowsTerminalFiles.Change(new("mkdir", folder));
+            string path = Path.Combine(folder, "hello.txt");
+            File.WriteAllText(path, "first");
+            var browser = first.Local;
+            browser.SetListing(WindowsTerminalFiles.List(root.FullName), false);
+            browser.SetListing(WindowsTerminalFiles.List(folder), false);
+            Check(browser.Settled && browser.BackPath == root.FullName && browser.ListingRevision == 2, "confirmed history");
+            var file = browser.Entries.Single();
+            browser.ChangeSelection([], [file]);
+            long selected = browser.SelectionRevision;
+            browser.ChangeSelection([file], []);
+            browser.ChangeSelection([], [file]);
+            Check(browser.SelectionRevision > selected && browser.Selection.SetEquals(["hello.txt"]), "selection change and restore");
+            var data = IndependentLocalEditor.Read(path, file);
+            var replacement = new IndependentEditorContent("第二版"u8.ToArray());
+            IndependentLocalEditor.Write(path, data, replacement, () => { }, () => { });
+            Check(File.ReadAllText(path) == "第二版", "local edit on real file");
+            string missing = Path.Combine(folder, "missing");
+            browser.SetDraft(missing);
+            try { browser.SetListing(WindowsTerminalFiles.List(missing), false); }
+            catch (DirectoryNotFoundException ex) { browser.Error = ex.Message; }
+            Check(!browser.Settled && browser.Path == folder && browser.BackPath == folder &&
+                browser.Selection.Contains(file.Name) && browser.ListingRevision == 2, "failed listing does not overwrite the original");
+            browser.SetListing(WindowsTerminalFiles.List(folder), false, goingBack: true);
+            Check(browser.Settled && browser.BackPath == root.FullName, "discard failed draft before consuming history");
+            browser.SetListing(WindowsTerminalFiles.List(root.FullName), false, goingBack: true);
+            Check(browser.Settled && browser.BackPath == null && browser.Selection.Count == 0, "back consumes one confirmed location");
+            Check(!first.Remote.HasListing && !second.Local.HasListing && second.Local.Selection.Count == 0, "no attachment or shared local state");
+            File.Delete(path);
+            WindowsTerminalFiles.Change(new("remove", folder, Directory: true));
+            Check(!Directory.Exists(folder), "local directory removal");
+        }
+        finally { root.Delete(true); }
+    }
+
+    private static void LocalDirectoryReports()
+    {
+        using var vt = new VtSession(80, 24);
+        string? Report(string hint, string shell = "pwsh.exe")
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes("\x1b]7;" + hint + "\a");
+            vt.Feed(bytes.AsSpan(0, 5));
+            vt.Feed(bytes.AsSpan(5));
+            Check(vt.WorkingDirectory() == hint, "Ghostty must preserve the original report including authority");
+            return WindowsTerminalFiles.LocalShellDirectory(shell, vt.WorkingDirectory());
+        }
+        Check(Report("file:///C:/Dev%20Shell") == @"C:\Dev Shell" &&
+            Report("file://localhost/D:/项目/%2520") == @"D:\项目\%20" &&
+            Report($"file://{Environment.MachineName}/C:/本机") == @"C:\本机" &&
+            Report(@"C:\plain", "cmd.exe") == @"C:\plain", "native reports use only local absolute drives, decoded once");
+        foreach (var invalid in new[] { "file://foreign.invalid/C:/foreign", "file://user@localhost/C:/x",
+            "file:///C:/x?query", "file:///C:/x#fragment", @"\\server\share", "file:///mnt/c/root",
+            "/c/root", "C:relative", "file:///C:/%00", "file:///C:/nested:drive" })
+            Check(Report(invalid) == null, $"reject ambiguous directory {invalid}");
+        foreach (var shell in new[] { "wsl.exe", "bash.exe", "git-bash.exe", "unknown" })
+            Check(Report("file:///C:/might-not-be-local", shell) == null, $"unconfirmed path space {shell}");
+        Console.WriteLine("PASS W3 local Shell files: real edit, history, isolation, peer layout and Ghostty OSC 7 origin");
     }
 
     private static void SortAndSelection()

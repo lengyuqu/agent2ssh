@@ -44,7 +44,7 @@ public sealed partial class MainWindow
 
     private async void ToggleFiles(object sender, RoutedEventArgs e)
     {
-        if (currentPane is not { IsShell: false } pane || remotePage) return;
+        if (currentPane is not { } pane || remotePage) return;
         if (pane.RegisteredTarget is { } registered)
         {
             try
@@ -84,12 +84,13 @@ public sealed partial class MainWindow
         if (closed) return;
         int transfers = Panes.Count(tab => tab.Files.Transfer != null);
         PaintWorkspaceTransfers();
-        FilesToggle.IsEnabled = !remotePage && currentPane is { IsShell: false } active && (active.IsLocal || active.CanReturn);
+        FilesToggle.IsEnabled = !remotePage && currentPane is { } active && (active.IsLocal || active.CanReturn);
         FilesToggle.Content = currentPane is { IsLocal: false } ? "登记服务文件" :
             transfers == 0 ? "文件" : $"文件 ({transfers})";
-        if (currentPane is not { IsLocal: true, Host: not null } tab || remotePage || !filesShown)
+        if (currentPane is not { IsLocal: true } tab || remotePage || !filesShown)
         {
             FilesPanel.Visibility = Visibility.Collapsed;
+            TerminalFilesViewHost.ShowEndpoint(false, false);
             if (paintedFileTab != null)
             {
                 filePanelRevision++;
@@ -114,14 +115,16 @@ public sealed partial class MainWindow
     private bool FilesVisible(TerminalPane tab) =>
         !closed && !remotePage && filesShown && currentPane == tab && FilesPanel.Visibility == Visibility.Visible;
 
-    private async Task ReadFiles(TerminalPane tab, TerminalFileBrowser browser, string path, string? reveal = null)
+    private async Task ReadFiles(TerminalPane tab, TerminalFileBrowser browser, string path, string? reveal = null,
+        bool goingBack = false, bool terminalDirectory = false)
     {
         var api = browser.Remote ? FileApi(tab) : null;
         if (tab.Files.Closed || (browser.Remote && api == null)) return;
         browser.Reading?.Cancel();
         using var reader = new CancellationTokenSource();
         browser.Reading = reader;
-        if (reveal == null) browser.SetDraft(path);
+        if (reveal == null && !terminalDirectory) browser.SetDraft(path);
+        if (tab.IsShell && !tab.Files.Working) tab.Files.Status = null;
         long draftRevision = browser.Revision;
         long panelRevision = filePanelRevision;
         bool RevealCurrent() => FilesVisible(tab) && panelRevision == filePanelRevision && browser.Revision == draftRevision;
@@ -132,7 +135,12 @@ public sealed partial class MainWindow
             var listing = await ListFiles(browser.Remote, path, api, reader.Token);
             if (reader.IsCancellationRequested || tab.Files.Closed) return;
             if (reveal != null && !RevealCurrent()) return;
-            browser.SetListing(listing, preserveDraft: browser.Revision != draftRevision);
+            if (terminalDirectory && (!RevealCurrent() || LocalDirectoryHint(tab) != path))
+            {
+                tab.Files.Status = "终端目录或窗格已变化，保留原目录。";
+                return;
+            }
+            browser.SetListing(listing, preserveDraft: browser.Revision != draftRevision, goingBack);
             if (reveal != null)
             {
                 if (browser.Entries.FirstOrDefault(entry => entry.Name == reveal) is { } entry)
@@ -146,7 +154,12 @@ public sealed partial class MainWindow
             }
         }
         catch (Exception) when (reader.IsCancellationRequested || (reveal != null && !RevealCurrent())) { }
-        catch (Exception ex) { browser.Error = ex.Message; }
+        catch (Exception ex)
+        {
+            if (terminalDirectory)
+                tab.Files.Status = $"无法定位到 {path}，保留原目录 · {ex.Message}";
+            else browser.Error = ex.Message;
+        }
         finally
         {
             if (browser.Reading == reader)
@@ -181,7 +194,7 @@ public sealed partial class MainWindow
         paintingFiles = true;
         try
         {
-            FileTarget.Text = $"文件 · {tab.Label} · {tab.Address}";
+            FileTarget.Text = tab.IsShell ? $"本机文件 · {tab.Label}" : $"文件 · {tab.Label} · {tab.Address}";
             ToolTipService.SetToolTip(FileTarget, FileTarget.Text);
             TerminalFilesViewHost.PaintLayoutSummary(FileTarget.Text, files.Local, files.Remote);
             FileFilter.Text = files.Filter;
@@ -252,7 +265,7 @@ public sealed partial class MainWindow
         bool canVerify = task != null && task.CanVerify && !files.Working;
         FileVerify.Visibility = canVerify ? Visibility.Visible : Visibility.Collapsed;
         InsertRemotePath.IsEnabled = connected && files.Remote.Settled && remoteCount == 1;
-        SharedFilesButton.IsEnabled = !files.Working && client != null &&
+        SharedFilesButton.IsEnabled = !tab.IsShell && !files.Working && client != null &&
             (client.Supports("sftp.batch") || client.Supports("sftp.managed_transfers"));
         // Parallel mode and cross-host copy are offered only while the daemon declares the
         // matching managed capability; an older daemon leaves them disabled with a reason.
@@ -281,8 +294,9 @@ public sealed partial class MainWindow
             FileLocalList.SelectedItem is TerminalFileEntry { Regular: true };
         PreviewRemoteFile.IsEnabled = previewable || localPreviewable;
         UpdateTerminalDirectoryButton();
-        FileStatus.Text = fileDragHint ?? files.Status ?? files.Remote.Error ?? files.Local.Error ??
-            (!tab.Source.Supports("sftp.terminal") ? "当前 daemon 未声明终端 SFTP 能力" :
+        FileStatus.Text = fileDragHint ?? files.Status ?? files.Local.Error ?? files.Remote.Error ??
+            (tab.IsShell ? files.Local.Reading != null ? "正在读取本机目录…" : "" :
+                !tab.Source.Supports("sftp.terminal") ? "当前 daemon 未声明终端 SFTP 能力" :
                 !connected ? "等待 SSH 终端连接" :
                 files.Local.Reading != null || files.Remote.Reading != null ? "正在读取目录…" :
                 !parallelCapable && client != null ? "当前 daemon 未声明 sftp.managed_transfers（并行传输不可用）" : "");
@@ -291,6 +305,17 @@ public sealed partial class MainWindow
         PaintFileBatchStrip(tab);
         PaintFileQueue(tab);
         UpdateAdvancedSftp(tab);
+        bool hasPeer = false;
+        if (tab.IsShell)
+        {
+            var view = TerminalFilesViewHost;
+            view.FileLocalBack.IsEnabled = files.Local.Reading == null && !files.Working && files.Local.BackPath != null;
+            view.FileLocalRefresh.IsEnabled = !files.Working && files.Local.Reading == null;
+            view.FileLocalEdit.IsEnabled = local && localPreviewable;
+            PaintLocalShellPeer(tab, view.LocalShellPeerPicker, view.LocalShellPeerBody, ref hasPeer,
+                files.Local.SelectionRevision, files.Local.ListingRevision);
+        }
+        TerminalFilesViewHost.ShowEndpoint(tab.IsShell, hasPeer);
     }
 
     private static string FilePathHelp(TerminalFileBrowser browser) => browser.Settled
@@ -387,11 +412,30 @@ public sealed partial class MainWindow
         }
     }
 
+    private string? LocalDirectoryHint(TerminalPane tab) =>
+        tab is { IsLocal: true, IsShell: true, Session.Writable: true } &&
+        tab.Source == client && tab.Session.Instance is Guid instance && instance == tab.Source.DiscoveryInstanceId
+            ? WindowsTerminalFiles.LocalShellDirectory(tab.Session.Shell, tab.Session.Vt.WorkingDirectory())
+            : null;
+
     private void UpdateTerminalDirectoryButton()
     {
         if (currentPane is { } tab && FilesVisible(tab))
+        {
+            if (tab.IsShell)
+            {
+                var button = TerminalFilesViewHost.FileLocalTerminalDirectory;
+                string? path = LocalDirectoryHint(tab);
+                string help = path == null ? "没有可用的本机 Windows 目录报告，仍可手动浏览。" :
+                    $"定位到终端目录 · {path}";
+                button.IsEnabled = path != null && !tab.Files.Working && tab.Files.Local.Reading == null;
+                ToolTipService.SetToolTip(button, help);
+                AutomationProperties.SetHelpText(button, help);
+                return;
+            }
             FileTerminalDirectory.IsEnabled = FileApi(tab) != null &&
                 WindowsTerminalFiles.ShellDirectory(tab.Session.Vt.WorkingDirectory()) != null;
+        }
     }
 
     // TextChanged is queued. A listing completion may repaint the old draft before
@@ -457,10 +501,13 @@ public sealed partial class MainWindow
     internal async void BrowseLocalFiles(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } tab) return;
+        var panel = filePanelRevision;
+        var revision = tab.Files.Local.Revision;
         try
         {
             var picker = new FolderPicker(AppWindow.Id);
-            if (await picker.PickSingleFolderAsync() is { } result)
+            if (await picker.PickSingleFolderAsync() is { } result &&
+                FilesVisible(tab) && panel == filePanelRevision && revision == tab.Files.Local.Revision)
                 await ReadFiles(tab, tab.Files.Local, result.Path);
         }
         catch (Exception ex) { ReportFileStatus(tab, ex.Message); }
@@ -468,14 +515,69 @@ public sealed partial class MainWindow
 
     internal void OpenTerminalDirectory(object sender, RoutedEventArgs e)
     {
+        if (currentPane is { IsShell: true } shell)
+        {
+            if (FilesVisible(shell) && LocalDirectoryHint(shell) is { } hint)
+                _ = ReadFiles(shell, shell.Files.Local, hint, terminalDirectory: true);
+            return;
+        }
         if (currentPane is { } tab && FileApi(tab) != null &&
             WindowsTerminalFiles.ShellDirectory(tab.Session.Vt.WorkingDirectory()) is { } path)
             _ = ReadFiles(tab, tab.Files.Remote, path);
     }
 
+    internal void LocalFileBack()
+    {
+        if (currentPane is { IsShell: true } tab && FilesVisible(tab) &&
+            !tab.Files.Working && tab.Files.Local.BackPath is { } path)
+            _ = ReadFiles(tab, tab.Files.Local, path, goingBack: true);
+    }
+
+    internal void LocalFileRefresh()
+    {
+        if (currentPane is { IsShell: true } tab && FilesVisible(tab) && !tab.Files.Working)
+            _ = ReadFiles(tab, tab.Files.Local, tab.Files.Local.Path);
+    }
+
+    private IndependentEditorWindow? localShellEditor;
+
+    internal void EditLocalShellFile()
+    {
+        if (currentPane is not { IsShell: true, IsLocal: true } tab || !FilesVisible(tab) ||
+            tab.Files.Working || !tab.Files.Local.Settled ||
+            SelectedFiles(FileLocalList) is not [{ Regular: true } entry]) return;
+        if (localShellEditor is { } active)
+        {
+            ReportFileStatus(tab, "已有本机文件编辑器打开，请先完成当前编辑。");
+            active.Activate();
+            return;
+        }
+        // The editor owns a fixed local path and its draft independently of
+        // the terminal's lifetime, current selection, and any SSH peer.
+        var browser = tab.Files.Local;
+        var location = new IndependentFileLocation(null, ManagedFileEndpoint.Local, browser.Path,
+            browser.ListingRevision, browser.Revision);
+        try
+        {
+            var target = new IndependentEditorTarget(location, entry, location.Join(entry.Name));
+            var editor = new IndependentEditorWindow(target, () => !closed && !exiting);
+            localShellEditor = editor;
+            editor.Closed += (_, _) =>
+            {
+                if (localShellEditor != editor) return;
+                localShellEditor = null;
+                if (!closed && !exiting && !tab.Files.Closed && !tab.Files.Working && browser.Settled &&
+                    browser.Revision == location.DraftVersion && browser.ListingRevision == location.Navigation)
+                    _ = ReadFiles(tab, browser, location.Directory);
+            };
+            editor.Activate();
+        }
+        catch (Exception error) { ReportFileStatus(tab, $"无法编辑 · {error.Message}"); }
+    }
+
     internal void InsertFilePath(object sender, RoutedEventArgs e)
     {
-        if (currentPane is not { } tab || !tab.Session.Writable || composing ||
+        if (currentPane is not { IsShell: false } tab || !tab.Session.Writable || composing ||
             !tab.Files.Remote.Settled || FileRemoteList.SelectedItem is not TerminalFileEntry item) return;
         try
         {

@@ -59,7 +59,7 @@ public sealed partial class MainWindow
         var browser = tab.Files.Browser(remote);
         // The listing must exist, but the path box may hold an uncommitted draft; previewing uses
         // the directory the list actually shows, which is the file the row belongs to.
-        if (!browser.HasListing) return;
+        if (!browser.HasListing || (tab.IsShell && !browser.Settled)) return;
         string path;
         try { path = WindowsTerminalFiles.Join(remote, browser.Path, entry.Name); }
         catch (ArgumentException error) { ReportFileStatus(tab, error.Message); return; }
@@ -85,6 +85,7 @@ public sealed partial class MainWindow
         bool Current() => ReferenceEquals(previewRequest, request) && !request.IsCancellationRequested &&
             FilesVisible(tab) && filePanelRevision == revision && list.SelectedItem is TerminalFileEntry selected &&
             selected.Name == entry.Name && browser.Path == directory && browser.Entries.Contains(entry) &&
+            (!tab.IsShell || browser.Settled) &&
             (!remote || CurrentFileBinding(tab) is { } current && binding!.Matches(current));
         previewOpen = true;
         FilePreview.Visibility = Visibility.Visible;

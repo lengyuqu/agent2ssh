@@ -13,6 +13,14 @@ internal static class FilePanelLayout
     internal static bool TerminalSingleBrowser(double width) => width < TerminalBrowserPairWidth;
     internal static bool IndependentSingleBrowser(double width) => width < IndependentBrowserPairWidth;
 
+    internal static (bool Local, bool Ssh, bool Peer, bool Switch) Browsers(
+        bool shell, bool peer, bool narrow, bool remote)
+    {
+        if (shell && !peer) return (true, false, false, false);
+        bool right = !narrow || remote;
+        return (!narrow || !remote, !shell && right, shell && right, narrow);
+    }
+
     internal static double TerminalPanelHeight(double height, double preference, bool expanded)
     {
         if (height <= 0) return 0;

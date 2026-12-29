@@ -620,7 +620,7 @@ public sealed partial class MainWindow
     {
         LayoutRegion.Side => SidebarOverlays || !ModePreferences.Shows(region),
         LayoutRegion.Review => ReviewOverlays || !ModePreferences.Shows(region),
-        LayoutRegion.Files => !remotePage && currentPane is { IsLocal: true, IsShell: false } && !ModePreferences.Shows(region),
+        LayoutRegion.Files => !remotePage && currentPane is { IsLocal: true } && !ModePreferences.Shows(region),
         _ => false
     });
 
