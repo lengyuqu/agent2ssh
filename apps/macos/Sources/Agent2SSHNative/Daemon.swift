@@ -881,16 +881,25 @@ actor Daemon {
         return request
     }
 
-    func localTerminalRequest(revision: UUID?) throws -> URLRequest {
+    func localTerminalRequest(revision: UUID?, environmentID: String = "local") throws -> URLRequest {
         try requireRevision(revision)
         guard remoteWorkflow == nil, let health = credentials?.health else { throw Self.bindingChanged }
-        return try Self.localTerminalHandshake(try authenticated(""), health: health, revision: revision)
+        return try Self.localTerminalHandshake(try authenticated(""), health: health, revision: revision,
+                                               environmentID: environmentID)
     }
 
-    static func localTerminalHandshake(_ authenticated: URLRequest, health: Health, revision: UUID?) throws -> URLRequest {
+    static func localTerminalHandshake(_ authenticated: URLRequest, health: Health, revision: UUID?,
+                                       environmentID: String = "local") throws -> URLRequest {
         guard let revision, health.revision == revision, health.supports("terminal.local"),
               let instance = health.instanceId, UUID(uuidString: instance) != nil,
+              LocalEnvironment.isTerminalID(environmentID),
+              environmentID == "local" || health.supports("terminal.local.environments"),
+              authenticated.value(forHTTPHeaderField: "Authorization") != nil,
+              authenticated.value(forHTTPHeaderField: "X-Agent2SSH-Terminal-Route") == nil,
+              authenticated.value(forHTTPHeaderField: "X-Agent2SSH-Container-Target") == nil,
+              (authenticated.value(forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance") ?? instance) == instance,
               let url = authenticated.url, url.path.isEmpty || url.path == "/",
+              url.query == nil, url.fragment == nil,
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             throw Self.bindingChanged
         }
@@ -898,7 +907,7 @@ actor Daemon {
         request.setValue(instance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
         components.scheme = "ws"
         components.path = "/local-terminal"
-        components.queryItems = [URLQueryItem(name: "host", value: "local")]
+        components.percentEncodedQuery = "host=\(DaemonSettings.pathSegment(environmentID))"
         request.url = components.url
         return request
     }

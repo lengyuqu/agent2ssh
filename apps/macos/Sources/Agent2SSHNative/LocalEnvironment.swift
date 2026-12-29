@@ -26,14 +26,18 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
     let available: Bool?
     let program: String?
     let availabilityProblem: String?
+    let terminalAvailable: Bool?
+    let terminalProblem: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, base, description, envCount, source, valid, problem, available, program, availabilityProblem
+        case terminalAvailable, terminalProblem
     }
 
     init(id: String, base: String, description: String, envCount: Int,
          source: String, valid: Bool, problem: String? = nil, available: Bool? = nil,
-         program: String? = nil, availabilityProblem: String? = nil) {
+         program: String? = nil, availabilityProblem: String? = nil,
+         terminalAvailable: Bool? = nil, terminalProblem: String? = nil) {
         self.id = id
         self.base = base
         self.description = description
@@ -44,6 +48,8 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
         self.available = available
         self.program = program
         self.availabilityProblem = availabilityProblem
+        self.terminalAvailable = terminalAvailable
+        self.terminalProblem = terminalProblem
     }
 
     init(from decoder: any Decoder) throws {
@@ -53,11 +59,36 @@ struct LocalEnvironment: Decodable, Identifiable, Equatable, Sendable {
         description = try values.decodeIfPresent(String.self, forKey: .description) ?? ""
         envCount = try values.decodeIfPresent(Int.self, forKey: .envCount) ?? 0
         source = try values.decodeIfPresent(String.self, forKey: .source) ?? "builtin"
-        valid = try values.decodeIfPresent(Bool.self, forKey: .valid) ?? true
+        let declaredValidity = try values.decodeIfPresent(Bool.self, forKey: .valid)
+        valid = declaredValidity ?? true
         problem = try values.decodeIfPresent(String.self, forKey: .problem)
         available = try values.decodeIfPresent(Bool.self, forKey: .available)
         program = try values.decodeIfPresent(String.self, forKey: .program)
         availabilityProblem = try values.decodeIfPresent(String.self, forKey: .availabilityProblem)
+        // Legacy exec rows default to valid. Interactive selection requires explicit proof.
+        terminalAvailable = declaredValidity != nil
+            ? try values.decodeIfPresent(Bool.self, forKey: .terminalAvailable) : nil
+        terminalProblem = try values.decodeIfPresent(String.self, forKey: .terminalProblem)
+    }
+
+    /// Syntax only. The active service's catalog and the daemon check existence at open time.
+    static func isTerminalID(_ id: String) -> Bool {
+        if id == "local" { return true }
+        guard id.wholeMatch(of: /local:[a-z0-9][a-z0-9_-]{0,31}/) != nil else { return false }
+        switch id.dropFirst("local:".count) {
+        case "cmd", "vs", "vsdev", "gitbash", "wsl", "dash", "powershell",
+             "docker", "wslc", "apple", "local", "default": return false
+        default: return true
+        }
+    }
+
+    var terminalSelectable: Bool {
+        Self.isTerminalID(id) && valid && available == true && terminalAvailable == true
+    }
+
+    var terminalDisabledReason: String? {
+        guard !terminalSelectable else { return nil }
+        return terminalProblem ?? problem ?? availabilityProblem ?? L("此环境无法启动交互终端。")
     }
 
     /// The default shell of the daemon's machine. Submitting it is `local`.
