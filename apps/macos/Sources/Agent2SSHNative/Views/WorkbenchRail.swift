@@ -69,14 +69,14 @@ struct WorkbenchRail: View {
         return Button {
             navigate(to: destination)
         } label: {
-            railLabel(destination.title, icon: destination.icon, selected: selected)
+            railLabel(destination.title, icon: destination.icon, selected: selected, badged: waiting > 0)
                 .overlay(alignment: .topTrailing) {
-                    if waiting > 0 {
-                        waitingBadge(waiting)
+                    if let badge = ChromeMetrics.displayedCount(waiting) {
+                        waitingBadge(badge)
                     }
                 }
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(ChromeButtonStyle(selected: selected, cornerRadius: 8))
         .help(status.isEmpty ? destination.title : "\(destination.title) · \(status)")
         .accessibilityLabel(destination.title)
         .accessibilityValue(status)
@@ -88,7 +88,7 @@ struct WorkbenchRail: View {
         if let registered {
             let enabled = RemoteManagementDestination.hosts.isAvailable(in: registered)
             Button { openManagement?() } label: { railLabel(L("管理"), icon: "gearshape", selected: managementSelected) }
-                .buttonStyle(.borderless)
+                .buttonStyle(ChromeButtonStyle(selected: managementSelected, cornerRadius: 8))
                 .disabled(!enabled)
                 .accessibilityAddTraits(managementSelected ? .isSelected : [])
                 .help(enabled ? L("管理") : registered.remoteManagementUnavailableMessage)
@@ -96,17 +96,18 @@ struct WorkbenchRail: View {
                 .accessibilityIdentifier(enabled ? "remote-workflow-management" : "remote-workflow-management-unavailable")
         } else {
             Button { openSettings() } label: { railLabel(L("设置"), icon: "gearshape") }
-                .buttonStyle(.borderless)
+                .buttonStyle(ChromeButtonStyle(cornerRadius: 8))
                 .help(L("打开设置  ⌘,"))
                 .accessibilityLabel(L("设置"))
                 .accessibilityIdentifier("open-settings")
         }
     }
 
-    private func railLabel(_ title: String, icon: String, selected: Bool = false) -> some View {
-        VStack(spacing: 2) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: selected ? .semibold : .medium))
+    private func railLabel(_ title: String, icon: String, selected: Bool = false, badged: Bool = false) -> some View {
+        let compactBadge = badged && mode.density == .compact
+        return VStack(spacing: 2) {
+            ChromeSymbol(name: icon, size: 15, weight: selected ? .semibold : .medium)
+                .offset(x: compactBadge ? -3 : 0, y: compactBadge ? 3 : 0)
             if mode == .standard {
                 Text(title)
                     .font(.system(size: 9, weight: selected ? .semibold : .medium))
@@ -117,24 +118,27 @@ struct WorkbenchRail: View {
         .padding(.horizontal, 2)
         .foregroundStyle(selected ? .primary : .secondary)
         .frame(width: max(0, Self.width(for: mode) - 8), height: mode == .standard ? 42 : 36)
-        .background {
+        .overlay(alignment: .leading) {
             if selected {
-                RoundedRectangle(cornerRadius: 7)
-                    .fill(NativeAppColors.selected(fallback: .accentColor.opacity(0.16)))
+                Capsule()
+                    .fill(NativeAppColors.accent)
+                    .frame(width: 2, height: 14)
+                    .offset(x: 3)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
             }
         }
-        .contentShape(Rectangle())
     }
 
-    private func waitingBadge(_ count: Int) -> some View {
-        Text(verbatim: count > 99 ? "99+" : count.formatted())
+    private func waitingBadge(_ count: String) -> some View {
+        Text(verbatim: count)
             .font(.system(size: 8, weight: .semibold).monospacedDigit())
             .foregroundStyle(.primary)
             .padding(.horizontal, 3)
             .frame(minWidth: 13, minHeight: 13)
             .background(.regularMaterial, in: Capsule())
             .overlay { Capsule().strokeBorder(.primary.opacity(0.24)) }
-            .offset(x: 2, y: -2)
+            .padding(2)
             .accessibilityHidden(true)
             .allowsHitTesting(false)
     }
