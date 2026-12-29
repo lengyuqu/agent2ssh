@@ -894,19 +894,17 @@ pub fn build_approval_context_with_effective_risk(
 ) -> Result<ApprovalContext> {
     use crate::types::AuditFilter;
 
-    let mut ctx = ApprovalContext {
-        source: Some(source.to_string()),
-        ..Default::default()
-    };
+    let mut ctx = command_approval_context(host_name, command, source, final_risk, matched_policy);
 
     // Resolve host profile from config
     let config = crate::store::load_config().unwrap_or_default();
-    let mut risk_override = None;
     if let Some(profile) = config.hosts.iter().find(|h| h.name == host_name) {
         ctx.host_address = Some(profile.host.clone());
         ctx.host_env = profile.env.clone();
         ctx.host_role = profile.role.clone();
-        risk_override = profile.risk_override;
+        if let Some(details) = &mut ctx.risk_details {
+            details.user_risk_override = profile.risk_override;
+        }
     }
 
     // Get recent audit entries for this host (last 5)
@@ -927,18 +925,29 @@ pub fn build_approval_context_with_effective_risk(
             .collect();
     }
 
-    // Classify risk with details
-    let built_in_risk = crate::core::classify_risk(command);
-    let risk_details = RiskDetails {
-        built_in_risk,
-        user_risk_override: risk_override,
-        final_risk,
-        matched_policy,
-        risk_unclassified: !crate::local_exec::host_risk_is_classifiable(host_name),
-    };
-    ctx.risk_details = Some(risk_details);
-
     Ok(ctx)
+}
+
+/// A local PTY has no SSH profile. Audit history indexed only by alias
+/// cannot distinguish its activity from an SSH host also named "local".
+pub fn command_approval_context(
+    host_name: &str,
+    command: &str,
+    source: &str,
+    final_risk: RiskLevel,
+    matched_policy: Option<String>,
+) -> ApprovalContext {
+    ApprovalContext {
+        source: Some(source.to_string()),
+        risk_details: Some(RiskDetails {
+            built_in_risk: crate::core::classify_risk(command),
+            user_risk_override: None,
+            final_risk,
+            matched_policy,
+            risk_unclassified: !crate::local_exec::host_risk_is_classifiable(host_name),
+        }),
+        ..Default::default()
+    }
 }
 
 /// Generate an approval action URL for a given approval ID.

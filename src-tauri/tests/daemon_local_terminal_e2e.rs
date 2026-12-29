@@ -162,6 +162,17 @@ impl Rig {
         let card = self.pending().unwrap();
         assert_eq!(card["host"], "local");
         assert_eq!(card["command"], command);
+        // The alias "local" can also name a legacy SSH profile. The user
+        // deciding this PTY request must never see that machine's details.
+        let context = &card["context"];
+        assert!(context["host_address"].is_null(), "{context}");
+        assert!(context["host_env"].is_null() && context["host_role"].is_null());
+        assert!(context["risk_details"]["user_risk_override"].is_null());
+        assert_eq!(
+            context["risk_details"]["matched_policy"],
+            "ask before writing"
+        );
+        assert_eq!(context["recent_commands"], json!([]));
         card["id"].as_str().unwrap().to_owned()
     }
 

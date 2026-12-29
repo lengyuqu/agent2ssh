@@ -888,17 +888,28 @@ async fn preflight_guarded_request_inner(
 async fn request_and_wait_for_approval(
     prompt: ApprovalPrompt,
     rewritable: bool,
+    local_terminal: bool,
     task_cancel: Option<agent2ssh::ws_drain::ShutdownToken>,
 ) -> Result<ApprovalOutcome, String> {
     APPROVAL_COUNT.fetch_add(1, Ordering::Relaxed);
-    let approval_ctx = build_approval_context_with_effective_risk(
-        &prompt.host,
-        &prompt.command,
-        &prompt.source,
-        prompt.risk,
-        prompt.matched_policy.clone(),
-    )
-    .ok()
+    let approval_ctx = if local_terminal {
+        Some(agent2ssh::approval::command_approval_context(
+            &prompt.host,
+            &prompt.command,
+            &prompt.source,
+            prompt.risk,
+            prompt.matched_policy.clone(),
+        ))
+    } else {
+        build_approval_context_with_effective_risk(
+            &prompt.host,
+            &prompt.command,
+            &prompt.source,
+            prompt.risk,
+            prompt.matched_policy.clone(),
+        )
+        .ok()
+    }
     .map(|mut ctx| {
         ctx.reason = prompt.reason.clone();
         ctx.change_id = prompt.change_id.clone();
@@ -1089,11 +1100,12 @@ async fn authorize_command_inner(
         AuthorizationUse::LocalTerminal { cancel } => cancel.clone(),
         _ => task.as_ref().map(|task| task.cancel_token()),
     };
+    let local_terminal = matches!(&use_case, AuthorizationUse::LocalTerminal { .. });
     let approval = move |prompt| {
         if let Some(task) = &task {
             task.awaiting_approval();
         }
-        request_and_wait_for_approval(prompt, rewritable, cancel)
+        request_and_wait_for_approval(prompt, rewritable, local_terminal, cancel)
     };
     let result = match use_case {
         AuthorizationUse::Exec { .. } | AuthorizationUse::Task { .. } => {
