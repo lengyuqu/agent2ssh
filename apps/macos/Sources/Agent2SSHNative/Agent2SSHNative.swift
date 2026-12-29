@@ -775,23 +775,34 @@ struct MainWindow: View {
     }
 
     private var actions: ConsoleActions {
-        ConsoleActions(
-            search: searchHosts, newTab: newTab, cycle: cycle, jump: jump,
+        let snippetTarget = workspace.terminal
+        return ConsoleActions(
+            workspace: workspace,
+            tabs: ConsoleTabMenu(tabs: workspace.tabs, terminalPageDisplayed: page == .terminal),
+            search: searchHosts, newTab: newTab, cycle: cycle,
+            jump: { id in
+                guard let index = ConsoleTabMenu.currentIndex(of: id, in: workspace.tabs) else { return }
+                jump(index)
+            },
             toggleSidebar: toggleSidebar, toggleApprovals: toggleApprovals,
-            split: { workspace.splitTerminal($0) }, canSplit: { workspace.canSplit($0) },
-            cyclePane: { workspace.selectPane($0) },
-            paneCount: page == .terminal ? workspace.tabs.currentTab?.visibleSessions.count ?? 0 : 0,
-            count: workspace.tabs.tabs.count,
+            split: { if page == .terminal { workspace.splitTerminal($0) } },
+            canSplit: { page == .terminal && workspace.canSplit($0) },
+            cyclePane: { if page == .terminal { workspace.selectPane($0) } },
             setMode: { layout.select($0) }, toggleFocus: layout.toggleFocus,
-            togglePalette: { paletteOpen.toggle() }, mode: layout.mode
-            , showTunnels: { showActivity(.tunnels) },
+            togglePalette: { paletteOpen.toggle() }, mode: layout.mode,
+            showTunnels: { showActivity(.tunnels) },
             newTunnel: {
                 workspace.openTunnelEditor = TunnelEditorDraft(
                     host: workspace.selected ?? workspace.hosts.first?.name ?? "")
             },
             snippetNames: workspace.snippets.snippets.map(\.name),
+            canInsertSnippet: workspace.available && workspace.snippets.supported
+                && page == .terminal && workspace.tabs.displayed
+                && snippetTarget?.isAttached == true && snippetTarget?.visible == true
+                && snippetTarget?.view.holdsFirstResponder == true && snippetTarget?.view.isComposing == false,
             insertSnippet: { name in
-                guard let snippet = workspace.snippets.snippets.first(where: { $0.name == name })
+                guard let snippetTarget, workspace.terminal === snippetTarget,
+                      let snippet = workspace.snippets.snippets.first(where: { $0.name == name })
                 else { return }
                 // The same call the toolbar makes. The window supplies the page
                 // because the menu bar cannot know it; the preview, the target
@@ -809,8 +820,7 @@ struct MainWindow: View {
             openOrderedSFTPBatch: {
                 orderedSFTPBatch.open(workspace: workspace, host: workspace.selected ?? workspace.terminal?.host)
             },
-            openBroadcast: { workspace.openBroadcast() },
-            canBroadcast: workspace.broadcastCandidates().count >= 2
+            openBroadcast: { workspace.openBroadcast() }
         )
     }
 
