@@ -42,7 +42,7 @@ struct WorkbenchInspector: View {
     private var header: some View {
         HStack(spacing: 6) {
             tab(.approvals, title: L("审批"), symbol: "checkmark.shield",
-                id: "workbench-inspector-approvals", count: workspace.approvals.count)
+                id: "workbench-inspector-approvals", count: workspace.approvals.count.formatted())
             tab(.tasks, title: L("任务"), symbol: "list.bullet",
                 id: "workbench-inspector-tasks")
             Button(action: close) {
@@ -60,7 +60,7 @@ struct WorkbenchInspector: View {
     }
 
     private func tab(_ target: WorkbenchInspectorSection, title: String, symbol: String,
-                     id: String, count: Int? = nil) -> some View {
+                     id: String, count: String? = nil) -> some View {
         let selected = section == target
         let shape = RoundedRectangle(cornerRadius: 5)
         return HStack(spacing: 4) {
@@ -79,12 +79,12 @@ struct WorkbenchInspector: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityIdentifier(id)
             if let count {
-                Text(count.formatted())
+                Text(count)
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .padding(.horizontal, 5).padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
                     .accessibilityLabel(L("待审批数量"))
-                    .accessibilityValue(count.formatted())
+                    .accessibilityValue(count)
                     .accessibilityIdentifier("approval-count")
             }
         }
