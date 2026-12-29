@@ -34,31 +34,58 @@ mod platform {
 pub(super) const AVAILABLE: bool = cfg!(any(unix, windows));
 pub(super) const UNAVAILABLE: &str = "This daemon does not support interactive local terminals";
 
-pub(super) struct Plan {
-    program: PathBuf,
-    cwd: PathBuf,
+pub(super) enum Plan {
+    Default {
+        program: PathBuf,
+        cwd: PathBuf,
+    },
+    #[cfg(target_os = "macos")]
+    Named(platform::InteractiveLaunch),
 }
 
 impl Plan {
-    pub(super) fn resolve() -> anyhow::Result<Self> {
-        let program = agent2ssh::local_exec::interactive_shell_program()?;
-        let cwd = dirs::home_dir()
-            .filter(|p| p.is_absolute() && p.is_dir())
-            .ok_or_else(|| anyhow::anyhow!("Local terminal home directory unavailable"))?;
-        Ok(Self { program, cwd })
+    pub(super) fn resolve(host: &str) -> anyhow::Result<Self> {
+        if host == agent2ssh::types::LOCAL_TARGET_ID {
+            let program = agent2ssh::local_exec::interactive_shell_program()?;
+            let cwd = dirs::home_dir()
+                .filter(|p| p.is_absolute() && p.is_dir())
+                .ok_or_else(|| anyhow::anyhow!("Local terminal home directory unavailable"))?;
+            return Ok(Self::Default { program, cwd });
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let plan = agent2ssh::local_exec::resolve_interactive_plan(host)?;
+            Ok(Self::Named(platform::InteractiveLaunch {
+                host: plan.host,
+                program: plan.program,
+                args: plan.args,
+                cwd: plan.cwd,
+                env: plan.env,
+                prelude: plan.prelude,
+                shell: plan.shell,
+            }))
+        }
+        #[cfg(not(target_os = "macos"))]
+        anyhow::bail!("Named local terminals are not supported on this platform")
     }
 
     pub(super) fn shell(&self) -> String {
-        self.program
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
+        match self {
+            Self::Default { program, .. } => program
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            #[cfg(target_os = "macos")]
+            Self::Named(launch) => launch.shell.clone(),
+        }
     }
 
     pub(super) fn spawn(self) -> (Sender<TerminalCommand>, Receiver<TerminalEvent>) {
-        // With a real controlling terminal, the shell reads interactively.
-        // Never reuse the capture (-c) or resident-session command protocol.
-        platform::spawn(self.program, vec![], self.cwd, 80, 24)
+        match self {
+            Self::Default { program, cwd } => platform::spawn(program, vec![], cwd, 80, 24),
+            #[cfg(target_os = "macos")]
+            Self::Named(launch) => platform::spawn_interactive(launch, 80, 24),
+        }
     }
 }
