@@ -169,6 +169,14 @@ struct LocalTerminalPeerPanel: View {
                 Text(task.summary).lineLimit(1).truncationMode(.middle).help(summary.help)
                 Spacer(minLength: 0)
                 TerminalTransferDetailsButton(task: task, identifier: "local-peer-details", queue: summary)
+                if !peer.transferring, task.state != .unconfirmed {
+                    Button(L("清除这条传输摘要"), systemImage: "xmark") {
+                        guard !peer.transferring else { return }
+                        files.dismissTask(task.id)
+                    }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless).help(L("清除这条传输摘要"))
+                    .accessibilityIdentifier("local-peer-dismiss")
+                }
                 if files.canContinueDirectory {
                     Button(L("核对并继续")) { peer.resume(task.id) }
                         .disabled(peer.busy || peer.checking)
