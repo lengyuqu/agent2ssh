@@ -449,7 +449,7 @@ struct RemoteWorkflowView: View {
     private func navigateModule(_ request: ModuleNavigationRequest, revealMainWindow: Bool = false) {
         let module = request.module
         guard workflow.active === workspace else { return }
-        if let blocker = ModuleNavigationInput.blocker() {
+        if let blocker = ModuleNavigationInput.blocker(destination: request.destination) {
             workspace.noteNavigationBlock(blocker.message)
             return
         }

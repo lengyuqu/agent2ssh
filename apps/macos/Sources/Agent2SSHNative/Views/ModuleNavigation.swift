@@ -149,9 +149,12 @@ struct ModuleNavigationRequest {
     static let notification = Notification.Name("Agent2SSH.moduleNavigation")
     let module: NavigationModule
     let scope: ModuleNavigationScope
+    // AppKit can finish unhiding the destination before it publishes keyWindow.
+    // Check both the invoking window and this explicit destination during that gap.
+    weak var destination: NSWindow? = nil
 
     func send() {
-        if let blocker = ModuleNavigationInput.blocker() {
+        if let blocker = ModuleNavigationInput.blocker(destination: destination) {
             scope.workspace.noteNavigationBlock(blocker.message)
             return
         }

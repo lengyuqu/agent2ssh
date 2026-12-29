@@ -14,6 +14,7 @@ struct IndependentFileTable: NSViewRepresentable {
     let selection: Set<Data>
     let location: IndependentFilePaneModel.Location?
     var copyTitle = L("复制到对栏")
+    var finderFeedback: (IndependentFileFinderSelection.Feedback) -> Void = { _ in }
 
     private var enabled: Bool {
         location != nil && model.currentLocation == location && !model.busy
@@ -43,6 +44,9 @@ struct IndependentFileTable: NSViewRepresentable {
         }
         table.rowMenu = { [weak coordinator] row, selection in
             coordinator?.rowMenu(row: row, selection: selection)
+        }
+        table.revealSelection = { [weak coordinator] event, table in
+            coordinator?.revealSelection(event, in: table) ?? false
         }
         table.finishMouseDown = { [weak coordinator] in
             coordinator?.finishMouseDown()
@@ -192,6 +196,17 @@ struct IndependentFileTable: NSViewRepresentable {
             destination.isEnabled = false
             destination.setAccessibilityIdentifier(parent.id + "-context-destination")
             menu.addItem(destination)
+            if let selection = IndependentFileFinderSelection(pane: source, location: parent.location, entries: entries),
+               !IndependentFileFinderSelection.editorHasPriority(in: source) {
+                menu.addItem(.separator())
+                let reveal = NSMenuItem(title: L("在 Finder 中显示"), action: #selector(revealInFinder(_:)), keyEquivalent: "")
+                reveal.target = self
+                reveal.representedObject = selection
+                reveal.isEnabled = true
+                reveal.identifier = .init(parent.id + "-context-show-in-finder")
+                reveal.setAccessibilityIdentifier(parent.id + "-context-show-in-finder")
+                menu.addItem(reveal)
+            }
             return menu
         }
 
@@ -199,6 +214,30 @@ struct IndependentFileTable: NSViewRepresentable {
             guard let intent = sender.representedObject as? IndependentFileTransferIntent else { return }
             let source = parent.model, target = parent.other
             Task { await source.previewTransfer(to: target, intent: intent) }
+        }
+
+        @objc private func revealInFinder(_ sender: NSMenuItem) {
+            guard let selection = sender.representedObject as? IndependentFileFinderSelection else { return }
+            _ = reveal(selection)
+        }
+
+        func revealSelection(_ event: NSEvent, in table: NSTableView) -> Bool {
+            guard IndependentFileFinderSelection.matchesShortcut(character: event.charactersIgnoringModifiers,
+                    modifiers: event.modifierFlags, tableHasFocus: table.window?.firstResponder === table,
+                    editorHasPriority: IndependentFileFinderSelection.editorHasPriority(in: parent.model))
+            else { return false }
+            let entries = table.selectedRowIndexes.compactMap { index in
+                parent.entries.indices.contains(index) ? parent.entries[index] : nil
+            }
+            guard let selection = IndependentFileFinderSelection(pane: parent.model, location: parent.location,
+                                                                  entries: entries) else { return false }
+            return reveal(selection)
+        }
+
+        private func reveal(_ selection: IndependentFileFinderSelection) -> Bool {
+            guard let feedback = selection.reveal(in: parent.model) else { return false }
+            parent.finderFeedback(feedback)
+            return true
         }
 
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
@@ -299,6 +338,7 @@ private final class EntryScrollView: NSScrollView {
 private final class EntryTableView: NSTableView {
     var activateSelection: ((Int) -> Bool)?
     var rowMenu: ((Int, IndexSet) -> NSMenu?)?
+    var revealSelection: ((NSEvent, NSTableView) -> Bool)?
     var finishMouseDown: (() -> Void)?
     private(set) var dragOrigin: (row: Int, selection: IndexSet)?
 
@@ -318,12 +358,23 @@ private final class EntryTableView: NSTableView {
         return rowMenu?(row, selectedRowIndexes) ?? super.menu(for: event)
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        revealWithKeyboard(event) || super.performKeyEquivalent(with: event)
+    }
+
     override func keyDown(with event: NSEvent) {
+        if revealWithKeyboard(event) { return }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if (event.keyCode == 36 || event.keyCode == 76), modifiers.isEmpty, isEnabled,
            selectedRowIndexes.count == 1, activateSelection?(selectedRow) == true {
             return
         }
         super.keyDown(with: event)
+    }
+
+    private func revealWithKeyboard(_ event: NSEvent) -> Bool {
+        guard isEnabled, !event.isARepeat, let window, window.isKeyWindow, event.window === window,
+              window.attachedSheet == nil, !isHiddenOrHasHiddenAncestor else { return false }
+        return revealSelection?(event, self) == true
     }
 }

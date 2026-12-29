@@ -14,6 +14,7 @@ import UniformTypeIdentifiers
 final class PlaybooksWindowController: NSWindowController, NSWindowDelegate {
     let workspace: Workspace
     weak var coordinator: PlaybooksCoordinator?
+    private let placement: AuxiliaryWindowPlacement
 
     init(workspace: Workspace, store: PlaybookStore, coordinator: PlaybooksCoordinator) {
         self.workspace = workspace
@@ -27,12 +28,13 @@ final class PlaybooksWindowController: NSWindowController, NSWindowDelegate {
         window.title = workspace.remoteServiceName.map { L("剧本 · \($0)") } ?? L("剧本 — Agent2SSH")
         window.minSize = NSSize(width: 900, height: 560)
         window.isReleasedWhenClosed = false
-        window.center()
         let host = NSHostingView(rootView: PlaybooksWindow(workspace: workspace, store: store,
                                                           coordinator: coordinator).nativeAppTheme())
         host.frame = NSRect(x: 0, y: 0, width: 1120, height: 740)
         window.contentView = host
+        placement = AuxiliaryWindowPlacement(window: window, kind: .playbooks)
         super.init(window: window)
+        shouldCascadeWindows = false
         window.delegate = self
     }
 
@@ -46,7 +48,11 @@ final class PlaybooksWindowController: NSWindowController, NSWindowDelegate {
         return false
     }
 
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { placement.finishFullScreenTransition() }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { placement.finishFullScreenTransition() }
+
     func windowWillClose(_ notification: Notification) {
+        placement.close()
         coordinator?.playbooksWindowClosed(self)
     }
 }

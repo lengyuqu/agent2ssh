@@ -5668,3 +5668,11 @@
 "来源工具" = "Source tool";
 "来源工具：%@" = "Source tool: %@";
 "来源服务：%@ · 来源工具：%@" = "Service: %@ · Source tool: %@";
+"切换到标签页" = "Switch to Tab";
+"恢复默认终端字号" = "Reset Terminal Text Size";
+"放大终端文字" = "Increase Terminal Text Size";
+"缩小终端文字" = "Decrease Terminal Text Size";
+"已请求在 Finder 中显示 %@ 项。" = "Requested to show %@ items in Finder.";
+"文件选择已变化，请重新选择后再试。" = "The file selection changed. Select the items again and retry.";
+"无法在 Finder 中显示「%@」，请刷新目录后再试。" = "Could not show “%@” in Finder. Refresh the directory and retry.";
+"此设置已不可用。" = "This setting is no longer available.";
