@@ -1,6 +1,6 @@
 # Agent2SSH Native for macOS
 
-macOS 原生应用 0.7.7 支持 daemon 0.6.0 的已有主机配置，通过本地 HTTP、SSE 和 WebSocket 连接同一个服务。SSH 由 daemon 执行，终端由 AppKit 和官方 Ghostty VT 1.1.0 渲染。
+macOS 原生应用 0.7.8 支持 daemon 0.6.0 的已有主机配置，通过本地 HTTP、SSE 和 WebSocket 连接同一个服务。SSH 由 daemon 执行，终端由 AppKit 和官方 Ghostty VT 1.1.0 渲染。
 
 ## 使用
 
