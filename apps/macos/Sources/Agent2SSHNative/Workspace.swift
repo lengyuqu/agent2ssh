@@ -99,6 +99,7 @@ final class Workspace {
     /// gets flattened into `local`.
     private(set) var localEnvironments = LocalEnvironmentCatalog.unavailable
     private(set) var localEnvironmentsLoaded = false
+    @ObservationIgnored private var environmentRead = UUID()
     var supportsTerminalFiles: Bool { available && hostCapabilities.contains("sftp.terminal") }
     var canRemoveByName: Bool {
         canWriteHosts && hostCapabilities.contains("hosts.remove_by_name") && daemonHealth?.instanceId != nil
@@ -3150,14 +3151,41 @@ final class Workspace {
         return nil
     }
 
+    func localTerminalUnavailable(environmentID id: String) -> String? {
+        if let reason = localTerminalUnavailable { return reason }
+        if id == "local" { return nil }
+        guard hostCapabilities.contains("terminal.local.environments"),
+              hostCapabilities.contains("local-environments.list") else {
+            return L("当前 daemon 不支持这项功能。更新 daemon 后可用，其他功能不受影响。")
+        }
+        if let failure = localEnvironments.failure { return failure }
+        guard localEnvironmentsLoaded, let row = localEnvironments.environment(id: id) else {
+            return L("未找到此终端环境，请刷新环境列表。")
+        }
+        return row.terminalDisabledReason
+    }
+
     func canReopen(_ pane: TerminalSession) -> Bool {
-        if pane.isLocalShell { return localTerminalUnavailable == nil }
+        if let id = pane.localEnvironmentID {
+            return tabs.containing(pane) != nil && localTerminalUnavailable(environmentID: id) == nil
+        }
         return canReconnectRestoredPane(pane) || (pane.recoveryIntent == nil && hosts.contains(where: pane.matches))
     }
 
     func openLocalTerminal(reopening old: TerminalSession? = nil, split direction: TerminalSplitDirection? = nil) {
-        if let reason = localTerminalUnavailable { noteError(reason); return }
-        guard let daemon, let revision, let pane = tabs.openLocal(reopening: old, split: direction) else { return }
+        let inheritedID = direction == nil ? nil : terminal?.localEnvironmentID
+        openLocalTerminal(environmentID: old?.localEnvironmentID ?? inheritedID ?? "local", reopening: old, split: direction)
+    }
+
+    func openLocalTerminal(environmentID: String, split: TerminalSplitDirection? = nil) {
+        openLocalTerminal(environmentID: environmentID, reopening: nil, split: split)
+    }
+
+    private func openLocalTerminal(environmentID id: String, reopening old: TerminalSession?,
+                                   split direction: TerminalSplitDirection?) {
+        if let reason = localTerminalUnavailable(environmentID: id) { noteError(reason); return }
+        guard let daemon, let revision, direction == nil || tabs.displayed,
+              let pane = tabs.openLocal(environmentID: id, reopening: old, split: direction) else { return }
         selectLocalTerminalRow()
         mainPageRequest = .terminal
         configureTerminalView(pane)
@@ -3165,7 +3193,7 @@ final class Workspace {
     }
 
     func canReconnectRestoredPane(_ pane: TerminalSession) -> Bool {
-        if pane.isLocalShell { return pane.recoveryIntent != nil && localTerminalUnavailable == nil }
+        if pane.isLocalShell { return pane.recoveryIntent != nil && canReopen(pane) }
         guard remoteAllowsTerminal, available, hostsLoaded, hostCapabilities.contains("terminal.bound_route"),
               let intent = pane.recoveryIntent,
               let digest = intent.route, let route = sharedHostRoute(pane.host),
@@ -3178,7 +3206,7 @@ final class Workspace {
 
     func restoredPaneNotice(_ pane: TerminalSession) -> String? {
         guard pane.recoveryIntent != nil, !canReconnectRestoredPane(pane) else { return nil }
-        if pane.isLocalShell { return localTerminalUnavailable }
+        if let id = pane.localEnvironmentID { return localTerminalUnavailable(environmentID: id) }
         if !available { return L("daemon 未连接。") }
         if !hostCapabilities.contains("terminal.bound_route") {
             return L("当前 daemon 不支持这项功能。更新 daemon 后可用，其他功能不受影响。")
@@ -3293,7 +3321,7 @@ final class Workspace {
     func canSplit(_ direction: TerminalSplitDirection, host: String? = nil) -> Bool {
         guard remoteAllowsTerminal, available, tabs.displayed, tabs.canSplit(direction) else { return false }
         if let host { return hosts.contains { $0.name == host } }
-        if terminal?.isLocalShell == true { return localTerminalUnavailable == nil }
+        if let id = terminal?.localEnvironmentID { return localTerminalUnavailable(environmentID: id) == nil }
         return terminal.map { session in hosts.contains(where: session.matches) } ?? false
     }
 
@@ -3364,7 +3392,8 @@ final class Workspace {
             let tab = tabs.tabs.first { $0.sessions.contains { $0 === session } }
             return BroadcastCandidate(
                 terminalId: id, host: session.host, address: session.address,
-                tabTitle: session.host == "local" ? session.displayHost : (tab?.title ?? session.title),
+                tabTitle: session.isLocalShell || session.sshHost == "local" || session.sshHost?.hasPrefix("local:") == true
+                    ? session.displayHost : (tab?.title ?? session.title),
                 paneNumber: session.number, revision: revision)
         }
     }
@@ -4409,7 +4438,9 @@ extension Workspace: ExecutionService {
     /// daemon re-reads `environments.toml` by mtime, so this is also the hot
     /// reload path.
     func refreshLocalEnvironments() async {
-        guard available, let daemon, let revision, revision == self.revision else { return }
+        guard available, let daemon, let revision else { return }
+        let read = UUID()
+        environmentRead = read
         guard hostCapabilities.contains("local-environments.list") else {
             localEnvironments = LocalEnvironmentCatalog(
                 rows: [],
@@ -4421,11 +4452,11 @@ extension Workspace: ExecutionService {
         do {
             let response = try await daemon.get(LocalEnvironmentsResponse.self, "/local-environments",
                                                 revision: revision)
-            guard revision == self.revision else { return }
+            guard available, revision == self.revision, read == environmentRead else { return }
             localEnvironments = LocalEnvironmentCatalog(rows: response.environments, inventory: response)
             localEnvironmentsLoaded = true
         } catch {
-            guard revision == self.revision else { return }
+            guard available, revision == self.revision, read == environmentRead else { return }
             // Keep the rows already known: a failed read is not a deletion.
             localEnvironmentsLoaded = true
             localEnvironments = LocalEnvironmentCatalog(
@@ -4458,6 +4489,8 @@ extension Workspace: ExecutionService {
                 rows: [],
                 failure: L("当前 daemon 没有 local-environments.list 能力，只能使用默认本机（local）。更新 daemon 后可用命名环境。"))
         }
+        let read = UUID()
+        environmentRead = read
         let response = try await daemon.get(LocalEnvironmentsResponse.self, "/local-environments",
                                             revision: revision)
         guard available, self.revision == revision else {
@@ -4466,8 +4499,10 @@ extension Workspace: ExecutionService {
         let catalog = LocalEnvironmentCatalog(rows: response.environments, inventory: response)
         // Keep the workspace copy in step: the audit prefill reads it before the
         // workbench window exists.
-        localEnvironments = catalog
-        localEnvironmentsLoaded = true
+        if read == environmentRead {
+            localEnvironments = catalog
+            localEnvironmentsLoaded = true
+        }
         return catalog
     }
 }

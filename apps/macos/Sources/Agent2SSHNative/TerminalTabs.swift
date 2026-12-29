@@ -44,18 +44,22 @@ final class TerminalTabs {
         return pane
     }
 
-    func openLocal(reopening old: TerminalSession? = nil,
+    func openLocal(environmentID: String? = nil, reopening old: TerminalSession? = nil,
                    split direction: TerminalSplitDirection? = nil) -> TerminalSession? {
         if let old {
-            guard old.isLocalShell, old.isClosed, let tab = containing(old) else { return nil }
-            let pane = TerminalSession(target: .local, number: old.number)
+            guard let id = old.localEnvironmentID, environmentID == nil || environmentID == id,
+                  old.isClosed, let tab = containing(old) else { return nil }
+            let pane = TerminalSession(target: old.target, number: old.number)
             recentPanes.removeAll { $0 == old.id }
             tab.replace(old, with: .pane(pane))
             tab.reveal(pane, replacing: old)
             activate(pane, in: tab)
             return pane
         }
-        let pane = TerminalSession(target: .local, number: nextNumber(for: "local"))
+        let inheritedID = direction == nil ? nil : current?.localEnvironmentID
+        let id = environmentID ?? inheritedID ?? "local"
+        guard LocalEnvironment.isTerminalID(id) else { return nil }
+        let pane = TerminalSession(target: .localShell(id), number: nextNumber(for: id))
         if let direction {
             guard let tab = currentTab, canSplit(direction) else { return nil }
             tab.replace(tab.active, with: .split(TerminalSplit(direction, .pane(tab.active), .pane(pane))))
@@ -387,7 +391,7 @@ extension TerminalTabs {
     }
 
     func replaceRecoveredPane(_ old: TerminalSession, with profile: Host) -> TerminalSession? {
-        guard old.recoveryIntent != nil, let tab = containing(old) else { return nil }
+        guard old.recoveryIntent != nil, old.sshHost == profile.name, let tab = containing(old) else { return nil }
         let pane = TerminalSession(profile: profile, number: old.number)
         recentPanes.removeAll { $0 == old.id }
         tab.replace(old, with: .pane(pane))
