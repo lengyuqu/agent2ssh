@@ -99,6 +99,11 @@ use crate::{
     shell_list::{default_shell, list_shells, ShellFamily, ShellInfo},
 };
 
+mod interactive;
+#[cfg(target_os = "macos")]
+pub(crate) use interactive::interactive_plan;
+pub use interactive::{resolve_interactive_plan, InteractiveShellPlan};
+
 /// Reserved target id, re-exported from `types` so the target that emits it and
 /// the audit reader that classifies it share one definition.
 pub use crate::types::LOCAL_TARGET_ID;
@@ -988,10 +993,18 @@ pub(crate) fn resolve_plan_for_host(host: &str) -> Result<EnvironmentPlan> {
         return container_plan(runtime, container_id);
     }
 
+    resolve_registered_plan(host, &local_environments::current())
+}
+
+/// Resolve a non-container exec target against the same registry snapshot as
+/// its catalog row. A reload during enumeration applies to the next request.
+pub(crate) fn resolve_registered_plan(
+    host: &str,
+    registry: &local_environments::EnvironmentRegistry,
+) -> Result<EnvironmentPlan> {
     // `environments.toml` is consulted only for a name no built-in owns:
     // `is_reserved_id` is also what stops a definition from taking one, so a
     // rejected `pwsh` entry can never shadow `local:pwsh`.
-    let registry = local_environments::current();
     let kind = host
         .strip_prefix(crate::types::LOCAL_ENV_PREFIX)
         .map(|rest| rest.split_once(':').map_or(rest, |(kind, _)| kind));
