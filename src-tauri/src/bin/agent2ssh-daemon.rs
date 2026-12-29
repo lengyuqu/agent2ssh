@@ -1031,9 +1031,16 @@ async fn authorize_command(
 }
 
 enum AuthorizationUse {
-    Exec { rewritable: bool },
-    Task { task: Arc<exec_tasks::Task> },
-    TerminalFrame { local_shell: bool },
+    Exec {
+        rewritable: bool,
+    },
+    Task {
+        task: Arc<exec_tasks::Task>,
+    },
+    TerminalFrame,
+    LocalTerminal {
+        cancel: Option<agent2ssh::ws_drain::ShutdownToken>,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1054,10 +1061,7 @@ async fn authorize_command_inner(
         source,
         host,
         tags,
-        risk_override: if matches!(
-            use_case,
-            AuthorizationUse::TerminalFrame { local_shell: true }
-        ) {
+        risk_override: if matches!(use_case, AuthorizationUse::LocalTerminal { .. }) {
             None
         } else {
             risk_override.or_else(|| host_risk_override(host))
@@ -1081,24 +1085,22 @@ async fn authorize_command_inner(
         AuthorizationUse::Task { task } => Some(task.clone()),
         _ => None,
     };
+    let cancel = match &use_case {
+        AuthorizationUse::LocalTerminal { cancel } => cancel.clone(),
+        _ => task.as_ref().map(|task| task.cancel_token()),
+    };
     let approval = move |prompt| {
         if let Some(task) = &task {
             task.awaiting_approval();
         }
-        request_and_wait_for_approval(
-            prompt,
-            rewritable,
-            task.as_ref().map(|task| task.cancel_token()),
-        )
+        request_and_wait_for_approval(prompt, rewritable, cancel)
     };
     let result = match use_case {
         AuthorizationUse::Exec { .. } | AuthorizationUse::Task { .. } => {
             authorize_command_with_approval(input, approval).await
         }
-        AuthorizationUse::TerminalFrame { local_shell: false } => {
-            authorize_terminal_command(input, approval).await
-        }
-        AuthorizationUse::TerminalFrame { local_shell: true } => {
+        AuthorizationUse::TerminalFrame => authorize_terminal_command(input, approval).await,
+        AuthorizationUse::LocalTerminal { .. } => {
             agent2ssh::execution_control::authorize_local_terminal_command(input, approval).await
         }
     };
@@ -8543,7 +8545,7 @@ async fn terminal_broadcast_run(
             None,
             None,
             if local_shell {
-                AuthorizationUse::TerminalFrame { local_shell }
+                AuthorizationUse::LocalTerminal { cancel: None }
             } else {
                 AuthorizationUse::Exec { rewritable: false }
             },
@@ -9068,12 +9070,13 @@ async fn handle_terminal(
     let shutdown_token = state.shutdown.clone();
     let (broadcast_tx, mut broadcast_rx) = mpsc::channel::<Vec<u8>>(8);
 
-    let (mut ws_tx, mut ws_rx) = socket.split();
+    let (mut ws_tx, ws_rx) = socket.split();
+    let mut incoming_frames = terminal_input::SocketInput::new(ws_rx);
     let mut pending_input = terminal_input::TerminalInput::default();
     let mut terminal_queries = terminal_input::TerminalQueries::default();
 
     let drained = run_ws_with_shutdown_deadline(&shutdown_token, async {
-    loop {
+    'session: loop {
         tokio::select! {
             // T2-15: Listen for shutdown signal — enter drain mode
             _ = shutdown_token.cancelled() => {
@@ -9198,7 +9201,7 @@ async fn handle_terminal(
                     }
                 }
             }
-            incoming = ws_rx.next() => {
+            incoming = incoming_frames.next() => {
                 match incoming {
                     Some(Ok(Message::Binary(_))) if local_shell && !ready => {
                         let _ = ws_tx.send(Message::Text(r#"{"type":"error","error":"Local terminal not ready"}"#.into())).await;
@@ -9219,7 +9222,8 @@ async fn handle_terminal(
                                 )).await;
                                 continue;
                             }
-                            match authorize_command_inner(
+                            let cancel = local_shell.then(agent2ssh::ws_drain::ShutdownToken::new);
+                            let authorization = authorize_command_inner(
                                 &auth.scope,
                                 &source,
                                 &host_name,
@@ -9229,10 +9233,16 @@ async fn handle_terminal(
                                 false,
                                 None,
                                 None,
-                                AuthorizationUse::TerminalFrame { local_shell },
-                            )
-                            .await
-                            {
+                                if local_shell {
+                                    AuthorizationUse::LocalTerminal { cancel: cancel.clone() }
+                                } else {
+                                    AuthorizationUse::TerminalFrame
+                                },
+                            );
+                            let Some(decision) = incoming_frames.while_connected(authorization, cancel).await else {
+                                break 'session;
+                            };
+                            match decision {
                                 Ok(authorization) => {
                                     authorized_commands.push((command, authorization));
                                 }
