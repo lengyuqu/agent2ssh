@@ -51,6 +51,25 @@ struct L2PeerTransferTests {
         #expect(LocalTerminalPeerTarget.choices(local, in: workspace).compactMap { $0.loan?.pane } == [second.id])
     }
 
+    @Test func staleMenuActionKeepsTheCurrentPeerAndItsListing() async throws {
+        let (workspace, local, first, second) = try fixture()
+        defer { workspace.tabs.endAll() }
+        let targets = LocalTerminalPeerTarget.choices(local, in: workspace)
+        let original = try #require(targets.first { $0.loan?.pane == first.id })
+        let stale = try #require(targets.first { $0.loan?.pane == second.id })
+        let peer = LocalTerminalPeerBinding(original, session: local, workspace: workspace)
+        local.files.localPeer = peer
+        let api = PeerProbe(revision: original.revision, terminal: try #require(first.files.sessionID))
+        try peer.bind(api, hostKey: "fixture")
+        while peer.files.remote.loading { await Task.yield() }
+        #expect(peer.current && peer.files.remote.settled)
+        second.close()
+        LocalTerminalPeerBinding.select(stale, session: local, workspace: workspace)
+        #expect(local.files.localPeer === peer)
+        #expect(!peer.closed && peer.current && peer.files.remote.settled)
+        #expect(workspace.actionError != nil)
+    }
+
     @Test func invalidatedServiceAndRouteRejectBothKinds() throws {
         let (workspace, local, first, _) = try fixture()
         defer { workspace.tabs.endAll() }

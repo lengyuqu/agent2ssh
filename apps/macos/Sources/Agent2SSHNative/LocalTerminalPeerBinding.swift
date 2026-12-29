@@ -179,6 +179,12 @@ final class LocalTerminalPeerBinding {
 
     static func select(_ target: LocalTerminalPeerTarget, session: TerminalSession, workspace: Workspace) {
         guard session.files.localPeer?.transferring != true else { return }
+        // A menu can outlive its SSH pane or its service revision. Do not
+        // discard a valid attachment while acting on an obsolete selection.
+        guard target.resolve(session, in: workspace) != nil else {
+            workspace.noteError(Self.stale)
+            return
+        }
         session.files.localPeer?.close()
         let peer = LocalTerminalPeerBinding(target, session: session, workspace: workspace)
         session.files.localPeer = peer
