@@ -441,8 +441,29 @@ struct AppState {
 }
 
 #[derive(Clone)]
+struct LocalTerminalSession {
+    // The execution language belongs to the running process. The definition
+    // may already have been edited or removed by the time input arrives.
+    risk_unclassified: bool,
+    closed: agent2ssh::ws_drain::ShutdownToken,
+}
+
+impl LocalTerminalSession {
+    fn new(shell: &str) -> Self {
+        let name = shell.to_ascii_lowercase();
+        Self {
+            risk_unclassified: matches!(
+                name.trim_end_matches(".exe"),
+                "pwsh" | "pwsh-preview" | "powershell" | "cmd"
+            ),
+            closed: agent2ssh::ws_drain::ShutdownToken::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct TerminalEndpoint {
-    local_shell: bool,
+    local: Option<LocalTerminalSession>,
     host: String,
     tags: Vec<String>,
     principal: [u8; 32],
@@ -894,7 +915,7 @@ async fn request_and_wait_for_approval(
     APPROVAL_COUNT.fetch_add(1, Ordering::Relaxed);
     let approval_ctx = if local_terminal {
         Some(agent2ssh::approval::command_approval_context(
-            &prompt.host,
+            prompt.risk_unclassified,
             &prompt.command,
             &prompt.source,
             prompt.risk,
@@ -1042,16 +1063,10 @@ async fn authorize_command(
 }
 
 enum AuthorizationUse {
-    Exec {
-        rewritable: bool,
-    },
-    Task {
-        task: Arc<exec_tasks::Task>,
-    },
+    Exec { rewritable: bool },
+    Task { task: Arc<exec_tasks::Task> },
     TerminalFrame,
-    LocalTerminal {
-        cancel: Option<agent2ssh::ws_drain::ShutdownToken>,
-    },
+    LocalTerminal(LocalTerminalSession),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1072,7 +1087,7 @@ async fn authorize_command_inner(
         source,
         host,
         tags,
-        risk_override: if matches!(use_case, AuthorizationUse::LocalTerminal { .. }) {
+        risk_override: if matches!(use_case, AuthorizationUse::LocalTerminal(_)) {
             None
         } else {
             risk_override.or_else(|| host_risk_override(host))
@@ -1097,10 +1112,10 @@ async fn authorize_command_inner(
         _ => None,
     };
     let cancel = match &use_case {
-        AuthorizationUse::LocalTerminal { cancel } => cancel.clone(),
+        AuthorizationUse::LocalTerminal(session) => Some(session.closed.clone()),
         _ => task.as_ref().map(|task| task.cancel_token()),
     };
-    let local_terminal = matches!(&use_case, AuthorizationUse::LocalTerminal { .. });
+    let local_terminal = matches!(&use_case, AuthorizationUse::LocalTerminal(_));
     let approval = move |prompt| {
         if let Some(task) = &task {
             task.awaiting_approval();
@@ -1112,8 +1127,13 @@ async fn authorize_command_inner(
             authorize_command_with_approval(input, approval).await
         }
         AuthorizationUse::TerminalFrame => authorize_terminal_command(input, approval).await,
-        AuthorizationUse::LocalTerminal { .. } => {
-            agent2ssh::execution_control::authorize_local_terminal_command(input, approval).await
+        AuthorizationUse::LocalTerminal(session) => {
+            agent2ssh::execution_control::authorize_local_terminal_command(
+                input,
+                session.risk_unclassified,
+                approval,
+            )
+            .await
         }
     };
     match result {
@@ -1863,6 +1883,11 @@ async fn health() -> Json<serde_json::Value> {
             .as_array_mut()
             .unwrap()
             .push("terminal.local".into());
+        #[cfg(target_os = "macos")]
+        response["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push("terminal.local.environments".into());
     }
     Json(response)
 }
@@ -8291,7 +8316,7 @@ fn default_true() -> bool {
 struct TerminalBroadcastTargetResult {
     // From the registered endpoint, never from a caller-provided host alias.
     #[serde(skip)]
-    local_shell: bool,
+    local: Option<LocalTerminalSession>,
     terminal_id: String,
     host: String,
     risk_level: RiskLevel,
@@ -8379,7 +8404,7 @@ async fn terminal_broadcast_preview_results(
     let mut results = Vec::with_capacity(request.targets.len());
     for (target, endpoint) in request.targets.iter().zip(endpoints) {
         let mut result = TerminalBroadcastTargetResult {
-            local_shell: endpoint.as_ref().is_some_and(|e| e.local_shell),
+            local: endpoint.as_ref().and_then(|e| e.local.clone()),
             terminal_id: target.terminal_id.clone(),
             host: target.host.clone(),
             risk_level: RiskLevel::Blocked,
@@ -8426,7 +8451,7 @@ async fn terminal_broadcast_preview_results(
         }
         let risk = apply_risk_override(
             effective_command_risk(&request.command).await,
-            if endpoint.local_shell {
+            if endpoint.local.is_some() {
                 None
             } else {
                 host_risk_override(&endpoint.host)
@@ -8515,7 +8540,7 @@ async fn terminal_broadcast_run(
             let target = &results[*index];
             (
                 target.host.clone(),
-                if target.local_shell {
+                if target.local.is_some() {
                     vec![]
                 } else {
                     host_tags(&target.host)
@@ -8540,8 +8565,8 @@ async fn terminal_broadcast_run(
 
     for index in &eligible_indexes {
         let host = results[*index].host.clone();
-        let local_shell = results[*index].local_shell;
-        let tags = if local_shell {
+        let local = results[*index].local.clone();
+        let tags = if local.is_some() {
             vec![]
         } else {
             host_tags(&host)
@@ -8556,11 +8581,9 @@ async fn terminal_broadcast_run(
             request.force,
             None,
             None,
-            if local_shell {
-                AuthorizationUse::LocalTerminal { cancel: None }
-            } else {
-                AuthorizationUse::Exec { rewritable: false }
-            },
+            local
+                .map(AuthorizationUse::LocalTerminal)
+                .unwrap_or(AuthorizationUse::Exec { rewritable: false }),
         )
         .await
         {
@@ -8913,18 +8936,26 @@ struct LocalTerminalParams {
 async fn local_terminal_attach(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Query(params): Query<LocalTerminalParams>,
+    query: Result<Query<LocalTerminalParams>, axum::extract::rejection::QueryRejection>,
     headers: axum::http::HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<axum::response::Response, (StatusCode, Json<ErrorBody>)> {
     remote_workflow::service_management::require_bound_admin(&auth, &headers)?;
-    if params.host != agent2ssh::types::LOCAL_TARGET_ID
+    let Query(params) = query.map_err(|_| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "Expected exactly one local terminal host",
+        )
+    })?;
+    let named = params.host != agent2ssh::types::LOCAL_TARGET_ID;
+    if !is_local_host(&params.host)
+        || (named && !cfg!(target_os = "macos"))
         || headers.contains_key(TERMINAL_ROUTE_HEADER)
         || headers.contains_key(remote_workflow::CONTAINER_HEADER)
     {
         return Err(err(
             StatusCode::BAD_REQUEST,
-            "Expected the default local terminal without a remote route",
+            "Expected a supported local terminal without a remote route",
         ));
     }
     check_daemon_scope(&auth.scope, &params.host, &[], "terminal")
@@ -8934,7 +8965,8 @@ async fn local_terminal_attach(
     }
     let source = source_from_env("daemon_local_terminal");
     reject_if_gate_paused(&source, &params.host, "terminal")?;
-    let plan = tokio::task::spawn_blocking(local_pty::Plan::resolve)
+    let host = params.host.clone();
+    let plan = tokio::task::spawn_blocking(move || local_pty::Plan::resolve(&host))
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
         .map_err(|e| {
@@ -8947,7 +8979,12 @@ async fn local_terminal_attach(
                 0,
                 Some(&e.to_string()),
             );
-            err(StatusCode::SERVICE_UNAVAILABLE, e)
+            let status = if named {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            err(status, e)
         })?;
     reject_if_gate_paused(&source, &params.host, "terminal")?;
     let id = register_limited_session_for_command(
@@ -8962,13 +8999,14 @@ async fn local_terminal_attach(
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let failed = state.clone();
     let failure_source = source.clone();
+    let failure_host = params.host.clone();
     Ok(ws
         .on_failed_upgrade(move |failure: axum::Error| {
             tokio::spawn(async move {
                 failed.limiter.lock().await.unregister_session(&id);
                 agent2ssh::store::append_terminal_open_audit(
                     &failure_source,
-                    "local",
+                    &failure_host,
                     id,
                     Some(&failure.to_string()),
                 );
@@ -9084,7 +9122,8 @@ async fn handle_terminal(
 
     // T2-15: Register this WS connection for drain tracking
     let drain_handle = state.drain_registry.register().await;
-    let local_shell = shell.is_some();
+    let local = shell.as_deref().map(LocalTerminalSession::new);
+    let local_shell = local.is_some();
     let mut ready = false;
     let mut open_error = None;
     let shutdown_token = state.shutdown.clone();
@@ -9155,7 +9194,7 @@ async fn handle_terminal(
                             _ => None,
                         };
                         state.terminal_inputs.lock().await.insert(terminal_id, TerminalEndpoint {
-                            local_shell,
+                            local: local.clone(),
                             host: host_name.clone(),
                             tags: tags.clone(),
                             principal: auth.principal,
@@ -9246,7 +9285,7 @@ async fn handle_terminal(
                                 )).await;
                                 continue;
                             }
-                            let cancel = local_shell.then(agent2ssh::ws_drain::ShutdownToken::new);
+                            let cancel = local.as_ref().map(|session| session.closed.clone());
                             let authorization = authorize_command_inner(
                                 &auth.scope,
                                 &source,
@@ -9257,11 +9296,7 @@ async fn handle_terminal(
                                 false,
                                 None,
                                 None,
-                                if local_shell {
-                                    AuthorizationUse::LocalTerminal { cancel: cancel.clone() }
-                                } else {
-                                    AuthorizationUse::TerminalFrame
-                                },
+                                local.clone().map(AuthorizationUse::LocalTerminal).unwrap_or(AuthorizationUse::TerminalFrame),
                             );
                             let Some(decision) = incoming_frames.while_connected(authorization, cancel).await else {
                                 break 'session;
@@ -9304,6 +9339,7 @@ async fn handle_terminal(
                                 command,
                                 authorization.risk,
                                 authorization.approved_by_human,
+                                local.as_ref().is_some_and(|session| session.risk_unclassified),
                             );
                         }
                     }
@@ -9368,6 +9404,9 @@ async fn handle_terminal(
                     .unwrap_or("Local terminal closed before ready"),
             ),
         );
+    }
+    if let Some(session) = local {
+        session.closed.cancel().await;
     }
     if let Some(endpoint) = state.terminal_inputs.lock().await.remove(&terminal_id) {
         if let Some(files) = endpoint.files {

@@ -133,6 +133,9 @@ pub struct RejectedEnvironment {
     pub description: Option<String>,
     pub env_count: usize,
     pub reason: String,
+    // A later, otherwise valid duplicate is a listing diagnostic. It does
+    // not invalidate the first definition that the registry retained.
+    duplicate: bool,
 }
 
 /// Everything loaded from `environments.toml`.
@@ -152,9 +155,22 @@ impl EnvironmentRegistry {
             Ok(file) => file,
             Err(error) => {
                 return Self {
-                    load_error: Some(error.to_string()),
+                    // TOML's Display includes the offending source line, which can
+                    // contain an environment value or the initialization command.
+                    load_error: Some(match error.span() {
+                        Some(span) => {
+                            let line = text
+                                .bytes()
+                                .take(span.start)
+                                .filter(|&b| b == b'\n')
+                                .count()
+                                + 1;
+                            format!("invalid environment configuration at line {line}")
+                        }
+                        None => "invalid environment configuration".into(),
+                    }),
                     ..Self::default()
-                }
+                };
             }
         };
 
@@ -172,6 +188,7 @@ impl EnvironmentRegistry {
                     description,
                     env_count,
                     reason,
+                    duplicate: false,
                 }),
                 Ok(environment) if !seen.insert(environment.id.clone()) => {
                     registry.rejected.push(RejectedEnvironment {
@@ -180,6 +197,7 @@ impl EnvironmentRegistry {
                         description,
                         env_count,
                         reason: "duplicate id (the first definition is kept)".to_string(),
+                        duplicate: true,
                     });
                 }
                 Ok(environment) => registry.environments.push(environment),
@@ -203,6 +221,15 @@ impl EnvironmentRegistry {
             .iter()
             .find(|rejected| rejected.id == id)
             .map(|rejected| rejected.reason.as_str())
+    }
+
+    /// Keep invalid definitions blocked, including a malformed second entry
+    /// with the same name. Only a duplicate of a validated row is harmless.
+    pub(crate) fn blocking_rejection(&self, id: &str) -> Option<&str> {
+        self.rejected
+            .iter()
+            .find(|row| row.id == id && !row.duplicate)
+            .map(|row| row.reason.as_str())
     }
 
     /// Every rejected definition, for the daemon listing that shows invalid
@@ -470,10 +497,16 @@ pub struct RuntimeEnvironmentListing {
     pub available: bool,
     pub program: Option<String>,
     pub availability_problem: Option<String>,
+    /// Only present on platforms supporting named interactive terminals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_available: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_problem: Option<String>,
 }
 
 pub fn list_runtime_environment_entries() -> Vec<RuntimeEnvironmentListing> {
-    list_environment_entries()
+    let registry = current();
+    environment_entries(&registry)
         .into_iter()
         .map(|environment| {
             let mut listing = RuntimeEnvironmentListing {
@@ -481,11 +514,24 @@ pub fn list_runtime_environment_entries() -> Vec<RuntimeEnvironmentListing> {
                 available: false,
                 program: None,
                 availability_problem: None,
+                terminal_available: None,
+                terminal_problem: None,
             };
+            #[cfg(target_os = "macos")]
+            {
+                listing.terminal_problem = if listing.environment.valid {
+                    crate::local_exec::interactive_plan(&listing.environment.id, &registry)
+                        .err()
+                        .map(|error| error.to_string())
+                } else {
+                    listing.environment.problem.clone()
+                };
+                listing.terminal_available = Some(listing.terminal_problem.is_none());
+            }
             if !listing.environment.valid {
                 return listing;
             }
-            match crate::local_exec::resolve_plan_for_host(&listing.environment.id) {
+            match crate::local_exec::resolve_registered_plan(&listing.environment.id, &registry) {
                 Ok(plan) => {
                     if plan.cwd.as_ref().is_some_and(|dir| !dir.is_dir()) {
                         listing.availability_problem =
@@ -518,6 +564,10 @@ fn listing_base(base: LocalEnvironment) -> String {
 /// the daemon's `GET /local-environments`. Reads through [`current`], so a
 /// changed `environments.toml` is picked up without a restart.
 pub fn list_environment_entries() -> Vec<EnvironmentListing> {
+    environment_entries(&current())
+}
+
+fn environment_entries(registry: &EnvironmentRegistry) -> Vec<EnvironmentListing> {
     let mut rows = Vec::new();
     for (id, description) in builtin_catalog() {
         let base = id
@@ -535,7 +585,6 @@ pub fn list_environment_entries() -> Vec<EnvironmentListing> {
         });
     }
 
-    let registry = current();
     for id in registry.ids() {
         let Some(environment) = registry.get(id) else {
             continue;

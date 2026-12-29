@@ -1098,3 +1098,314 @@ fn a_classified_result_carries_no_extra_json_field() {
     let json = serde_json::to_string(&flagged).expect("serialize");
     assert!(json.contains("\"risk_unclassified\":true"), "{json}");
 }
+
+#[cfg(target_os = "macos")]
+mod interactive {
+    use super::*;
+    use agent2ssh::local_environments::{list_runtime_environment_entries, ENVIRONMENTS_FILE};
+    use agent2ssh::local_exec::resolve_interactive_plan;
+    use serde_json::Value;
+
+    fn listing() -> Value {
+        serde_json::to_value(list_runtime_environment_entries()).unwrap()
+    }
+
+    fn row<'a>(entries: &'a Value, id: &str) -> &'a Value {
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == id)
+            .unwrap()
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn duplicate_keeps_the_first_valid_plan_and_lists_the_other_as_disabled() {
+        let env = IsolatedEnv::new("terminal-duplicate");
+        define_environments(
+            &env,
+            r#"
+            [[environment]]
+            id = "project"
+            base = "sh"
+            [environment.env]
+            SOURCE = "first"
+            [[environment]]
+            id = "project"
+            base = "bash"
+            [environment.env]
+            SOURCE = "second"
+            "#,
+        );
+        let entries = listing();
+        let rows: Vec<_> = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["id"] == "local:project")
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["terminal_available"], true);
+        assert_eq!(rows[0]["available"], true);
+        assert_eq!(rows[1]["terminal_available"], false);
+        assert_eq!(rows[1]["available"], false);
+        assert!(rows[1]["problem"].as_str().unwrap().contains("duplicate"));
+        let plan = resolve_interactive_plan("local:project").unwrap();
+        assert_eq!(plan.shell, "sh");
+        assert_eq!(plan.env, [("SOURCE".to_string(), "first".to_string())]);
+
+        define_environments(
+            &env,
+            r#"[[environment]]
+id = "project"
+base = "sh"
+[[environment]]
+id = "project"
+cwd = "relative"
+"#,
+        );
+        assert!(resolve_interactive_plan("local:project").is_err());
+        assert_eq!(row(&listing(), "local:project")["available"], false);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn exact_platform_targets_and_default_override() {
+        let env = IsolatedEnv::new("terminal-ids");
+        let default = resolve_interactive_plan("local").unwrap();
+        assert_eq!(default.program, PathBuf::from(TEST_SHELL));
+        assert_eq!(default.cwd, dirs::home_dir().unwrap());
+        assert_eq!(default.host, "local");
+        assert_eq!(default.shell, "sh");
+        assert!(default.args.is_empty() && default.env.is_empty() && default.prelude.is_none());
+
+        let entries = listing();
+        for name in ["zsh", "bash", "sh", "pwsh"] {
+            let host = format!("local:{name}");
+            let entry = row(&entries, &host);
+            let result = resolve_interactive_plan(&host);
+            assert_eq!(entry["terminal_available"], result.is_ok());
+            if name == "pwsh" && !entry["available"].as_bool().unwrap() {
+                assert!(result.is_err());
+                assert!(entry["terminal_problem"]
+                    .as_str()
+                    .unwrap()
+                    .contains("PowerShell"));
+                continue;
+            }
+            let plan = result.unwrap();
+            assert_eq!(plan.host, host);
+            assert_eq!(
+                plan.shell,
+                plan.program.file_name().unwrap().to_str().unwrap()
+            );
+            if name != "pwsh" {
+                assert_eq!(plan.shell, name);
+            }
+            assert!(plan.program.is_absolute() && plan.program.is_file());
+            assert!(plan.args.is_empty());
+            assert!(entry.get("terminal_problem").is_none());
+        }
+
+        // The exec path matches by basename, but the terminal must honor an
+        // exact operator override even when a different /bin/sh is installed.
+        define_environments(&env, "[[environment]]\nid='mine'\n");
+        std::env::set_var(LOCAL_EXEC_SHELL_ENV, env.marker("sh"));
+        let entries = listing();
+        for id in ["local", "local:mine"] {
+            let entry = row(&entries, id);
+            assert_eq!(entry["available"], true);
+            assert_eq!(entry["terminal_available"], false);
+            assert!(entry["terminal_problem"]
+                .as_str()
+                .unwrap()
+                .contains("unavailable"));
+            assert!(resolve_interactive_plan(id).is_err());
+        }
+        assert!(resolve_interactive_plan("local:sh").is_ok());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn rejects_arguments_aliases_containers_and_invalid_definitions() {
+        let env = IsolatedEnv::new("terminal-invalid");
+        define_environments(
+            &env,
+            r#"
+            [[environment]]
+            id = "mine"
+            [[environment]]
+            id = "other"
+            base = "dash"
+            [[environment]]
+            id = "bad"
+            prelude = "sudo true"
+            [[environment]]
+            id = "bash"
+            "#,
+        );
+        for host in [
+            "",
+            "Local",
+            "local:",
+            "local:SH",
+            "local: sh",
+            "local:sh ",
+            "local:default",
+            "local:sh:",
+            "local:zsh:extra",
+            "local:mine:extra",
+            "local:Mine",
+            "local:none",
+            "local:docker:demo",
+            "local:apple:demo",
+            "local:wsl:Ubuntu",
+            "local:vs",
+            "local:cmd",
+            "local:powershell",
+            "local:dash",
+            "local:other",
+            "local:bad",
+            "ssh",
+        ] {
+            assert!(resolve_interactive_plan(host).is_err(), "{host}");
+        }
+        let entries = listing();
+        let bad = row(&entries, "local:bad");
+        assert_eq!(bad["valid"], false);
+        assert_eq!(bad["terminal_available"], false);
+        assert!(bad["terminal_problem"].as_str().unwrap().contains("risk"));
+        assert!(!entries.to_string().contains("sudo true"));
+        assert!(resolve_interactive_plan("local:bash").is_ok());
+        let bash: Vec<_> = entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["id"] == "local:bash")
+            .collect();
+        assert_eq!(bash.len(), 2);
+        assert_eq!(bash[0]["terminal_available"], true);
+        assert_eq!(bash[1]["terminal_available"], false);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn snapshots_survive_reloads_and_same_name_ssh_profiles() {
+        let env = IsolatedEnv::new("terminal-snapshot");
+        let cwd = env.marker("开发 目录");
+        std::fs::create_dir(&cwd).unwrap();
+        let marker = env.marker("not-run");
+        let prelude = format!("echo PRIVATE_SETUP >> '{}'", marker.display());
+        define_environments(
+            &env,
+            &format!(
+                r#"
+                [[environment]]
+                id = "one"
+                base = "zsh"
+                cwd = '{}'
+                prelude = "{prelude}"
+                [environment.env]
+                VALUE = "PRIVATE_VALUE"
+                [[environment]]
+                id = "two"
+                base = "zsh"
+                "#,
+                cwd.display()
+            ),
+        );
+        std::fs::write(
+            env.marker("hosts.json"),
+            r#"{"schema_version":1,"hosts":[
+                {"name":"local:one","host":"example.invalid","port":22,"user":"fixture"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            agent2ssh::session::resolve_host("local:one").unwrap().host,
+            "example.invalid"
+        );
+        let entries = listing();
+        assert_eq!(
+            row(&entries, "local:one")["terminal_available"],
+            true,
+            "{entries}"
+        );
+        assert!(!entries.to_string().contains("PRIVATE_"));
+        let one = resolve_interactive_plan("local:one").unwrap();
+        let two = resolve_interactive_plan("local:two").unwrap();
+        assert_eq!(one.program, two.program);
+        assert_ne!(one.host, two.host);
+        assert!(two.env.is_empty() && two.prelude.is_none());
+        assert!(!marker.exists());
+
+        std::fs::remove_dir(&cwd).unwrap();
+        assert!(resolve_interactive_plan("local:one").is_err());
+        let entries = listing();
+        let stale = row(&entries, "local:one");
+        assert_eq!(stale["valid"], true);
+        assert_eq!(stale["available"], false);
+        assert_eq!(stale["terminal_available"], false);
+        assert!(stale["terminal_problem"]
+            .as_str()
+            .unwrap()
+            .contains("working directory"));
+
+        std::fs::write(
+            env.marker(ENVIRONMENTS_FILE),
+            "[[environment]]\nid='one'\nbase='bash'\n",
+        )
+        .unwrap();
+        let updated = resolve_interactive_plan("local:one").unwrap();
+        assert_eq!(updated.shell, "bash");
+        assert_eq!(updated.cwd, dirs::home_dir().unwrap());
+        assert!(updated.env.is_empty() && updated.prelude.is_none());
+        assert!(resolve_interactive_plan("local:two").is_err());
+        assert_eq!(one.host, "local:one");
+        assert_eq!(one.shell, "zsh");
+        assert_eq!(one.cwd, cwd);
+        assert!(one.args.is_empty());
+        assert_eq!(one.prelude, Some(prelude));
+        assert_eq!(one.env, vec![("VALUE".into(), "PRIVATE_VALUE".into())]);
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn malformed_file_reports_location_without_raw_source() {
+        let env = IsolatedEnv::new("terminal-diagnostic");
+        define_environments(
+            &env,
+            "[[environment]]\nid='mine'\nprelude='PRIVATE_SETUP' broken\n",
+        );
+        let entries = listing();
+        let diagnostic = row(&entries, ENVIRONMENTS_FILE);
+        assert_eq!(diagnostic["valid"], false);
+        assert_eq!(diagnostic["terminal_available"], false);
+        assert!(diagnostic["terminal_problem"]
+            .as_str()
+            .unwrap()
+            .contains("line 3"));
+        assert!(!entries.to_string().contains("PRIVATE_SETUP"));
+        let error = resolve_interactive_plan("local:mine")
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains(ENVIRONMENTS_FILE) && !error.contains("PRIVATE_SETUP"));
+        assert!(resolve_interactive_plan("local:zsh").is_ok());
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+#[serial_test::serial]
+fn named_terminal_support_is_not_advertised_elsewhere() {
+    let _env = IsolatedEnv::new("terminal-unavailable");
+    for row in agent2ssh::local_environments::list_runtime_environment_entries() {
+        let json = serde_json::to_value(row).unwrap();
+        assert!(json.get("terminal_available").is_none());
+        assert!(json.get("terminal_problem").is_none());
+    }
+    assert!(agent2ssh::local_exec::resolve_interactive_plan("local:sh").is_err());
+}

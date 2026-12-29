@@ -1573,6 +1573,12 @@ components:
         available: { type: boolean }
         program: { type: [string, 'null'] }
         availability_problem: { type: [string, 'null'] }
+        terminal_available:
+          type: boolean
+          description: Interactive PTY eligibility at listing time. Missing means no named terminal support.
+        terminal_problem:
+          type: [string, 'null']
+          description: Optional explanation for a disabled terminal target.
         id: { type: string }
         base: { type: string }
         description: { type: string }
@@ -2421,6 +2427,9 @@ paths:
       summary: List local execution environments
       description: >-
         Requires the unrestricted admin token. Lists the built-in environments, valid user-defined `local:<id>` definitions from `environments.toml`, and invalid definitions as disabled rows with `valid: false` and a `problem` reason. Variable values are never included. The file is re-read when its mtime or length changes. When `local-environments.shells` is advertised, the reply adds the executable Shell inventory, the account login shell, and the effective executable for plain `local`. Each environment adds separate `available` and `program` fields. Only listed environment IDs are execution targets.
+        The shells array is diagnostic. For interactive use, check the daemon capabilities
+        and the named row's valid, available and terminal_available flags together.
+        A disabled interactive row does not change one-shot execution eligibility.
       responses:
         "200":
           description: Built-in and user-defined environments.
@@ -2820,6 +2829,8 @@ paths:
                       `expected_route` check and snapshot execution on `/sftp/read` and
                       `/sftp/write`. `sftp.terminal.advanced` enables advanced path and permission operations on terminal attachments.
                       `remote.workflow` enables registered remote service binding, proxied operations and terminal client byte transfers.
+                      `terminal.local` enables the default local PTY.
+                      `terminal.local.environments` additionally enables named PTYs on macOS.
                       `local-environments.shells` adds detected Shells and executable availability to `/local-environments`.
                       `exec.bound_routes` enables route checks
                       for foreground execution. `exec.tasks.bound_routes` enables the same checks
@@ -6291,20 +6302,38 @@ paths:
 
   /local-terminal:
     get:
-      summary: Open the default local shell in an interactive PTY
+      summary: Open a local shell in an interactive PTY
       description: |
         Requires the terminal.local capability in GET /health, a direct native
         connection with the admin Bearer header and the matching instance_id.
-        The target is the machine running this daemon. SSH routes, container
-        headers and named environments are invalid. Never retry against /terminal.
-        After upgrade wait for the connected text frame, for example
+        The target is the machine running this daemon. Pass only the complete,
+        case-sensitive host ID, URL-encoded once (e.g. host=local%3Azsh).
+        No SSH route, container header, query token, argv, env or prelude.
+
+        Compatibility by GET /health capabilities:
+        * No terminal.local: no local terminal.
+        * terminal.local alone: host=local only (including Windows ConPTY).
+        * Both terminal.local and terminal.local.environments (macOS): local
+          and exact /local-environments IDs with valid, available and
+          terminal_available all true. Missing flags disable named selection.
+          Includes local:zsh, local:bash, local:sh, available local:pwsh and
+          supported custom environments. Old clients can keep using local.
+
+        Each open resolves a fresh launch plan. Editing or deleting a definition
+        affects future opens only. Invalid selections fail before the upgrade.
+        After 101, wait for connected before sending input. Initialization failure
+        sends {"type":"error","error":"..."} and closes without connected or
+        recording. Never fall back to another target or replay input.
+        Example connected frame for the default terminal:
         {"type":"connected","host":"local","target_kind":"local","shell":"zsh","address":"local","username":"","fingerprint_sha256":null,"host_key_algorithm":null,"terminal_id":"550e8400-e29b-41d4-a716-446655440000","recording_id":null}.
         Binary input/output, resize, recording, shutdown, error and close frames
         follow /terminal. A command refusal drops the whole input frame without
         closing the socket. A terminal_send audit records successful writing, not
         a shell exit status. The terminal_open audit correlates the terminal UUID
-        in change_id. Broadcast targets use that terminal_id and host local.
-        No SSH or SFTP attachment is created. Reopening starts a new shell.
+        in change_id. For named terminals host echoes the exact requested ID
+        and shell is the actual program basename. Broadcast targets must pair
+        that host with the current terminal_id. No SSH or SFTP attachment is
+        created. Reopening starts a new shell with a fresh UUID.
       parameters:
         - name: X-Agent2SSH-Workflow-Instance
           in: header
@@ -6313,12 +6342,12 @@ paths:
         - name: host
           in: query
           required: true
-          schema: { type: string, enum: [local] }
+          schema: { type: string, pattern: '^local(:[a-z0-9][a-z0-9_-]{0,31})?$' }
       responses:
         "101":
           description: Switching Protocols
         "400":
-          description: Invalid local target, query or route headers.
+          description: Invalid, unknown or unavailable named target, query or route headers.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

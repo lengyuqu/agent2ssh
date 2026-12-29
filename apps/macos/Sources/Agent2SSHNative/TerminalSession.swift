@@ -16,7 +16,7 @@ final class TerminalSession: Identifiable {
             case .attaching: L("正在连接终端并加载文件附件…")
             case .serviceUnavailable: L("服务不可用")
             case .unsupported: L("当前 daemon 不提供终端文件管理")
-            case .localShell: L("请在 SSH 终端打开文件面板。")
+            case .localShell: L("浏览本机文件，或选择 SSH 目标传输文件。")
             case .restricted: L("当前服务权限不允许通过终端管理文件。")
             case .attachmentUnavailable: L("终端文件附件不可用。请重新连接后重试。")
             }
@@ -32,15 +32,28 @@ final class TerminalSession: Identifiable {
     enum Target {
         case ssh(Host)
         case local
+        case namedEnvironment(String)
         case container(Host)
+
+        static func localShell(_ id: String) -> Self {
+            id == "local" ? .local : .namedEnvironment(id)
+        }
     }
     let target: Target
     private(set) var shell: String?
-    var isLocalShell: Bool { if case .local = target { true } else { false } }
+    var localEnvironmentID: String? {
+        switch target {
+        case .local: "local"
+        case .namedEnvironment(let id): id
+        case .ssh, .container: nil
+        }
+    }
+    var isLocalShell: Bool { localEnvironmentID != nil }
     var sshHost: String? { if case .ssh(let host) = target { host.name } else { nil } }
     var executionTarget: SingleTarget {
         switch target {
         case .local: return .local
+        case .namedEnvironment(let id): return .namedEnvironment(id)
         case .ssh(let profile):
             let target = SingleTarget.host(profile.name)
             return target.hostField == nil ? .unselected : target
@@ -64,12 +77,16 @@ final class TerminalSession: Identifiable {
     var host: String {
         switch target {
         case .local: "local"
+        case .namedEnvironment(let id): id
         case .ssh(let profile), .container(let profile): profile.name
         }
     }
     var displayHost: String {
-        if isLocalShell { return L("本机") + " · " + (shell ?? "Shell") }
-        return sshHost == "local" ? "SSH · local" : host
+        if let id = localEnvironmentID {
+            return [L("本机"), id == "local" ? nil : id, shell ?? "Shell"].compactMap { $0 }.joined(separator: " · ")
+        }
+        if let sshHost, sshHost == "local" || sshHost.hasPrefix("local:") { return "SSH · \(sshHost)" }
+        return host
     }
     var title: String { number == 1 ? displayHost : "\(displayHost) · \(number)" }
     var sessionDetail: String { L("\(displayHost) · 会话 \(number)") }
@@ -77,7 +94,7 @@ final class TerminalSession: Identifiable {
     var address: String {
         guard recoveryIntent == nil else { return L("离线") }
         switch target {
-        case .local: return L("本机")
+        case .local, .namedEnvironment: return L("本机")
         case .ssh(let profile), .container(let profile): return profile.address
         }
     }
@@ -165,6 +182,9 @@ final class TerminalSession: Identifiable {
 
     func receiveOutput(_ data: Data) {
         if let path = directoryParser.consume(data) { cwd = path }
+        if isLocalShell, isAttached, directoryReport != directoryParser.report {
+            directoryReport = directoryParser.report
+        }
         let canOffer = allowsClipboardOffers && isAttached && visible && clipboardWindowReady(view, true)
             && view.copyCenter != nil && clipboardRequest == nil && copyingClipboardRequest == nil
         if canOffer {
@@ -215,6 +235,11 @@ final class TerminalSession: Identifiable {
     }
 
     private(set) var cwd: String?
+    private var directoryReport: TerminalDirectoryParser.Report?
+    var localDirectoryHint: URL? {
+        guard isLocalShell, isAttached, terminalId != nil else { return nil }
+        return directoryReport?.localDirectory
+    }
     /// The working directory as the pane header shows it. Only an OSC 7 report
     /// supplies it — nothing is probed, and no path is invented.
     ///
@@ -351,7 +376,7 @@ final class TerminalSession: Identifiable {
     }
 
     convenience init(recovery: TerminalWorkDraft.Pane) {
-        self.init(target: recovery.localShell == true ? .local : .ssh(Host(name: recovery.host, host: recovery.host)),
+        self.init(target: recovery.localShell == true ? .localShell(recovery.host) : .ssh(Host(name: recovery.host, host: recovery.host)),
                   number: recovery.number)
         recoveryIntent = RecoveryIntent(route: recovery.route, remoteInstance: recovery.remoteInstance)
         recoveryRouteDigest = recovery.route
@@ -370,9 +395,11 @@ final class TerminalSession: Identifiable {
             guard let self else { return }
             do {
                 let request: URLRequest
-                if self.isLocalShell {
-                    guard restoredRoute == nil, container == nil else { throw DaemonError(message: L("本机终端响应与请求不匹配。")) }
-                    request = try await daemon.localTerminalRequest(revision: revision)
+                if let id = self.localEnvironmentID {
+                    guard restoredRoute == nil, expectedFileRoute == nil, container == nil else {
+                        throw DaemonError(message: L("本机终端响应与请求不匹配。"))
+                    }
+                    request = try await daemon.localTerminalRequest(revision: revision, environmentID: id)
                 } else {
                     request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute, container: container)
                 }
@@ -442,14 +469,22 @@ final class TerminalSession: Identifiable {
         switch control.type {
         case "connected":
             guard isOpening else { return }
+            if !isLocalShell, control.targetKind == "local" {
+                issue = .localized("本机终端响应与请求不匹配。")
+                close()
+                return
+            }
             if isLocalShell {
-                guard control.targetKind == "local", control.host == host,
-                      let name = control.shell, !name.isEmpty,
+                guard control.targetKind == "local", control.host == host, daemon.remoteWorkflow == nil,
+                      control.fingerprintSha256?.isEmpty != false,
+                      let name = control.shell, FilePath.validName(name),
+                      name.rangeOfCharacter(from: .controlCharacters) == nil,
                       control.terminalId.flatMap(UUID.init(uuidString:)) != nil else {
                     issue = .localized("本机终端响应与请求不匹配。")
                     close()
                     return
                 }
+                directoryParser = TerminalDirectoryParser()
                 shell = name
                 view.setAccessibilityLabel(accessibilityTitle)
             }
@@ -472,6 +507,7 @@ final class TerminalSession: Identifiable {
             if usesSSH { reportSSHOpenResult(.connected) }
         case "error":
             issue = control.error.map(Issue.raw) ?? .localized("终端错误")
+            if isLocalShell, isOpening { close(); return }
             if usesSSH, phase == .opening {
                 connectionFailure = SSHConnectionFailure(raw: control.error, traceID: sshRequestTraceID)
                 let failure = RecentSSHFailures.failure(raw: control.error, traceID: sshRequestTraceID)

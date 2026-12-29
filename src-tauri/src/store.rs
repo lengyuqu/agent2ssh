@@ -1417,6 +1417,7 @@ pub fn append_terminal_input_audit(
     command: &str,
     risk: RiskLevel,
     approved_by_human: bool,
+    risk_unclassified: bool,
 ) {
     let result = ExecResult {
         host: host.to_string(),
@@ -1429,7 +1430,7 @@ pub fn append_terminal_input_audit(
         truncated: false,
         dropped_bytes: 0,
         side_effect: None,
-        risk_unclassified: false,
+        risk_unclassified,
     };
     let decision = if approved_by_human {
         (AuditDecision::Approved, "human")

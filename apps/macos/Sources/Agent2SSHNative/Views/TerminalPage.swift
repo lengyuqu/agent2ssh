@@ -58,11 +58,20 @@ struct TerminalFilePanelAction {
             allowsFiles: workspace.supportsTerminalFiles) ?? .disconnected
     }
 
-    var help: String { hasDraft ? TerminalSession.FileAvailability.available.help : availability.help }
-    var isOpen: Bool { layout.visible(.files) && (hasDraft || (workspace.terminal?.isLocalShell != true && workspace.supportsTerminalFiles)) }
+    // Browsing this Mac requires neither an SSH attachment nor an online daemon.
+    var localBrowser: Bool {
+        workspace.remoteServiceName == nil && workspace.isPresentedService && availability == .localShell
+    }
+
+    var browserEnabled: Bool {
+        localBrowser || (workspace.terminal?.sshHost != nil && workspace.supportsTerminalFiles)
+    }
+
+    var help: String { hasDraft || localBrowser ? TerminalSession.FileAvailability.available.help : availability.help }
+    var isOpen: Bool { layout.visible(.files) && (hasDraft || browserEnabled) }
     var canToggle: Bool {
         workspace.isPresentedService && workspace.tabs.displayed && workspace.terminal != nil
-            && (isOpen || hasDraft || availability == .available)
+            && (isOpen || hasDraft || localBrowser || availability == .available)
     }
 
     func toggle() {
@@ -111,11 +120,12 @@ struct TerminalPage: View {
                     .id(tab.id)
                     .frame(minHeight: 138, maxHeight: .infinity)
                 let draft = workspace.remoteEditors.visibleDraft(in: layout)
-                if filesShown && ((!session.isLocalShell && workspace.supportsTerminalFiles) || draft?.fileSide == .local
+                let panel = TerminalFilePanelAction(workspace: workspace, layout: layout)
+                if filesShown && (panel.browserEnabled || draft?.fileSide == .local
                                   || draft?.openedFromRecovery == true) {
                     divider(mainHeight: height, limit: fileLimit)
                     TerminalFilesView(session: session, workspace: workspace, layout: layout,
-                                      enabled: !session.isLocalShell && workspace.supportsTerminalFiles) {
+                                      enabled: panel.browserEnabled) {
                         layout.set(.files, shown: false)
                         session.focus()
                     }
@@ -282,9 +292,13 @@ struct TerminalPage: View {
                 }
             }.controlSize(density.controlSize)
             if workspace.remoteServiceName == nil && workspace.available {
-                Button(L("打开本机终端"), systemImage: "terminal") { workspace.openLocalTerminal() }
-                    .disabled(workspace.localTerminalUnavailable != nil)
-                    .accessibilityIdentifier("welcome-local-terminal")
+                HStack {
+                    Button(L("打开本机终端"), systemImage: "terminal") { workspace.openLocalTerminal() }
+                        .disabled(workspace.localTerminalUnavailable != nil)
+                        .accessibilityIdentifier("welcome-local-terminal")
+                    LocalTerminalEnvironmentMenu(workspace: workspace, source: "welcome")
+                        .fixedSize()
+                }
                 Text(workspace.localTerminalUnavailable ?? L("命令在本机运行，识别出的命令可能需要审批。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -303,11 +317,11 @@ struct TerminalPage: View {
     }
 
     private func standaloneQueueTarget(current: TerminalSession) -> (session: TerminalSession, task: TransferTask)? {
-        if let task = current.files.task, task.isRunning || task.state != .finished {
+        if let task = current.files.queueOwner.task, task.isRunning || task.state != .finished {
             return (current, task)
         }
         for candidate in workspace.tabs.sessions {
-            if let task = candidate.files.task, task.isRunning {
+            if let task = candidate.files.queueOwner.task, task.isRunning {
                 return (candidate, task)
             }
         }
@@ -315,13 +329,19 @@ struct TerminalPage: View {
     }
 
     private func standaloneQueueBar(session: TerminalSession, task: TransferTask) -> some View {
-        let files = session.files
+        let peer = session.files.localPeer
+        let files = session.files.queueOwner
         let progressFile = task.progressFile
         return HStack(spacing: 8) {
             Image(systemName: task.direction == .local ? "square.and.arrow.up" : "square.and.arrow.down")
                 .font(.caption).foregroundStyle(.secondary)
             Button {
+                guard session.files.queueOwner.task?.id == task.id else { return }
                 workspace.selectTerminal(session)
+                if peer != nil {
+                    session.files.showsLocalPeer = true
+                    layout.set(.files, shown: true)
+                }
                 session.focus()
             } label: {
                 Text(task.summary).font(.caption).lineLimit(1).truncationMode(.middle)
@@ -342,13 +362,16 @@ struct TerminalPage: View {
                 .font(.caption2)
                 .foregroundStyle(task.state == .failed || task.state == .restartRequired ? .orange : .secondary)
             Spacer(minLength: 4)
-            if !files.transferring, task.continuableCount > 0 {
+            if peer == nil, !files.transferring, task.continuableCount > 0 {
                 Button(L("继续")) { files.continueResumable() }
                     .buttonStyle(.borderless).font(.caption)
                     .accessibilityIdentifier("standalone-queue-continue")
             }
             if files.transferring {
-                Button(files.stopping ? L("正在取消…") : L("取消")) { files.cancelTransfer() }
+                Button(files.stopping ? L("正在取消…") : L("取消")) {
+                    guard session.files.queueOwner.task?.id == task.id else { return }
+                    if let peer { peer.cancel() } else { files.cancelTransfer() }
+                }
                     .buttonStyle(.borderless).font(.caption)
                     .disabled(files.stopping)
                     .accessibilityIdentifier("standalone-queue-cancel")
@@ -441,9 +464,13 @@ struct TerminalTabBar: View {
         }
         return Menu {
             if workspace.remoteServiceName == nil {
-                Button(L("打开本机终端"), systemImage: "desktopcomputer") { workspace.openLocalTerminal() }
+                let scope = LocalTerminalMenuScope(workspace)
+                Button(L("打开本机终端"), systemImage: "desktopcomputer") {
+                    scope.afterTracking(in: workspace) { workspace.openLocalTerminal() }
+                }
                     .disabled(workspace.localTerminalUnavailable != nil)
                     .accessibilityIdentifier("new-local-terminal")
+                LocalTerminalEnvironmentMenu(workspace: workspace, source: "new")
                 if let reason = workspace.localTerminalUnavailable { Text(reason) }
                 Divider()
             }
@@ -665,19 +692,22 @@ struct TerminalTabBar: View {
             }
             if workspace.tabs.currentTab?.preset == nil {
                 Divider()
+                let scope = LocalTerminalMenuScope(workspace)
                 ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
                     Button(L("\(direction.title)：当前格 \(workspace.terminal?.title ?? "")"), systemImage: direction.icon) {
-                        workspace.splitTerminal(direction)
+                        if workspace.remoteServiceName == nil {
+                            scope.afterTracking(in: workspace) { workspace.splitTerminal(direction) }
+                        } else {
+                            workspace.splitTerminal(direction)
+                        }
                     }
                     .disabled(!workspace.canSplit(direction))
                 }
-                if workspace.remoteServiceName == nil, workspace.terminal?.isLocalShell != true {
+                if workspace.remoteServiceName == nil {
                     Divider()
                     ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
-                        Button(L("\(direction.title)：\(L("本机"))"), systemImage: direction.icon) {
-                            workspace.openLocalTerminal(split: direction)
-                        }
-                        .disabled(workspace.localTerminalUnavailable != nil || !workspace.tabs.canSplit(direction))
+                        LocalTerminalEnvironmentMenu(workspace: workspace, source: "split-\(direction.rawValue)",
+                                                     split: direction)
                     }
                 }
                 if let selected, workspace.terminal?.matches(selected) != true {
@@ -800,10 +830,16 @@ struct TerminalTabBar: View {
         .help("\(title) · \(state.summary)")
         .contextMenu {
             if tab.active.isLocalShell {
-                Button(L("打开本机终端")) { workspace.openLocalTerminal() }
-                    .disabled(workspace.localTerminalUnavailable != nil)
+                let scope = LocalTerminalMenuScope(workspace)
+                Button(L("打开本机终端")) {
+                    scope.afterTracking(in: workspace) { workspace.openLocalTerminal() }
+                }
+                .disabled(workspace.localTerminalUnavailable != nil)
             } else if workspace.hosts.contains(where: tab.active.matches) {
                 Button(L("为 \(tab.active.host) 新建标签页")) { workspace.openTerminal(for: tab.active.host, newTab: true) }
+            }
+            if workspace.remoteServiceName == nil {
+                LocalTerminalEnvironmentMenu(workspace: workspace, source: "tab")
             }
             Button(L("命名标签页…")) { renaming = tab }
             tabMoveActions(for: tab, showUnavailable: true)

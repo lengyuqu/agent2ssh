@@ -25,6 +25,24 @@ enum FilePath {
 /// OSC 7 messages can straddle WebSocket packets and can end with BEL or ST.
 /// Only the explicit file URL in OSC 7 supplies a working directory.
 struct TerminalDirectoryParser {
+    struct Report: Equatable {
+        let authority: String
+        let path: String
+
+        /// Only a hint for explicit navigation. Recheck accessibility on use.
+        var localDirectory: URL? {
+            guard authority.isEmpty || authority == "localhost"
+                    || authority == ProcessInfo.processInfo.hostName.lowercased(),
+                  !path.hasPrefix("//") else { return nil }
+            let files = FileManager.default
+            var directory: ObjCBool = false
+            guard files.fileExists(atPath: path, isDirectory: &directory), directory.boolValue,
+                  files.isReadableFile(atPath: path), files.isExecutableFile(atPath: path) else { return nil }
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
+    }
+
+    private(set) var report: Report?
     private enum State { case text, escape, osc, oscEscape, skip, skipEscape, string, stringEscape }
     private var state = State.text
     private var message = [UInt8]()
@@ -49,6 +67,8 @@ struct TerminalDirectoryParser {
                 case 27: state = .oscEscape
                 case 24, 26: state = .text
                 default:
+                    // A partial, cancelled or malformed replacement must revoke the old hint.
+                    if message.count == 1, message.first == 55, byte == 59 { report = nil }
                     if message.count == Self.maximumLength { state = .skip }
                     else { message.append(byte) }
                 }
@@ -74,10 +94,16 @@ struct TerminalDirectoryParser {
     private mutating func finish() -> String? {
         state = .text
         guard let command = String(bytes: message, encoding: .utf8), command.hasPrefix("7;file://"),
-              let url = URLComponents(string: String(command.dropFirst(2))),
+              let url = URLComponents(string: String(command.dropFirst(2)), encodingInvalidCharacters: false),
               url.scheme == "file", url.user == nil, url.password == nil, url.port == nil,
               url.query == nil, url.fragment == nil,
               FilePath.shellQuoted(url.path) != nil else { return nil }
+        // URLComponents drops an empty port. Compare the raw authority too, so
+        // "localhost:" and escaped host names cannot become local hints.
+        let authority = command.dropFirst("7;file://".count).prefix { $0 != "/" }
+        if String(authority) == url.percentEncodedHost, !authority.contains("%") {
+            report = Report(authority: authority.lowercased(), path: url.path)
+        }
         return url.path
     }
 }

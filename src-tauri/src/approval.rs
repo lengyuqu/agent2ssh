@@ -894,7 +894,13 @@ pub fn build_approval_context_with_effective_risk(
 ) -> Result<ApprovalContext> {
     use crate::types::AuditFilter;
 
-    let mut ctx = command_approval_context(host_name, command, source, final_risk, matched_policy);
+    let mut ctx = command_approval_context(
+        !crate::local_exec::host_risk_is_classifiable(host_name),
+        command,
+        source,
+        final_risk,
+        matched_policy,
+    );
 
     // Resolve host profile from config
     let config = crate::store::load_config().unwrap_or_default();
@@ -931,7 +937,7 @@ pub fn build_approval_context_with_effective_risk(
 /// A local PTY has no SSH profile. Audit history indexed only by alias
 /// cannot distinguish its activity from an SSH host also named "local".
 pub fn command_approval_context(
-    host_name: &str,
+    risk_unclassified: bool,
     command: &str,
     source: &str,
     final_risk: RiskLevel,
@@ -944,7 +950,7 @@ pub fn command_approval_context(
             user_risk_override: None,
             final_risk,
             matched_policy,
-            risk_unclassified: !crate::local_exec::host_risk_is_classifiable(host_name),
+            risk_unclassified,
         }),
         ..Default::default()
     }

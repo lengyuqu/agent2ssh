@@ -316,7 +316,7 @@ def ssh_active(item):
             or (automatic is not None and has_state(automatic, "state", ("active", "connecting"), ("idle",))))
 
 
-def observe_activity(endpoint, token, legacy):
+def observe_activity(endpoint, token, legacy, *, session_usage=False):
     routes = (
         ("pty_sessions", "/sessions", None, lambda _: True),
         ("resident_sessions", "/resident-sessions", None, lambda x: not bool_field(x, "dead", False)),
@@ -331,9 +331,15 @@ def observe_activity(endpoint, token, legacy):
         ("playbook_runs", "/playbooks/runs", "runs", lambda x: not bool_field(x, "finished")),
     )
     counts, errors = {}, {}
+    session_ids = set()
     for name, route, key, active in routes:
         try:
-            counts[name] = sum(bool(active(item)) for item in list_items(http_get(endpoint, route, token), key))
+            rows = list_items(http_get(endpoint, route, token), key)
+            if session_usage and name == "pty_sessions":
+                for row in rows:
+                    require(isinstance(row.get("id"), str) and row["id"], "missing session id")
+                    session_ids.add(row["id"])
+            counts[name] = sum(bool(active(item)) for item in rows)
         except Refused as error:
             if name == "forwards" and legacy and str(error) == "/forwards/stats returned HTTP 404":
                 try:
@@ -343,6 +349,22 @@ def observe_activity(endpoint, token, legacy):
                     error = fallback
             counts[name] = None
             errors[name] = f"{route}: {error}"
+    if session_usage:
+        # /sessions lists buffered agent shells only. The limiter also tracks
+        # WebSockets, pending opens and file-only links. Agent IDs overlap.
+        try:
+            for row in list_items(http_get(endpoint, "/sessions/usage", token), "sessions"):
+                session_id = row.get("id")
+                require(isinstance(session_id, str) and session_id, "missing session usage id")
+                if session_id in session_ids:
+                    continue
+                session_ids.add(session_id)
+                category = "ssh_connections" if row.get("source") == "native-file-browser" else "pty_sessions"
+                if counts[category] is not None:
+                    counts[category] += 1
+        except Refused as error:
+            counts["pty_sessions"] = None
+            errors["pty_sessions"] = f"/sessions/usage: {error}"
     return counts, errors
 
 
@@ -439,7 +461,9 @@ def probe_profile(profile, app, current, mappings, endpoint, *, offline):
         token = token_path.read_text(encoding="utf-8").strip()
         require(re.fullmatch(r"[\x21-\x7e]+", token), "the profile admin token has an invalid format")
         # The matching OS process and endpoint have been checked before using the profile token.
-        counts, errors = observe_activity(endpoint, token, legacy)
+        capabilities = health.get("capabilities", [])
+        require(isinstance(capabilities, list), "invalid daemon capabilities")
+        counts, errors = observe_activity(endpoint, token, legacy, session_usage="sessions.usage" in capabilities)
         report["activity"], report["activity_errors"] = counts, errors
         activity_notes = blockers if offline else warnings
         for name, count in counts.items():

@@ -474,31 +474,48 @@ where
     authorize_with_approval(input, approval, AuthorizationTarget::Terminal).await
 }
 
-/// A local PTY has no SSH profile. Keep the actual target explicit even
-/// when an SSH alias is also called "local".
+/// The daemon only calls this for an already resolved local PTY. Check its
+/// namespace without consulting a registry that may have changed since open.
+/// The classifier must describe the shell actually interpreting these bytes.
 pub async fn authorize_local_terminal_command<F, Fut>(
     mut input: CommandAuthorizationInput<'_>,
+    risk_unclassified: bool,
     approval: F,
 ) -> Result<CommandAuthorization, CommandAuthorizationError>
 where
     F: FnOnce(ApprovalPrompt) -> Fut,
     Fut: Future<Output = Result<ApprovalOutcome, String>>,
 {
-    if input.host != crate::types::LOCAL_TARGET_ID {
+    let named = cfg!(target_os = "macos")
+        && input
+            .host
+            .strip_prefix(crate::types::LOCAL_ENV_PREFIX)
+            .is_some_and(|id| {
+                !id.is_empty()
+                    && !id.contains(':')
+                    && (crate::local_exec::LocalEnvironment::SELECTABLE_IDS.contains(&id)
+                        || !crate::local_environments::is_reserved_id(id))
+            });
+    if input.host != crate::types::LOCAL_TARGET_ID && !named {
         return Err(CommandAuthorizationError::ScopeDenied(
             "Invalid local terminal target".into(),
         ));
     }
     input.tags = &[];
     input.risk_override = None;
-    authorize_with_approval(input, approval, AuthorizationTarget::LocalTerminal).await
+    authorize_with_approval(
+        input,
+        approval,
+        AuthorizationTarget::LocalTerminal { risk_unclassified },
+    )
+    .await
 }
 
 #[derive(PartialEq)]
 enum AuthorizationTarget {
     Exec,
     Terminal,
-    LocalTerminal,
+    LocalTerminal { risk_unclassified: bool },
 }
 
 async fn authorize_with_approval<F, Fut>(
@@ -518,7 +535,8 @@ where
         input.risk_override,
     );
     let remember_for_exec_audit = target == AuthorizationTarget::Exec;
-    if target != AuthorizationTarget::LocalTerminal && !host_allows_source(input.host, input.source)
+    if !matches!(target, AuthorizationTarget::LocalTerminal { .. })
+        && !host_allows_source(input.host, input.source)
     {
         let message = "host is restricted to human operators";
         append_decided_exec_audit(
@@ -588,7 +606,10 @@ where
         change_id: change_id.clone(),
         side_effect: input.side_effect.clone(),
         source: input.source.to_string(),
-        risk_unclassified: !crate::local_exec::host_risk_is_classifiable(input.host),
+        risk_unclassified: match target {
+            AuthorizationTarget::LocalTerminal { risk_unclassified } => risk_unclassified,
+            _ => !crate::local_exec::host_risk_is_classifiable(input.host),
+        },
     };
     match approval(prompt)
         .await

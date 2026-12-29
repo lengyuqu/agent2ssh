@@ -180,15 +180,23 @@ func text(_ id: String) -> String {
 func file(_ name: String) -> String {
   (try? String(contentsOf: base.appendingPathComponent(name), encoding: .utf8)) ?? ""
 }
+let environment = file("environment")
 switch mode {
 case "open":
-  press("welcome-local-terminal")
+  if environment.isEmpty {
+    press("welcome-local-terminal")
+  } else {
+    palette("mac-dev", "local-environment:" + environment)
+  }
   guard until({ byID("terminal") != nil }), let terminal = byID("terminal") else {
     fail("No terminal")
   }
   Thread.sleep(forTimeInterval: 0.5)
   click(terminal)
   submit("echo REPLAY_''START")
+  if !environment.isEmpty {
+    submit("echo \"$PREPARED\" > observed")
+  }
   marker("started")
 case "audit":
   palette("audit", "page:audit")
@@ -206,6 +214,7 @@ case "audit":
     until({
       text("audit-insert-command").contains("echo local-audit")
         && text("audit-insert-target").contains("zsh")
+        && (environment.isEmpty || text("audit-insert-target").contains(environment))
     })
   else { fail("Command or target not visible") }
   print("target", text("audit-insert-target"))
@@ -222,6 +231,21 @@ case "audit":
     fail("Return did not execute exactly once")
   }
   print("PASS audit cancellation and insert, Return exactly once")
+case "files":
+  guard let terminal = byID("terminal") else { fail("Cannot refocus terminal") }
+  click(terminal)
+  submit(". '\(base.path)/report'")
+  // Restoring a saved layout can already have opened the drawer.
+  if byID("file-local-list") == nil { press("toggle-terminal-files") }
+  guard until({ byID("file-local-entry-local-probe.txt") != nil }) else {
+    fail("Missing local home listing")
+  }
+  // Arrival of the OSC report must not navigate the file browser by itself.
+  guard byID("file-local-entry-located.txt") == nil else { fail("Unexpected auto-navigation") }
+  press("file-local-terminal-directory")
+  guard until({ byID("file-local-entry-located.txt") != nil }) else { fail("Directory not revealed") }
+  press("close-files")
+  print("PASS explicit navigation to the local OSC 7 directory, including Unicode and spaces")
 case "finish":
   guard let terminal = byID("terminal") else { fail("terminal missing") }
   click(terminal)

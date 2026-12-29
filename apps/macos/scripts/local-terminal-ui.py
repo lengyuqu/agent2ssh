@@ -23,7 +23,7 @@ def wait_for(check, label):
     raise AssertionError(f"Timeout waiting for {label}")
 
 
-def run(app, lock_root):
+def run(app, lock_root, named=False, files=False):
     lock_root.mkdir(exist_ok=True, parents=True)
     lock = lock_root / "ui.lock"
     with tempfile.TemporaryDirectory(prefix="a2s-local-", dir="/private/tmp") as tmp, ExitStack() as stack:
@@ -50,6 +50,31 @@ def run(app, lock_root):
         env.update(AGENT2SSH_NATIVE_CLI=str(helpers / "agent2ssh"),
                    AGENT2SSH_LOCAL_SHELL="/bin/zsh", ZDOTDIR=str(root / "home"))
 
+        target = "local:mac-dev" if named else "local"
+        if named:
+            directory = root / "开发 环境"
+            directory.mkdir()
+            (profile / "environments.toml").write_text(f"""[[environment]]
+id = "mac-dev"
+base = "zsh"
+cwd = "{directory}"
+prelude = "export PREPARED=$SAMPLE && echo ready >> starts"
+[environment.env]
+SAMPLE = "isolated"
+""")
+            (root / "environment").write_text(target)
+
+        if files:
+            (root / "home" / "local-probe.txt").write_text("initial")
+            folder = root / "工作 目录"
+            folder.mkdir()
+            (folder / "located.txt").write_text("position")
+            # Generate OSC 7 in the actual shell. Avoid passing escape bytes
+            # to the application's key event driver as if they were typed.
+            report = root / "report"
+            report.write_text("printf '\\033]7;file://localhost" + folder.as_uri()[7:].replace("%", "%%") +
+                              "\\007'\n")
+
         def start(argv):
             proc = subprocess.Popen(argv, env=env)
             stack.callback(release, proc)
@@ -68,7 +93,12 @@ def run(app, lock_root):
         def audit():
             return [json.loads(line) for line in (profile / "audit.jsonl").read_text().splitlines()]
 
-        assert "terminal.local" in api("/health")["capabilities"]
+        health = api("/health")
+        assert "terminal.local" in health["capabilities"]
+        if named:
+            assert "terminal.local.environments" in health["capabilities"]
+            assert any(item["id"] == target and item.get("terminal_available")
+                       for item in api("/local-environments")["environments"])
         # One real exec creates the audit source. The only subsequent write
         # must come from a manual Return in the target PTY.
         command = f"echo local-audit >> '{root}/receipt'"
@@ -91,15 +121,27 @@ def run(app, lock_root):
             subprocess.run([driver, str(gui.pid), exe, root, stage], check=True, timeout=55)
 
         drive("open")
+        if named:
+            assert (directory / "starts").read_text() == "ready\n"
+            assert (directory / "observed").read_text() == "isolated\n"
         drive("audit")
+        if files:
+            drive("files")
+            assert not api("/connections"), "Local browsing opened an SSH connection"
+            assert not any((e.get("action") or "").startswith("sftp_") for e in audit())
+            print("PASS local files without configured hosts, SSH connections or SFTP operations")
         drive("finish")
         wait_for(lambda: not api("/sessions/usage")["sessions"], "terminal close")
         recording, = api("/recordings")
-        assert recording["host"] == "local" and recording["localShell"] == "zsh"
+        assert recording["host"] == target and recording["localShell"] == "zsh"
         (root / "rid").write_text(recording["id"])
         drive("play")
         assert not api("/sessions/usage")["sessions"]
-        assert sum(e.get("action") == "terminal_open" for e in audit()) == 1
+        opened = [e["host"] for e in audit() if e.get("action") == "terminal_open"]
+        assert opened == [target], opened
+        delivered = [e["host"] for e in audit()
+                     if e.get("action") == "terminal_send" and "echo local-audit" in e["command"]]
+        assert delivered == [target], delivered
         assert (root / "receipt").read_text() == "local-audit\n" * 2
         print("PASS playback opened no PTY and executed no commands")
 
@@ -108,5 +150,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
     parser.add_argument("--lock-root", type=Path, default=Path(tempfile.gettempdir()) / "agent2ssh-l1")
+    parser.add_argument("--named", action="store_true", help="exercise a custom zsh environment")
+    parser.add_argument("--files", action="store_true", help="browse a local pane with no SSH inventory")
     args = parser.parse_args()
-    run(args.app.resolve(), args.lock_root.resolve())
+    run(args.app.resolve(), args.lock_root.resolve(), args.named, args.files)

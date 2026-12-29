@@ -44,6 +44,7 @@ struct TerminalFilesView: View {
     }
 
     private var files: TerminalFiles { session.files }
+    private var localShell: Bool { session.isLocalShell && workspace.remoteServiceName == nil && enabled }
     private var remoteEnabled: Bool { enabled && session.canUseFiles }
 
     private var advancedScope: SftpAdvancedScope? {
@@ -144,11 +145,27 @@ struct TerminalFilesView: View {
             // Each pane reduces that budget when the divider narrows it.
             GeometryReader { geometry in
                 let columns = FileColumnBudget(width: geometry.size.width)
-                HSplitView {
-                    pane(.local, columns: columns)
-                        .frame(minWidth: 170, maxWidth: .infinity, maxHeight: .infinity)
-                    pane(.remote, columns: columns)
-                        .frame(minWidth: 195, maxWidth: .infinity, maxHeight: .infinity)
+                if session.isLocalShell {
+                    if localShell {
+                        if files.showsLocalPeer {
+                            HSplitView {
+                                pane(.local, columns: columns)
+                                    .frame(minWidth: 170, maxWidth: .infinity, maxHeight: .infinity)
+                                LocalTerminalPeerPanel(session: session, workspace: workspace)
+                                    .padding(6)
+                                    .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
+                            }
+                        } else {
+                            pane(.local, columns: columns)
+                        }
+                    }
+                } else {
+                    HSplitView {
+                        pane(.local, columns: columns)
+                            .frame(minWidth: 170, maxWidth: .infinity, maxHeight: .infinity)
+                        pane(.remote, columns: columns)
+                            .frame(minWidth: 195, maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
             if advanced.panel != nil {
@@ -164,13 +181,13 @@ struct TerminalFilesView: View {
             // progress stays visible while the file list is scrolled or a
             // prompt is open. Folding `queue` collapses it to a one-line
             // summary instead of removing it, and never cancels the transfer.
-            if let run = workspace.managedFileBatches.runs.first(where: {
+            if session.sshHost != nil, let run = workspace.managedFileBatches.runs.first(where: {
                 $0.plan.routes.contains { $0.host.name == session.host }
             }) {
                 Divider()
                 managedBatchStrip(run)
             }
-            TerminalDirectoryRecoveryView(files: files)
+            if session.sshHost != nil { TerminalDirectoryRecoveryView(files: files) }
             if files.task != nil, files.showsFileNotice, !hasPrompt, !files.transferring {
                 statusBar
             }
@@ -251,7 +268,8 @@ struct TerminalFilesView: View {
             if new == nil { focusedSide = old }
         }
         .task(id: remoteEnabled) {
-            if remoteEnabled || !files.local.hasListing { files.loadInitial() }
+            if localShell { files.loadLocalInitial() }
+            else if !session.isLocalShell && (remoteEnabled || !files.local.hasListing) { files.loadInitial() }
         }
     }
 
@@ -382,11 +400,21 @@ struct TerminalFilesView: View {
         HStack(spacing: 8) {
             Label(L("文件"), systemImage: "folder").font(.headline)
             Text(session.title).foregroundStyle(.secondary).lineLimit(1)
-            Label(L("跟随当前窗格"), systemImage: "link")
-                .font(.caption).foregroundStyle(.tertiary).labelStyle(.titleAndIcon)
-                .help(L("文件面板始终跟随当前活动终端的 SSH 连接"))
+            if localShell {
+                localDirectoryControl
+            } else if !session.isLocalShell {
+                Label(L("跟随当前窗格"), systemImage: "link")
+                    .font(.caption).foregroundStyle(.tertiary).labelStyle(.titleAndIcon)
+                    .help(L("文件面板始终跟随当前活动终端的 SSH 连接"))
+            }
             Spacer(minLength: 4)
-            if !hasPrompt, workspace.remoteServiceName == nil {
+            if localShell {
+                Button(files.showsLocalPeer ? L("收起远端") : L("选择远端"), systemImage: "network") {
+                    files.showsLocalPeer.toggle()
+                }
+                .disabled(files.showsLocalPeer && files.transferring)
+                .accessibilityIdentifier("file-local-toggle-peer")
+            } else if !session.isLocalShell, !hasPrompt, workspace.remoteServiceName == nil {
                 scopeNavigation(inline: true)
             }
             if files.hasRecovery {
@@ -395,10 +423,10 @@ struct TerminalFilesView: View {
                     .accessibilityIdentifier("terminal-transfer-recovery")
             }
             if preparingManagedBatch { ProgressView().controlSize(.small) }
-            if useParallelTransfers {
+            if !session.isLocalShell && useParallelTransfers {
                 Text(L("并行传输")).font(.caption).foregroundStyle(.secondary)
             }
-            if canOpenSelectedBatch || canUseBackgroundTransfers || workspace.supportsShared("sftp.managed_exchange") {
+            if !session.isLocalShell, canOpenSelectedBatch || canUseBackgroundTransfers || workspace.supportsShared("sftp.managed_exchange") {
                 Menu {
                     if canOpenSelectedBatch {
                         Button(L("所选远程文件批处理…")) { prepareBatch() }
@@ -435,6 +463,23 @@ struct TerminalFilesView: View {
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).padding(.vertical, 5)
+    }
+
+    @ViewBuilder private var localDirectoryControl: some View {
+        let hint = session.localDirectoryHint
+        let detail = hint?.path ?? L("终端未报告可访问的本机目录。")
+        Button(L("定位到终端目录"), systemImage: "scope") {
+            guard workspace.isPresentedService, workspace.terminal === session else { return }
+            files.locateLocalDirectory(hint, current: session.localDirectoryHint)
+        }
+        .labelStyle(.iconOnly)
+        .disabled(hint == nil || hasPrompt)
+        .help(L("定位到终端目录") + "\n" + detail)
+        .accessibilityHint(detail)
+        .accessibilityIdentifier("file-local-terminal-directory")
+        Text(detail).font(.caption).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle).help(detail)
+            .accessibilityIdentifier("file-local-directory-hint")
     }
 
     private var savedTransfers: some View {
@@ -760,6 +805,7 @@ struct TerminalFilesView: View {
         @Bindable var browser = browser
         return VStack(spacing: 0) {
             let roomy = roomyPathToolbars.contains(side)
+            let canUseRows = sideEnabled && (!localShell || (browser.settled && browser.error == nil))
             let endpoint = side == .local ? side.title : "\(side.title) · \(session.host)"
             HStack(spacing: roomy ? 6 : 4) {
                 HStack(spacing: 4) {
@@ -799,9 +845,9 @@ struct TerminalFilesView: View {
                         .lineLimit(1).help(status)
                 }
                 Spacer(minLength: 0)
-                previewButton(side, browser: browser, enabled: sideEnabled)
-                if roomy { editButton(side, browser: browser, enabled: sideEnabled) }
-                transferButton(side)
+                previewButton(side, browser: browser, enabled: canUseRows)
+                if roomy { editButton(side, browser: browser, enabled: canUseRows) }
+                if !session.isLocalShell { transferButton(side) }
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
@@ -839,7 +885,7 @@ struct TerminalFilesView: View {
                 ScrollViewReader { scroller in
                     List(selection: $browser.selection) {
                         ForEach(browser.visible) { entry in
-                            row(entry, side: side, browser: browser, enabled: sideEnabled, columns: columns)
+                            row(entry, side: side, browser: browser, enabled: canUseRows, columns: columns)
                                 .tag(entry.id)
                                 .id(entry.id)
                         }
@@ -851,7 +897,7 @@ struct TerminalFilesView: View {
                     .accessibilityIdentifier("file-\(side.rawValue)-list")
                     .focused($focusedSide, equals: side)
                     .onKeyPress(.space, phases: .down) { key in
-                        guard key.modifiers.isEmpty, enabled, !files.preview.isPresented,
+                        guard key.modifiers.isEmpty, enabled, canUseRows, !files.preview.isPresented,
                               workspace.remoteEditors.activeDraft == nil,
                               (NSApp.keyWindow?.firstResponder as? NSTextView)?.hasMarkedText() != true
                         else { return .ignored }
@@ -927,7 +973,7 @@ struct TerminalFilesView: View {
             Button(L("刷新"), systemImage: "arrow.clockwise") { files.refresh(side) }
                 .disabled(!canNavigate || browser.loading)
                 .accessibilityIdentifier("file-\(side.rawValue)-refresh")
-            actions(side, browser: browser, enabled: sideEnabled && browser.settled,
+            actions(side, browser: browser, enabled: sideEnabled && browser.settled && (!localShell || browser.error == nil),
                     canNavigate: canNavigate, compactToolbar: !roomyToolbar)
         }
         .labelStyle(.iconOnly)
@@ -1157,8 +1203,10 @@ struct TerminalFilesView: View {
                     .disabled(!enabled || !browser.settled)
                     .accessibilityIdentifier("file-\(side.rawValue)-edit-\(entry.name)")
             }
-            Button(side == .local ? L("上传到远端") : L("下载到本机")) { prepareTransfer(side, entries: [entry]) }
-                .disabled(!remoteEnabled || !browser.settled || !files.browser(side.other).settled || !entry.transferable || hasPrompt || files.running)
+            if !session.isLocalShell {
+                Button(side == .local ? L("上传到远端") : L("下载到本机")) { prepareTransfer(side, entries: [entry]) }
+                    .disabled(!remoteEnabled || !browser.settled || !files.browser(side.other).settled || !entry.transferable || hasPrompt || files.running)
+            }
             if side == .remote {
                 Button(L("远端权限…")) { openAdvanced(.permissions, entries: [entry]) }
                     .disabled(!enabled || advancedScope == nil)
@@ -1176,6 +1224,7 @@ struct TerminalFilesView: View {
                     .disabled(!enabled || FilePath.shellQuoted(path) == nil)
             } else {
                 Button(L("在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+                    .disabled(!enabled)
             }
             Divider()
             Button(L("重命名…")) { name(side, browser: browser, entry: entry) }
@@ -1545,7 +1594,7 @@ struct TerminalFilesView: View {
                 .help(files.status ?? "")
                 .accessibilityIdentifier("file-status")
             Spacer()
-            if files.transferring {
+            if !localShell && files.transferring {
                 Button(files.stopping ? L("正在取消…") : L("取消传输")) { files.cancelTransfer() }
                     .disabled(files.stopping).accessibilityIdentifier("file-cancel-transfer")
             }

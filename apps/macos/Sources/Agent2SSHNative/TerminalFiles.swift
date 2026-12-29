@@ -416,8 +416,20 @@ final class TerminalFiles {
     private(set) var sessionID: UUID?
     private(set) var revision: UUID?
     private(set) var connected = false
-    private(set) var running = false
-    private(set) var transferring = false
+    // A local drawer owns the independent queue. An SSH pane only lends
+    // its attachment, and cannot start a competing transfer while on loan.
+    var localPeer: LocalTerminalPeerBinding?
+    weak var borrowingPeer: LocalTerminalPeerBinding?
+    private var ownRunning = false
+    private var ownTransferring = false
+    private(set) var running: Bool {
+        get { ownRunning || borrowingPeer?.borrowing == true }
+        set { ownRunning = newValue }
+    }
+    private(set) var transferring: Bool {
+        get { ownTransferring || localPeer?.transferring == true }
+        set { ownTransferring = newValue }
+    }
     private(set) var stopping = false
     private(set) var progress: FileProgress?
     // An unrelated notice (for example, skipping an identical file) must
@@ -454,6 +466,9 @@ final class TerminalFiles {
               canMergeDirectories, backgroundTargetIsCurrent?() ?? true else { return false }
         return api.terminal == run.terminal || (run.hostKey != nil && hostKey == run.hostKey)
     }
+    // Keep the chooser open across focus changes without selecting a peer.
+    var showsLocalPeer = false
+    var queueOwner: TerminalFiles { localPeer?.files ?? self }
     let preview = FilePreviewModel()
     struct RecoveryRow: Identifiable {
         let checkpoint: StreamCheckpoint
@@ -502,6 +517,10 @@ final class TerminalFiles {
     }
 
     func disconnect() {
+        localPeer?.close()
+        localPeer = nil
+        borrowingPeer?.targetClosed()
+        borrowingPeer = nil
         connected = false
         cancelFileConflict()
         directoryPreview = nil
@@ -528,6 +547,26 @@ final class TerminalFiles {
     }
 
     func browser(_ side: FileSide) -> FileBrowser { side == .local ? local : remote }
+
+    func loadLocalInitial() {
+        if !local.hasListing && !local.loading && local.error == nil { refresh(.local) }
+    }
+
+    /// Only an explicit click can consume a terminal hint. Keep the last good
+    /// path and any edits until the requested directory actually lists.
+    func locateLocalDirectory(_ displayed: URL?, current: URL?) {
+        guard let displayed, displayed.isFileURL, displayed.host?.isEmpty != false,
+              displayed.path.hasPrefix("/"), !displayed.path.hasPrefix("//"),
+              !displayed.path.utf8.contains(0), let current,
+              displayed.absoluteString.utf8.elementsEqual(current.absoluteString.utf8) else {
+            note(L("终端目录已失效，请核对后重试。"))
+            return
+        }
+        if showsFileNotice { status = nil }
+        local.load(displayed.path, navigation: .visit) { path in
+            try await Self.list(.local, path, nil)
+        }
+    }
 
     func loadInitial() {
         if !local.hasListing { refresh(.local) }
