@@ -9,6 +9,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 ## [Unreleased]
 
 ### Native desktop
+- macOS can open a local interactive shell from the host sidebar, a new tab or a split, even with no SSH profiles. The daemon advertises `terminal.local` and applies terminal input policies, auditing and optional recording to the shell.
 - The macOS native client now reports 0.7.8. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.
 - macOS 0.7.8 adds interface theme previews and clearer focus indicators for hosts, tabs and split panes. Toolbar counts, file columns and task feedback adapt to available space. Command palette, approval and activity scrolling respect Reduce Motion.
 - macOS 0.7.7 scopes system menus to the active window and adds named tab switching, terminal pinch and keyboard zoom, separate window placement for four tools, Dock and status menus, Finder reveal for local selections, and keyboard navigation in Settings.
