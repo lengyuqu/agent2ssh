@@ -469,6 +469,11 @@ final class TerminalSession: Identifiable {
         switch control.type {
         case "connected":
             guard isOpening else { return }
+            if !isLocalShell, control.targetKind == "local" {
+                issue = .localized("本机终端响应与请求不匹配。")
+                close()
+                return
+            }
             if isLocalShell {
                 guard control.targetKind == "local", control.host == host, daemon.remoteWorkflow == nil,
                       control.fingerprintSha256?.isEmpty != false,

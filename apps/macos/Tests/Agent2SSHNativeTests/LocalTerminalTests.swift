@@ -30,6 +30,8 @@ import Testing
             return try Daemon.decode(RecordingInfo.self, from: JSONSerialization.data(withJSONObject: row))
         }
         #expect(try info("local", shell: "zsh").targetLabel == L("本机终端") + " · zsh")
+        #expect(try info("local:dev", shell: "zsh").targetLabel == L("本机终端") + " · local:dev · zsh")
+        #expect(try info("local:dev", shell: nil).targetLabel == "local:dev")
         #expect(try info("local", shell: nil).targetLabel == "local")
         #expect(try info("local", shell: "").targetLabel == "local")
         #expect(try info("other", shell: "zsh").targetLabel == "other")
@@ -71,6 +73,7 @@ import Testing
         let id = UUID()
         let recording = UUID().uuidString
         let capabilities: Set<String> = ["terminal.local", "sftp.terminal"]
+        #expect(session.localEnvironmentID == "local" && session.executionTarget == .local)
         #expect(session.isOpening && !session.isAttached)
         session.handleControl(connected(id, recording: recording), daemon: daemon, revision: revision,
                               capabilities: capabilities)
