@@ -292,9 +292,13 @@ struct TerminalPage: View {
                 }
             }.controlSize(density.controlSize)
             if workspace.remoteServiceName == nil && workspace.available {
-                Button(L("打开本机终端"), systemImage: "terminal") { workspace.openLocalTerminal() }
-                    .disabled(workspace.localTerminalUnavailable != nil)
-                    .accessibilityIdentifier("welcome-local-terminal")
+                HStack {
+                    Button(L("打开本机终端"), systemImage: "terminal") { workspace.openLocalTerminal() }
+                        .disabled(workspace.localTerminalUnavailable != nil)
+                        .accessibilityIdentifier("welcome-local-terminal")
+                    LocalTerminalEnvironmentMenu(workspace: workspace, source: "welcome")
+                        .fixedSize()
+                }
                 Text(workspace.localTerminalUnavailable ?? L("命令在本机运行，识别出的命令可能需要审批。"))
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -460,9 +464,13 @@ struct TerminalTabBar: View {
         }
         return Menu {
             if workspace.remoteServiceName == nil {
-                Button(L("打开本机终端"), systemImage: "desktopcomputer") { workspace.openLocalTerminal() }
+                let scope = LocalTerminalMenuScope(workspace)
+                Button(L("打开本机终端"), systemImage: "desktopcomputer") {
+                    scope.afterTracking(in: workspace) { workspace.openLocalTerminal() }
+                }
                     .disabled(workspace.localTerminalUnavailable != nil)
                     .accessibilityIdentifier("new-local-terminal")
+                LocalTerminalEnvironmentMenu(workspace: workspace, source: "new")
                 if let reason = workspace.localTerminalUnavailable { Text(reason) }
                 Divider()
             }
@@ -684,19 +692,22 @@ struct TerminalTabBar: View {
             }
             if workspace.tabs.currentTab?.preset == nil {
                 Divider()
+                let scope = LocalTerminalMenuScope(workspace)
                 ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
                     Button(L("\(direction.title)：当前格 \(workspace.terminal?.title ?? "")"), systemImage: direction.icon) {
-                        workspace.splitTerminal(direction)
+                        if workspace.remoteServiceName == nil {
+                            scope.afterTracking(in: workspace) { workspace.splitTerminal(direction) }
+                        } else {
+                            workspace.splitTerminal(direction)
+                        }
                     }
                     .disabled(!workspace.canSplit(direction))
                 }
-                if workspace.remoteServiceName == nil, workspace.terminal?.isLocalShell != true {
+                if workspace.remoteServiceName == nil {
                     Divider()
                     ForEach(TerminalSplitDirection.allCases, id: \.self) { direction in
-                        Button(L("\(direction.title)：\(L("本机"))"), systemImage: direction.icon) {
-                            workspace.openLocalTerminal(split: direction)
-                        }
-                        .disabled(workspace.localTerminalUnavailable != nil || !workspace.tabs.canSplit(direction))
+                        LocalTerminalEnvironmentMenu(workspace: workspace, source: "split-\(direction.rawValue)",
+                                                     split: direction)
                     }
                 }
                 if let selected, workspace.terminal?.matches(selected) != true {
@@ -819,10 +830,16 @@ struct TerminalTabBar: View {
         .help("\(title) · \(state.summary)")
         .contextMenu {
             if tab.active.isLocalShell {
-                Button(L("打开本机终端")) { workspace.openLocalTerminal() }
-                    .disabled(workspace.localTerminalUnavailable != nil)
+                let scope = LocalTerminalMenuScope(workspace)
+                Button(L("打开本机终端")) {
+                    scope.afterTracking(in: workspace) { workspace.openLocalTerminal() }
+                }
+                .disabled(workspace.localTerminalUnavailable != nil)
             } else if workspace.hosts.contains(where: tab.active.matches) {
                 Button(L("为 \(tab.active.host) 新建标签页")) { workspace.openTerminal(for: tab.active.host, newTab: true) }
+            }
+            if workspace.remoteServiceName == nil {
+                LocalTerminalEnvironmentMenu(workspace: workspace, source: "tab")
             }
             Button(L("命名标签页…")) { renaming = tab }
             tabMoveActions(for: tab, showUnavailable: true)

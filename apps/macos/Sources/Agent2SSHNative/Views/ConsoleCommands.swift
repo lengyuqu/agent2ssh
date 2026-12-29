@@ -186,6 +186,9 @@ struct ConsoleCommands: Commands {
             }
             .keyboardShortcut("t")
             .disabled(actions?.canCreateTab != true)
+            if let actions, actions.workspace.remoteServiceName == nil {
+                LocalTerminalEnvironmentMenu(workspace: actions.workspace, source: "menu")
+            }
             Divider()
             Button(L("上一个标签页")) { actions?.cycle(-1) }
                 .keyboardShortcut("[", modifiers: [.command, .shift])

@@ -217,8 +217,8 @@ struct BroadcastSheet: View {
     }
 
     private func targetLabel(host: String, id: String) -> String {
-        guard host == "local" else { return host }
-        return model.candidates.first { $0.terminalId == id && $0.host == host }?.label ?? "local · \(id.prefix(8))"
+        guard host == "local" || host.hasPrefix("local:") else { return host }
+        return model.candidates.first { $0.terminalId == id && $0.host == host }?.label ?? "\(host) · \(id.prefix(8))"
     }
 
     private func verdictRow(_ verdict: BroadcastVerdict, ran: Bool) -> some View {

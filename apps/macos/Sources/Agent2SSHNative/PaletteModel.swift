@@ -75,6 +75,8 @@ enum PaletteDestination: Equatable {
     case layoutPalette
     case layoutMode(LayoutMode)
     case newTab
+    case localEnvironment(LocalTerminalChoice)
+    case refreshLocalEnvironments(LocalTerminalMenuScope)
     case split(TerminalSplitDirection)
     case refresh
 }
@@ -826,6 +828,10 @@ enum PaletteModel {
                 destination: .hostLocate(host.name)))
         }
 
+        let picker = LocalTerminalPicker(workspace)
+        let scope = LocalTerminalMenuScope(workspace)
+        items += localEnvironmentCommands(picker, scope: scope)
+
         // Existing terminal tabs and panes
         for tab in workspace.tabs.tabs {
             let name = tab.title
@@ -1070,6 +1076,28 @@ enum PaletteModel {
             systemImage: "arrow.clockwise",
             keywords: ["refresh", L("刷新")], availability: online ? .enabled : .disabled(offlineReason),
             destination: .refresh))
+        return items
+    }
+
+    @MainActor
+    static func localEnvironmentCommands(_ picker: LocalTerminalPicker, scope: LocalTerminalMenuScope) -> [PaletteCommand] {
+        var items = picker.rows.map { row in
+            PaletteCommand(
+                id: "local-environment:\(row.id)", group: .terminal,
+                title: row.environment == nil ? row.title : L("打开本机终端") + " · " + row.environmentID,
+                detail: row.environment == nil ? (picker.notice ?? L("默认本机（local）")) : row.title,
+                shortcut: nil, systemImage: "desktopcomputer",
+                keywords: ["local", "shell", "environment", row.environmentID, L("本机终端环境")],
+                availability: row.reason.map(PaletteAvailability.disabled) ?? .enabled,
+                destination: .localEnvironment(LocalTerminalChoice(scope: scope, row: row)))
+        }
+        if picker.canRefresh {
+            items.append(PaletteCommand(
+                id: "refresh-local-environments", group: .terminal, title: L("刷新本机环境"),
+                detail: picker.notice ?? L("本机终端环境"), shortcut: nil, systemImage: "arrow.clockwise",
+                keywords: ["local", "refresh", "environment"], availability: .enabled,
+                destination: .refreshLocalEnvironments(scope)))
+        }
         return items
     }
 
