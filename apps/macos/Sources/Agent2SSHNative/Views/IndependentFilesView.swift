@@ -50,7 +50,9 @@ struct IndependentFilesView: View {
                 .accessibilityIdentifier("independent-files-tasks")
                 swapButton
             }
-            .padding(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(NativeAppColors.chrome)
             Divider()
             HStack(spacing: 12) {
                 transferDirection(L("复制到左栏"), symbol: "arrow.left", id: "independent-files-right-to-left",
@@ -146,8 +148,8 @@ struct IndependentFilesView: View {
         let itemCount = intent?.source.entries.count ?? from.selectedEntries.count
         let count = L("已选 \(itemCount) 项")
         let summary = [source, count, target, path, reason].compactMap { $0 }.joined(separator: "\n")
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
                 Button(title, systemImage: symbol) {
                     guard let intent else { return }
                     Task { await from.previewTransfer(to: to, intent: intent) }
@@ -158,16 +160,23 @@ struct IndependentFilesView: View {
                 .accessibilityHint(summary)
                 .accessibilityIdentifier(id)
                 Text(count)
+                    .monospacedDigit()
+                    .lineLimit(1)
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier(id + "-count")
                 Spacer(minLength: 0)
             }
-            routeDetail(source, id: id + "-source")
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                routeDetail(source, id: id + "-source")
+                Image(systemName: "arrow.forward")
+                    .imageScale(.small)
+                    .accessibilityHidden(true)
                 routeDetail(target, id: id + "-destination")
-                if let path { routeDetail(path, id: id + "-directory").layoutPriority(1) }
             }
-            if let reason { routeDetail(reason, id: id + "-unavailable") }
+            HStack(spacing: 6) {
+                if let path { routeDetail(path, id: id + "-directory") }
+                if let reason { routeDetail(reason, id: id + "-unavailable").layoutPriority(1) }
+            }
         }
         .font(.caption)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -202,7 +211,7 @@ private struct IndependentFilePane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 6) {
                 endpoints
                 navigation
                 if let failure = model.directoryFailure {
@@ -275,9 +284,14 @@ private struct IndependentFilePane: View {
             return nil
         }, uniquingKeysWith: { first, _ in first })
         let staleHost = model.hostTarget != nil && model.endpoint == nil
-        return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 8) {
-                Text(title).font(.headline)
+        let side: FileSide = model.choice == .local ? .local : .remote
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: side == .local ? "desktopcomputer" : "server.rack")
+                    .font(.system(size: 13))
+                    .foregroundStyle(staleHost ? Color.secondary : NativeAppColors.accent)
+                    .accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.semibold))
                     .fixedSize()
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier(id + "-title")
@@ -296,11 +310,13 @@ private struct IndependentFilePane: View {
                 .labelsHidden()
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .help(endpointTitle(model.choice))
+                .help(model.endpointTitle)
+                .accessibilityValue(side.title + " · " + model.endpointTitle)
                 .disabled(model.busy)
                 .accessibilityIdentifier(id + "-endpoint")
             }
-            Text(model.address).font(.caption).foregroundStyle(.secondary)
+            Text(side == .local ? model.address : side.title + " · " + model.address)
+                .font(.caption).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle).help(model.address)
                 .accessibilityIdentifier(id + "-address")
         }
@@ -421,14 +437,18 @@ private struct IndependentFilePane: View {
                     .disabled(model.busy)
                     .accessibilityIdentifier(id + "-open")
             } else if single?.kind == .regular {
-                Button(L("预览"), action: model.openPreview)
+                Button(L("预览"), systemImage: "eye", action: model.openPreview)
                     .disabled(!model.canPreviewFile || model.busy)
+                    .help(L("预览"))
                     .accessibilityIdentifier(id + "-preview")
                 Button(L("编辑")) { Task { await model.openEditor() } }
                     .disabled(!model.canEdit)
                     .accessibilityIdentifier(id + "-edit")
             } else if selected.isEmpty {
                 newFolder
+            } else {
+                Text(L("已选 \(selected.count)"))
+                    .font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
             if model.choice == .local { showInFinder }
