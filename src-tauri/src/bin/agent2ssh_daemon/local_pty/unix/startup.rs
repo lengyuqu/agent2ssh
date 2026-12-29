@@ -176,6 +176,7 @@ try {{
         let end = Instant::now() + STALL;
         let mut bytes = [0; 16384];
         let mut matched = 0;
+        let mut prompt = None;
         let failed = || io::Error::other("Local terminal initialization failed or shell exited");
         loop {
             if Instant::now() >= end {
@@ -184,14 +185,25 @@ try {{
                     "Local terminal initialization timed out",
                 ));
             }
+            // Drain queued commands again after the delimiter, so a burst
+            // received during setup cannot become input after Connected.
             match rx.try_recv() {
                 Ok(TerminalCommand::Close) | Err(TryRecvError::Disconnected) => return Ok(None),
-                Ok(TerminalCommand::Resize { cols, rows }) => resize(master, cols, rows)?,
-                Ok(cmd) => reject_input(cmd),
+                Ok(TerminalCommand::Resize { cols, rows }) => {
+                    resize(master, cols, rows)?;
+                    continue;
+                }
+                Ok(cmd) => {
+                    reject_input(cmd);
+                    continue;
+                }
                 Err(TryRecvError::Empty) => {}
             }
             if exited(child)? {
                 return Err(failed());
+            }
+            if prompt.is_some() {
+                return Ok(prompt);
             }
             match master.read(&mut bytes) {
                 Ok(0) => return Err(failed()),
@@ -204,7 +216,8 @@ try {{
                             matched = usize::from(byte == self.ready[0]);
                         }
                         if matched == self.ready.len() {
-                            return Ok(Some(bytes[index + 1..n].to_vec()));
+                            prompt = Some(bytes[index + 1..n].to_vec());
+                            break;
                         }
                     }
                 }
