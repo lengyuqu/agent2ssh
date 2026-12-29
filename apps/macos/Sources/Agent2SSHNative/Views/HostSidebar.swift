@@ -37,6 +37,10 @@ struct HostSidebar: View {
     let open: (String, Bool) -> Void
     @Bindable var layout: LayoutPreferences
     var compact = false
+    private var density: LayoutDensity { compact ? .compact : .regular }
+    private let listInset: CGFloat = 8
+    private let rowInset: CGFloat = 6
+    private let iconColumn: CGFloat = 16
     var onSearchFocusChange: (Bool) -> Void = { _ in }
     var onServicePresentationChange: (Bool) -> Void = { _ in }
     @State private var filters = HostSidebarFilterState()
@@ -80,10 +84,10 @@ struct HostSidebar: View {
     var body: some View {
         let results = directory
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 7) {
-                Text(L("主机")).font(.headline)
+            HStack(spacing: 6) {
+                Text(L("主机")).font(.headline).lineLimit(1).layoutPriority(1)
                 if !workspace.hosts.isEmpty {
-                    Text(results.matches.count.formatted()).font(.caption).foregroundStyle(.secondary)
+                    Text(results.matches.count.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         .accessibilityIdentifier("host-match-count")
                 }
                 Spacer()
@@ -120,7 +124,7 @@ struct HostSidebar: View {
                 }
             }
             .labelStyle(.iconOnly).buttonStyle(.borderless)
-            .padding(.horizontal, 12).padding(.vertical, compact ? 6 : 10)
+            .padding(.horizontal, 12).frame(minHeight: density.stripHeight)
             RemoteWorkflowPicker(local: workspace, showFileButton: false,
                                  onPresentationChange: onServicePresentationChange, inHostSidebar: true)
             if !workspace.hosts.isEmpty {
@@ -427,31 +431,24 @@ struct HostSidebar: View {
         .accessibilityIdentifier("host-fields-menu")
     }
 
-    /// Optional attribute rows on a host row. Long values truncate inside the
-    /// row, with the full text in help and the combined row accessibility
-    /// label; the compact layout joins them into up to two short lines.
-    @ViewBuilder private func hostAttributes(_ host: Host) -> some View {
-        let rows = displayPreferences.displayRows(for: host)
+    @ViewBuilder private func hostAttributes(_ rows: [HostAttributeDisplayRow]) -> some View {
         if !rows.isEmpty {
             if compact {
                 Text(rows.map(\.accessibleText).joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                    .help(rows.map(\.accessibleText).joined(separator: "\n"))
-                    .accessibilityHidden(true)
             } else {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(rows) { row in
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            Text(row.label).font(.caption2).foregroundStyle(.tertiary)
-                                .fixedSize()
+                            Text(row.label).font(.caption2).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .layoutPriority(1)
                             Text(row.value).font(.caption).foregroundStyle(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
-                        .help(row.accessibleText)
-                        .accessibilityHidden(true)
                     }
                 }
             }
@@ -532,9 +529,14 @@ struct HostSidebar: View {
 
     private var searchField: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: iconColumn)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
             TextField(L("搜索主机、分组或标签"), text: Binding(get: { search }, set: setSearch))
                 .textFieldStyle(.plain)
+                .font(.system(size: density.fontSize))
                 .focused($searchFocused)
                 .accessibilityIdentifier("host-search")
                 .onKeyPress(keys: [.upArrow, .downArrow]) { press in
@@ -552,17 +554,32 @@ struct HostSidebar: View {
                     if !search.isEmpty { setSearch("") }
                     else { searchFocused = false; workspace.terminal?.focus() }
                 }
-            if !search.isEmpty {
-                Button(L("清除搜索"), systemImage: "xmark.circle.fill") { setSearch(""); searchFocused = true }
+            Group {
+                if !search.isEmpty {
+                    Button(L("清除搜索"), systemImage: "xmark.circle.fill") {
+                        setSearch("")
+                        searchFocused = true
+                    }
                     .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
-            } else if !searchFocused {
-                Text("⌘F").font(.caption).foregroundStyle(.tertiary)
+                } else if !searchFocused {
+                    Text("⌘F").font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                } else {
+                    Color.clear.accessibilityHidden(true)
+                }
             }
+            .frame(width: 20, height: 20)
         }
-        .padding(.horizontal, 8).frame(height: 30)
-        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(searchFocused ? Color.accentColor : .clear, lineWidth: 1.5))
-        .padding(.horizontal, 10).padding(.bottom, 8)
+        .padding(.horizontal, rowInset)
+        .frame(height: density.stripHeight)
+        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(searchFocused ? NativeAppColors.sidebarAccent : NativeAppColors.line,
+                              lineWidth: searchFocused ? 2 : 1)
+                .allowsHitTesting(false)
+        }
+        .padding(.horizontal, listInset).padding(.bottom, compact ? 4 : 6)
     }
 
     /// The sidebar's "more" menu: read-only views that do not deserve their
@@ -593,17 +610,18 @@ struct HostSidebar: View {
     /// full control of the row fill; the system's own selection tint would
     /// paint over one of them and is unreadable in light mode.
     private func hostList(_ results: HostDirectory) -> some View {
-        ScrollViewReader { reader in
+        let focusedTerminal = focusedTerminalInput
+        return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
                     ForEach(results.sections) { section in
                         groupHeader(section)
-                            .padding(.horizontal, 8).padding(.top, 6)
+                            .padding(.horizontal, listInset).padding(.top, compact ? 4 : 6)
                         if HostDirectory.isSectionExpanded(sectionId: section.id, query: search,
                                                            attributeFilter: filter,
                                                            foldedGroups: foldedGroups) {
                             ForEach(section.hosts) { host in
-                                hostRow(host, in: section.hosts)
+                                hostRow(host, in: section.hosts, focusedTerminal: focusedTerminal)
                                     .id(host.name)
                                     // In selection mode a double click must not
                                     // connect: the user is picking hosts, and a
@@ -616,7 +634,7 @@ struct HostSidebar: View {
                                         if selecting { toggle(host, in: section.hosts) }
                                         else { workspace.selected = host.name }
                                     }
-                                    .padding(.horizontal, 8)
+                                    .padding(.horizontal, listInset)
                             }
                         }
                     }
@@ -646,13 +664,23 @@ struct HostSidebar: View {
             if revealedGroup == section.id { filters.current.revealedGroup = nil }
             else { layout.toggleGroup(section.id) }
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 6) {
                 Image(systemName: folded ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: iconColumn)
                 Text(section.title)
-                Spacer()
-                Text(section.hosts.count.formatted()).monospacedDigit()
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(section.hosts.count.formatted())
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
+            .padding(.horizontal, rowInset)
+            .frame(minHeight: compact ? 20 : 24)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -661,116 +689,134 @@ struct HostSidebar: View {
         .accessibilityIdentifier("group-\(section.id)")
     }
 
-    private func hostRow(_ host: Host, in section: [Host]) -> some View {
-        let sessions = workspace.tabs.live.filter { $0.matches(host) }
-        let current = sessions.contains { $0 === workspace.terminal }
+    private var focusedTerminalInput: TerminalSession? {
+        let focus = ConsoleMenuWindowFocus.shared
+        // Subscribe to responder changes within the same window as well as
+        // key-window changes. Inspect the responder directly during composition.
+        _ = focus.terminalInputAvailable
+        guard !searchFocused, workspace.isPresentedService, workspace.tabs.displayed,
+              let session = workspace.terminal, session.isAttached,
+              focus.keyWindow?.firstResponder === session.view else { return nil }
+        return session
+    }
+
+    private func hostRow(_ host: Host, in section: [Host], focusedTerminal: TerminalSession?) -> some View {
+        let sessions = workspace.tabs.sessions.filter { $0.matches(host) }
         let retained = workspace.connections.first { $0.host == host.name }
-        let selected = workspace.selected == host.name
-        let ticked = selecting && selection.contains(host.name)
-        return HStack(spacing: 8) {
-            // In selection mode the leading glyph becomes the checkbox, so the
-            // row reads as "picked / not picked" rather than "has a terminal".
-            if selecting {
-                Image(systemName: ticked ? "checkmark.square.fill" : "square")
-                    .frame(width: 16)
-                    .foregroundStyle(ticked ? Color.accentColor : .secondary)
-                    .accessibilityHidden(true)
-            } else {
-                // The dot means "has a live terminal", never "this row is selected".
-                Image(systemName: current ? "terminal.fill" : "server.rack")
-                    .frame(width: 16)
-                    .foregroundStyle(current ? Color.accentColor : .secondary)
-                    .accessibilityHidden(true)
-            }
+        let presentation = HostSidebarRowPresentation(
+            host: host,
+            display: displayPreferences,
+            selected: workspace.selected == host.name,
+            batchSelection: selecting ? selection.contains(host.name) : nil,
+            terminalCount: sessions.count { !$0.isClosed },
+            terminalDisconnected: sessions.contains { !$0.isOpening && !$0.isAttached },
+            currentInput: sessions.contains { $0 === focusedTerminal },
+            retained: .init(connection: retained, requesting: workspace.connectionRequests.contains(host.name))
+        )
+        let corner = RoundedRectangle(cornerRadius: 5)
+        return HStack(alignment: .top, spacing: 6) {
+            Image(systemName: presentation.leadingSymbol)
+                .font(.system(size: 13))
+                .foregroundStyle(presentation.currentInput || presentation.batchSelection == true
+                                 ? NativeAppColors.sidebarAccent : .secondary)
+                .frame(width: iconColumn, height: 18)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: compact ? 1 : 2) {
-                Text(host.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Text(presentation.alias)
+                    .font(.system(size: density.fontSize, weight: presentation.selected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(minHeight: 18, alignment: .leading)
                 if !compact {
-                    Text(host.address).font(.caption).foregroundStyle(.secondary)
-                        .truncationMode(.middle).lineLimit(1)
+                    Text(presentation.address).font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
                 }
-                hostAttributes(host)
-                if host.aiAllowed == false {
-                    Text(L("仅人工操作")).font(.caption2).foregroundStyle(.orange).lineLimit(1)
+                if presentation.hasStatusLine {
+                    rowStatus(presentation)
                 }
+                hostAttributes(presentation.fields)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            // Combine the text only. The adjacent actions menu must remain
-            // a separate keyboard and VoiceOver target.
+            .layoutPriority(1)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(selecting
-                                ? L("\(rowLabel(host, sessions: sessions.count, retained: retained, display: displayPreferences))，\(ticked ? L("已选择") : L("未选择"))")
-                                : rowLabel(host, sessions: sessions.count, retained: retained, display: displayPreferences))
+            .accessibilityLabel(presentation.details.joined(separator: L("，")))
+            .accessibilityAddTraits(presentation.selected ? .isSelected : [])
             .accessibilityIdentifier("host-row-\(host.name)")
-            .accessibilityHint(selecting ? L("点按切换选择；Shift 点按选择一段连续主机") : L("双击打开终端，右键查看更多操作"))
-            // The default accessibility action must follow the mode, or a VoiceOver
-            // user pressing a row in selection mode would browse instead of tick —
-            // the mouse gesture and the AX action would disagree.
+            .accessibilityHint(presentation.interactionHint)
             .accessibilityAction(.default) {
-                if selecting { toggle(host) } else { workspace.selected = host.name }
+                if selecting { toggle(host, in: section) } else { workspace.selected = host.name }
             }
             .accessibilityAction(named: Text(L("打开终端"))) { open(host.name, false) }
-            Spacer(minLength: 0)
-            if !sessions.isEmpty {
-                Text("\(sessions.count)").font(.caption.weight(.medium)).monospacedDigit()
-                    .padding(.horizontal, 5).padding(.vertical, 1).background(.quaternary, in: Capsule())
-                    .fixedSize()
-                    .help(L("已打开 \(sessions.count) 个终端"))
-                    .accessibilityHidden(true)
-            }
-            if retained?.connected == true || retained?.reconnecting == true {
-                Image(systemName: "link").font(.caption).foregroundStyle(retained?.healthy == true ? .green : .orange)
-                    .fixedSize()
-                    .help(L("已为自动化保持 SSH 连接"))
-                    .accessibilityHidden(true)
-            }
-            // A discoverable "more" entry, so the row's actions are not
-            // right-click-only. Hidden while picking hosts: the row's whole
-            // surface is the checkbox there, and a nested menu would swallow
-            // the click that is meant to tick it.
             if !selecting {
                 Menu {
                     rowActions(host)
                 } label: {
-                    Image(systemName: "ellipsis").font(.caption)
+                    Image(systemName: "ellipsis").font(.system(size: 12, weight: .medium))
                 }
-                .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
-                .opacity(selected ? 1 : 0.55)
+                .menuIndicator(.hidden).menuStyle(.borderlessButton)
+                .frame(width: 20, height: 18)
                 .help(L("\(host.name) 的主机操作"))
                 .accessibilityLabel(L("\(host.name) 的主机操作"))
                 .accessibilityIdentifier("host-more-\(host.name)")
             }
         }
-        .padding(.horizontal, 6).padding(.vertical, compact ? 3 : 4)
+        .padding(.horizontal, rowInset)
+        .padding(.vertical, compact ? 3 : 4)
+        .frame(minHeight: density.rowHeight, alignment: .topLeading)
         .contentShape(Rectangle())
-        // Browsing selection is a fill plus the row's own text colour, so it
-        // stays readable in light mode and when the window is not key. In
-        // selection mode the tick is the state, so the browse fill is dropped to
-        // avoid two competing highlights.
-        .background((selecting ? ticked : selected) ? NativeAppColors.sidebarSelection : .clear,
-                    in: RoundedRectangle(cornerRadius: 6))
-        .overlay(alignment: .leading) {
-            if current {
-                Capsule().fill(NativeAppColors.sidebarAccent).frame(width: 2.5).padding(.vertical, 4)
+        .background(presentation.selected ? NativeAppColors.sidebarSelection : .clear, in: corner)
+        .overlay {
+            if presentation.selected && !selecting {
+                corner.strokeBorder(NativeAppColors.sidebarAccent.opacity(0.7), lineWidth: 1)
+                    .allowsHitTesting(false)
             }
         }
-        .help(selecting ? L("\(host.name) · 点按选择，Shift 点按连续选择")
-                        : L("\(host.name) · \(host.address)\n双击打开终端，右键查看更多操作"))
+        .overlay(alignment: .leading) {
+            if presentation.currentInput {
+                Capsule().fill(NativeAppColors.sidebarAccent)
+                    .frame(width: 2, height: 12)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, compact ? 6 : 7)
+                    .allowsHitTesting(false)
+            }
+        }
+        .help((presentation.details + [presentation.interactionHint]).joined(separator: "\n"))
         .contextMenu { rowActions(host) }
     }
 
-    /// One complete sentence for the combined row: alias, address, live
-    /// terminals, and the two states that are drawn as colour or an icon.
-    private func rowLabel(_ host: Host, sessions: Int, retained: Connection?,
-                          display: HostDisplayPreferences = .none) -> String {
-        var parts = [L("\(host.name)，\(host.address)")]
-        if host.aiAllowed == false { parts.append(L("仅人工操作")) }
-        if sessions > 0 { parts.append(L("已打开 \(sessions) 个终端")) }
-        if retained?.connected == true || retained?.reconnecting == true {
-            parts.append(retained?.healthy == true ? L("已保持连接") : L("保持连接异常"))
+    private func rowStatus(_ presentation: HostSidebarRowPresentation) -> some View {
+        HStack(spacing: 6) {
+            if presentation.terminalCount > 0 {
+                HStack(spacing: 2) {
+                    Image(systemName: "terminal")
+                    if let count = presentation.sessionBadge {
+                        Text(count).monospacedDigit()
+                    }
+                }
+                .fixedSize()
+                .help(L("已打开 \(presentation.terminalCount) 个终端"))
+            }
+            if presentation.terminalDisconnected {
+                Image(systemName: "bolt.slash")
+                    .foregroundStyle(.orange)
+                    .help(L("终端已断开"))
+            }
+            if let retained = presentation.retained {
+                Image(systemName: retained.symbol)
+                    .foregroundStyle(retained == .connected ? Color.green : .orange)
+                    .help(retained.title)
+            }
+            if presentation.manualOnly {
+                HStack(spacing: 4) {
+                    Image(systemName: "hand.raised")
+                    Text(L("仅人工操作")).lineLimit(1)
+                }
+                .foregroundStyle(.orange)
+                .help(L("仅人工操作"))
+            }
         }
-        if workspace.selected == host.name { parts.append(L("已选中")) }
-        for row in display.displayRows(for: host) { parts.append(row.accessibleText) }
-        return parts.joined(separator: L("，"))
+        .font(.caption2)
+        .foregroundStyle(.secondary)
     }
 
     /// Every action here is bound to the row it was opened on, not to whatever
@@ -989,10 +1035,12 @@ struct HostSidebar: View {
             }
             .buttonStyle(.borderless).font(.callout)
             .disabled(!workspace.available || workspace.connectionRequests.contains(host.name))
-            .help(connection?.lastError ?? L("供自动化执行命令时复用，独立于终端标签页"))
+            .help(L("供自动化执行命令时复用，独立于终端标签页"))
             .accessibilityIdentifier("retain")
-            if workspace.connectionRequests.contains(host.name) || connection?.reconnecting == true || connection?.lastError != nil {
-                Text(connection?.lastError ?? (connection?.reconnecting == true ? L("正在重新连接…") : L("正在处理…")))
+            if let retained = HostSidebarRowPresentation.RetainedState(
+                connection: connection, requesting: workspace.connectionRequests.contains(host.name)
+            ), retained != .connected {
+                Text(retained.title)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2).accessibilityIdentifier("retained-status")
             }
         }.padding(12)
