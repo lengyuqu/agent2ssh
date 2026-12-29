@@ -44,7 +44,10 @@ struct ConsoleActions {
     /// mode, where the terminal toolbar is folded.
     let openBroadcast: () -> Void
 
-    var canCreateTab: Bool { workspace.available && workspace.remoteAllowsTerminal && !workspace.hosts.isEmpty }
+    var canCreateTab: Bool {
+        workspace.available && workspace.remoteAllowsTerminal
+            && (!workspace.hosts.isEmpty || workspace.localTerminalUnavailable == nil)
+    }
     var canCreateTunnel: Bool { workspace.available && !workspace.hosts.isEmpty }
     var canBroadcast: Bool { workspace.available && workspace.broadcastCandidates().count >= 2 }
 }

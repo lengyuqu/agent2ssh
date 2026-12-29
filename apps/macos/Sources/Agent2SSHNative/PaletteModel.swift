@@ -1045,7 +1045,8 @@ enum PaletteModel {
             id: "action:new-tab", group: .other, title: L("新建终端标签页"),
             detail: L("为当前主机再开一个独立终端"), shortcut: "⌘T", systemImage: "plus.square.on.square",
             keywords: ["tab", "new", L("标签"), L("新建")],
-            availability: workspace.terminal != nil ? .enabled : .disabled(L("当前没有活动终端")),
+            availability: workspace.terminal != nil || (workspace.localTerminalUnavailable == nil
+                && (workspace.localTerminalSelected || workspace.hosts.isEmpty)) ? .enabled : .disabled(L("当前没有活动终端")),
             destination: .newTab))
         items.append(PaletteCommand(
             id: "action:split-right", group: .other, title: L("向右分屏"),

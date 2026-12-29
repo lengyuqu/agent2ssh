@@ -1536,7 +1536,9 @@ struct MainWindow: View {
     }
 
     private func newTab() {
-        if workspace.terminal?.isLocalShell == true || (workspace.terminal == nil && workspace.localTerminalSelected) {
+        if workspace.terminal?.isLocalShell == true ||
+            (workspace.terminal == nil && workspace.remoteServiceName == nil &&
+             (workspace.localTerminalSelected || (workspace.hosts.isEmpty && workspace.localTerminalUnavailable == nil))) {
             workspace.openLocalTerminal()
         } else if let current = workspace.terminal {
             guard workspace.hosts.contains(where: current.matches) else { searchHosts(); return }
