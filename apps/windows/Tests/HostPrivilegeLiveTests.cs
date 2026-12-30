@@ -30,8 +30,9 @@ internal static class HostPrivilegeLiveTests
         Check(adapter != null && adapter.Instance == instance.ToString("D"), "production factory binds the discovered instance");
         var health = await client.Get<JsonElement>("health", ct);
         Check(!client.SupportsPrivilegeReview && adapter is not IDesktopPrivilegeAdapter &&
-            health.TryGetProperty("privilege_methods", out var methods) && methods.GetArrayLength() == 1 && methods[0].GetString() == "sudo",
-            "loopback sudo does not activate the desktop prompt protocol");
+            health.TryGetProperty("privilege_methods", out var methods) && methods.GetArrayLength() == 2 &&
+            methods[0].GetString() == "sudo" && methods[1].GetString() == "su",
+            "loopback sudo and su do not activate the desktop prompt protocol");
         var before = await client.Review(ct);
         var fresh = (await client.ReadHostPrivilege(adapter, null, ct))!.Privilege;
         Check(fresh is { Revision: "", SuPassword: CredentialStateV1.NotConfigured }, "new-host state");

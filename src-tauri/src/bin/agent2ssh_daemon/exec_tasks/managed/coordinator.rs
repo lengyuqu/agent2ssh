@@ -1,6 +1,6 @@
 //! Coordinates one admitted operation through a task-owned authentication and
 //! business channel. Standard SSH exec/PTY traffic cannot implement this
-//! boundary. The sudo driver uses a non-executing policy check before dispatch.
+//! boundary. The native driver gates dispatch after sudo policy or su identity verification.
 
 use super::{start, AppState, AuthContext, Code, HttpError, ManagedTask, Submission, WorkResult};
 use agent2ssh::{
@@ -202,7 +202,7 @@ enum ManualInput {
 
 pub(crate) enum Dispatch {
     Started,
-    /// Native sudo has no start acknowledgement. Count time from submission
+    /// Native commands have no start acknowledgement. Count time from submission
     /// but report an unknown start until we have business evidence.
     Submitted,
     Refused,

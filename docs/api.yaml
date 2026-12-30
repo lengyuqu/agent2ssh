@@ -1936,7 +1936,7 @@ x-agent2ssh-privilege-v1:
   method_support: >-
     The health field privilege_methods lists supported methods
     independently of protocol capability. An absent or empty list enables no
-    methods. The loopback listener advertises sudo with separate output via a
+    methods. The loopback listener advertises sudo and su with separate output via a
     task-owned non-PTY SSH channel. Other listeners publish an empty list.
     The daemon must still establish support for the resolved host and its actual
     setup. Denials report unsupported_operation before business dispatch.
@@ -3081,7 +3081,7 @@ paths:
                   privilege_methods:
                     type: array
                     items: { type: string, enum: [sudo, su] }
-                    description: Managed methods verified for the serving transport. Loopback supports sudo only.
+                    description: Managed methods verified for the serving transport. Loopback supports sudo and explicit su.
                   pid: { type: integer }
                   config_dir:
                     type: string
@@ -5440,11 +5440,15 @@ paths:
       summary: Submit an explicit managed SSH task
       description: >-
         Requires exec.privilege.v1 and support for the chosen method on the
-        authenticated transport. Loopback supports sudo with separate output. The remote
-        Linux host needs /bin/sh and /usr/bin/sudo. List mode checks the approved
+        authenticated transport. Loopback supports sudo and explicit su with separate output.
+        For sudo the remote Linux host needs /bin/sh and /usr/bin/sudo. List mode checks the approved
         argv and may prompt once for the login password. After revalidation the
         same parent runs sudo -n with that argv and stdin from /dev/null.
-        Password-required execution needs a reusable sudo timestamp.
+        Password-required sudo execution needs a reusable timestamp.
+        Explicit su uses util-linux /usr/bin/su with /bin/sh and /usr/bin/id.
+        The daemon can answer one standard non-PTY PAM password prompt with the
+        separate su credential. UID 0 and a final plan recheck precede release.
+        An operation never switches methods on failure.
       requestBody:
         required: true
         content:

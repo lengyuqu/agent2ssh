@@ -379,7 +379,7 @@ fn live_daemon_and_mcp_preserve_legacy_host_writes_without_echoing_the_reserved_
         .iter()
         .filter_map(Value::as_str)
         .any(|capability| { capability.starts_with("terminal.credential") }));
-    assert_eq!(health["privilege_methods"], json!(["sudo"]));
+    assert_eq!(health["privilege_methods"], json!(["sudo", "su"]));
     for fixture in ["sudo_default", "su_explicit"] {
         let unavailable = client
             .post(daemon.url(PRIVILEGED_TASK_PATH))

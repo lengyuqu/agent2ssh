@@ -7,11 +7,13 @@ apply; this file is the detail for one area.
 
 Use managed mode when the user explicitly requests one operation under a
 different identity and the local daemon advertises both the protocol
-`exec.privilege.v1` and the requested method. The loopback daemon supports sudo with separate output on Linux hosts
+`exec.privilege.v1` and the requested method. The loopback daemon supports separate output for both methods. Use sudo on Linux hosts
 with /bin/sh and /usr/bin/sudo. It answers a matching login-account challenge
 once during the sudo policy check, then runs the approved command with
 non-interactive sudo. This requires a reusable sudo timestamp or a passwordless
-command. An unavailable daemon or unsupported method refuses submission.
+command. Explicit su uses util-linux su, /bin/sh and /usr/bin/id. It can answer
+a standard non-PTY PAM password prompt once using the separate root credential.
+Never fall back from sudo to su. An unsupported method refuses submission.
 
 - MCP submits with `ssh_exec` or `ssh_task_start` and
   `{"host":"web1","command":"id","privileged":true,"request_id":"review-42"}`.

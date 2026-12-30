@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Smoke-test the packaged helpers against a disposable loopback profile.
 
-This exercises local credential management and the unsupported-method path.
+This exercises local credential management and the unsupported-output path.
 It never opens an SSH connection, contacts existing daemons, or handles user
 credentials. Run with python3 -B from a checkout containing smoke.py.
 """
@@ -92,7 +92,7 @@ class Profile:
                 caps = health["capabilities"]
                 assert "hosts.privilege.v1" in caps
                 assert "exec.privilege.v1" in caps
-                assert health.get("privilege_methods") == ["sudo"]
+                assert health.get("privilege_methods") == ["sudo", "su"]
                 assert not {"terminal.credential_use.v1", "prompts.privilege.v1"}.intersection(caps)
                 yield
             finally:
@@ -128,9 +128,9 @@ class Profile:
         (self.config / "mcp_bindings.json").write_text(json.dumps({"keys": {label: binding}}))
         env = dict(self.env, AGENT2SSH_SOURCE=label, AGENT2SSH_BINDING_KEY=binding)
         for method in ("sudo", "su"):
-            # Sudo offers separate output only. Refuse incompatible requests
+            # Both methods require separate output. Refuse incompatible requests
             # without trying to connect to the synthetic host.
-            mode = "combined" if method == "sudo" else "separate"
+            mode = "combined"
             direct = self.api("POST", "/tasks/privileged", {
                 "request_id": "http-" + method, "host": "fixture",
                 "command": "true", "method": method, "required_output_mode": mode,

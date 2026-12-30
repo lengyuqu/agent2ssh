@@ -12,7 +12,7 @@ use agent2ssh::{
     privilege_contract::{ChallengeKindV1, DesktopApprovalViewV1, OutputModeV1, PrivilegeMethodV1},
     prompt_waiter::privilege::{
         credential_use::{
-            sudo::{Frame, Output, SudoChannel},
+            native::{Frame, NativeChannel, Output},
             CredentialUseService, CredentialUseStatus, HostCredentialBinding,
             TaskCredentialContext,
         },
@@ -26,18 +26,23 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(super) const METHODS: [PrivilegeMethodV1; 2] = [PrivilegeMethodV1::Sudo, PrivilegeMethodV1::Su];
+
 fn methods() -> Vec<ManagedMethodSupport> {
-    vec![ManagedMethodSupport {
-        method: PrivilegeMethodV1::Sudo,
-        output_modes: vec![OutputModeV1::Separate],
-    }]
+    METHODS
+        .into_iter()
+        .map(|method| ManagedMethodSupport {
+            method,
+            output_modes: vec![OutputModeV1::Separate],
+        })
+        .collect()
 }
 
 pub(super) fn adapter(state: &AppState, auth: &AuthContext) -> VerifiedTransport {
     let instance = crate::APPROVAL_INSTANCE.to_string();
     let (issuer, reviews) = desktop_review_channel(instance.clone());
     let (prompts, _) = PrivilegePromptWaiter::new(instance.clone());
-    let driver = SudoDriver {
+    let driver = NativeDriver {
         auth: auth.clone(),
         admin: token_principal(&state.token) == auth.principal,
         issuer: Arc::new(issuer),
@@ -54,7 +59,7 @@ pub(super) fn adapter(state: &AppState, auth: &AuthContext) -> VerifiedTransport
     )
 }
 
-struct SudoDriver {
+struct NativeDriver {
     auth: AuthContext,
     admin: bool,
     issuer: Arc<DesktopReviewIssuer>,
@@ -86,9 +91,9 @@ impl ReviewLease for Review {
     }
 }
 
-impl Driver for SudoDriver {
+impl Driver for NativeDriver {
     type Reviews = Review;
-    type Session = SudoChannel;
+    type Session = NativeChannel;
     type PreparedCredential = TaskCredentialContext;
 
     async fn resolve(&self, name: &str) -> Result<ManagedContext, Code> {
@@ -139,8 +144,19 @@ impl Driver for SudoDriver {
         {
             use std::process::Stdio;
             let plan = &view.preview.plan;
+            let method = match plan.identity {
+                agent2ssh::privilege_contract::OperationIdentityV1::Privileged {
+                    method: PrivilegeMethodV1::Su,
+                    ..
+                } => "su",
+                agent2ssh::privilege_contract::OperationIdentityV1::Privileged {
+                    method: PrivilegeMethodV1::Sudo,
+                    ..
+                } => "sudo",
+                _ => return Err(Code::PlanChanged),
+            };
             let text = format!(
-                "{} · {} → root (sudo)\nSource: {} · {:?}\nReason: {}\nEffect: {}\n\nCommand:\n{}",
+                "{} · {} → root ({method})\nSource: {} · {:?}\nReason: {}\nEffect: {}\n\nCommand:\n{}",
                 plan.host,
                 plan.login_account,
                 plan.source,
@@ -153,11 +169,12 @@ impl Driver for SudoDriver {
             // Only an explicit click permits this exact plan. Cancellation
             // drops the child even if the user never interacted with it.
             const REVIEW: &str = r#"on run argv
-display dialog (item 1 of argv) with title "Agent2SSH · sudo" buttons {"Deny", "Approve"} default button "Deny" cancel button "Deny" with icon caution
+display dialog (item 1 of argv) with title (item 2 of argv) buttons {"Deny", "Approve"} default button "Deny" cancel button "Deny" with icon caution
 end run"#;
             let dialog = tokio::process::Command::new("/usr/bin/osascript")
                 .args(["-e", REVIEW])
                 .arg(text)
+                .arg(format!("Agent2SSH · {method}"))
                 .kill_on_drop(true)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -175,12 +192,9 @@ end run"#;
         &self,
         target: &ManagedContext,
         method: PrivilegeMethodV1,
-    ) -> Result<SudoChannel, Code> {
-        if method != PrivilegeMethodV1::Sudo {
-            return Err(Code::UnsupportedOperation);
-        }
+    ) -> Result<NativeChannel, Code> {
         let target = target.clone();
-        tokio::task::spawn_blocking(move || SudoChannel::open(&target))
+        tokio::task::spawn_blocking(move || NativeChannel::open(&target, method))
             .await
             .map_err(|_| Code::DaemonUnavailable)?
     }
@@ -208,7 +222,7 @@ end run"#;
         &self,
         prepared: TaskCredentialContext,
         binding: CredentialBinding<'_>,
-        receiver: TaskReceiver<'_, SudoChannel>,
+        receiver: TaskReceiver<'_, NativeChannel>,
     ) -> SavedUse {
         if binding.current.credential_revision != binding.current.route_revision
             || receiver.session.id() != binding.channel_id
@@ -233,7 +247,7 @@ end run"#;
     fn report_save(&self, _: &str, _: Result<SaveResult<()>, PromptEnd>) {}
 }
 
-impl Session for SudoChannel {
+impl Session for NativeChannel {
     fn channel_id(&self) -> Uuid {
         self.id()
     }
@@ -246,7 +260,7 @@ impl Session for SudoChannel {
     ) -> Verification {
         match self.begin(approval).await {
             Frame::Ask => Verification::Challenge(Challenge {
-                account: self.account().into(),
+                account: self.verification_account().into(),
                 kind: ChallengeKindV1::AccountPassword,
                 expires_at: Instant::now() + Duration::from_secs(15),
             }),
@@ -267,7 +281,7 @@ impl Session for SudoChannel {
         }
     }
     async fn dispatch(&mut self, plan: ManagedBusinessDispatch) -> Dispatch {
-        match SudoChannel::dispatch(self, plan).await {
+        match NativeChannel::dispatch(self, plan).await {
             Frame::Submitted => Dispatch::Submitted,
             Frame::Refused => Dispatch::Refused,
             _ => Dispatch::Unknown,

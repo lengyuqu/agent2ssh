@@ -167,7 +167,7 @@ exit_code: 0 | duration_ms: 212 | risk_level: low | host: web1
 
 #### 托管 SSH 任务
 
-`ssh_exec` 与 `ssh_task_start` 可显式请求同一种单主机托管任务。本机回环 daemon 支持 Linux 主机上的托管 sudo，按需使用已保存的登录密码。su 和合流输出尚未启用。参见[运行条件](configuration-guide.md#托管-sudo-自动填密)。只有本机 daemon 同时声明 `exec.privilege.v1` 和所选方式才会收到提交。
+`ssh_exec` 与 `ssh_task_start` 可显式请求同一种单主机托管任务。本机回环 daemon 在 Linux 主机上支持[托管 sudo](configuration-guide.md#托管-sudo-自动填密) 和[托管 su](configuration-guide.md#托管-su-自动填密)。sudo 按需使用登录密码，su 只使用独立的 su 密码。当前仅支持分流输出。只有本机 daemon 同时声明 `exec.privilege.v1` 和所选方式才会收到提交。
 
 ```json
 {

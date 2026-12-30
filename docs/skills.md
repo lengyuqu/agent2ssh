@@ -338,8 +338,9 @@ For a managed SSH task, use `privileged: true` and a unique `request_id` on
 `ssh_exec` or `ssh_task_start`. The request accepts the plain business command
 and an optional `method` (`sudo` by default, `su` when explicit) and
 `required_output_mode` (`separate` or `combined`). A local daemon must advertise
-`exec.privilege.v1` and the selected method. The loopback daemon advertises sudo with separate output. It uses the saved
-login password on supported Linux hosts. Required approval uses a macOS dialog. Keep
+`exec.privilege.v1` and the selected method. The loopback daemon supports separate output for sudo and su on Linux hosts.
+Sudo uses the login password. Explicit su uses only the separate root credential.
+A rejected operation never switches methods. Required approval uses a macOS dialog. Keep
 credentials and verification responses out of tool inputs and command text.
 
 An in-progress result includes the original `task_id`. Resume inspection with

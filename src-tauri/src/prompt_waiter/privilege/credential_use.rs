@@ -19,7 +19,7 @@ use crate::{
 
 pub use crate::store::host_privilege::{HostCredentialBinding, HostCredentialError};
 
-pub mod sudo;
+pub mod native;
 
 const ACTION_WINDOW: Duration = Duration::from_secs(120);
 const RECEIPT_WINDOW: Duration = Duration::from_secs(300);

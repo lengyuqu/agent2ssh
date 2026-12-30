@@ -3,8 +3,8 @@
 
 #[path = "managed/coordinator.rs"]
 pub(crate) mod coordinator;
-#[path = "managed/sudo.rs"]
-mod sudo;
+#[path = "managed/native.rs"]
+mod native;
 
 use super::*;
 use agent2ssh::execution_control::managed::{ManagedMethodSupport, ManagedSource};
@@ -26,7 +26,7 @@ const MAX_USER_WAIT: Duration = Duration::from_secs(120);
 
 pub(crate) fn standard_ssh_methods(local: bool) -> Vec<PrivilegeMethodV1> {
     if local {
-        vec![PrivilegeMethodV1::Sudo]
+        native::METHODS.to_vec()
     } else {
         vec![]
     }
@@ -38,7 +38,7 @@ type DispatchSubmission =
     dyn Fn(AppState, AuthContext, PrivilegedTaskRequestV1) -> RoutedSubmission + Send + Sync;
 
 /// Inserted by a server-side adapter that has verified the request's source
-/// and owns a suitable task channel. Loopback HTTP installs the daemon-owned sudo driver.
+/// and owns a suitable task channel. Loopback HTTP installs the daemon-owned native driver.
 #[derive(Clone)]
 pub(crate) struct VerifiedTransport {
     methods: Vec<ManagedMethodSupport>,
@@ -82,7 +82,7 @@ pub(crate) async fn submit_http(
     let transport = transport.or_else(|| {
         local
             .filter(|Extension(local)| local.0)
-            .map(|_| Extension(sudo::adapter(&state, &auth)))
+            .map(|_| Extension(native::adapter(&state, &auth)))
     });
     let methods = transport
         .as_ref()
@@ -627,7 +627,7 @@ impl ManagedTask {
     }
 
     /// Some transports confirm entry into the business process, while
-    /// native sudo only confirms submission. Both start the execution timer.
+    /// the native driver only confirms submission. Both start the execution timer.
     fn record_dispatch(&self, confirmed: bool) -> Result<(), Code> {
         self.update(|_, managed| {
             if managed.phase != Some(Phase::Executing)

@@ -220,11 +220,11 @@ CLI 侧没有审批者，所以命中 `approval_policies` 时一律失败关闭�
 
 ### 托管 SSH 任务
 
-托管任务适用于本机 daemon 支持的单主机、一次性 SSH 操作。本机回环 daemon 支持 Linux 主机上的托管 sudo，按需使用已保存的登录密码。su 和合流输出尚未启用。参见[运行条件](configuration-guide.md#托管-sudo-自动填密)。以下示例适用于随后明确声明支持对应方式的 daemon。
+托管任务适用于本机 daemon 支持的单主机、一次性 SSH 操作。本机回环 daemon 在 Linux 主机上支持[托管 sudo](configuration-guide.md#托管-sudo-自动填密) 和[托管 su](configuration-guide.md#托管-su-自动填密)。sudo 按需使用登录密码，su 只使用独立的 su 密码。当前仅支持分流输出。
 
 ```bash
 agent2ssh exec web1 "id" --privileged --request-id review-42 --json
-agent2ssh exec web1 "id -u" --privileged --method sudo --request-id review-43 --background --json
+agent2ssh exec web1 "id -u" --privileged --method su --request-id review-43 --background --json
 agent2ssh task status <task-id> --json
 agent2ssh task poll <task-id> --stdout-offset 0 --stderr-offset 0
 agent2ssh task result <task-id> --json

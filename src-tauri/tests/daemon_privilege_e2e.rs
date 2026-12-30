@@ -504,7 +504,7 @@ fn management_requires_loopback_admin_and_current_instance_and_keeps_legacy_host
 }
 
 #[test]
-fn unsupported_methods_and_modes_never_dispatch_or_create_receipts() {
+fn unsupported_output_never_dispatches_or_creates_receipts_for_either_method() {
     let mut daemon = start();
     let target = TcpListener::bind("127.0.0.1:0").unwrap();
     target.set_nonblocking(true).unwrap();
@@ -515,7 +515,7 @@ fn unsupported_methods_and_modes_never_dispatch_or_create_receipts() {
     );
     let health = read(&daemon, "/health");
     assert!(has_capability(&health, "exec.privilege.v1"));
-    assert_eq!(health["privilege_methods"], json!(["sudo"]));
+    assert_eq!(health["privilege_methods"], json!(["sudo", "su"]));
     assert!(!has_capability(&health, "prompts.privilege.v1"));
     assert!(!health["capabilities"]
         .as_array()
@@ -531,6 +531,7 @@ fn unsupported_methods_and_modes_never_dispatch_or_create_receipts() {
     let task = json!({"request_id":"auth13-refused","host":HOST,"command":"printf auth13"});
     let mut su = task.clone();
     su["method"] = json!("su");
+    su["required_output_mode"] = json!("combined");
     let mut combined = task.clone();
     combined["required_output_mode"] = json!("combined");
     for request in [&su, &combined] {
@@ -624,7 +625,7 @@ fn unsupported_methods_and_modes_never_dispatch_or_create_receipts() {
 }
 
 #[test]
-fn cli_and_mcp_refuse_unknown_sudo_hosts_and_unsupported_su() {
+fn cli_and_mcp_refuse_unknown_hosts_for_both_methods() {
     let daemon = start();
     let cli = |args: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_agent2ssh"));
@@ -776,6 +777,15 @@ fn a_committed_write_with_unchanged_file_metadata_refreshes_the_inventory() {
 
 #[test]
 fn loopback_sudo_respects_the_gate_and_deduplicates_before_ssh() {
+    check_paused_method("sudo")
+}
+
+#[test]
+fn loopback_su_respects_the_gate_and_deduplicates_before_ssh() {
+    check_paused_method("su")
+}
+
+fn check_paused_method(method: &str) {
     let daemon = start();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -790,7 +800,7 @@ fn loopback_sudo_respects_the_gate_and_deduplicates_before_ssh() {
     );
     let submit = |cmd: &str| {
         request(&daemon, Method::POST, "/tasks/privileged")
-            .json(&json!({"host":HOST,"request_id":"same","command":cmd}))
+            .json(&json!({"host":HOST,"request_id":"same","command":cmd,"method":method}))
     };
     let first = send(submit("id -u"), StatusCode::OK);
     assert_eq!(first["created"], true);
