@@ -526,10 +526,10 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
         if let Ok(failure) = serde_json::from_value::<LocalProgramError>(body["details"].clone()) {
             return local_program_failure(error, &failure);
         }
-        if let Some(code @ ("resident_state_lost" | "resident_reuse_conflict")) =
-            body["code"].as_str()
-        {
-            return error.with_kind(code);
+        match body["code"].as_str() {
+            Some("resident_state_lost") => return error.with_kind("resident_state_lost"),
+            Some("resident_reuse_conflict") => return error.with_kind("resident_reuse_conflict"),
+            _ => {}
         }
         if body["code"] == "rate_limited" {
             let hint = match body["details"]["retry_after_secs"].as_u64() {
