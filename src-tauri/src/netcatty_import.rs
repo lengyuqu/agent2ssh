@@ -2096,6 +2096,7 @@ fn desired_host(
         user: non_empty(&host.username),
         port: host.port,
         key_path,
+        su_password: None,
         password: if options.skip_credentials {
             None
         } else {

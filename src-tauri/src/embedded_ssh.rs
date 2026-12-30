@@ -3265,6 +3265,7 @@ mod tests {
             user: None,
             port: Some(22),
             key_path: None,
+            su_password: None,
             password: None,
             jump_host: None,
             proxy_id: None,

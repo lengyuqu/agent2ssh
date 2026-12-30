@@ -41,6 +41,34 @@ impl std::fmt::Display for RiskLevel {
     }
 }
 
+/// Reserved for the future credential store. Legacy JSON paths must refuse
+/// writes until they can commit a credential and its reference together.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SuPassword {
+    _value: String,
+}
+
+impl std::fmt::Debug for SuPassword {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SuPassword([redacted])")
+    }
+}
+
+const SU_PASSWORD_UNAVAILABLE: &str = "su_password is unavailable on this host profile interface";
+
+fn refuse_su_password_input<'de, D: serde::Deserializer<'de>>(
+    _: D,
+) -> Result<Option<SuPassword>, D::Error> {
+    Err(serde::de::Error::custom(SU_PASSWORD_UNAVAILABLE))
+}
+
+fn refuse_su_password_serialization<S: serde::Serializer>(
+    _: &Option<SuPassword>,
+    _: S,
+) -> Result<S::Ok, S::Error> {
+    Err(serde::ser::Error::custom(SU_PASSWORD_UNAVAILABLE))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct HostProfile {
     pub name: String,
@@ -54,6 +82,14 @@ pub struct HostProfile {
     /// or production usage.
     #[serde(default)]
     pub password: Option<String>,
+    /// Optional su target-account credential. Never used for SSH or sudo.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "refuse_su_password_serialization",
+        deserialize_with = "refuse_su_password_input"
+    )]
+    pub su_password: Option<SuPassword>,
     /// Another host profile alias to use as a ProxyJump (-J) bastion.
     #[serde(default)]
     pub jump_host: Option<String>,
@@ -104,6 +140,7 @@ impl HostProfile {
     /// HTTP, or desktop IPC boundaries.
     pub fn redacted_for_transport(mut self) -> Self {
         self.password = None;
+        self.su_password = None;
         self.passphrase = None;
         self
     }
@@ -118,7 +155,7 @@ mod host_profile_tests {
     use super::*;
 
     #[test]
-    fn transport_redaction_removes_both_credentials() {
+    fn transport_redaction_removes_all_credentials() {
         let profile = HostProfile {
             name: "prod".into(),
             host: "example.internal".into(),
@@ -127,10 +164,24 @@ mod host_profile_tests {
             ..HostProfile::default()
         };
 
+        let su_marker = "AUTH01-SYNTHETIC-MARKER";
+        let profile = HostProfile {
+            su_password: Some(SuPassword {
+                _value: su_marker.into(),
+            }),
+            ..profile
+        };
+        assert!(!format!("{profile:?}").contains(su_marker));
+        let error = serde_json::to_string(&profile).unwrap_err().to_string();
+        assert_eq!(error, SU_PASSWORD_UNAVAILABLE);
+
         let redacted = profile.redacted_for_transport();
         assert_eq!(redacted.name, "prod");
         assert!(redacted.password.is_none());
         assert!(redacted.passphrase.is_none());
+        assert!(redacted.su_password.is_none());
+        let json = serde_json::to_value(redacted).unwrap();
+        assert!(!json.as_object().unwrap().contains_key("su_password"));
     }
 }
 

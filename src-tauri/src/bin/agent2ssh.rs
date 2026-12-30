@@ -2690,6 +2690,7 @@ async fn async_main() -> Result<()> {
                     user,
                     port,
                     key_path: key,
+                    su_password: None,
                     password: if password_stdin {
                         stdin_secret.as_ref().map(|s| s.to_string())
                     } else {
