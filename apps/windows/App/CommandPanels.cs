@@ -1158,6 +1158,7 @@ public sealed partial class MainWindow
 
         menu.Items.Add(copyItem);
         menu.Items.Add(pasteItem);
+        AddTerminalCredentialMenu(menu, pane);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(blocksItem);
         menu.Items.Add(historyItem);

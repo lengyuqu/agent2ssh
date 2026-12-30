@@ -12,6 +12,21 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     var activatePane: () -> Void = {}
     var commandJournalChanged: () -> Void = {}
     var requestCommandPanel: (TerminalCommandPanelMode, UUID?) -> Bool = { _, _ in false }
+    let credentialActions = TerminalCredentialActions()
+    private var credentialKeys: Set<UInt16> = []
+    @MainActor private final class CredentialMenuPick: NSObject {
+        let choice: TerminalCredentialActions.Choice
+        let kind: TerminalCredentialKind
+        weak var window: NSWindow?
+        weak var responder: NSResponder?
+
+        init(_ choice: TerminalCredentialActions.Choice, _ kind: TerminalCredentialKind, window: NSWindow) {
+            self.choice = choice
+            self.kind = kind
+            self.window = window
+            self.responder = window.firstResponder
+        }
+    }
     private var highlightedCommandBlock: UUID?
 
     func highlightCommandBlock(_ id: UUID?) {
@@ -403,6 +418,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        credentialActions.invalidate()
+        credentialActions.cancelMissing()
         magnification = TerminalMagnification()
         clipboardWindowResigned()
         updateMetrics()
@@ -437,6 +454,8 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         unmarkText()
         activatedSource = nil
         pressedKeys.removeAll()
+        credentialKeys.removeAll()
+        credentialActions.invalidate()
         focusOrSourceChanged()
         return true
     }
@@ -447,6 +466,9 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     @objc private func windowDidResignKey() {
+        credentialKeys.removeAll()
+        credentialActions.invalidate()
+        credentialActions.cancelMissing()
         magnification = TerminalMagnification()
         clipboardWindowResigned()
         focusOrSourceChanged()
@@ -684,6 +706,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         let pasteItem = NSMenuItem(title: L("粘贴"), action: #selector(paste(_:)), keyEquivalent: "")
         pasteItem.target = self
         menu.addItem(pasteItem)
+        menu.addItem(credentialMenu())
         let selectAllItem = NSMenuItem(title: L("全选"), action: #selector(selectAll(_:)), keyEquivalent: "")
         selectAllItem.target = self
         menu.addItem(selectAllItem)
@@ -706,6 +729,54 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
         history.target = self
         menu.addItem(history)
         return menu
+    }
+
+    func credentialMenu() -> NSMenuItem {
+        let item = NSMenuItem(title: L("使用已保存的密码"), action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        let availability = credentialActions.availability
+        let choice = credentialActions.prepare()
+        if case .ready(let binding) = availability, choice != nil {
+            submenu.addItem(withTitle: "\(binding.host) · \(binding.login)", action: nil, keyEquivalent: "").isEnabled = false
+            submenu.addItem(withTitle: L("仅在确认当前终端正等待该账户密码时使用。"),
+                            action: nil, keyEquivalent: "").isEnabled = false
+        } else {
+            submenu.addItem(withTitle: availability.message ?? L("当前窗格状态不允许发送密码。"),
+                            action: nil, keyEquivalent: "").isEnabled = false
+        }
+        for kind in [TerminalCredentialKind.loginPassword, .suPassword] {
+            let entry = NSMenuItem(title: kind.title, action: #selector(selectCredentialFromMenu(_:)), keyEquivalent: "")
+            entry.target = self
+            if let choice, let window {
+                entry.representedObject = CredentialMenuPick(choice, kind, window: window)
+            } else {
+                entry.isEnabled = false
+            }
+            submenu.addItem(entry)
+        }
+        item.submenu = submenu
+        return item
+    }
+
+    @objc private func selectCredentialFromMenu(_ item: NSMenuItem) {
+        guard let pick = item.representedObject as? CredentialMenuPick,
+              let window, pick.window === window, pick.responder === window.firstResponder else {
+            credentialActions.invalidate()
+            credentialActions.show(TerminalCredentialReceipt.stale.message)
+            return
+        }
+        credentialActions.submit(pick.choice, kind: pick.kind)
+    }
+
+    private func handleCredentialKey(_ event: NSEvent) -> Bool {
+        guard isFocused, let kind = TerminalCredentialKind.shortcut(event),
+              credentialActions.allowsGesture() else { return false }
+        if event.isARepeat { return credentialKeys.contains(event.keyCode) }
+        guard let choice = credentialActions.prepare() else { return false }
+        credentialKeys.insert(event.keyCode)
+        credentialActions.submit(choice, kind: kind)
+        return true
     }
 
     @objc private func toggleCommandFoldFromMenu(_ item: NSMenuItem) {
@@ -790,7 +861,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     var isComposing: Bool { hasMarkedText() }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if handleTerminalZoomKey(event) || searchHistory(with: event) { return true }
+        if handleCredentialKey(event) || handleTerminalZoomKey(event) || searchHistory(with: event) { return true }
         guard window?.firstResponder === self,
               event.modifierFlags.intersection([.command, .shift, .control, .option]) == .command else {
             return super.performKeyEquivalent(with: event)
@@ -813,7 +884,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyDown(with event: NSEvent) {
-        if handleTerminalZoomKey(event) || searchHistory(with: event) { return }
+        if handleCredentialKey(event) || handleTerminalZoomKey(event) || searchHistory(with: event) { return }
         keyEvent = event
         interpretingComposition = hasMarkedText()
         defer {
@@ -826,6 +897,7 @@ final class TerminalInputView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func keyUp(with event: NSEvent) {
+        if credentialKeys.remove(event.keyCode) != nil { return }
         guard pressedKeys.remove(event.keyCode) != nil, !hasMarkedText() else { return }
         sendKey(event, action: GHOSTTY_KEY_ACTION_RELEASE)
     }

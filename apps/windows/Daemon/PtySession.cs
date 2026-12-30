@@ -34,6 +34,8 @@ internal sealed class PtySession : IDisposable
     internal readonly TerminalKind Kind;
     internal readonly Guid? Instance;
     internal string? Shell { get; private set; }
+    internal string? Login { get; private set; }
+    internal bool HasQueuedInput => outgoing.Reader.TryPeek(out _);
     internal Guid? RecordingId { get; private set; }
     internal string? LocalEnvironmentBase { get; private set; }
     internal string? LocalEnvironmentId => Kind == TerminalKind.LocalShell ? Alias : null;
@@ -146,6 +148,8 @@ internal sealed class PtySession : IDisposable
                         Shell = shell;
                     }
                     else if (kind == "local") throw new InvalidDataException("SSH 终端目标不匹配");
+                    if (msg.TryGetProperty("username", out var login) && login.ValueKind == JsonValueKind.String)
+                        Login = login.GetString();
                     if (msg.TryGetProperty("recording_id", out var recording) && recording.ValueKind == JsonValueKind.String &&
                         recording.TryGetGuid(out var rid) && rid != Guid.Empty) RecordingId = rid;
                     Id = id;

@@ -2472,6 +2472,31 @@
 "箭头表示配置依赖方向：主机 → 跳板机 / 代理，主机 → 隧道，隧道 → 经跳板。节点边框与圆点表示当前实际连接状态，与配置关系分开显示。" = "Arrows show the direction of configuration dependencies: host → jump host / proxy, host → tunnel, tunnel → jump host. Node borders and dots show the current connection status separately from the configured relationships.";
 "类型" = "Type";
 "粘贴" = "Paste";
+
+/* Terminal password actions */
+"未保存所选密码。" = "This password is not saved.";
+"仅本次输入，不保存" = "Enter once without saving";
+"仅本次输入…" = "Enter Once…";
+"发送密码" = "Send Password";
+"前往主机编辑" = "Edit Host";
+"使用已保存的密码" = "Use Saved Password";
+"su 密码（root）" = "su Password (root)";
+"终端已断开，密码未发送。" = "The terminal disconnected. Password not sent.";
+"仅本人独占的本机原生 SSH 终端可使用密码。" = "Password use requires an exclusive SSH terminal in the local native app.";
+"此服务无法保护终端密码输入。" = "This service cannot protect terminal password input.";
+"当前窗格状态不允许发送密码。" = "This pane cannot send a password in its current state.";
+"录制期间无法发送密码。" = "Passwords cannot be sent while recording.";
+"终端输入或验证仍在处理，密码未发送。" = "Terminal input or verification is in progress. Password not sent.";
+"正在发送密码…" = "Sending password…";
+"所选密码不可用，未发送。" = "The selected password is unavailable. Password not sent.";
+"原终端或凭据已变化，密码未发送。" = "The original terminal or credential changed. Password not sent.";
+"此次操作已过期，密码未发送。" = "This action has expired. Password not sent.";
+"已取消，密码未发送。" = "Canceled. Password not sent.";
+"密码未发送。" = "Password not sent.";
+"已发送，请查看终端结果。" = "Sent. Check the terminal for the result.";
+"发送结果未知，请查看原终端。" = "Delivery unknown. Check the original terminal.";
+"仅在确认当前终端正等待该账户密码时使用。" = "Use only when you know this terminal is waiting for this account's password.";
+
 "系统已拒绝通知权限。请在系统设置中允许后再打开。" = "The system denied notification access. Allow notifications in System Settings before turning this on again.";
 "系统版本：%@" = "System version: %@";
 "系统菜单" = "System Menu";

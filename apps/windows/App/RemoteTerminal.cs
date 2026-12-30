@@ -28,6 +28,7 @@ public sealed partial class MainWindow
         if (ActivityPage.Visibility == Visibility.Visible && page != ActivityPage)
             RememberActivityScroll();
         if (page != ActivityPage) activityNavigation++;
+        if (remotePage != (page != TerminalPage)) InvalidateTerminalCredentialPresentation();
         remotePage = page != TerminalPage;
         ActivityPage.Visibility = page == ActivityPage ? Visibility.Visible : Visibility.Collapsed;
         ManagementPage.Visibility = page == ManagementPage ? Visibility.Visible : Visibility.Collapsed;

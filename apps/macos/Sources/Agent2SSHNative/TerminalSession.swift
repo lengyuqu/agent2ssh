@@ -281,6 +281,36 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var directoryParser = TerminalDirectoryParser()
     private(set) var terminalId: String?
     private(set) var recordingId: String?
+    private(set) var credentialNotice: String?
+    private(set) var credentialMissing = false
+    @ObservationIgnored private var credentialAdapter: TerminalCredentialAdapter?
+    private var credentialConnection: (local: Bool, supported: Bool, login: String?)?
+
+    func attachCredentialAdapter(_ adapter: TerminalCredentialAdapter?) {
+        view.credentialActions.invalidate()
+        view.credentialActions.cancelMissing()
+        credentialAdapter = adapter
+        view.credentialActions.sendManual = adapter?.sendManual
+        view.credentialActions.cancelManual = adapter?.cancelManual
+        credentialNotice = nil
+    }
+
+    private func credentialAvailability() -> TerminalCredentialAvailability {
+        guard case .ssh(let profile) = target else { return .unsupportedTarget }
+        guard isAttached, let terminalId, let terminal = UUID(uuidString: terminalId) else { return .disconnected }
+        guard credentialConnection?.local == true else { return .unsupportedTarget }
+        guard visible, commandPanel == nil else { return .blocked }
+        guard recordingId == nil else { return .recording }
+        guard pending.isEmpty, sendTask == nil else { return .inputBusy }
+        guard credentialConnection?.supported == true, let credentialAdapter else { return .unsupportedService }
+        let live = credentialAdapter.current()
+        if case .ready(let binding) = live {
+            guard binding.terminal == terminal, binding.pane == id, binding.host == profile.name,
+                  binding.login == credentialConnection?.login,
+                  !binding.login.isEmpty, !binding.credentialRevision.isEmpty else { return .blocked }
+        }
+        return live
+    }
     private(set) var fingerprintSha256: String?
     var status: String {
         switch phase {
@@ -296,6 +326,9 @@ final class TerminalSession: Identifiable {
         didSet {
             if visible { hasNewOutput = false }
             else {
+                view.credentialActions.invalidate()
+                view.credentialActions.cancelMissing()
+                credentialNotice = nil
                 dismissCommandPanel()
                 discardClipboardRequest()
             }
@@ -353,6 +386,20 @@ final class TerminalSession: Identifiable {
         view = TerminalInputView(frame: CGRect(x: 0, y: 0, width: 650, height: 420))
         view.setAccessibilityLabel(accessibilityTitle)
         view.clipboardWindowLost = { [weak self] in self?.discardClipboardRequest() }
+        view.credentialActions.current = { [weak self] in self?.credentialAvailability() ?? .disconnected }
+        view.credentialActions.allowsGesture = { [weak self] in
+            guard let view = self?.view else { return false }
+            return view.window?.isKeyWindow == true && view.window?.attachedSheet == nil &&
+                !view.isHiddenOrHasHiddenAncestor && !view.isComposing && !view.terminal.mouseTracking
+        }
+        view.credentialActions.send = { [weak self] intent in
+            guard let self, credentialAvailability() == .ready(intent.binding), let credentialAdapter else {
+                return .stale
+            }
+            return await credentialAdapter.send(intent)
+        }
+        view.credentialActions.show = { [weak self] in self?.credentialNotice = $0 }
+        view.credentialActions.showMissing = { [weak self] in self?.credentialMissing = $0 }
         view.sendUserInput = { [weak self] data in
             guard let self, visible else { return }
             if enqueue(data) {
@@ -475,6 +522,7 @@ final class TerminalSession: Identifiable {
             let fingerprintSha256: String?
             let targetKind: String?
             let host: String?
+            let username: String?
             let shell: String?
             let startDirectory: String?
         }
@@ -517,6 +565,8 @@ final class TerminalSession: Identifiable {
                            hostKey: control.fingerprintSha256)
             }
             recordingId = control.recordingId
+            credentialConnection = (daemon.remoteWorkflow == nil,
+                                    capabilities.contains("terminal.credential_use.v1"), control.username)
             fingerprintSha256 = control.fingerprintSha256
             let terminal = view.terminalDimensions
             sizeChanged(cols: terminal.cols, rows: terminal.rows)
@@ -536,6 +586,7 @@ final class TerminalSession: Identifiable {
                 reportSSHOpenResult(failure.map(RecentSSHFailures.Outcome.failed) ?? .ignored)
             }
         case "shutdown":
+            attachCredentialAdapter(nil)
             phase = .draining
             discardClipboardRequest()
             updateCommands()
@@ -666,6 +717,7 @@ final class TerminalSession: Identifiable {
     func close() {
         guard phase != .closed else { return }
         visible = false
+        attachCredentialAdapter(nil)
         phase = .closed
         reportSSHOpenResult(.ignored)
         view.terminal.commandConnectionClosed()
