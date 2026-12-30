@@ -6,6 +6,27 @@ using System.Threading.Tasks;
 
 namespace Agent2SSHNative;
 
+internal sealed record SetupPrompts(string Mcp, string Skill, string Both, string Report)
+{
+    internal string Compose(string target, bool report) =>
+        (target switch {
+            "mcp" => Mcp,
+            "skills" => Skill,
+            "both" => Both,
+            _ => throw new ArgumentOutOfRangeException(nameof(target))
+        }) + (report ? "\n\n" + Report : "");
+}
+
+internal sealed record IntegrationReport(Guid Receipt, string Id, string Kind, string Status, DateTimeOffset Updated)
+{
+    public string Summary => $"{Id} · {(Kind == "mcp" ? "MCP" : "Skill")} · " +
+        (Status switch { "verified" => "已验证", "configured" => "待验证", "failed" => "失败", _ => Status }) +
+        $" · {Updated.ToLocalTime():yyyy-MM-dd HH:mm}";
+}
+
+internal sealed record GuidedSetup(SetupPrompts Prompts, IntegrationReport[] Reports,
+    [property: JsonPropertyName("report_error")] string? ReportError);
+
 /// <summary>
 /// One AI client the daemon can register the agent2ssh MCP server into. The route returns one
 /// object per client, and `backup_path` is what lets an uninstall restore the original bytes.
@@ -68,6 +89,12 @@ internal sealed record CliPathStatus(
 /// </summary>
 internal sealed partial class DaemonClient
 {
+    internal Task<GuidedSetup> GuidedIntegration(CancellationToken ct) =>
+        ReadReview<GuidedSetup>("integrations/guided", ct);
+
+    internal Task<bool> ForgetIntegrationReport(Guid receipt, CancellationToken ct) =>
+        Manage<bool>(HttpMethod.Delete, $"integrations/guided/{receipt:D}", null, ct);
+
     internal Task<McpIntegration[]> McpIntegrations(CancellationToken ct) =>
         ReadReview<McpIntegration[]>("integrations/mcp", ct);
 

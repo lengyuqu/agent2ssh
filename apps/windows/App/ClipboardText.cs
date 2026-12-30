@@ -14,7 +14,7 @@ public sealed partial class MainWindow
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern uint GetClipboardSequenceNumber();
 
-    // Used only for the command palette and file preview selections. Terminal output
+    // Used for the command palette, setup prompts and file preview selections. Terminal output
     // and command blocks retain their separate redaction and clipboard checks.
     private static async Task<uint?> PublishClipboardText(string text, Func<bool> current, uint? expectedSequence = null)
     {

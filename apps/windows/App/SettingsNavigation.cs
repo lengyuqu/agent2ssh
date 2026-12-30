@@ -60,9 +60,9 @@ public static class SettingsNavigation
 
     private static readonly SearchEntry[] SearchEntries =
     [
-        Target("integrations", "mcp", "MCP 客户端", "MCP Client", "MCP 配置", "MCP 集成", "MCP 注册", "绑定客户端", "MCP setup", "model context protocol", "client registration", "rebind"),
+        Target("integrations", "mcp", "MCP 客户端", "MCP Client", "MCP 配置", "MCP 集成", "MCP 注册", "绑定客户端", "MCP setup", "model context protocol", "client registration", "rebind", "提示词", "自行接入", "回报", "harness", "prompt"),
         Target("integrations", "cli", "命令行工具", "Command Line Tools", "命令行", "CLI", "PATH", "command line", "command-line", "命令路径"),
-        Target("integrations", "skills", "Skills", "Skills", "Skill", "技能", "安装技能", "agent skills"),
+        Target("integrations", "skills", "Skills", "Skills", "Skill", "技能", "安装技能", "agent skills", "提示词", "自行接入", "回报", "harness", "prompt"),
         Target("configSync", "webdav", "WebDAV", "WebDAV", "DAV", "WebDAV 同步", "WebDAV 备份", "WebDAV backup", "云备份", "cloud backup"),
         Target("connection", "algo", "SSH 算法偏好", "SSH Algorithm Preferences", "算法", "SSH 算法", "密钥交换", "高级连接", "KEX", "cipher", "ciphers", "SSH algorithms", "SSH algorithm", "key exchange"),
         Target("notifications", "webhook", "Webhook", "Webhook", "Webhook 通知", "回调", "通知回调", "notification callback", "Webhook URL"),

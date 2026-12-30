@@ -35,14 +35,23 @@ agent2ssh exec my-host "hostname" --json
       "command": "agent2ssh-mcp",
       "args": [],
       "env": {
-        "AGENT2SSH_SOURCE": "workbuddy"
+        "AGENT2SSH_SOURCE": "guided-my-agent",
+        "AGENT2SSH_BINDING_KEY": "__AGENT2SSH_BIND_my-agent__"
       }
     }
   }
 }
 ```
 
-如果 Agent 的 PATH 里找不到该程序，填写可执行文件的绝对路径。把 `AGENT2SSH_SOURCE` 设为实际客户端名称，活动和审计记录会显示来源。Codex 使用 TOML 配置。 [客户端配置模板](docs/guides/mcp-client-templates.md) · [MCP 快速入门](docs/guides/mcp-quickstart.md) · [工具参考](docs/skills.md)
+新增条目时，将两处 `my-agent` 换成唯一的客户端标识。保存个人私有 UTF-8 配置文件，用相同标识运行 `agent2ssh integrate bind my-agent --config "<配置文件绝对路径>"`。CLI 在本机填入占位符，遇到已有绑定会拒绝覆盖。请保留能用的绑定。若 PATH 里找不到程序，填写绝对路径。重载后用空参数调用 `ssh_load_tools` 验证绑定。即使调用被拒绝，工具列表也可能正常显示。Codex 使用 TOML 配置。 [客户端配置模板](docs/guides/mcp-client-templates.md) · [MCP 快速入门](docs/guides/mcp-quickstart.md) · [工具参考](docs/skills.md)
+
+### 让本机 Agent 自行接入
+
+打开**设置 → Agent 集成**，在 MCP 或 Skills 页复制单项或两项合并的提示词，粘贴给同一台机器上的 Agent。即使列表中没有它，它也可以按自身的配置格式和技能目录完成接入。复制不会修改配置。提示词会要求 Agent 保留已有设置，并检查实际加载结果。
+
+需要跟踪结果时，在复制前勾选本机回报。完成后在任一页刷新回报。自报结果与内置检测、身份绑定分开展示。忘记记录会保留配置和已安装的 Skill。CLI 和桌面 daemon 需要使用同一配置目录。
+
+终端里可用 `agent2ssh integrate prompt both --lang zh` 生成相同的提示词。把 `both` 换成 `mcp` 或 `skill` 可选单项，追加 `--with-report` 可请求回报。`agent2ssh integrate reports` 按客户端和组件列出最新记录，`agent2ssh integrate forget <receipt>` 可删除指定回执。
 
 ### 本机项目
 

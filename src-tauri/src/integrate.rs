@@ -12,6 +12,8 @@ use chrono::Utc;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+pub mod guided;
+
 /// The Agent Skill's entry file, shipped with this build and embedded so every
 /// binary can install it without a source checkout.
 pub const EMBEDDED_SKILL_MD: &str = include_str!("../../skills/agent2ssh/SKILL.md");

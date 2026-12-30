@@ -2556,6 +2556,69 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /integrations/guided:
+    get:
+      summary: Get local harness setup prompts and self-reported results
+      description: >-
+        Requires admin and integrations.guided. Append the report paragraph
+        only on opt-in. Reports are local assertions from the CLI, independent
+        of built-in client detection and MCP bindings. If report_error is set,
+        reports are unavailable but copying prompts still works.
+      parameters:
+        - in: query
+          name: lang
+          schema: { type: string, enum: [zh, en], default: zh }
+      responses:
+        "200":
+          description: Prompts and latest receipt per client ID and component.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [prompts, reports]
+                properties:
+                  prompts:
+                    type: object
+                    required: [mcp, skill, both, report]
+                    properties:
+                      mcp: { type: string }
+                      skill: { type: string }
+                      both: { type: string }
+                      report: { type: string }
+                  report_error: { type: string, nullable: true }
+                  reports:
+                    type: array
+                    items:
+                      type: object
+                      required: [receipt, id, kind, status, updated]
+                      properties:
+                        receipt: { type: string, format: uuid }
+                        id: { type: string }
+                        kind: { type: string, enum: [mcp, skill] }
+                        status: { type: string, enum: [configured, verified, failed] }
+                        updated: { type: string, format: date-time }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: Admin required. }
+
+  /integrations/guided/{receipt}:
+    delete:
+      summary: Forget one self-report without changing any client files
+      parameters:
+        - in: path
+          name: receipt
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Report removed.
+          content:
+            application/json:
+              schema: { type: boolean }
+        "401": { description: Missing or invalid bearer token. }
+        "403": { description: Admin required. }
+        "409": { description: Report replaced or already forgotten. }
+        "500": { description: Could not read or update reports. }
+
   /integrations/mcp:
     get:
       summary: List MCP client integration status

@@ -1,6 +1,37 @@
 import AppKit
 import Foundation
 
+struct GuidedSetup: Decodable, Sendable {
+    struct Prompts: Decodable, Sendable {
+        let mcp, skill, both, report: String
+
+        func compose(_ text: String, withReport: Bool) -> String {
+            withReport ? text + "\n\n" + report : text
+        }
+    }
+
+    struct Report: Decodable, Sendable, Equatable {
+        let receipt: UUID
+        let id, kind, status, updated: String
+
+        var summary: String {
+            let state = switch status {
+            case "verified": L("已验证")
+            case "configured": L("待验证")
+            case "failed": L("失败")
+            default: status
+            }
+            let date = try? Date(updated, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+            let time = date?.formatted(date: .numeric, time: .shortened) ?? updated
+            return "\(id) · \(kind == "mcp" ? "MCP" : "Skill") · \(state) · \(time)"
+        }
+    }
+
+    let prompts: Prompts
+    let reports: [Report]
+    let reportError: String?
+}
+
 /// The shell command the copy button hands to the user.
 ///
 /// The CLI's real contract is positional: `agent2ssh integrate add <client>` and

@@ -23,6 +23,49 @@ enum IntegrationOutcome: Equatable, Sendable {
 /// the button that was pressed.
 @MainActor @Observable
 final class AgentIntegrationStore {
+    private(set) var guided: GuidedSetup?
+    private(set) var guidedBusy = false
+    private(set) var guidedError: String?
+    var supportsGuided: Bool { capabilities.contains("integrations.guided") }
+
+    func refreshGuided() async {
+        guard supportsGuided, !guidedBusy, let (daemon, revision) = service() else { return }
+        let started = generation
+        guidedBusy = true
+        defer { if started == generation { guidedBusy = false } }
+        do {
+            let language = Localization.shared.currentLanguage() == .en ? "en" : "zh"
+            let setup = try await daemon.get(GuidedSetup.self, "/integrations/guided",
+                query: [URLQueryItem(name: "lang", value: language)], revision: revision)
+            guard started == generation else { return }
+            guided = setup
+            guidedError = nil
+        } catch {
+            guard started == generation else { return }
+            guided = nil
+            guidedError = error.localizedDescription
+        }
+    }
+
+    func forgetReport(_ row: GuidedSetup.Report, instance: UUID) async {
+        guard instance == instanceToken, supportsGuided, !guidedBusy,
+              guided?.reports.contains(row) == true, let (daemon, revision) = service() else { return }
+        guidedBusy = true
+        do {
+            _ = try await daemon.mutate(Bool.self, "/integrations/guided/\(row.receipt.uuidString)",
+                                        method: "DELETE", revision: revision)
+        } catch {
+            guard instance == instanceToken else { return }
+            guidedBusy = false
+            guided = nil
+            guidedError = L("请刷新回报以核对结果。") + " " + error.localizedDescription
+            return
+        }
+        guard instance == instanceToken else { return }
+        guidedBusy = false
+        await refreshGuided()
+    }
+
     // MARK: - MCP
     private(set) var mcpClients: [McpClient] = []
     private(set) var mcpAvailability = IntegrationAvailability.offline
@@ -114,6 +157,9 @@ final class AgentIntegrationStore {
     }
 
     private func reset() {
+        guided = nil
+        guidedBusy = false
+        guidedError = nil
         mcpClients = []
         mcpAvailability = .offline
         mcpLoading = false
@@ -875,6 +921,7 @@ final class AgentIntegrationStore {
         // actor-bound store; running them concurrently buys nothing and makes the
         // "which section failed" bookkeeping harder to reason about. Each call
         // records its own availability, so a failure in one never blanks another.
+        await refreshGuided()
         await refreshMcp()
         await refreshCliPath()
         await refreshSkills()

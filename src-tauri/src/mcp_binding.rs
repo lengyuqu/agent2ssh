@@ -58,12 +58,35 @@ fn new_binding_key() -> Result<String> {
 }
 
 pub fn create_mcp_binding_key(source: &str) -> Result<String> {
+    let _guard = crate::store::lock_config_file(".mcp_bindings.lock")?;
     let source = normalize_source(source)?;
     let key = new_binding_key()?;
     let mut bindings = load_bindings()?;
     bindings.keys.insert(source, key.clone());
     save_bindings(&bindings)?;
     Ok(key)
+}
+
+/// A self-setup must never rotate a binding used by another installation.
+/// Keep the new key inside this process and undo the registration if the
+/// client file could not be committed.
+pub(crate) fn bind_new_client(source: &str, commit: impl FnOnce(&str) -> Result<()>) -> Result<()> {
+    let _guard = crate::store::lock_config_file(".mcp_bindings.lock")?;
+    let source = normalize_source(source)?;
+    let mut bindings = load_bindings()?;
+    anyhow::ensure!(
+        !bindings.keys.contains_key(&source),
+        "source already bound; preserve the existing setup or choose a distinct id"
+    );
+    let key = new_binding_key()?;
+    bindings.keys.insert(source.clone(), key.clone());
+    save_bindings(&bindings)?;
+    if let Err(error) = commit(&key) {
+        bindings.keys.remove(&source);
+        save_bindings(&bindings).context("client write failed and binding rollback failed")?;
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub fn mcp_binding_key_is_valid(source: &str, presented_key: &str) -> Result<bool> {

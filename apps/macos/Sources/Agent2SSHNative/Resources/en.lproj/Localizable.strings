@@ -1,4 +1,21 @@
 /* English translations for Agent2SSH Native (PM26). Source language is Simplified Chinese; keys are the source templates. */
+"已验证" = "Verified";
+"待验证" = "Pending verification";
+"请刷新回报以核对结果。" = "Refresh reports to check the result.";
+"把提示词粘贴给本机 Agent，无需在下方列表中选择客户端。" = "Paste the prompt into a local agent. You can skip the client list below.";
+"复制 MCP 提示词" = "Copy MCP prompt";
+"复制 Skill 提示词" = "Copy Skill prompt";
+"复制 MCP + Skill 提示词" = "Copy MCP + Skill prompt";
+"请 Agent 在本机回报接入结果" = "Ask the agent to report setup results locally";
+"以下为 Agent 自报结果，未经本应用核验。" = "The agent reported these results. Agent2SSH hasn’t verified them.";
+"忘记记录" = "Forget report";
+"暂无回报。Agent 完成后可刷新查看。" = "No reports yet. Refresh when the agent has finished.";
+"让 Agent 自行接入" = "Let your agent set itself up";
+"刷新回报" = "Refresh reports";
+"忘记这条自报记录？" = "Forget this report?";
+"只删除本机记录，保留客户端配置和已安装的 Skill。" = "Only the local report will be removed. Client settings and installed skills will stay in place.";
+"已复制提示词，请粘贴给本机 Agent。" = "Prompt copied. Paste it into your local agent.";
+"复制提示词失败" = "Couldn’t copy the prompt";
 "\n\n删除后该端口立即释放，正在经它传输的连接会中断。" = "\n\nDeleting this rule immediately frees the port and interrupts any connections using it.";
 "\n\n本地服务会在每个终端末尾追加一次回车，命令可能立即执行。" = "\n\nThe local service will append a carriage return to the input in each terminal. Commands may run immediately.";
 "\n\n确认绑定预览时的命令快照；若目标或服务实例已变化，将拒绝发送并要求重新预览。" = "\n\nYour confirmation applies to the command snapshot shown in the preview. If the targets or service instance have changed, the command won’t be sent and you’ll be asked to preview it again.";

@@ -68,9 +68,9 @@ enum SettingsSearchTarget: String, CaseIterable, Hashable, Sendable {
         case .webdav: "WebDAV DAV 同步 备份 sync backup"
         case .remoteServices: "远程服务 远程 daemon 注册 管理 remote service daemon management registry"
         case .algorithms: "SSH 算法 高级连接 密钥交换 加密 KEX cipher algorithms advanced"
-        case .mcp: "MCP 客户端 集成 注册 绑定 client integration registration rebind"
+        case .mcp: "MCP 客户端 集成 注册 绑定 提示词 自行接入 回报 client integration registration rebind prompt harness"
         case .cli: "CLI PATH 命令行工具 命令行 command line shell terminal"
-        case .skills: "Skills Skill 技能 Agent 集成 安装 agent integration install"
+        case .skills: "Skills Skill 技能 Agent 集成 安装 提示词 自行接入 回报 agent integration install prompt harness"
         }
     }
 }

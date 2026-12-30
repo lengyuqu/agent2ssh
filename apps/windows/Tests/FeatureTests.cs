@@ -1031,6 +1031,10 @@ internal static class FeatureTests
         Check(SshAlgoModel.Unknown(zlib).Contains("压缩 客户端→服务端：zlib"), "unknown compression detected");
 
         // ---- MCP registration command ----
+        var prompts = new SetupPrompts("server", "files", "together", "report");
+        Equal("prompt without opt-in", "server", prompts.Compose("mcp", false));
+        Equal("skill prompt", "files", prompts.Compose("skills", false));
+        Equal("combined prompt with opt-in", "together\n\nreport", prompts.Compose("both", true));
         Equal("mcp registration command",
             "& 'C:\\A B\\agent''s\\agent2ssh.exe' integrate add 'codebuddy'",
             McpRegistrationModel.RegistrationCommand("C:\\A B\\agent's\\agent2ssh.exe", "codebuddy"));

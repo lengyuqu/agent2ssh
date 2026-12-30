@@ -16,6 +16,7 @@ use agent2ssh::execution_control::{
     authorize_command_without_approval_handler, authorize_targets_without_approval_handler,
     command_authorization_target, CommandAuthorizationError,
 };
+use agent2ssh::integrate::guided;
 use agent2ssh::local_exec::{
     LocalLaunchContext, LocalProgramError, LOCAL_ENVIRONMENT_INFO_CAPABILITY,
     LOCAL_EXEC_CWD_CAPABILITY, LOCAL_TASKS_CAPABILITY, RESIDENT_CWD_CAPABILITY,
@@ -492,6 +493,31 @@ impl CompletionShell {
 
 #[derive(Debug, Subcommand)]
 enum IntegrateCommands {
+    /// Print a setup prompt for any local harness (no config changes)
+    Prompt {
+        #[arg(default_value = "both", value_parser = ["mcp", "skill", "both"])]
+        target: String,
+        #[arg(long)]
+        with_report: bool,
+        #[arg(long, default_value = "en", value_parser = ["zh", "en"])]
+        lang: String,
+    },
+    /// Fill the single binding placeholder from the MCP setup prompt, without printing a key
+    Bind {
+        id: String,
+        #[arg(long)]
+        config: PathBuf,
+    },
+    /// Record one self-reported setup result locally, without changing client config
+    Report {
+        id: String,
+        kind: guided::Kind,
+        status: guided::Status,
+    },
+    /// Print the latest self-reports as JSON
+    Reports,
+    /// Forget one self-report by receipt UUID (does not uninstall anything)
+    Forget { receipt: uuid::Uuid },
     /// Show detection and registration status for all known agent clients
     List {
         /// Output as JSON
@@ -6448,6 +6474,42 @@ fn print_skill_status(status: &agent2ssh::integrate::AgentSkillStatus, json: boo
 
 fn run_integrate_command(command: IntegrateCommands) -> Result<()> {
     match command {
+        IntegrateCommands::Prompt {
+            target,
+            with_report,
+            lang,
+        } => {
+            let prompts = guided::prompts(lang == "en");
+            let text = match target.as_str() {
+                "mcp" => prompts.mcp,
+                "skill" => prompts.skill,
+                _ => prompts.both,
+            };
+            println!("{text}");
+            if with_report {
+                println!("\n{}", prompts.report);
+            }
+        }
+        IntegrateCommands::Bind { id, config } => {
+            guided::bind(&id, &config)?;
+            println!("Bound guided-{id}. Reload the client and verify with ssh_load_tools.");
+        }
+        IntegrateCommands::Report { id, kind, status } => {
+            println!(
+                "{}",
+                serde_json::to_string(&guided::report(id, kind, status)?)?
+            );
+        }
+        IntegrateCommands::Reports => {
+            println!("{}", serde_json::to_string_pretty(&guided::reports()?)?);
+        }
+        IntegrateCommands::Forget { receipt } => {
+            anyhow::ensure!(
+                guided::forget(receipt)?,
+                "report changed or no longer exists"
+            );
+            println!("Forgot report {receipt}");
+        }
         IntegrateCommands::List { json } => {
             let statuses = agent2ssh::integrate::list_mcp_client_configs()?;
             if json {

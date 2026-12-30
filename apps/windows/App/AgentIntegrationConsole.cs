@@ -42,6 +42,7 @@ public sealed partial class MainWindow
     private readonly AgentSection<McpIntegration[]> agentMcp = new("integrations.mcp", []);
     private readonly AgentSection<SkillIntegration[]> agentSkills = new("integrations.skills", []);
     private readonly AgentSection<CliPathStatus?> agentCli = new("cli.path", null);
+    private readonly AgentSection<GuidedSetup?> guided = new("integrations.guided", null);
     private DaemonClient? agentSource;
     private string agentSection = "mcp";
     private bool paintingAgentIntegration;
@@ -52,7 +53,9 @@ public sealed partial class MainWindow
         agentMcp.Reset();
         agentSkills.Reset();
         agentCli.Reset();
+        guided.Reset();
         if (closed || AgentStatus == null) return;
+        ManagementPageViewHost.AgentReportOptIn.IsChecked = false;
         AgentMcpList.SelectedItem = null;
         AgentSkillList.SelectedItem = null;
         PaintAgentIntegration();
@@ -65,6 +68,7 @@ public sealed partial class MainWindow
     {
         if (target is not ("mcp" or "cli" or "skills")) return;
         bool changed = agentSection != target;
+        if (changed) guided.Notice = null;
         agentSection = target;
         PaintAgentIntegration();
         if (changed && ManagementPageViewHost.AgentSectionScroll.IsLoaded)
@@ -106,7 +110,7 @@ public sealed partial class MainWindow
         if (closed || client != source) return;
         PrepareAgentSource(source);
         await Task.WhenAll(RefreshAgentSection(source, "mcp"), RefreshAgentSection(source, "cli"),
-            RefreshAgentSection(source, "skills"));
+            RefreshAgentSection(source, "skills"), RefreshAgentSection(source, "guided"));
         if (IsCurrentAgentSource(source)) PaintAgentIntegration();
     }
 
@@ -114,11 +118,13 @@ public sealed partial class MainWindow
     {
         if (closed || client is not { } source) return;
         PrepareAgentSource(source);
-        await RefreshAgentSection(source, target);
+        await Task.WhenAll(RefreshAgentSection(source, target),
+            target is "mcp" or "skills" ? RefreshAgentSection(source, "guided") : Task.CompletedTask);
     }
 
     private Task RefreshAgentSection(DaemonClient source, string target) => target switch
     {
+        "guided" => ReadAgentSection<GuidedSetup?>(source, guided, async ct => await source.GuidedIntegration(ct)),
         "mcp" => ReadAgentSection(source, agentMcp, source.McpIntegrations),
         "cli" => ReadAgentSection<CliPathStatus?>(source, agentCli, async ct => await source.CliPath(ct)),
         "skills" => ReadAgentSection(source, agentSkills, source.Skills),
@@ -181,6 +187,7 @@ public sealed partial class MainWindow
             view.AgentSkillCard.Visibility = skills ? Visibility.Visible : Visibility.Collapsed;
             view.AgentCliCard.Visibility = cli ? Visibility.Visible : Visibility.Collapsed;
             var source = client;
+            PaintGuidedIntegration(source);
             view.AgentMcpRefresh.IsEnabled = source?.Supports(agentMcp.Capability) == true && !agentMcp.Busy;
             view.AgentSkillRefresh.IsEnabled = source?.Supports(agentSkills.Capability) == true && !agentSkills.Busy;
             view.AgentCliRefresh.IsEnabled = source?.Supports(agentCli.Capability) == true && !agentCli.Busy;
@@ -204,6 +211,61 @@ public sealed partial class MainWindow
         {
             paintingAgentIntegration = false;
         }
+    }
+
+    private void PaintGuidedIntegration(DaemonClient? source)
+    {
+        var view = ManagementPageViewHost;
+        bool visible = agentSection != "cli" && source?.Supports(guided.Capability) == true;
+        view.AgentGuidedCard.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        view.AgentGuidedRefresh.IsEnabled = !guided.Busy;
+        view.AgentPromptCopy.Content = agentSection == "mcp" ? "复制 MCP 提示词" : "复制 Skill 提示词";
+        view.AgentBothCopy.IsEnabled = view.AgentPromptCopy.IsEnabled = CanWriteAgentSection(source, guided);
+        var rows = guided.Value?.Reports ?? [];
+        if (view.AgentReportRows.ItemsSource != rows) view.AgentReportRows.ItemsSource = rows;
+        view.AgentReportRows.IsEnabled = CanWriteAgentSection(source, guided);
+        var status = DescribeAgentSection(source, guided, "");
+        if (guided.Value?.ReportError is string error) status += $"\n回报读取失败 · {error}";
+        else if (rows.Length > 0) status += $"\n共 {rows.Length} 条 Agent 自报结果，未经本应用核验。";
+        else if (status.Length == 0) status = "暂无回报。Agent 完成后可刷新查看。";
+        ShowText(view.AgentGuidedStatus, status.TrimStart());
+    }
+
+    internal async void CopyAgentPrompt(bool both)
+    {
+        if (client is not { } source || !CanWriteAgentSection(source, guided) ||
+            guided.Value is not { } setup || agentSection == "cli") return;
+        string section = agentSection;
+        bool report = ManagementPageViewHost.AgentReportOptIn.IsChecked == true;
+        bool Current() => IsCurrentAgentSource(source) && ReferenceEquals(setup, guided.Value)
+            && agentSection == section && (ManagementPageViewHost.AgentReportOptIn.IsChecked == true) == report;
+        try
+        {
+            var sequence = await PublishClipboardText(setup.Prompts.Compose(both ? "both" : section, report), Current);
+            if (!Current()) return;
+            string name = both ? "MCP + Skill" : section == "mcp" ? "MCP" : "Skill";
+            guided.Notice = sequence == null ? "剪贴板忙或内容已变化，请重新复制。"
+                : $"已复制 {name} 提示词。" + (report ? "含本机回报步骤，完成后请刷新回报。" : "请粘贴给本机 Agent。");
+        }
+        catch (Exception error)
+        {
+            if (!Current()) return;
+            guided.Notice = $"复制提示词失败 · {error.Message}";
+        }
+        PaintAgentIntegration();
+    }
+
+    internal async void ForgetAgentReport(IntegrationReport report)
+    {
+        if (client is not { } source) return;
+        await ApplyAgentChange<GuidedSetup?>(source, guided, "忘记这条自报记录？", "忘记",
+            $"{report.Summary}\n只删除本机记录，保留客户端配置和已安装的 Skill。", "已忘记记录。",
+            async ct => await source.GuidedIntegration(ct),
+            current => current?.Reports.Contains(report) == true, async (current, ct) =>
+            {
+                await source.ForgetIntegrationReport(report.Receipt, ct);
+                return current! with { Reports = current.Reports.Where(row => row.Receipt != report.Receipt).ToArray() };
+            });
     }
 
     private void PaintAgentMcp(DaemonClient? source)

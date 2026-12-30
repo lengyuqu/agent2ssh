@@ -35,14 +35,23 @@ Register `agent2ssh-mcp` as a stdio server in your agent. Use `agent2ssh daemon 
       "command": "agent2ssh-mcp",
       "args": [],
       "env": {
-        "AGENT2SSH_SOURCE": "workbuddy"
+        "AGENT2SSH_SOURCE": "guided-my-agent",
+        "AGENT2SSH_BINDING_KEY": "__AGENT2SSH_BIND_my-agent__"
       }
     }
   }
 }
 ```
 
-Use an absolute executable path if the agent cannot find it on PATH. Set `AGENT2SSH_SOURCE` to the client's name for activity and audit records. Codex uses a TOML entry. [Client templates](docs/guides/mcp-client-templates.md) · [MCP quickstart](docs/guides/mcp-quickstart.md) · [Tool reference](docs/skills.md)
+For a new entry, replace `my-agent` in both values with a unique client ID. Save the private UTF-8 user config and run `agent2ssh integrate bind my-agent --config "<absolute file path>"` with that ID. This fills the placeholder locally and refuses to rotate an existing binding. Keep working bindings intact. Use an absolute program path if needed. Reload and call `ssh_load_tools` with empty arguments to verify the binding. The tool list alone can appear even when calls are blocked. Codex uses TOML. [Client templates](docs/guides/mcp-client-templates.md) · [MCP quickstart](docs/guides/mcp-quickstart.md) · [Tool reference](docs/skills.md)
+
+### Let a local agent set itself up
+
+In **Settings → Agent integration**, open MCP or Skills and copy the prompt for that component or both. Paste it into the agent running on the same machine. It can use its own config format and skill directory even if it isn't listed. Copying doesn't change any files. The prompt asks the agent to preserve existing settings and check what actually loaded.
+
+Optionally turn on local reporting **before copying**. After setup, refresh reports in either tab. These are the agent's own claims, separate from detected clients and authenticated bindings. Forgetting a report leaves the configuration and Skill in place. The CLI and desktop daemon must use the same configuration directory.
+
+For the same prompt from a terminal, run `agent2ssh integrate prompt both`. Replace `both` with `mcp` or `skill`, add `--lang zh` for Chinese, or add `--with-report` to request reporting. `agent2ssh integrate reports` lists the latest local receipt per client and component. `agent2ssh integrate forget <receipt>` removes that receipt.
 
 ### Local projects
 

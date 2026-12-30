@@ -78,6 +78,7 @@ use agent2ssh::store::*;
 use agent2ssh::types::*;
 use anyhow::Context;
 
+use agent2ssh::integrate::guided;
 use axum::{
     body::Bytes,
     extract::{Extension, FromRequest, Path, Query, State, WebSocketUpgrade},
@@ -1892,7 +1893,7 @@ async fn health() -> Json<serde_json::Value> {
                          "playbooks.dry_run_expected", "redact.clipboard", "sftp.terminal.directory_copy", "sftp.terminal.client_directory", "sftp.browser.attach",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "containers.capture-target", "integrations.mcp",
-                         "integrations.skills", "cli.path",
+                         "integrations.skills", "integrations.guided", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file", remote_workflow::APPROVAL_REWRITE_CAPABILITY,
                          "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY, remote_workflow::management::CONNECTION_CONTROL_CAPABILITY, remote_workflow::activity::CAPABILITY, "remote.workflow.session_usage", remote_workflow::service_settings::EXTENDED],
@@ -10784,6 +10785,8 @@ async fn main() -> anyhow::Result<()> {
             "/remote-service/netcatty",
             post(remote_workflow::service_management::netcatty),
         )
+        .route("/integrations/guided", get(guided_setup))
+        .route("/integrations/guided/{receipt}", delete(forget_report))
         .route("/integrations/mcp", get(mcp_integrations_list))
         .route(
             "/integrations/mcp/{agentId}",
@@ -11151,6 +11154,52 @@ fn local_environment_catalog() -> serde_json::Value {
         "login_shell": agent2ssh::shell_list::account_login_shell(),
         "default_execution_shell": default_execution_shell,
     })
+}
+
+#[derive(Deserialize)]
+struct GuidedQuery {
+    lang: Option<String>,
+}
+
+#[derive(Serialize)]
+struct GuidedSetup {
+    prompts: guided::Prompts,
+    reports: Vec<guided::Report>,
+    report_error: Option<String>,
+}
+
+async fn guided_setup(
+    Extension(auth): Extension<AuthContext>,
+    Query(query): Query<GuidedQuery>,
+) -> Result<Json<GuidedSetup>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    // The prompt remains available even when local reports cannot be read.
+    let (reports, report_error) = match guided::reports() {
+        Ok(rows) => (rows, None),
+        Err(e) => (vec![], Some(e.to_string())),
+    };
+    Ok(Json(GuidedSetup {
+        prompts: guided::prompts(query.lang.as_deref() == Some("en")),
+        reports,
+        report_error,
+    }))
+}
+
+async fn forget_report(
+    Extension(auth): Extension<AuthContext>,
+    Path(receipt): Path<Uuid>,
+) -> Result<Json<bool>, (StatusCode, Json<ErrorBody>)> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    require_admin(&auth)?;
+    match guided::forget(receipt) {
+        Ok(true) => Ok(Json(true)),
+        Ok(false) => Err(err(
+            StatusCode::CONFLICT,
+            "report changed or no longer exists",
+        )),
+        Err(e) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, e)),
+    }
 }
 
 // PA06 · MCP client integration

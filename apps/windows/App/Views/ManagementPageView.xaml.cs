@@ -52,6 +52,14 @@ public sealed partial class ManagementPageView : UserControl
         if (sender is Button { Tag: string target }) owner?.AgentRefreshClick(target);
     }
 
+    private void CopyAgentPrompt(object sender, RoutedEventArgs e) =>
+        owner?.CopyAgentPrompt(sender is Button { Tag: "both" });
+
+    private void ForgetAgentReport(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: IntegrationReport report }) owner?.ForgetAgentReport(report);
+    }
+
     private void AgentMcpSearchChanged(object sender, TextChangedEventArgs e) => owner?.AgentMcpSearchChanged(sender, e);
     private void AgentMcpUndetectedClick(object sender, RoutedEventArgs e) => owner?.AgentMcpUndetectedClick(sender, e);
     private void AgentMcpSelectionChanged(object sender, SelectionChangedEventArgs e) => owner?.AgentMcpSelectionChanged(sender, e);

@@ -71,6 +71,9 @@ struct AgentIntegrationSettingsView: View {
     @State private var confirm: IntegrationConfirmation?
     @State private var copied: String?
     @State private var copiedCommand: String?
+    @State private var includeReport = false
+    @State private var promptNotice: String?
+    @State private var forget: (row: GuidedSetup.Report, instance: UUID)?
 
     private var store: AgentIntegrationStore { workspace.integrations }
 
@@ -97,6 +100,7 @@ struct AgentIntegrationSettingsView: View {
                             .accessibilityIdentifier("integration-invalidated-notice")
                     }
                 }
+                if section != .cli && store.supportsGuided { guidedSection }
                 switch section {
                 case .mcp:
                     mcpSection
@@ -126,7 +130,12 @@ struct AgentIntegrationSettingsView: View {
             // UI layer guard: close the old dialog immediately. Model layer
             // `IntegrationConfirmation.run` independently rejects the old plan.
             confirm = nil
+            forget = nil
+            includeReport = false
+            promptNotice = nil
         }
+        .onChange(of: section) { _, _ in promptNotice = nil }
+        .onChange(of: includeReport) { _, _ in promptNotice = nil }
         .confirmationDialog(confirm?.title ?? "", isPresented: Binding(
             get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
             presenting: confirm) { item in
@@ -140,6 +149,71 @@ struct AgentIntegrationSettingsView: View {
         } message: { item in
             Text(item.message)
         }
+    }
+
+    private var guidedSection: some View {
+        Section {
+            Text(L("把提示词粘贴给本机 Agent，无需在下方列表中选择客户端。"))
+                .font(.callout).foregroundStyle(.secondary)
+            if let setup = store.guided {
+                HStack {
+                    Button(section == .mcp ? L("复制 MCP 提示词") : L("复制 Skill 提示词")) {
+                        copyPrompt(setup.prompts, section == .mcp ? setup.prompts.mcp : setup.prompts.skill)
+                    }
+                    .accessibilityIdentifier("guided-copy")
+                    Button(L("复制 MCP + Skill 提示词")) {
+                        copyPrompt(setup.prompts, setup.prompts.both)
+                    }
+                    .accessibilityIdentifier("guided-copy-both")
+                }
+                Toggle(L("请 Agent 在本机回报接入结果"), isOn: $includeReport)
+                    .accessibilityIdentifier("guided-report-opt-in")
+                if let notice = promptNotice { Text(notice).font(.caption) }
+                if let error = setup.reportError {
+                    Text(error).foregroundStyle(.orange)
+                } else if !setup.reports.isEmpty {
+                    Text(L("以下为 Agent 自报结果，未经本应用核验。")).font(.caption)
+                    ForEach(setup.reports, id: \.receipt) { row in
+                        HStack {
+                            Text(row.summary).textSelection(.enabled)
+                            Spacer()
+                            Button(L("忘记记录")) { forget = (row, store.instanceToken) }
+                        }
+                    }
+                } else {
+                    Text(L("暂无回报。Agent 完成后可刷新查看。")).font(.caption)
+                }
+            }
+            if let error = store.guidedError { Text(error).foregroundStyle(.orange) }
+        } header: {
+            HStack {
+                Text(L("让 Agent 自行接入"))
+                Spacer()
+                Button(L("刷新回报")) {
+                    promptNotice = nil
+                    Task { await store.refreshGuided() }
+                }
+                .accessibilityIdentifier("guided-refresh")
+            }
+        }
+        .disabled(store.guidedBusy)
+        .confirmationDialog(L("忘记这条自报记录？"), isPresented: Binding(
+            get: { forget != nil }, set: { if !$0 { forget = nil } }),
+            presenting: forget) { plan in
+            Button(L("忘记记录"), role: .destructive) {
+                Task { await store.forgetReport(plan.row, instance: plan.instance) }
+            }
+            Button(L("取消"), role: .cancel) {}
+        } message: { plan in
+            Text(plan.row.summary + "\n" + L("只删除本机记录，保留客户端配置和已安装的 Skill。"))
+        }
+    }
+
+    private func copyPrompt(_ prompts: GuidedSetup.Prompts, _ text: String) {
+        NSPasteboard.general.clearContents()
+        let value = prompts.compose(text, withReport: includeReport)
+        promptNotice = NSPasteboard.general.setString(value, forType: .string)
+            ? L("已复制提示词，请粘贴给本机 Agent。") : L("复制提示词失败")
     }
 
     // MARK: - MCP

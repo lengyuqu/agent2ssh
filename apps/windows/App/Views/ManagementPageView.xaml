@@ -774,6 +774,52 @@
                                    AutomationProperties.AutomationId="AgentStatus"
                                    AutomationProperties.LiveSetting="Polite"/>
 
+                        <Border x:Name="AgentGuidedCard" x:FieldModifier="internal" Style="{StaticResource SettingsCardStyle}"
+                                Visibility="Collapsed" AutomationProperties.AutomationId="AgentGuidedCard">
+                            <StackPanel Spacing="8">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                                        <TextBlock Text="让 Agent 自行接入" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <TextBlock Text="把提示词粘贴给本机 Agent，无需在下方列表中选择客户端。"
+                                                   FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" x:Name="AgentGuidedRefresh" x:FieldModifier="internal"
+                                            Content="刷新回报" Tag="guided" Click="AgentRefreshClick"
+                                            AutomationProperties.AutomationId="AgentGuidedRefresh"/>
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="AgentPromptCopy" x:FieldModifier="internal" Click="CopyAgentPrompt"
+                                            AutomationProperties.AutomationId="AgentPromptCopy"/>
+                                    <Button x:Name="AgentBothCopy" x:FieldModifier="internal" Tag="both" Click="CopyAgentPrompt"
+                                            Content="复制 MCP + Skill 提示词" AutomationProperties.AutomationId="AgentBothCopy"/>
+                                </StackPanel>
+                                <CheckBox x:Name="AgentReportOptIn" x:FieldModifier="internal" Content="请 Agent 在本机回报接入结果"
+                                          AutomationProperties.AutomationId="AgentReportOptIn"/>
+                                <TextBlock x:Name="AgentGuidedStatus" x:FieldModifier="internal" TextWrapping="Wrap"
+                                           FontSize="12" Foreground="{StaticResource Text2Brush}" AutomationProperties.LiveSetting="Polite"
+                                           AutomationProperties.AutomationId="AgentGuidedStatus"/>
+                                <ItemsControl x:Name="AgentReportRows" x:FieldModifier="internal">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid ColumnSpacing="8" Padding="0,3">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                                <Button Grid.Column="1" Content="忘记记录" Click="ForgetAgentReport"
+                                                        AutomationProperties.AutomationId="AgentReportForget"/>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
                         <!-- MCP Clients (flattened card) -->
                         <Border x:Name="AgentMcpCard" x:FieldModifier="internal" Style="{StaticResource SettingsGroupCardStyle}">
                             <StackPanel x:Name="AgentMcpBlock" x:FieldModifier="internal">
