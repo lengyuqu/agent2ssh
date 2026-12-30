@@ -94,6 +94,7 @@ internal sealed partial class DaemonClient : IDisposable
     private readonly string config;
     private readonly string version;
     private IReadOnlySet<string> capabilities = new HashSet<string>();
+    private IReadOnlySet<string> privilegeMethods = new HashSet<string>();
 
     private DaemonClient(Uri endpoint, JsonElement status, string version)
     {
@@ -120,6 +121,7 @@ internal sealed partial class DaemonClient : IDisposable
     }
 
     internal bool Supports(string capability) => capabilities.Contains(capability);
+    internal bool SupportsPrivilegeReview => DesktopPrivilege.SupportsReview(Supports, privilegeMethods.Contains);
 
     internal bool SameSession(DaemonClient other) => Pid == other.Pid && Endpoint == other.Endpoint && DiscoveryInstanceId == other.DiscoveryInstanceId &&
         StringComparer.OrdinalIgnoreCase.Equals(Normalize(config), Normalize(other.config)) &&
@@ -324,12 +326,13 @@ internal sealed partial class DaemonClient : IDisposable
         DaemonVersion = daemonVersion;
         LocalTerminalProblem = health.TryGetProperty("local_terminal_problem", out var issue) &&
             issue.ValueKind == JsonValueKind.String ? issue.GetString() : null;
-        capabilities = HealthCapabilities(health);
+        capabilities = HealthStringSet(health, "capabilities");
+        privilegeMethods = HealthStringSet(health, "privilege_methods");
         return health;
     }
 
-    private static IReadOnlySet<string> HealthCapabilities(JsonElement health) =>
-        health.TryGetProperty("capabilities", out var supported) && supported.ValueKind == JsonValueKind.Array
+    private static IReadOnlySet<string> HealthStringSet(JsonElement health, string name) =>
+        health.TryGetProperty(name, out var supported) && supported.ValueKind == JsonValueKind.Array
             ? supported.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
                 .Select(item => item.GetString()!).ToHashSet(StringComparer.Ordinal)
             : new HashSet<string>();

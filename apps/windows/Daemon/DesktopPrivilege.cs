@@ -21,7 +21,8 @@ internal static class DesktopPrivilege
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false) }
     };
 
-    internal static bool SupportsReview(Func<string, bool> supports) => supports(Exec) && supports(Prompts);
+    internal static bool SupportsReview(Func<string, bool> supports, Func<string, bool> supportsMethod) =>
+        supports(Exec) && supports(Prompts) && (supportsMethod("sudo") || supportsMethod("su"));
 }
 
 internal enum CredentialStateV1 { NotConfigured, Configured, Unavailable }
@@ -42,8 +43,8 @@ internal sealed record HostPrivilegeUpdateV1(string ExpectedRevision, SuPassword
     internal bool ValidFor(HostPrivilegeStateV1 state, string? replacement) =>
         !string.IsNullOrEmpty(ExpectedRevision) && ExpectedRevision == state.Revision &&
         (Action == SuPasswordActionV1.Replace
-            ? state.SuPassword != CredentialStateV1.Unavailable && !string.IsNullOrEmpty(replacement)
-            : replacement == null && (Action == SuPasswordActionV1.Keep || state.SuPassword == CredentialStateV1.Configured));
+            ? !string.IsNullOrEmpty(replacement)
+            : replacement == null && (Action == SuPasswordActionV1.Keep || state.SuPassword != CredentialStateV1.NotConfigured));
 }
 
 internal sealed record DesktopOperationIdentityV1(string Mode, string? Method, string? TargetAccount);

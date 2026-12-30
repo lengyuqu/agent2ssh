@@ -29,7 +29,7 @@ internal static class HostPrivilegeLiveTests
         var adapter = client.CreateHostPrivilegeAdapter();
         Check(adapter != null && adapter.Instance == instance.ToString("D"), "production factory binds the discovered instance");
         var health = await client.Get<JsonElement>("health", ct);
-        Check(!DesktopPrivilege.SupportsReview(client.Supports) && adapter is not IDesktopPrivilegeAdapter &&
+        Check(!client.SupportsPrivilegeReview && adapter is not IDesktopPrivilegeAdapter &&
             (!health.TryGetProperty("privilege_methods", out var methods) || methods.GetArrayLength() == 0),
             "host management does not activate the privileged review or execution methods");
         var before = await client.Review(ct);
@@ -53,16 +53,24 @@ internal static class HostPrivilegeLiveTests
             keptState.Revision != configured.Privilege.Revision, "keep applies ordinary edits with a fresh revision");
         await Refused(async () => await client.SaveHostPrivilege(adapter, configured.Privilege, kept, kept,
             null, null, SuPasswordActionV1.Keep, null, ct), HttpStatusCode.Conflict);
-        var replaced = await client.SaveHostPrivilege(adapter, keptState, kept, kept, null, null,
+        var moved = await client.SaveHostPrivilege(adapter, keptState, kept, kept with { Host = "192.0.2.14", Port = 2222, User = "other" },
+            null, null, SuPasswordActionV1.Keep, null, ct);
+        var movedState = (await client.ReadHostPrivilege(adapter, Host, ct))!.Privilege;
+        Check(movedState.SuPassword == CredentialStateV1.Unavailable, "keep leaves the saved password bound to the previous endpoint");
+        var replaced = await client.SaveHostPrivilege(adapter, movedState, moved, moved, null, null,
             SuPasswordActionV1.Replace, SecondSu, ct);
         var replacedState = (await client.ReadHostPrivilege(adapter, Host, ct))!.Privilege;
-        Check(replacedState.SuPassword == CredentialStateV1.Configured && replacedState.Revision != keptState.Revision,
-            "replacement changes only the bound credential revision");
-        await client.SaveHostPrivilege(adapter, replacedState, replaced, replaced, null, null,
+        Check(replacedState.SuPassword == CredentialStateV1.Configured && replacedState.Revision != movedState.Revision,
+            "replacement binds the password to the new endpoint");
+        var movedAgain = await client.SaveHostPrivilege(adapter, replacedState, replaced, replaced with { Port = 2223 }, null, null,
+            SuPasswordActionV1.Keep, null, ct);
+        var unavailable = (await client.ReadHostPrivilege(adapter, Host, ct))!.Privilege;
+        Check(unavailable.SuPassword == CredentialStateV1.Unavailable, "second endpoint change leaves the old password unavailable");
+        await client.SaveHostPrivilege(adapter, unavailable, movedAgain, movedAgain, null, null,
             SuPasswordActionV1.Clear, null, ct);
         var cleared = (await client.ReadHostPrivilege(adapter, Host, ct))!.Privilege;
-        Check(cleared.SuPassword == CredentialStateV1.NotConfigured && cleared.Revision != replacedState.Revision &&
-            backupEvents == 4, "clear and write acknowledgements preserve backup notifications");
+        Check(cleared.SuPassword == CredentialStateV1.NotConfigured && cleared.Revision != unavailable.Revision &&
+            backupEvents == 6, "clear of an unavailable password and verified write acknowledgements");
 
         string inventory = await daemon.ReadInventory(ct);
         Check(!inventory.Contains("su_password", StringComparison.Ordinal) && !ContainsSecret(inventory),
@@ -80,7 +88,7 @@ internal static class HostPrivilegeLiveTests
         using var replacement = await Fixture.Start(binary, ct, daemon.Endpoint.Port);
         try
         {
-            await client.SaveHostPrivilege(adapter, cleared, replaced, replaced, null, null,
+            await client.SaveHostPrivilege(adapter, cleared, movedAgain, movedAgain, null, null,
                 SuPasswordActionV1.Keep, null, ct);
             throw new InvalidOperationException("write moved to another daemon");
         }
