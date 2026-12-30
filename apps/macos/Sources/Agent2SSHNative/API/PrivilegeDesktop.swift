@@ -6,8 +6,7 @@ enum PrivilegeCapability {
     static let execute = "exec.privilege.v1"
 }
 
-// The local desktop binding accompanies every adapter call. AUTH-13 must
-// enforce it against the service, including when an in-flight call returns.
+// The local desktop binding accompanies each call and is checked again on return.
 struct PrivilegeDesktopScope: Hashable, Sendable {
     let workspace: UUID
     let revision: UUID
@@ -63,8 +62,26 @@ enum HostPrivilegeWritePlan: Equatable, Sendable {
     case update(HostPrivilegeUpdate)
 }
 
-enum HostPrivilegeWriteIssue: Error {
-    case conflict, rejected, outcomeUnknown
+enum HostPrivilegeWriteIssue: Error, Equatable {
+    case bindingChanged, conflict, rejected, outcomeUnknown
+}
+
+struct HostPrivilegeObservation: Equatable, Sendable {
+    let host: String
+    let profilePresent: Bool
+    let suPassword: PrivilegeCredentialState?
+
+    var label: String {
+        if let suPassword, profilePresent { return L("\(host) · su 密码状态：\(suPassword.label)") }
+        if !profilePresent && suPassword == nil { return L("\(host) · 未找到") }
+        return L("\(host) · 当前状态待确认")
+    }
+}
+
+enum HostPrivilegeSaveResult {
+    case saved
+    case refused(HostPrivilegeWriteIssue)
+    case unconfirmed([HostPrivilegeObservation]?)
 }
 
 @MainActor
@@ -74,6 +91,87 @@ protocol HostPrivilegeAdapter: AnyObject {
     // alias atomically. Update checks the returned revision, including keep.
     func write(_ host: HostWrite, plan: HostPrivilegeWritePlan, replacement: HostPrivilegeReplacement?,
                in scope: PrivilegeDesktopScope) async throws(HostPrivilegeWriteIssue)
+}
+
+/// The desktop host editor shares the existing local management binding and
+/// keeps the separate su replacement scoped to its dedicated request.
+@MainActor
+final class LocalHostPrivilegeAdapter: HostPrivilegeAdapter {
+    private weak var workspace: Workspace?
+
+    init(workspace: Workspace) { self.workspace = workspace }
+
+    private func service(in scope: PrivilegeDesktopScope) throws -> Daemon {
+        guard let workspace, workspace.privilegeHostScope == scope,
+              workspace.privilegeHostAdapter === self else { throw HostPrivilegeWriteIssue.rejected }
+        return try workspace.managementService(true, revision: scope.revision).0
+    }
+
+    func state(for host: Host, in scope: PrivilegeDesktopScope) async throws -> HostPrivilegeState {
+        let daemon = try await verifiedService(in: scope)
+        guard let state = try await daemon.hostPrivilegeState(host.name, in: scope) else {
+            throw HostPrivilegeWriteIssue.conflict
+        }
+        guard try service(in: scope) === daemon else { throw HostPrivilegeWriteIssue.rejected }
+        return state
+    }
+
+    func write(_ host: HostWrite, plan: HostPrivilegeWritePlan, replacement: HostPrivilegeReplacement?,
+               in scope: PrivilegeDesktopScope) async throws(HostPrivilegeWriteIssue) {
+        let daemon: Daemon
+        do { daemon = try await verifiedService(in: scope) }
+        catch { throw .rejected }
+        let writeIssue: HostPrivilegeWriteIssue?
+        do {
+            try await daemon.writeHostPrivilege(host, plan: plan, replacement: replacement, in: scope)
+            writeIssue = nil
+        } catch {
+            writeIssue = error
+        }
+        guard !Task.isCancelled, (try? service(in: scope)) === daemon else { throw .outcomeUnknown }
+        if let writeIssue { throw writeIssue }
+    }
+
+    private func verifiedService(in scope: PrivilegeDesktopScope) async throws -> Daemon {
+        let daemon = try service(in: scope)
+        do { try await daemon.verifyHostPrivilegeBinding(scope) }
+        catch { throw HostPrivilegeWriteIssue.rejected }
+        guard !Task.isCancelled, try service(in: scope) === daemon else { throw HostPrivilegeWriteIssue.rejected }
+        return daemon
+    }
+}
+
+struct HostPrivilegeReadBody: Encodable, Sendable {
+    let host: String
+}
+
+struct HostPrivilegeWriteBody: Encodable, Sendable {
+    let write: HostWrite
+    let action: HostPrivilegeUpdate.Action
+    let expectedRevision: String?
+    let replacement: String?
+
+    init(_ write: HostWrite, plan: HostPrivilegeWritePlan, replacement: HostPrivilegeReplacement?)
+    throws(HostPrivilegeWriteIssue) {
+        self.write = write
+        switch plan {
+        case let .create(action):
+            guard write.intent == .create, action != .clear else { throw .rejected }
+            self.action = action
+            expectedRevision = nil
+        case let .update(update):
+            guard write.intent == .update, !update.expectedRevision.isEmpty else { throw .rejected }
+            action = update.action
+            expectedRevision = update.expectedRevision
+        }
+        if action == .replace {
+            guard let replacement, !replacement.value.isEmpty else { throw .rejected }
+            self.replacement = replacement.value
+        } else {
+            guard replacement == nil else { throw .rejected }
+            self.replacement = nil
+        }
+    }
 }
 
 struct PrivilegeOperationPlan: Decodable, Equatable, Sendable {

@@ -21,6 +21,20 @@ struct SingleShotHTTP: Sendable {
     }
 
     static func get(baseURL: URL, path: String, token: String, traceId: String) throws -> Response {
+        try send(baseURL: baseURL, path: path, method: "GET", token: token, traceId: traceId)
+    }
+
+    static func putJSON(baseURL: URL, path: String, token: String, traceId: String,
+                        workflowInstance: UUID, body: Data) throws -> Response {
+        let fields = "X-Agent2SSH-Workflow-Instance: \(workflowInstance.uuidString.lowercased())\r\n"
+            + "Content-Type: application/json\r\n"
+            + "Content-Length: \(body.count)\r\n"
+        return try send(baseURL: baseURL, path: path, method: "PUT", token: token,
+                        traceId: traceId, fields: fields, body: body)
+    }
+
+    private static func send(baseURL: URL, path: String, method: String, token: String, traceId: String,
+                             fields: String = "", body: Data = Data()) throws -> Response {
         guard let host = baseURL.host, let port = baseURL.port else {
             throw unknown(L("本地服务地址无效，读取结果未知。"))
         }
@@ -45,6 +59,9 @@ struct SingleShotHTTP: Sendable {
                                   candidate.pointee.ai_protocol)
             if socketFD >= 0 {
                 var timeout = timeval(tv_sec: 15, tv_usec: 0)
+                var noSIGPIPE: Int32 = 1
+                setsockopt(socketFD, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE,
+                           socklen_t(MemoryLayout<Int32>.size))
                 setsockopt(socketFD, SOL_SOCKET, SO_RCVTIMEO, &timeout,
                            socklen_t(MemoryLayout<timeval>.size))
                 setsockopt(socketFD, SOL_SOCKET, SO_SNDTIMEO, &timeout,
@@ -65,13 +82,15 @@ struct SingleShotHTTP: Sendable {
 
         let hostHeader = hostName.contains(":")
             ? "[\(hostName)]:\(port)" : "\(hostName):\(port)"
-        let request = "GET \(path) HTTP/1.1\r\n"
+        let request = "\(method) \(path) HTTP/1.1\r\n"
             + "Host: \(hostHeader)\r\n"
             + "Authorization: Bearer \(token)\r\n"
             + "X-Agent2SSH-Trace-Id: \(traceId)\r\n"
             + "Accept: application/json\r\n"
-            + "Connection: close\r\n\r\n"
-        let bytes = Array(request.utf8)
+            + "Connection: close\r\n"
+            + fields + "\r\n"
+        var bytes = Data(request.utf8)
+        bytes.append(body)
         var sent = 0
         while sent < bytes.count {
             let count = bytes.withUnsafeBytes { raw -> Int in

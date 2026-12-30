@@ -253,7 +253,11 @@ struct PrivilegeDesktopTests {
             #expect(workspace.canWriteHosts)
         }
         workspace.seedForTest(capabilities: Set(fixtures.capabilities["candidate"] ?? []).union(["hosts.write"]),
-                              recoveryIdentity: ("fixture", "daemon-fixture"))
+                              recoveryIdentity: ("fixture", UUID().uuidString), privilegeMethods: [])
+        #expect(workspace.privilegeTaskScope == nil)
+        #expect(workspace.privilegeHostScope != nil)
+        workspace.seedForTest(capabilities: Set(fixtures.capabilities["candidate"] ?? []).union(["hosts.write"]),
+                              recoveryIdentity: ("fixture", UUID().uuidString), privilegeMethods: ["sudo", "su"])
         #expect(workspace.privilegeTaskScope != nil)
         #expect(workspace.privilegeHostScope != nil)
         workspace.privilegeTaskAdapter = nil
@@ -473,7 +477,7 @@ struct PrivilegeDesktopTests {
         let workspace = Workspace()
         workspace.privilegeTaskAdapter = adapter
         workspace.seedForTest(capabilities: Set(fixtures.capabilities["candidate"] ?? []),
-                              recoveryIdentity: ("fixture", "daemon-fixture"))
+                              recoveryIdentity: ("fixture", "daemon-fixture"), privilegeMethods: ["sudo", "su"])
         let binding = try #require(workspace.privilegeTaskScope)
         let row = try fixtures.waitingRow("su_password")
         adapter.rows = [row]
@@ -534,7 +538,7 @@ extension PrivilegeDesktopTests {
         existing.keyPath = "/fixture/id_ed25519"
         existing.group = "default"
         workspace.seedForTest(hosts: [existing], capabilities: Set(fixtures.capabilities["candidate"] ?? [])
-            .union(["hosts.write"]), recoveryIdentity: ("fixture", "daemon-fixture"))
+            .union(["hosts.write"]), recoveryIdentity: ("fixture", UUID().uuidString), privilegeMethods: ["sudo", "su"])
 
         // Use native controls in an offscreen NSWindow. Nothing is ordered
         // front, and the workspace has no daemon or user profile.
@@ -549,6 +553,8 @@ extension PrivilegeDesktopTests {
             if original == nil { #expect(adapter.hostStatesRead.isEmpty) }
         }
         #expect(adapter.hostStatesRead == [existing.name, existing.name])
+        workspace.seedForTest(capabilities: Set(fixtures.capabilities["candidate"] ?? []),
+                              recoveryIdentity: ("fixture", "daemon-fixture"), privilegeMethods: ["sudo", "su"])
         let scope = try #require(workspace.privilegeTaskScope)
         let model = workspace.credentials.privilege
         let waitingApproval = try fixtures.approvalRow()

@@ -44,6 +44,8 @@ struct HostEditor: View {
     @State private var privilegeRead = UUID()
     @State private var loadedPrivilegeRead: PrivilegeRead?
     @State private var overwriteConfirmed = false
+    @State private var openedPrivilegeScope: PrivilegeDesktopScope?
+    @State private var stalePrivilegeBinding = false
 
     private struct PrivilegeRead: Hashable {
         let scope: PrivilegeDesktopScope?
@@ -64,10 +66,22 @@ struct HostEditor: View {
     }
 
     private var privilegeWriteReady: Bool {
+        guard editorPrivilegeScope == openedPrivilegeScope else { return false }
         guard editorPrivilegeScope != nil else { return draft.suPasswordChange == .keep }
         guard draft.original == nil || loadedPrivilegeRead == privilegeReadKey else { return false }
-        return draft.privilegeWrite(for: privilegeState) != nil
-            && (draft.suPasswordChange != .replace || privilegeState?.suPassword != .configured || overwriteConfirmed)
+        return draft.privilegeWrite(for: privilegeState) != nil && (!mustConfirmSuReplacement || overwriteConfirmed)
+    }
+
+    private var mustConfirmSuReplacement: Bool {
+        draft.suPasswordChange == .replace && privilegeState.map { $0.suPassword != .notConfigured } == true
+    }
+
+    private var keepingSuForPriorTarget: Bool {
+        guard let original = draft.original, let privilegeState, privilegeState.suPassword != .notConfigured,
+              draft.suPasswordChange == .keep else { return false }
+        let target = draft.write.host.profile
+        return original.host != target.host || original.user != target.user
+            || (original.port ?? 22) != (target.port ?? 22)
     }
 
     init(workspace: Workspace, original: Host?, onSaved: @escaping () -> Void = {}) {
@@ -83,6 +97,7 @@ struct HostEditor: View {
         self.loadChoices = loadChoices
         revision = workspace.hostRevision
         instance = workspace.instanceToken
+        _openedPrivilegeScope = State(initialValue: workspace.privilegeHostScope)
         _draft = State(initialValue: HostDraft(original))
     }
 
@@ -123,7 +138,8 @@ struct HostEditor: View {
 
     private var canSave: Bool {
         draft.valid && writeState.allowsSave && !confirmingDiscard
-            && workspace.canWriteHosts && workspace.hostRevision == revision && workspace.instanceToken == instance
+            && !stalePrivilegeBinding && workspace.canWriteHosts
+            && workspace.hostRevision == revision && workspace.instanceToken == instance
             && privilegeWriteReady
             && !showConflict && !namingBlocked && !(retained && (switchingTarget || draft.credentialsChanged))
             && (!switchingTarget || confirmed)
@@ -190,7 +206,7 @@ struct HostEditor: View {
                     Section(L("认证")) {
                         credential(L("登录账户密码"), key: "password",
                                    change: $draft.passwordChange, value: $draft.password)
-                        Text(L("密钥未能登录时用于 SSH 登录，也用于常规 sudo 验证。"))
+                        Text(L("密钥未能登录时用于 SSH 登录。"))
                             .font(.caption).foregroundStyle(.secondary)
                         credential(L("私钥口令"), key: "passphrase",
                                    change: $draft.passphraseChange, value: $draft.passphrase)
@@ -359,20 +375,29 @@ struct HostEditor: View {
     }
 
     @ViewBuilder private var suCredential: some View {
-        if editorPrivilegeScope != nil {
+        if editorPrivilegeScope != openedPrivilegeScope {
+            Text(L("验证服务已变化，请重新打开主机编辑。"))
+                .foregroundStyle(.secondary)
+        } else if editorPrivilegeScope != nil {
             if let status = draft.original == nil ? PrivilegeCredentialState.notConfigured
                 : loadedPrivilegeRead == privilegeReadKey ? privilegeState?.suPassword : nil {
                 LabeledContent(L("su 密码状态"), value: status.label)
                     .accessibilityIdentifier("editor-su-password-status")
-                if status != .unavailable {
-                    credential(L("su 密码"), key: "su-password",
-                               change: $draft.suPasswordChange, value: $draft.suPassword)
-                    if draft.suPasswordChange == .replace && status == .configured {
-                        Toggle(L("确认替换此主机已保存的 su 密码。"), isOn: $overwriteConfirmed)
-                            .accessibilityIdentifier("editor-su-password-replace-confirmation")
-                    }
+                if status == .unavailable {
+                    Button(L("重新读取 su 密码状态")) { privilegeRead = UUID() }
+                        .accessibilityIdentifier("editor-su-password-refresh")
                 }
-                Text(L("仅用于 su 目标账户。未保存时按需询问。"))
+                credential(L("su 密码"), key: "su-password",
+                           change: $draft.suPasswordChange, value: $draft.suPassword)
+                if mustConfirmSuReplacement {
+                    Toggle(L("确认替换此主机已保存的 su 密码。"), isOn: $overwriteConfirmed)
+                        .accessibilityIdentifier("editor-su-password-replace-confirmation")
+                }
+                if keepingSuForPriorTarget {
+                    Text(L("保留会沿用原连接的 su 凭据绑定。请为新连接替换或清除该密码。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text(L("仅保存此主机的 su 密码。当前服务不支持自动验证。"))
                     .font(.caption).foregroundStyle(.secondary)
             } else if privilegeLoadFailed {
                 Button(L("重新读取 su 密码状态")) { privilegeRead = UUID() }
@@ -485,17 +510,23 @@ struct HostEditor: View {
             }
             do {
                 if let scope = privilegeScope {
-                    guard editorPrivilegeScope == scope, let privilegeAdapter,
+                    guard openedPrivilegeScope == scope, editorPrivilegeScope == scope, let privilegeAdapter,
                           workspace.privilegeHostAdapter === privilegeAdapter, let (plan, replacement) = privilegeWrite else {
                         throw DaemonError(message: L("验证服务已变化，请重新打开主机编辑。"))
                     }
-                    try await privilegeAdapter.write(write, plan: plan, replacement: replacement, in: scope)
-                    guard editorPrivilegeScope == scope, workspace.privilegeHostAdapter === privilegeAdapter else {
-                        throw HostPrivilegeWriteIssue.outcomeUnknown
+                    switch await workspace.saveHostPrivilege(write, plan: plan, replacement: replacement, in: scope) {
+                    case .saved: break
+                    case let .refused(issue): throw issue
+                    case let .unconfirmed(observations):
+                        writeState = .resultUnknown
+                        draft.clearSecretInputs()
+                        let summary = observations?.map(\.label).joined(separator: L("、"))
+                        notice = summary.map { L("主机保存结果待确认。已核对当前状态：\($0)") }
+                            ?? L("主机保存结果待确认。请查询原服务中的相关主机。")
+                        return
                     }
-                    await workspace.refreshHostAfterPrivilegeWrite(named: write.host.profile.name, in: scope)
                 } else {
-                    guard draft.suPasswordChange == .keep, editorPrivilegeScope == nil else {
+                    guard draft.suPasswordChange == .keep, openedPrivilegeScope == nil, editorPrivilegeScope == nil else {
                         throw DaemonError(message: L("验证服务已变化，请重新打开主机编辑。"))
                     }
                     try await workspace.writeHost(write, revision: revision)
@@ -507,6 +538,10 @@ struct HostEditor: View {
                 let issue = error as? HostPrivilegeWriteIssue
                 let failure = error as? DaemonError
                 switch issue {
+                case .bindingChanged:
+                    stalePrivilegeBinding = true
+                    draft.clearSecretInputs()
+                    notice = L("验证服务已变化，请重新打开主机编辑。")
                 case .conflict:
                     notice = L("主机或凭据修订已变化，请重新读取后核对。")
                 case .rejected:
@@ -521,8 +556,15 @@ struct HostEditor: View {
                     draft.clearSecretInputs()
                 }
                 if let original = draft.original, issue == .conflict || failure?.status == 409 || failure?.status == 404 {
+                    if privilegeScope != nil {
+                        showConflict = true
+                        current = nil
+                    }
+                    guard editorPrivilegeScope == privilegeScope else { return }
                     do {
-                        current = try await workspace.reloadEditedHost(original.name, revision: revision)
+                        let reloaded = try await workspace.reloadEditedHost(original.name, revision: revision)
+                        guard editorPrivilegeScope == privilegeScope else { return }
+                        current = reloaded
                         showConflict = privilegeScope != nil || original != current
                     } catch {
                         notice = L("无法读取原别名的当前配置。\(error.localizedDescription)")
