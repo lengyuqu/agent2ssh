@@ -6,7 +6,7 @@
 
 ## Skill 概述
 
-Agent2SSH 以 `agent2ssh-mcp` 二进制形式暴露 MCP stdio 服务器，将 SSH 操作能力（主机管理、命令片段、命令执行、SFTP、会话、端口转发、Playbook、审计、审批、健康检查、指标、execution gate、remote daemon、本地执行与常驻会话，以及脱敏/高亮/算法三类本地配置）封装为 97 个 MCP 工具，供任何支持 MCP 协议的 AI 客户端（Claude Desktop、Cursor、Codex 等）直接调用。
+Agent2SSH 以 `agent2ssh-mcp` 二进制形式暴露 MCP stdio 服务器，将 SSH 操作能力（主机管理、命令片段、命令执行、SFTP、会话、端口转发、Playbook、审计、审批、健康检查、指标、execution gate、remote daemon、本地执行与常驻会话，以及脱敏/高亮/算法三类本地配置）封装为 98 个 MCP 工具，供任何支持 MCP 协议的 AI 客户端（Claude Desktop、Cursor、Codex 等）直接调用。
 
 **工作原理**：
 
@@ -91,7 +91,7 @@ CLI、MCP server 和 daemon 共用 Rust 包版本。原生应用使用独立的[
 
 ## 最小权限建议
 
-在授予 AI 客户端 Agent2SSH 访问权限时，需了解不同工具的副作用范围。完整 97 个工具定义见 [MCP Tools Reference](skills.md)，以下按风险级别分类：
+在授予 AI 客户端 Agent2SSH 访问权限时，需了解不同工具的副作用范围。完整 98 个工具定义见 [MCP Tools Reference](skills.md)，以下按风险级别分类：
 
 ### 只读类（Read-only）
 

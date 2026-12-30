@@ -513,7 +513,7 @@ enum McpPaletteDirectory {
     }
 
     /// Mirrors the full `CATALOG` in `src-tauri/src/bin/agent2ssh_mcp/catalog.rs`
-    /// (97 tools), not the 35-tool default `core` profile. The consistency test
+    /// (98 tools), not the 36-tool default `core` profile. The consistency test
     /// reads that Rust table and compares both directions with these entries.
     // These strings are resolved at runtime. Do not freeze the first locale.
     static var entries: [McpPaletteEntry] {
@@ -542,6 +542,7 @@ enum McpPaletteDirectory {
             host("ssh_disconnect", L("断开保持连接"), L("断开已保持的 SSH 连接"), .retainedHost, L("定位主机栏的断开保持连接操作。"), ["connection"], .all([.localService, .hostCount(1)])),
             host("ssh_connection_status", L("连接状态"), L("查看主机的实际连接状态"), .topology, "", ["connections", "status"]),
             host("local_environment_inspect", L("查看本机执行环境"), L("在执行表单核对本机 Shell 环境"), .executionForm(.single), L("选择后仅打开环境选择表单。通过 MCP 或 CLI 查询程序版本。"), ["local", "shell", "environment"], .localService),
+            host("local_task", L("本机后台任务"), L("通过 MCP 或 CLI 管理独立的本机任务"), .settings(.integrations), L("使用 agent2ssh local task 或 MCP local_task 启动和查询任务。"), ["local", "task", "后台"], .enabled),
             host("local_exec", L("本机执行命令"), L("在本机或本机环境中执行命令"), .executionForm(.single), "", ["local"], .localService),
             host("resident_session_open", L("打开常驻会话"), L("打开常驻 Shell 会话"), .session(.createResident(environment: nil)), "", ["resident"], .localService),
             host("resident_session_exec", L("常驻会话执行"), L("在常驻会话中执行命令"), .session(.resident(id: nil)), "", ["resident"], .localService),
@@ -604,7 +605,7 @@ enum McpPaletteDirectory {
             host("ssh_daemons_view", L("远程服务"), L("查看本地与远程服务的健康摘要"),
                  .remoteServices, L("打开远程服务面板，随后可手动刷新。"), ["daemon", "remote"]),
             host("ssh_events_subscribe", L("活动事件流"), L("查看实时活动事件"), .activity(.events), L("原生界面自动订阅事件流，无需手动调用。"), ["events"]),
-            // M03 · remaining 19 catalog tools (full 97, not the 35-tool core default)
+            // M03 · remaining 19 catalog tools (full 98, not the 36-tool core default)
             host("ssh_task_start", L("启动后台 SSH 任务"),
                  L("在 daemon 中启动可轮询的 SSH 任务并立即返回 task_id；需至少一台已配置主机"),
                  .executionForm(.single),
@@ -717,7 +718,7 @@ enum McpPaletteDirectory {
             host("ssh_load_tools", L("加载 MCP 工具组"),
                  L("列出并在当前 MCP 会话中动态加载可选工具组"),
                  .settings(.integrations),
-                 L("仅作用于当前 MCP 会话：默认列出 core 组 35 项，调用该工具或设置 AGENT2SSH_MCP_TOOLS=all 后可列出其余 62 项；不改变权限，也不改变面板的 97 项目录。"),
+                 L("仅作用于当前 MCP 会话：默认列出 core 组 36 项，调用该工具或设置 AGENT2SSH_MCP_TOOLS=all 后可列出其余 62 项；不改变权限，也不改变面板的 98 项目录。"),
                  ["load_tools", "mcp", "tools", "groups", "工具组", "动态加载"],
                  .enabled),
         ].sorted { $0.tool < $1.tool }

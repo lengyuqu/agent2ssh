@@ -2,7 +2,7 @@
 
 ## 概述
 
-Agent2SSH 通过 MCP (Model Context Protocol) stdio 协议暴露 **97 个工具**，使任何兼容 MCP 的 AI Agent 都能直接管理 SSH 主机、命令片段、执行远程命令、传输文件、管理会话、端口转发、Playbook、审计、健康检查、指标、远程 daemon、本机执行与常驻会话，以及脱敏/高亮/算法三类本地配置。
+Agent2SSH 通过 MCP (Model Context Protocol) stdio 协议暴露 **98 个工具**，使任何兼容 MCP 的 AI Agent 都能直接管理 SSH 主机、命令片段、执行远程命令、传输文件、管理会话、端口转发、Playbook、审计、健康检查、指标、远程 daemon、本机执行与常驻会话，以及脱敏/高亮/算法三类本地配置。
 
 MCP 服务器以 `agent2ssh-mcp` 二进制运行，通过标准输入/输出与 Agent 通信，遵循 JSON-RPC 2.0 协议，无需网络端口或 HTTP 服务。
 
@@ -44,7 +44,7 @@ MCP 服务器以 `agent2ssh-mcp` 二进制运行，通过标准输入/输出与 
 
 `AGENT2SSH_SOURCE` 会写入 audit 和 Live Activity 的来源字段。不同客户端应使用不同值，例如 `qoder`、`qoder_cn`、`trae`、`trae_cn`、`codex` 或 `claude_desktop`。
 
-配置完成后，Agent 将自动发现并调用 SSH 工具。为了不让工具定义占满上下文，`tools/list` 默认只列出 35 个 **core** 工具：主机列表、`ssh_exec` / `ssh_exec_multi`、SFTP、会话、连接保留、`local_exec` 和常驻会话。其余工具分组（`ops` 转发/playbook/片段、`admin` 主机与审批管理、`rules` 脱敏/高亮/算法规则、`diagnostics` 诊断与指标）在 MCP 服务器的环境变量里设置 `AGENT2SSH_MCP_TOOLS=all`（或 `rules,diagnostics` 这样的分组列表）后才会列出。未列出的工具仍可按名字调用，`ssh_load_tools` 可在本会话加载分组并通知 SDK 刷新，`initialize` 返回的 `instructions` 会告诉模型还有多少工具未列出。分组表见 [MCP Tools Reference](../skills.md)。
+配置完成后，Agent 将自动发现并调用 SSH 工具。为了不让工具定义占满上下文，`tools/list` 默认只列出 36 个 **core** 工具：主机列表、`ssh_exec` / `ssh_exec_multi`、SFTP、会话、连接保留、`local_exec` 和常驻会话。其余工具分组（`ops` 转发/playbook/片段、`admin` 主机与审批管理、`rules` 脱敏/高亮/算法规则、`diagnostics` 诊断与指标）在 MCP 服务器的环境变量里设置 `AGENT2SSH_MCP_TOOLS=all`（或 `rules,diagnostics` 这样的分组列表）后才会列出。未列出的工具仍可按名字调用，`ssh_load_tools` 可在本会话加载分组并通知 SDK 刷新，`initialize` 返回的 `instructions` 会告诉模型还有多少工具未列出。分组表见 [MCP Tools Reference](../skills.md)。
 
 ---
 
@@ -662,7 +662,7 @@ token_env = "AGENT2SSH_CI_TOKEN"
 
 ## 常用工具摘录
 
-完整 97 个工具列表与权威描述以 [MCP Tools Reference](../skills.md) 为准。下表只列出最常用的基础入口，以当前工具名称为准，完整顺序见工具参考。
+完整 98 个工具列表与权威描述以 [MCP Tools Reference](../skills.md) 为准。下表只列出最常用的基础入口，以当前工具名称为准，完整顺序见工具参考。
 
 | # | 工具名称 | 说明 |
 |---|----------|------|

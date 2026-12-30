@@ -5108,6 +5108,300 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
 
+  /local-tasks:
+    post:
+      summary: Start a daemon-owned local shell task
+      description: |
+        Requires local.tasks. Provide a unique request_id for each logical task.
+        Use a local shell host. Containers are unsupported. Explicit project
+        directories and shell choices use LocalLaunch. The daemon reserves the
+        request before dispatch and returns a task ID even while approval is
+        pending. A retained duplicate returns the original task with created
+        set to false. On a lost reply, use GET /local-tasks/lookup with the
+        same principal, source and request_id. Never replay an uncertain start.
+        The default timeout is 60 seconds. A disconnected client can resume
+        polling while the daemon retains the task.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/ExecRequest"
+                - $ref: "#/components/schemas/LocalLaunch"
+                - type: object
+                  required: [request_id]
+                  properties:
+                    request_id: { type: string, minLength: 1, maxLength: 128, description: "Nonblank, up to 128 UTF-8 bytes" }
+      responses:
+        "200":
+          description: Task started or existing task returned
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecTaskStatus" }
+        "400":
+          description: Invalid task request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Target is outside token scope
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Request ID identifies a different command or a task whose result is no longer available
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Task registry or receipt capacity reached
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: Invalid JSON fields
+          content:
+            text/plain:
+              schema: { type: string }
+        "500":
+          description: The durable request receipt could not be read or reserved; no command dispatched
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    get:
+      summary: List retained local tasks visible to the bearer
+      responses:
+        "200":
+          description: Retained tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tasks:
+                    type: array
+                    items: { $ref: "#/components/schemas/ExecTaskStatus" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /local-tasks/lookup:
+    get:
+      summary: Find the original reservation for a local task
+      description: |
+        Read-only lookup by principal, source and request_id. The available
+        state includes a task. A missing reservation or result may reflect
+        expiry or a daemon restart. Neither proves that a command did not run.
+      parameters:
+        - { name: request_id, in: query, required: true, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Reservation lookup result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: { type: string, enum: [available, result_unavailable, reservation_unavailable] }
+                  task: { $ref: "#/components/schemas/ExecTaskStatus" }
+                  task_id: { type: string }
+                  request_id: { type: string }
+                  outcome_unknown: { type: boolean }
+        "400":
+          description: Invalid source or request ID
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Receipt store unavailable. Do not retry the command.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /local-tasks/{id}:
+    get:
+      summary: Inspect local task status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Task information
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecTaskStatus" }
+        "400":
+          description: Invalid ID or offset
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Task expired, unknown, or from another daemon instance
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /local-tasks/{id}/output:
+    post:
+      summary: Poll local task output by byte offset
+      description: |
+        Each stream keeps its latest 1 MiB. Read from next_offset separately for
+        stdout and stderr. A gap means older bytes were evicted. Use content_base64
+        to reconstruct exact bytes when text is null at a UTF-8 boundary. Reading
+        never consumes output. Pages default to 16 KiB per stream, up to 64 KiB.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stdout_offset: { type: integer, minimum: 0 }
+                stderr_offset: { type: integer, minimum: 0 }
+                max_bytes: { type: integer, minimum: 1, maximum: 65536 }
+      responses:
+        "200":
+          description: Task information
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ExecTaskStatus"
+                  - type: object
+                    properties:
+                      stdout: { $ref: "#/components/schemas/ExecTaskOutputPage" }
+                      stderr: { $ref: "#/components/schemas/ExecTaskOutputPage" }
+        "400":
+          description: Invalid ID or offset
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Task expired, unknown, or from another daemon instance
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required
+          content:
+            text/plain:
+              schema: { type: string }
+        "422":
+          description: Invalid JSON fields
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /local-tasks/{id}/result:
+    get:
+      summary: Read a local task result or failure
+      description: |
+        Check finished and status before consuming the result. Unknown outcomes
+        require independent verification. An error may include details about
+        dispatch, process termination and output completeness.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Task information
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ExecTaskStatus"
+                  - type: object
+                    properties:
+                      result: { type: object, nullable: true }
+                      error: { type: object, nullable: true }
+        "400":
+          description: Invalid ID or offset
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Task expired, unknown, or from another daemon instance
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /local-tasks/{id}/stop:
+    post:
+      summary: Request cancellation of a local task
+      description: |
+        This operation is idempotent. Poll until finished. Cancelling does not
+        prove that the process stopped. Check the final result before deciding
+        whether any further action is safe.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Task information
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExecTaskStatus" }
+        "400":
+          description: Invalid ID or offset
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Task expired, unknown, or from another daemon instance
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
   /tasks:
     post:
       summary: Start a daemon-owned SSH task

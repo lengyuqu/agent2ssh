@@ -47,6 +47,9 @@ internal sealed partial class RegisteredPaletteOperation
                     }), ct, hosts);
                 });
                 return true;
+            case "local_task":
+                status.Text = "请在所选服务所在的机器使用 agent2ssh local task list 查看后台任务，或通过 MCP local_task 管理任务。";
+                return true;
             case "local_environment_inspect":
                 ReadAction("local-environments", "读取环境目录");
                 return true;

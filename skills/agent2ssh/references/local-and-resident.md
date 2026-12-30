@@ -106,7 +106,7 @@ missing status as inconclusive.
   environment survive across commands, which is the whole reason to use one.
 - **A command that outlives its timeout kills the session.** A shell without a
   console cannot be interrupted, so honesty beats a fake resume; long-running
-  work belongs in `local_exec`, which reaps its own process tree.
+  work that needs polling belongs in `local_task`.
 - **A command that exits the shell kills the session too**, and reports the
   shell's exit code — `exit` is an authorized command that does what it says.
 - **Open and every command pay the same preflight chain** as a one-shot exec,
@@ -148,3 +148,32 @@ curl -H "Authorization: Bearer $(cat ~/.agent2ssh/daemon.token)" \
 
 Bounds: `AGENT2SSH_MAX_RESIDENT_SESSIONS` (default 8) and
 `AGENT2SSH_RESIDENT_IDLE_TTL_SECS` (default 600, reaped by a daemon sweep).
+
+## Local background tasks
+
+Use `local_task` for an independent command that should keep running when
+a client disconnects. The daemon must advertise `local.tasks`. The task
+has its own process and does not inherit a resident shell's variables or
+directory. Pass the project directory and any shell constraints on start.
+Container targets are unsupported.
+
+```bash
+# Use a fresh request ID for each intended build. Keep it until the task is resolved.
+agent2ssh local task start -H local:pwsh --cwd . --request-id build-42 --timeout-secs 1800 "cargo build" --json
+agent2ssh local task lookup build-42 --json
+agent2ssh local task list --json
+```
+
+1. Save the request ID before calling `start`. A response can arrive while
+   approval is pending. Save the returned `task_id` for later operations.
+2. After a lost start reply, call `lookup` with the same request ID, source
+   and principal. Read `task` when the state is `available`. Neither an
+   unavailable reservation nor an unavailable result proves that the job
+   did not run. Check the intended effects before considering another start.
+3. Call `poll` with `task_id`, `stdout_offset` and `stderr_offset`. Each
+   stream returns its own `next_offset`. Only the latest 1 MiB of each
+   stream is retained. A `gap` identifies lost bytes. Decode `content_base64`
+   when a page ends in a partial UTF-8 sequence.
+4. Use `status` to check `finished`, then `result` for the command output or
+   failure. After `stop`, wait for a terminal state. If the status is
+   `unknown`, inspect the actual process or output before taking further action.

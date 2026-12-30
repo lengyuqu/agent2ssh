@@ -50,7 +50,7 @@ struct M03PaletteCatalogLiveTests {
         if !canAccessBinaryFiles { expectedDisabled.formUnion(["ssh_sftp_read", "ssh_sftp_write"]) }
         let rows = Dictionary(uniqueKeysWithValues:
             PaletteModel.mcpCommands(query: ">", workspace: workspace).map { ($0.title, $0) })
-        #expect(rows.count == 97)
+        #expect(rows.count == 98)
         let expectedRoutes: [String: PaletteDestination] = [
             "ssh_task_start": .executionForm(.single, host: workspace.selected),
             "ssh_task_start_multi": .executionForm(.batch, host: nil),

@@ -241,11 +241,11 @@ struct PM25PaletteTests {
 
     @Test func mcpDirectoryMatchesFullRustCatalogBidirectionally() throws {
         let table = try RustCatalogReader.load()
-        // Rust registration and CATALOG must be the same complete set (97),
-        // not the 35-tool default core profile.
-        #expect(table.catalog.count == 97)
-        #expect(table.core.count == 35)
-        #expect(table.registered.count == 97)
+        // Rust registration and CATALOG must be the same complete set (98),
+        // not the 36-tool default core profile.
+        #expect(table.catalog.count == 98)
+        #expect(table.core.count == 36)
+        #expect(table.registered.count == 98)
         #expect(Set(table.catalog) == Set(table.registered), "Rust CATALOG 与注册表不一致")
         #expect(table.catalog.count == Set(table.catalog).count, "Rust CATALOG 不得重复")
 

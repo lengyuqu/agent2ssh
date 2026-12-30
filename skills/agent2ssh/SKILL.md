@@ -1,6 +1,6 @@
 ---
 name: agent2ssh
-description: Operate remote machines over SSH through Agent2SSH — host management, command execution with risk classification and approvals, SFTP transfers, persistent PTY sessions, port forwards, playbooks, audit, the local redaction / highlight / SSH-algorithm rule sets, and local execution on the daemon's own machine (one-shot `local_exec` environments and long-lived resident shell sessions). Use when asked to run commands on remote servers, transfer files, manage SSH hosts or tunnels, run a command in a local terminal environment, keep shell state across commands, tune what gets redacted or highlighted, or automate multi-host operations via the agent2ssh CLI or its MCP tools.
+description: Operate remote machines over SSH through Agent2SSH — host management, command execution with risk classification and approvals, SFTP transfers, persistent PTY sessions, port forwards, playbooks, audit, the local redaction / highlight / SSH-algorithm rule sets, and local execution on the daemon's own machine (one-shot `local_exec` commands, reusable resident shells and independent `local_task` background jobs). Use when asked to run commands on remote servers, transfer files, manage SSH hosts or tunnels, run a command in a local terminal environment, keep shell state across commands, tune what gets redacted or highlighted, or automate multi-host operations via the agent2ssh CLI or its MCP tools.
 version: 0.4.10
 ---
 
@@ -59,6 +59,7 @@ This file holds what always applies. The detail for each area is in
 | Interactive REPL / long-running shell | `ssh_session_*` | `references/files-sessions-forwards.md` |
 | Expose a remote/local port | `ssh_forward_*` | `references/files-sessions-forwards.md` |
 | Run a command on this machine, not over SSH | `local_exec` / `agent2ssh local exec` | `references/local-and-resident.md` |
+| Run or poll a local background command | `local_task` / `agent2ssh local task` | `references/local-and-resident.md` |
 | Check the selected local shell or its version | `local_environment_inspect` / `agent2ssh local-environments inspect` | `references/local-and-resident.md` |
 | Keep shell state (cwd, exports) across commands | `resident_session_*` | `references/local-and-resident.md` |
 | Review past executions | `ssh_audit` | `references/config-and-audit.md` |

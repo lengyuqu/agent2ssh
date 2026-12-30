@@ -58,6 +58,7 @@ internal static class RegisteredPaletteModel
         new("ssh_disconnect", "断开保持的 SSH 连接", "core", RegisteredPaletteAccess.Connection, RegisteredPaletteArgument.Host, Surface: RegisteredPaletteSurface.Connections),
         new("ssh_connection_status", "查看 SSH 连接状态", "core", RegisteredPaletteAccess.Management, RegisteredPaletteArgument.Host, Surface: RegisteredPaletteSurface.Connections),
         new("local_exec", "在所选服务的环境执行", "core", RegisteredPaletteAccess.Advanced, RegisteredPaletteArgument.Environment, "local-environments.list"),
+        new("local_task", "本机后台任务调用说明", "core", RegisteredPaletteAccess.Advanced, Capabilities: "local.tasks"),
         new("resident_session_open", "新建常驻 Shell", "core", RegisteredPaletteAccess.NonFile, RegisteredPaletteArgument.Environment, "local-environments.list"),
         new("resident_session_exec", "执行常驻 Shell 命令", "core", RegisteredPaletteAccess.NonFile, RegisteredPaletteArgument.Id),
         new("resident_session_close", "关闭常驻 Shell", "core", RegisteredPaletteAccess.NonFile, RegisteredPaletteArgument.Id),

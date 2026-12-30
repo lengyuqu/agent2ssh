@@ -27,8 +27,8 @@ internal static class ThirdBatchPaletteTests
         string mac = File.ReadAllText(Path.Combine(root.FullName, "apps/macos/Sources/Agent2SSHNative/PaletteModel.swift"));
         var expected = Regex.Matches(rust, """^\s*\("([a-z0-9_]+)", (?:Core|Ops|Admin|Rules|Diagnostics),""", RegexOptions.Multiline)
             .Select(match => match.Groups[1].Value).ToArray();
-        Check(expected.Length == 97 && expected.Distinct(StringComparer.Ordinal).Count() == expected.Length,
-            "Rust MCP catalog must have 97 distinct tools for this release");
+        Check(expected.Length == 98 && expected.Distinct(StringComparer.Ordinal).Count() == expected.Length,
+            "Rust MCP catalog must have 98 distinct tools for this release");
         string[] macNames = Regex.Matches(mac, """\bhost\("([a-z0-9_]+)", """)
             .Select(match => match.Groups[1].Value).ToArray();
         string[] windowsNames = CommandPaletteModel.BuiltIn.Where(row => row.Group == CommandPaletteModel.ToolsGroup)
