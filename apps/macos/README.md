@@ -236,6 +236,10 @@ PROJECT_MODE = "development"
 - 审批和任务中的关联审计按主机与可用来源查询，可能返回多条。原对象的编号供对照。要定位具体记录，请用审计记录 ID 或变更编号在已载入样本中精确查找。「退出关联筛选并恢复查询」返回先前条件。服务变更时重新核对。
 - 「复制操作标识」只复制用于对照的 JSON，包含类型、原编号、服务、目标和已有的来源等标识。命令、正文和标准输出不在其中。对外分享前仍需检查服务名和主机名。
 
+## 登录账户与 su 密码
+
+本机服务支持 `hosts.privilege.v1` 时，可在新增或编辑主机的认证区单独设置、保留或清除 su 密码。登录账户密码与私钥可以同时填写。保存冲突时请重新打开主机核对，结果不明时先刷新。本版标准 SSH 尚未开放自动提权或向终端发送已存密码。详见[主机配置](../../docs/guides/configuration-guide.md#hostsjson)。
+
 ## 审批和快捷终端
 
 - 支持改写的待审批请求显示「改写命令…」。核对服务、目标和原命令后输入修改内容，服务会对新命令重新评估。拒绝或取消改写不会批准原命令。回执不明时先查询审批和审计。已登记服务的改写要求两端支持 `remote.workflow.approval_rewrite`。选「预填到执行窗口…」只准备命令草稿，已有草稿须另行确认是否替换。
@@ -281,6 +285,7 @@ python3 -B apps/macos/scripts/managed-hash-live.py --helpers "$app/Contents/Help
 python3 -B apps/macos/scripts/m5-remote-workflow.py --app "$app" --swift-live  # Python 需已安装 websocket-client
 python3 -B apps/macos/scripts/m5-terminal-layout.py --app "$app"
 /usr/bin/python3 -B apps/macos/scripts/host-smoke.py --app "$app"
+/usr/bin/python3 -B apps/macos/scripts/host-privilege-smoke.py --app "$app" --revision "$(git rev-parse HEAD)"
 /usr/bin/python3 -B apps/macos/scripts/key-smoke.py --app "$app"
 apps/macos/scripts/smoke.py --app "$app" --ui
 ```
