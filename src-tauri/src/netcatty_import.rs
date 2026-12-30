@@ -908,8 +908,7 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
         store::save_config_unlocked(&config)?;
     }
     if with_password + with_passphrase > 0 {
-        let disk: AppConfig =
-            serde_json::from_str(&std::fs::read_to_string(config_dir.join("hosts.json"))?)?;
+        let disk = store::host_privilege::read_disk_config(&config_dir.join("hosts.json"))?.config;
         if credentials_to_verify
             .iter()
             .any(|(alias, password, passphrase)| {

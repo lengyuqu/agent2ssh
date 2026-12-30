@@ -93,6 +93,11 @@ fn orphan_accounts() -> Vec<String> {
         Err(_) => return Vec::new(),
     };
     let mut referenced = HashSet::new();
+    if let Ok(records) = store::host_privilege::su_records(&config) {
+        referenced.extend(records.into_iter().filter_map(|(name, record)| {
+            record.reference().map(|_| secrets::host_su_account(&name))
+        }));
+    }
     if let Some(hosts) = config.get("hosts").and_then(Value::as_array) {
         for host in hosts {
             let name = host.get("name").and_then(Value::as_str).unwrap_or("");

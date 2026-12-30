@@ -221,6 +221,22 @@ pub fn verify_hosts_restore(hosts_bytes: &[u8]) -> RestoreVerdict {
         return RestoreVerdict::LegacyOnly(legacy);
     };
 
+    match crate::store::host_privilege::su_records(&config) {
+        Ok(records) => {
+            for (name, record) in records {
+                check_field(
+                    record.reference(),
+                    &secrets::host_su_account(&name),
+                    &format!("host '{name}' su password"),
+                    &tags,
+                    &mut legacy,
+                    &mut refused,
+                );
+            }
+        }
+        Err(error) => refused.push(error.to_string()),
+    }
+
     if let Some(hosts) = config.get("hosts").and_then(Value::as_array) {
         for host in hosts {
             let name = host.get("name").and_then(Value::as_str).unwrap_or("");
@@ -278,7 +294,7 @@ pub fn guard_restore(hosts_bytes: &[u8], context: &str) -> Result<()> {
             Ok(())
         }
         RestoreVerdict::Refused(reasons) => Err(anyhow!(
-            "refusing to {context}: {} tagged credential reference(s) were written against a different secrets.enc content version: {}. Re-enter the affected credentials, or restore hosts.json and secrets.enc as a pair (an explicit paired restore is phase D, not implemented).",
+            "refusing to {context}: {} credential reference(s) are invalid or were written against a different secrets.enc content version: {}. Re-enter the affected credentials locally, or restore hosts.json and secrets.enc as a pair with config-repair --restore-pair.",
             reasons.len(),
             reasons.join("; ")
         )),

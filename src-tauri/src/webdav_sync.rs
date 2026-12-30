@@ -1718,6 +1718,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pull_refuses_a_su_reference_without_its_matching_local_credential() {
+        let dir = crate::store::TestConfigDir::new("sync-su-reference");
+        let local = b"{\"hosts\":[]}";
+        fs::write(dir.join("hosts.json"), local).unwrap();
+        let remote_hosts = serde_json::to_vec(&serde_json::json!({
+            "hosts": [{
+                "name": "synthetic-su-host",
+                "host": "synthetic-su-host.invalid",
+                "su_password": {
+                    "revision": uuid::Uuid::new_v4(),
+                    "credential": {
+                        "reference": crate::secrets::tagged_secret_ref("abcdefghijklmnopqrstuv"),
+                        "endpoint": "0".repeat(64),
+                    }
+                }
+            }]
+        }))
+        .unwrap();
+        let marker = marker(1, "push", vec![file("hosts.json", &remote_hosts)]);
+        let remote = FakeRemote::default();
+        remote.insert(SYNC_VERSION_FILE, serde_json::to_vec(&marker).unwrap());
+        remote.insert(&remote_object_path(&marker, &marker.files[0]), remote_hosts);
+
+        let error = sync_pull(&remote, None, true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("different secrets.enc content version")
+                && error.contains("su password")
+        );
+        assert_eq!(fs::read(dir.join("hosts.json")).unwrap(), local);
+        assert!(!dir.join("secrets.enc").exists());
+    }
+
+    #[tokio::test]
     #[serial_test::serial]
     async fn pull_tolerates_and_skips_files_dropped_from_the_sync_set() {
         // A marker written by an older build still lists `secrets.enc`,

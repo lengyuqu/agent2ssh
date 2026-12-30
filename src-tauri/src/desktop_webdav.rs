@@ -994,6 +994,12 @@ fn update_config_core(update: WebDavConfigUpdate) -> Result<WebDavSyncConfig, De
         }
     }
 
+    // The WebDAV credentials share secrets.enc with host credentials. Recover
+    // any pending pair before a vault write can change its ciphertext hash.
+    let _hosts_guard = (!operations.is_empty())
+        .then(crate::store::store_write_lock)
+        .transpose()
+        .map_err(|error| DesktopWebDavError::Storage(error.to_string()))?;
     if !operations.is_empty() && !secrets::can_store_credentials() {
         return Err(DesktopWebDavError::Locked(
             "credential store is locked; unlock it before saving WebDAV credentials".to_string(),
