@@ -132,6 +132,7 @@ impl Attachment {
         body: Operation,
         reservation: Option<Reservation>,
         condition: Option<directory_copy::DirectoryCopy>,
+        hashes: &HashPolicy,
     ) -> Result<Value> {
         let track = reservation.as_ref().map(|r| r.transfer.as_ref());
         self.check()?;
@@ -152,7 +153,7 @@ impl Attachment {
                     }
                 };
             }
-            run(self, &sftp, body, track)
+            run(self, &hashes.bind(self, &sftp), body, track)
         })();
         let _ = sftp.close();
         result
@@ -550,6 +551,7 @@ pub(super) struct Transfer {
     directory_copy: std::sync::OnceLock<directory_copy::DirectoryCopy>,
     published: AtomicBool,
     sha256: Mutex<Option<String>>,
+    verification: Arc<Mutex<Verification>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -568,6 +570,16 @@ impl Transfer {
                 total,
             };
         }
+    }
+
+    fn file_result(&self, bytes: u64) -> Value {
+        let mut result = json!({
+            "ok": true,
+            "bytes": bytes,
+            "resumed_from": self.resumed_from.load(Ordering::Relaxed),
+        });
+        self.report_verification(&mut result);
+        result
     }
 
     fn can_create(&self, replace: bool) -> bool {
@@ -615,6 +627,11 @@ struct TransferFinish {
 #[path = "managed_exchange.rs"]
 mod managed_exchange;
 use managed_exchange::ExchangeStage;
+
+#[path = "transfer_hash.rs"]
+mod transfer_hash;
+pub(super) use transfer_hash::HashPolicy;
+use transfer_hash::{TransferSftp, Verification};
 
 pub(super) struct TransferRecord {
     host: String,
@@ -712,6 +729,7 @@ impl TransferRecord {
             "status":state.status,"recovered_after_restart":self.restored,"pause_requested":state.status == TransferStatus::Running && self.transfer.cancelled.load(Ordering::Relaxed),
             "bytes":bytes,"total":total,"resumed_from":resumed_from,"bytes_per_second":rate,"eta_secs":eta,
             "sha256":self.transfer.sha256.lock().unwrap().clone(),"result":state.result,"error":state.error});
+        self.transfer.report_verification(&mut snapshot);
         if let Some(progress) = file_phase {
             snapshot["phase_bytes"] = json!(if copying { bytes } else { progress.bytes });
             snapshot["phase_total"] = json!(if copying { total } else { progress.total });
@@ -1228,6 +1246,7 @@ async fn start_managed_on_route(
             return Err(error);
         }
     };
+    let hashes = HashPolicy::new(&s, &auth, &pf.source);
     let response = record.snapshot();
     let source_already_staged = record
         .exchange_stage
@@ -1244,7 +1263,7 @@ async fn start_managed_on_route(
         let result = async {
             check_cancelled(&transfer)?;
             if operation.is_exchange() {
-                return run_exchange(&record, &operation, &transfer).await;
+                return run_exchange(&record, &operation, &transfer, &hashes).await;
             }
             let attempt = || async {
                 check_cancelled(&transfer)?;
@@ -1257,9 +1276,10 @@ async fn start_managed_on_route(
                 check_cancelled(&transfer)?;
                 let transfer = transfer.clone();
                 let operation = operation.clone();
+                let hashes = hashes.clone();
                 tokio::task::spawn_blocking(move || {
                     let attachment = Attachment::new(profile, session, record_route);
-                    let result = run(&attachment, &sftp, operation, Some(&transfer));
+                    let result = run(&attachment, &hashes.bind(&attachment, &sftp), operation, Some(&transfer));
                     let _ = sftp.close();
                     result
                 })
@@ -1276,6 +1296,7 @@ async fn start_managed_on_route(
                     // below, and the entire staged file is verified before rename.
                     let bytes = transfer.bytes.load(Ordering::Relaxed);
                     transfer.set_phase("reconnecting", None);
+                    *transfer.verification.lock().unwrap() = Verification::default();
                     *transfer.sha256.lock().unwrap() = None;
                     match attempt().await {
                         Err(retry) if transfer.was_cancelled(&retry) => Err(retry),
@@ -1365,6 +1386,7 @@ async fn run_exchange(
     record: &TransferRecord,
     operation: &Operation,
     transfer: &Arc<Transfer>,
+    hashes: &HashPolicy,
 ) -> Result<Value> {
     let Operation::Exchange {
         path,
@@ -1386,13 +1408,16 @@ async fn run_exchange(
     let dest_route = record.destination_route.context("missing exchange route")?;
     let same_host = record.host == *destination_host;
     if *replace && !stage.directory.join("destination.json").exists() {
-        let (_, _session, sftp) =
+        let (profile, session, sftp) =
             agent2ssh::core::open_bound_managed_sftp(destination_host, 10, dest_route).await?;
         let destination = destination_path.clone();
         let track = transfer.clone();
         let expected = expected_destination.clone();
         let source = path.clone();
+        let hashes = hashes.clone();
         let version = tokio::task::spawn_blocking(move || {
+            let attachment = Attachment::new(profile, session, dest_route);
+            let sftp = hashes.bind(&attachment, &sftp);
             let path = Path::new(&destination);
             if same_host {
                 verify_same_host_exchange_paths(&sftp, Path::new(&source), path)?;
@@ -1427,17 +1452,20 @@ async fn run_exchange(
         saved_digest
     };
     let digest = if let Some(digest) = saved_digest {
-        let (_, _session, source) =
+        let (profile, session, source) =
             agent2ssh::core::open_bound_managed_sftp(&record.host, 10, record.route).await?;
         let check = transfer.clone();
         let source_path = path.clone();
+        let route = record.route;
+        let hashes = hashes.clone();
         let actual = tokio::task::spawn_blocking(move || {
+            let attachment = Attachment::new(profile, session, route);
             let path = Path::new(&source_path);
             if let Some(preview) = check.directory_copy.get() {
                 directory_copy::remote_parent(&source, path)?;
                 preview.remote_source(&source, path)?;
             }
-            digest_reader(source.open(path)?, &check)
+            hashes.bind(&attachment, &source).digest(path, &check)
         })
         .await??;
         ensure!(
@@ -1457,11 +1485,12 @@ async fn run_exchange(
         let local_path = local.clone();
         let id = *transfer_id;
         let route = record.route;
+        let hashes = hashes.clone();
         let downloaded = tokio::task::spawn_blocking(move || {
             let attachment = Attachment::new(profile, session, route);
             let result = run(
                 &attachment,
-                &sftp,
+                &hashes.bind(&attachment, &sftp),
                 Operation::Download {
                     path,
                     local_path: local_path.to_string_lossy().into_owned(),
@@ -1493,6 +1522,7 @@ async fn run_exchange(
         *transfer.sha256.lock().unwrap() = None;
         digest
     };
+    transfer.verification.lock().unwrap().start_upload_leg();
     *stage.digest.lock().unwrap() = Some(digest.clone());
     transfer.publication_started.store(false, Ordering::SeqCst);
     transfer.published.store(false, Ordering::SeqCst);
@@ -1517,6 +1547,7 @@ async fn run_exchange(
     let source_path = path.clone();
     let id = *transfer_id;
     let replace = *replace;
+    let hashes = hashes.clone();
     tokio::task::spawn_blocking(move || {
         ensure!(
             digest_reader(File::open(&local)?, &track)? == digest,
@@ -1532,7 +1563,7 @@ async fn run_exchange(
         let attachment = Attachment::new(profile, session, route);
         let result = run(
             &attachment,
-            &sftp,
+            &hashes.bind(&attachment, &sftp),
             Operation::Upload {
                 path: destination_path,
                 local_path: local.to_string_lossy().into_owned(),
@@ -1725,7 +1756,7 @@ fn listing(sftp: &Sftp, path: &Path) -> Result<Value> {
 
 fn run(
     attachment: &Attachment,
-    sftp: &Sftp,
+    sftp: &TransferSftp<'_>,
     body: Operation,
     transfer: Option<&Transfer>,
 ) -> Result<Value> {
@@ -1799,11 +1830,7 @@ fn run(
                     )
                 },
             )?;
-            return Ok(json!({
-                "ok": true,
-                "bytes": bytes,
-                "resumed_from": track.resumed_from.load(Ordering::Relaxed),
-            }));
+            return Ok(track.file_result(bytes));
         }
         Operation::Download {
             path,
@@ -1835,12 +1862,9 @@ fn run(
                     )
                 },
             )?;
-            return Ok(json!({
-                "ok": true,
-                "bytes": bytes,
-                "resumed_from": track.resumed_from.load(Ordering::Relaxed),
-                "sha256": track.sha256.lock().unwrap().as_deref(),
-            }));
+            let mut result = track.file_result(bytes);
+            result["sha256"] = json!(*track.sha256.lock().unwrap());
+            return Ok(result);
         }
         Operation::Exchange { .. } => bail!("exchange requires a managed transfer"),
         Operation::DirectoryFingerprint { path } => {
@@ -1897,7 +1921,7 @@ enum DestinationVersion {
 }
 
 fn remote_destination_version(
-    sftp: &Sftp,
+    sftp: &TransferSftp<'_>,
     path: &Path,
     replace: bool,
     transfer: &Transfer,
@@ -1908,9 +1932,7 @@ fn remote_destination_version(
         _ => return Err(Conflict.into()),
     };
     transfer.set_phase("checking_destination", stat.size);
-    let mut file = sftp.open(path)?;
-    let digest = digest_reader(&mut file, transfer)?;
-    file.close()?;
+    let digest = sftp.destination_digest(path, transfer)?;
     let current = sftp
         .lstat_optional(path)?
         .context("destination disappeared while checking content")?;
@@ -2305,15 +2327,15 @@ fn digest_reader(mut reader: impl Read, transfer: &Transfer) -> Result<String> {
     Ok(hex::encode(hash.finalize()))
 }
 
-fn verify_transfer(sftp: &Sftp, remote: &Path, local: &Path, transfer: &Transfer) -> Result<()> {
+fn verify_transfer(
+    sftp: &TransferSftp<'_>,
+    remote: &Path,
+    local: &Path,
+    transfer: &Transfer,
+) -> Result<()> {
     let total = *transfer.total.lock().unwrap();
     transfer.set_phase("verifying", total);
-    let mut file = sftp
-        .open(remote)
-        .context("opening remote file for verification")?;
-    let remote_hash =
-        digest_reader(&mut file, transfer).context("verifying remote file over SFTP")?;
-    file.close().context("closing remote verification handle")?;
+    let remote_hash = sftp.digest(remote, transfer)?;
     transfer.set_phase("verifying_local", total);
     let local_hash = digest_reader(File::open(local)?, transfer).context("verifying local file")?;
     if remote_hash != local_hash {
@@ -2332,7 +2354,7 @@ fn require_resume_size(size: Option<u64>) -> Result<u64> {
 #[allow(clippy::too_many_arguments)]
 fn upload(
     attachment: &Attachment,
-    sftp: &Sftp,
+    sftp: &TransferSftp<'_>,
     local: &Path,
     remote: &Path,
     replace: bool,
@@ -2473,7 +2495,7 @@ fn upload(
                 size,
                 source_mtime,
                 existing_len,
-                transfer.managed_file,
+                transfer.managed_file || exchange,
             )?;
             // If this channel drops (including during verification of a
             // complete partial), recovery must find the same pinned pair.
@@ -2611,7 +2633,7 @@ fn upload(
 #[allow(clippy::too_many_arguments)]
 fn download(
     attachment: &Attachment,
-    sftp: &Sftp,
+    sftp: &TransferSftp<'_>,
     remote: &Path,
     local: &Path,
     replace: bool,
@@ -2738,7 +2760,7 @@ fn download(
                 size,
                 source_mtime,
                 stat.len(),
-                transfer.managed_file,
+                transfer.managed_file || exchange,
             )?;
             ResumeState::Existing { offset }
         }
@@ -3156,6 +3178,7 @@ impl Attachment {
         body: ClientBytes,
         reservation: Reservation,
         limit: usize,
+        hashes: &HashPolicy,
     ) -> Result<Value> {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
         let track = &reservation.transfer;
@@ -3184,7 +3207,7 @@ impl Attachment {
                     || {
                         upload(
                             self,
-                            sftp,
+                            &hashes.bind(self, sftp),
                             stage.path(),
                             path,
                             body.replace,

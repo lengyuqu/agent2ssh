@@ -283,7 +283,13 @@ impl Streams {
             };
             records.remove(&id);
         }
-        let record = Arc::new(Slot::default());
+        let record = Arc::new(Slot {
+            track: Transfer {
+                id,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
         records.insert(id, record.clone());
         Ok(record)
     }
@@ -301,6 +307,7 @@ pub(crate) async fn handle(
     require_admin(&auth)?;
     let attachment = attachment(&state, &auth, terminal).await?;
     let id = request.transfer_id;
+    let hashes = HashPolicy::new(&state, &auth, SOURCE);
     let streams = if request.recoverable {
         &*RECOVERY_STREAMS
     } else {
@@ -392,6 +399,7 @@ pub(crate) async fn handle(
                     if let Some(expected) = expected_version {
                         expected.check(source_stat(sftp, Path::new(&canonical))?)?;
                     }
+                    let sftp = &hashes.bind(&attachment, sftp);
                     let (canonical, total, contents) = begin(
                         sftp,
                         id,
@@ -483,7 +491,8 @@ pub(crate) async fn handle(
                     outcome: Outcome::Staged,
                     contents,
                 };
-                let reply = started.reply();
+                let mut reply = started.reply();
+                slot.track.report_verification(&mut reply);
                 record.started = Some(started);
                 record.completed_at = None;
                 Ok(Json(reply))
@@ -550,7 +559,7 @@ pub(crate) async fn handle(
             if recovering && recovered_preflight.is_some() {
                 started.preflight = recovered_preflight;
             }
-            let reply = started.run(&attachment, &slot.track, request.operation);
+            let reply = started.run(&attachment, &slot.track, request.operation, &hashes);
             let rebound = recovering && reply.is_ok();
             if rebound {
                 started.active_terminal = Some(terminal);
@@ -571,7 +580,10 @@ pub(crate) async fn handle(
             } else if rebound {
                 record.completed_at = None;
             }
-            reply.map(Json)
+            reply.map(|mut value| {
+                slot.track.report_verification(&mut value);
+                Json(value)
+            })
         })
         .await;
         drain.unregister().await;
@@ -583,7 +595,7 @@ pub(crate) async fn handle(
 
 #[allow(clippy::too_many_arguments)]
 fn begin(
-    sftp: &Sftp,
+    sftp: &TransferSftp<'_>,
     id: Uuid,
     direction: Direction,
     path: &str,
@@ -715,6 +727,7 @@ impl Started {
         attachment: &Attachment,
         track: &Transfer,
         operation: Operation,
+        hashes: &HashPolicy,
     ) -> Result<Value, Failure> {
         if matches!(operation, Operation::Status) {
             return Ok(self.reply());
@@ -757,10 +770,22 @@ impl Started {
             track.cancelled.store(false, Ordering::SeqCst);
         }
         let result = attachment.with_advanced_sftp(|sftp| {
-            if !matches!(operation, Operation::Verify) {
+            // Read-only verification is also allowed for paused transfers.
+            // Keep its own cancellation flag, but report the actual method
+            // and transfer ID on the original receipt.
+            let verification;
+            let track = if matches!(operation, Operation::Verify) {
+                verification = Transfer {
+                    id: track.id,
+                    verification: track.verification.clone(),
+                    ..Default::default()
+                };
+                &verification
+            } else {
                 check_cancelled(track)?;
-            }
-            self.step(attachment, sftp, track, operation)
+                track
+            };
+            self.step(attachment, &hashes.bind(attachment, sftp), track, operation)
         });
         if self.outcome == Outcome::PublicationUnknown {
             return Err(outcome_unknown());
@@ -771,7 +796,7 @@ impl Started {
     fn step(
         &mut self,
         attachment: &Attachment,
-        sftp: &Sftp,
+        sftp: &TransferSftp<'_>,
         track: &Transfer,
         operation: Operation,
     ) -> Result<Value> {
@@ -992,8 +1017,7 @@ impl Started {
                     || {
                         let path = Path::new(stage);
                         check_stage(sftp, path, self.total)?;
-                        let reader = sftp.open(path)?;
-                        if digest_reader(reader, track)? != expected {
+                        if sftp.digest(path, track)? != expected {
                             return Err(resume_rejected("staged upload content changed"));
                         }
                         ensure_destination(
@@ -1065,7 +1089,7 @@ impl Started {
                     && sftp.lstat_optional(target)?.is_some_and(|stat| {
                         kind(&stat) == EntryKind::Regular && stat.size == Some(self.total)
                     })
-                    && digest_reader(sftp.open(target)?, &Transfer::default())?
+                    && sftp.digest(target, track)?
                         == self
                             .durable
                             .as_ref()
@@ -1087,16 +1111,15 @@ impl Started {
                 },
                 Operation::Verify,
             ) if self.durable.is_some() => {
-                let track = Transfer::default();
                 ensure_destination(
                     destination,
-                    remote_destination_version(sftp, target, *replace, &track)?,
+                    remote_destination_version(sftp, target, *replace, track)?,
                 )?;
                 let durable = self
                     .durable
                     .as_ref()
                     .context("transfer checkpoint is missing")?;
-                inspect_stage(sftp, Path::new(stage), &durable.checkpoint, &track)?;
+                inspect_stage(sftp, Path::new(stage), &durable.checkpoint, track)?;
             }
             (Contents::Download(version), Operation::Verify) if self.durable.is_some() => {
                 let durable = self
@@ -1104,9 +1127,7 @@ impl Started {
                     .as_ref()
                     .context("transfer checkpoint is missing")?;
                 if let SavedContents::Download { sha256, .. } = &durable.checkpoint.contents {
-                    if source_digest(sftp, target, version, self.total, &Transfer::default())?
-                        != *sha256
-                    {
+                    if source_digest(sftp, target, version, self.total, track)? != *sha256 {
                         return Err(resume_rejected("the remote source content changed"));
                     }
                 }
@@ -1180,7 +1201,7 @@ fn hash_prefix(mut reader: impl Read, count: u64, track: &Transfer) -> Result<Sh
 }
 
 fn source_digest(
-    sftp: &Sftp,
+    sftp: &TransferSftp<'_>,
     path: &Path,
     version: &SourceVersion,
     count: u64,
@@ -1189,6 +1210,14 @@ fn source_digest(
     version.check(&source_stat(sftp, path)?)?;
     let mut file = sftp.open(path)?;
     version.check(&file.stat()?)?;
+    if count == version.size {
+        if let Some(hash) = sftp.try_remote(path, track)? {
+            version.check(&file.stat()?)?;
+            file.close()?;
+            version.check(&source_stat(sftp, path)?)?;
+            return Ok(hash);
+        }
+    }
     let hash = hash_prefix(&mut file, count, track)?;
     version.check(&file.stat()?)?;
     file.close()?;

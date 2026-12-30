@@ -13122,9 +13122,17 @@ paths:
       description: |
         Managed uploads and downloads report phase, phase_bytes and phase_total.
         Phases include preparing, reconnecting, checking_destination, uploading,
-        downloading, closing, verifying (full SFTP readback), verifying_local and
-        publishing. The phase counters restart with each check. phase_total can
-        be null. bytes includes the resume offset and tracks the copy only.
+        downloading, closing, verifying, verifying_local and publishing.
+        verification_method is null before verification, remote_sha256 for a
+        remote digest or sftp_readback for a full SFTP read. Remote commands
+        have no intermediate byte count. phase_bytes tracks SFTP readback or
+        local hashing and restarts with each check. phase_total can be null.
+        bytes includes the resume offset and tracks the copy only.
+        destination_verification_method reports existing remote file checks.
+        Exchange keeps its downloading and uploading phases. During upload,
+        source_verification_method records the earlier source check.
+        An unavailable command falls back to SFTP. A valid unequal digest
+        rejects publication and preserves the staged file.
         Wait for status succeeded before using the destination, even at bytes == total.
         With intact metadata and an unchanged source and destination, a full
         staged file can resume verification without copying the content again.

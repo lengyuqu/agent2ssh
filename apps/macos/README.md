@@ -277,6 +277,7 @@ apps/macos/scripts/smoke.py --app "$app" --faults
 python3 -B apps/macos/scripts/m076-agent-live.py --app "$app"  # 同主机两个真实 MCP 请求，只允许一次 SSH 写入
 python3 -B apps/macos/scripts/m075-files-live.py --app "$app"  # 真实 SSH，覆盖前复核、过期拖放和双向字节比对
 python3 -B apps/macos/scripts/sftp-smoke.py --app "$app"  # Python 需已安装 websocket-client
+python3 -B apps/macos/scripts/managed-hash-live.py --helpers "$app/Contents/Helpers"  # 远端 SHA-256、回读、拒绝发布与跨主机校验
 python3 -B apps/macos/scripts/m5-remote-workflow.py --app "$app" --swift-live  # Python 需已安装 websocket-client
 python3 -B apps/macos/scripts/m5-terminal-layout.py --app "$app"
 /usr/bin/python3 -B apps/macos/scripts/host-smoke.py --app "$app"

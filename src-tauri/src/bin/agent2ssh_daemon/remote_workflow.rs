@@ -1181,7 +1181,8 @@ pub(super) async fn terminal_bytes(
     tokio::spawn(async move {
         let started = std::time::Instant::now();
         let outcome = tokio::task::spawn_blocking(move || {
-            attachment.transfer_client_bytes(body, reservation, FILE_LIMIT)
+            let hashes = terminal_sftp::HashPolicy::new(&state, &auth, SOURCE);
+            attachment.transfer_client_bytes(body, reservation, FILE_LIMIT, &hashes)
         })
         .await
         .context("client transfer worker failed")

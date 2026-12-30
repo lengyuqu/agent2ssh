@@ -1064,6 +1064,8 @@ async fn authorize_command(
 
 enum AuthorizationUse {
     Exec { rewritable: bool },
+    // Optional SSH hash acceleration may only run without an approval card.
+    FileVerification,
     Task { task: Arc<exec_tasks::Task> },
     TerminalFrame,
     LocalTerminal(LocalTerminalSession),
@@ -1123,6 +1125,21 @@ async fn authorize_command_inner(
         request_and_wait_for_approval(prompt, rewritable, local_terminal, cancel)
     };
     let result = match use_case {
+        AuthorizationUse::FileVerification => {
+            authorize_command_with_approval(input, |prompt| async move {
+                let reason = "remote hashing requires approval; using authorized SFTP readback";
+                append_rejected_exec_audit(
+                    &prompt.source,
+                    &prompt.host,
+                    &prompt.command,
+                    prompt.risk,
+                    reason,
+                    None,
+                );
+                Err(reason.to_owned())
+            })
+            .await
+        }
         AuthorizationUse::Exec { .. } | AuthorizationUse::Task { .. } => {
             authorize_command_with_approval(input, approval).await
         }
@@ -3929,11 +3946,13 @@ async fn terminal_sftp_progress(
     require_admin(&auth)?;
     let transfer = terminal_sftp::find_transfer(&s, &auth, id, transfer_id).await?;
     let total = *transfer.total.lock().unwrap();
-    Ok(Json(serde_json::json!({
+    let mut progress = serde_json::json!({
         "bytes": transfer.bytes.load(Ordering::Relaxed),
         "total": total,
         "resumed_from": transfer.resumed_from.load(Ordering::Relaxed),
-    })))
+    });
+    transfer.report_verification(&mut progress);
+    Ok(Json(progress))
 }
 
 async fn terminal_sftp_cancel(
@@ -4039,13 +4058,15 @@ async fn terminal_sftp_operation(
             return Err(error);
         }
     };
+    let hashes = terminal_sftp::HashPolicy::new(&s, &auth, &preflight.source);
     tokio::spawn(async move {
         let started = Instant::now();
-        let outcome =
-            tokio::task::spawn_blocking(move || attachment.run(body, reservation, directory_copy))
-                .await
-                .context("terminal transfer worker failed")
-                .and_then(|result| result);
+        let outcome = tokio::task::spawn_blocking(move || {
+            attachment.run(body, reservation, directory_copy, &hashes)
+        })
+        .await
+        .context("terminal transfer worker failed")
+        .and_then(|result| result);
         let failure = outcome.as_ref().err().map(|e| format!("{e:#}"));
         let reason = tracked
             .as_ref()

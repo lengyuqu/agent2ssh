@@ -1,3 +1,5 @@
+pub mod file_hash;
+
 use crate::transport::{Error, HashType, HostKeyKind, KeyboardInteractivePrompt, Prompt, Session};
 use anyhow::{anyhow, Context, Result};
 use base64::{

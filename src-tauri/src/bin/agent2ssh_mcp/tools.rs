@@ -374,7 +374,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     }}
                 },
                 {
-                    "name": "ssh_transfer","description":"Start, list, pause, resume or inspect verified daemon transfers. Poll status until succeeded. After copying, phase=verifying reports SFTP readback in phase_bytes/phase_total. Resume with the same transfer_id, even after all bytes were staged.",
+                    "name": "ssh_transfer","description":"Start, list, pause, resume or inspect verified daemon transfers. Poll status until succeeded. Check verification_method: remote_sha256 hashes on the SSH host, sftp_readback reports progress in phase_bytes/phase_total. Resume with the same transfer_id, even after all bytes were staged.",
                     "inputSchema":{"type":"object","required":["action"],"properties":{
                         "action":{"type":"string","enum":["start","list","status","pause","resume"]},
                         "host":{"type":"string"},"operation":{"type":"string","enum":["upload","download"]},

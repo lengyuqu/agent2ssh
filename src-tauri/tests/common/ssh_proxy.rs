@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 pub struct Proxy {
     pub port: u16,
     accepted: Arc<AtomicUsize>,
+    received: Arc<AtomicUsize>,
     delay_ms: Arc<AtomicUsize>,
     /// Connections numbered at or below this stop forwarding, silently.
     silenced_through: Arc<AtomicUsize>,
@@ -28,6 +29,7 @@ impl Proxy {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the proxy");
         let port = listener.local_addr().unwrap().port();
         let accepted = Arc::new(AtomicUsize::new(0));
+        let received = Arc::new(AtomicUsize::new(0));
         let delay_ms = Arc::new(AtomicUsize::new(0));
         let silenced_through = Arc::new(AtomicUsize::new(0));
         let streams = Arc::new(Mutex::new(Vec::new()));
@@ -35,6 +37,7 @@ impl Proxy {
         let upstream = format!("{upstream_host}:{upstream_port}");
         {
             let accepted = Arc::clone(&accepted);
+            let received = Arc::clone(&received);
             let delay_ms = Arc::clone(&delay_ms);
             let silenced = Arc::clone(&silenced_through);
             let streams = Arc::clone(&streams);
@@ -54,13 +57,17 @@ impl Proxy {
                         kept.push(client.try_clone().unwrap());
                         kept.push(server.try_clone().unwrap());
                     }
-                    for (from, to) in [
-                        (client.try_clone().unwrap(), server.try_clone().unwrap()),
-                        (server, client),
+                    for (from, to, inbound) in [
+                        (
+                            client.try_clone().unwrap(),
+                            server.try_clone().unwrap(),
+                            None,
+                        ),
+                        (server, client, Some(received.clone())),
                     ] {
                         let silenced = Arc::clone(&silenced);
                         let delay = Arc::clone(&delay_ms);
-                        std::thread::spawn(move || pump(from, to, id, &silenced, &delay));
+                        std::thread::spawn(move || pump(from, to, id, &silenced, &delay, inbound));
                     }
                 }
             });
@@ -68,6 +75,7 @@ impl Proxy {
         Self {
             port,
             accepted,
+            received,
             delay_ms,
             silenced_through,
             streams,
@@ -82,6 +90,12 @@ impl Proxy {
 
     pub fn accepted(&self) -> usize {
         self.accepted.load(Ordering::SeqCst)
+    }
+
+    /// Includes SSH framing, acknowledgements and all handshakes.
+    #[allow(dead_code)]
+    pub fn received_bytes(&self) -> usize {
+        self.received.load(Ordering::Relaxed)
     }
 
     /// Reset every live connection, as a peer that crashed would.
@@ -115,6 +129,7 @@ fn pump(
     id: usize,
     silenced_through: &AtomicUsize,
     delay: &AtomicUsize,
+    inbound: Option<Arc<AtomicUsize>>,
 ) {
     let mut buf = [0u8; 16 * 1024];
     loop {
@@ -124,6 +139,9 @@ fn pump(
                 return;
             }
             Ok(n) => {
+                if let Some(counter) = &inbound {
+                    counter.fetch_add(n, Ordering::Relaxed);
+                }
                 if silenced_through.load(Ordering::SeqCst) >= id {
                     continue;
                 }

@@ -107,7 +107,7 @@ Explain the exact command and its effect first.
 | Run on many hosts | `agent2ssh exec-multi h1 h2 --command "..."` / `ssh_exec_multi` |
 | Upload file | `agent2ssh sftp put <host> <local> <remote>` / `ssh_sftp_upload` |
 | Transfer large files or use a slow link | Use `ssh_sftp_upload` or `ssh_sftp_download` with `managed: true`, omit `timeout_secs` and `max_mb`. Only set `replace: true` when overwriting a regular file is allowed. Missing files are created either way. |
-| Check managed progress | Poll `ssh_transfer` (ops group) with `action: "status"` and the returned ID until `succeeded`. At 100% copied, follow `phase_bytes` / `phase_total` during full SFTP verification. Resume paused transfers with the same ID, even with a complete partial. |
+| Check managed progress | Poll `ssh_transfer` (ops group) with `action: "status"` and the returned ID until `succeeded`. At 100% copied, `verification_method: remote_sha256` waits for a remote digest. For `sftp_readback`, follow `phase_bytes` / `phase_total`. Resume paused transfers with the same ID, even with a complete partial. |
 | Download file | `agent2ssh sftp get <host> <remote> <local>` / `ssh_sftp_download` |
 | Read file bytes | `agent2ssh sftp read <host> <path>` / `ssh_sftp_read` |
 | Create/replace file bytes | `agent2ssh sftp write <host> <path>` (stdin) / `ssh_sftp_write` |

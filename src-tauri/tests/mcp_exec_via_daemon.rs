@@ -2641,6 +2641,75 @@ fn wait_managed(rig: &mut Rig, id: &Value, until: impl Fn(&Value) -> bool) -> Va
     }
 }
 
+// Make the full readback observable and cancellable, even on hosts that
+// have all three hashing utilities. A probe must never raise its own card.
+fn require_hash_approval(rig: &Rig) {
+    std::fs::write(
+        rig.daemon.dir.join("approval_policies.toml"),
+        r#"
+[[policies]]
+name = "remote verification needs approval"
+hosts = ["fixture"]
+command_pattern = "*sha256sum*"
+requires_approval = true
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn managed_remote_hash_avoids_payload_readback_and_respects_approval() {
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("managed-wire") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("input");
+    let dest = dir.path().join("中文 ' spaces $ file");
+    let payload = vec![b'x'; 4 * 1024 * 1024 + 23];
+    std::fs::write(&src, &payload).unwrap();
+    std::fs::write(&dest, vec![b'y'; payload.len()]).unwrap();
+    for fallback in [false, true] {
+        if fallback {
+            require_hash_approval(&rig);
+        }
+        let before = rig.proxy.received_bytes();
+        let start = batch3_value(rig.call(
+            1,
+            "ssh_sftp_upload",
+            json!({
+                "host":"fixture","local_path":src,"remote_path":dest,"managed":true,"replace":true
+            }),
+        ));
+        let done = wait_managed(&mut rig, &start["transfer_id"], |_| false);
+        let received = rig.proxy.received_bytes() - before;
+        eprintln!(
+            "verification={} SSH bytes received={received}",
+            done["verification_method"]
+        );
+        assert_eq!(done["status"], "succeeded", "{done}");
+        let method = if fallback {
+            "sftp_readback"
+        } else {
+            "remote_sha256"
+        };
+        assert_eq!(done["verification_method"], method, "{done}");
+        assert_eq!(done["destination_verification_method"], method, "{done}");
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        if fallback {
+            // Old destination before + after the copy and the staged upload.
+            assert!(received >= 3 * payload.len(), "{received}");
+            let cards: Vec<Value> = rig.api(reqwest::Method::GET, "/approvals").json().unwrap();
+            assert!(cards.is_empty(), "{cards:?}");
+        } else {
+            assert!(received < payload.len() / 4, "{received}");
+            assert_eq!(rig.proxy.accepted(), 1);
+        }
+    }
+}
+
 #[test]
 fn managed_replace_creates_missing_and_only_overwrites_regular_files() {
     if !batch3_loopback() {
@@ -2672,6 +2741,7 @@ fn managed_replace_creates_missing_and_only_overwrites_regular_files() {
         };
         let created = run(true);
         assert_eq!(created["status"], "succeeded", "{created}");
+        assert_eq!(created["verification_method"], "remote_sha256", "{created}");
         assert_eq!(std::fs::read(&dest).unwrap(), b"new");
         std::fs::write(&dest, b"old").unwrap();
         assert_eq!(run(false)["status"], "failed");
@@ -2700,6 +2770,7 @@ fn managed_complete_partial_can_resume_verification_but_cannot_bypass_it() {
     std::fs::write(&src, &data).unwrap();
     for scenario in ["resume", "disconnect", "download", "corrupt", "appeared"] {
         let dest = dir.path().join(scenario);
+        require_hash_approval(&rig);
         rig.proxy.set_delay_ms(2);
         let (tool, local, remote) = if scenario == "download" {
             ("ssh_sftp_download", &dest, &src)
@@ -2721,6 +2792,7 @@ fn managed_complete_partial_can_resume_verification_but_cannot_bypass_it() {
             v["phase"] == "verifying" && v["phase_bytes"].as_u64().unwrap_or(0) > 0
         });
         assert_eq!(checking["status"], "running", "{checking}");
+        assert_eq!(checking["verification_method"], "sftp_readback");
         assert_eq!(checking["bytes"], data.len());
         assert_eq!(checking["phase_total"], data.len());
         assert!(checking["sha256"].is_null() && checking["eta_secs"].is_null());
@@ -2745,6 +2817,7 @@ fn managed_complete_partial_can_resume_verification_but_cannot_bypass_it() {
         let paused = wait_managed(&mut rig, id, |_| false);
         assert_eq!(paused["status"], "paused", "{paused}");
         assert_eq!(std::fs::metadata(&part).unwrap().len(), data.len() as u64);
+        std::fs::remove_file(rig.daemon.dir.join("approval_policies.toml")).unwrap();
         match scenario {
             "corrupt" => std::fs::write(&part, vec![b'x'; data.len()]).unwrap(),
             "appeared" => std::fs::write(&dest, b"other").unwrap(),
@@ -2758,6 +2831,7 @@ fn managed_complete_partial_can_resume_verification_but_cannot_bypass_it() {
         ));
         let done = wait_managed(&mut rig, id, |_| false);
         if matches!(scenario, "resume" | "download") {
+            assert_eq!(done["verification_method"], "remote_sha256", "{done}");
             assert_eq!(done["status"], "succeeded", "{done}");
             assert_eq!(done["resumed_from"], data.len());
             assert_eq!(done["result"]["bytes"], 0);
@@ -2767,6 +2841,7 @@ fn managed_complete_partial_can_resume_verification_but_cannot_bypass_it() {
             assert_eq!(done["status"], "failed", "{done}");
             let error = done["error"].as_str().unwrap();
             if scenario == "corrupt" {
+                assert_eq!(done["verification_method"], "remote_sha256", "{done}");
                 assert!(error.contains("verification failed"), "{error}");
                 assert!(!dest.exists());
             } else {
@@ -2816,7 +2891,6 @@ fn uploads_resume_after_one_real_channel_loss_without_sending_a_second_tool_call
         let count = rig.proxy.accepted();
         rig.proxy.sever_all();
         rig.proxy.set_delay_ms(if managed { 2 } else { 0 });
-        let mut verified = 0;
         let result = if managed {
             loop {
                 let v = batch3_value(rig.call(
@@ -2828,17 +2902,8 @@ fn uploads_resume_after_one_real_channel_loss_without_sending_a_second_tool_call
                     assert_eq!(v["status"], "succeeded", "{v}");
                     assert!(v["resumed_from"].as_u64().unwrap() > 0);
                     assert!(v["sha256"].is_string());
-                    assert!(
-                        verified > 0,
-                        "no verification progress before publication: {v}"
-                    );
+                    assert_eq!(v["verification_method"], "remote_sha256", "{v}");
                     break v;
-                }
-                if v["phase"] == "verifying" {
-                    assert_eq!(v["bytes"], data.len());
-                    let progress = v["phase_bytes"].as_u64().unwrap();
-                    assert!(progress >= verified && progress <= data.len() as u64);
-                    verified = progress;
                 }
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(50));

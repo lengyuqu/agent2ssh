@@ -1,5 +1,5 @@
 //! Preconditions frozen by a directory transfer preview.
-use super::{digest_reader, kind, local_mtime, DestinationVersion, EntryKind, Operation, Transfer};
+use super::{kind, local_mtime, DestinationVersion, EntryKind, Operation, Transfer, TransferSftp};
 use agent2ssh::transport::Sftp;
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -172,15 +172,13 @@ pub(super) fn transfer_parents(
     }
 }
 
-pub(super) fn fingerprint(sftp: &Sftp, path: &Path) -> Result<String> {
+pub(super) fn fingerprint(sftp: &TransferSftp<'_>, path: &Path) -> Result<String> {
     remote_parent(sftp, path)?;
     let before = sftp
         .lstat_optional(path)?
         .filter(|stat| kind(stat) == EntryKind::Regular)
         .context("fingerprint requires a regular file")?;
-    let mut input = sftp.open(path)?;
-    let sha = digest_reader(&mut input, &Transfer::default())?;
-    input.close()?;
+    let sha = sftp.digest(path, &Transfer::default())?;
     ensure!(
         sftp.lstat_optional(path)?.is_some_and(|after| {
             kind(&after) == EntryKind::Regular
