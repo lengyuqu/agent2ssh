@@ -6,7 +6,7 @@ Agent2SSH 作为 MCP (Model Context Protocol) stdio 服务器运行，可与任�
 >
 > ```bash
 > agent2ssh integrate list                # 查看各客户端的探测/注册状态
-> agent2ssh integrate add claude_code     # 注册（支持 claude_code / claude_desktop / cursor / codex / trae / trae_cn / qoder / qoder_cn / windsurf / agy 等）
+> agent2ssh integrate add claude_code     # 注册（支持 claude_code / claude_desktop / cursor / codex / dsh / trae / trae_cn / qoder / qoder_cn / windsurf / agy 等）
 > agent2ssh integrate rm claude_code      # 移除注册（保留备份）
 > agent2ssh integrate skill install       # 将 Agent Skill 安装到 ~/.claude/skills/agent2ssh
 > ```
@@ -266,6 +266,30 @@ Windsurf 在 2026 年 6 月改名为 Devin Desktop，MCP 配置也随之从 `.co
   }
 }
 ```
+
+---
+
+## 8. DeepSeek Harness（DSH）
+
+`agent2ssh integrate add dsh` 把 `agent2ssh-mcp` 注册为 DSH 的一个托管 MCP server，配置写在 Harness home 的 patch 层（`$DSH_HOME/cordis.patch.yml`，未设置 `DSH_HOME` 时是 `~/.dsh/cordis.patch.yml`）。这一层在 profile 之后生效，所以 desktop、web 和 CLI profile 都能看到这个 server，也不会改动 profile 自己的 patch 文件里 Settings、Connectors 和其它插件的内容。
+
+注册内容是一个 `@deepseek-ai/dsh-mcp-manager/server` 行，插在由 `# >>> agent2ssh:mcp:begin` / `# <<< agent2ssh:mcp:end` 标记的受管块里；更新和重新绑定只重写这一块，卸载只移除这一块。工具在 DSH 中的名字是 `mcp__agent2ssh__<tool>`。
+
+```yaml
+- insert:
+    - id: mcp-server-agent2ssh
+      name: '@deepseek-ai/dsh-mcp-manager/server'
+      config:
+        serverName: agent2ssh
+        transport: stdio
+        command: 'agent2ssh-mcp'
+        args: []
+        env:
+          AGENT2SSH_SOURCE: 'dsh'
+          AGENT2SSH_BINDING_KEY: '<由 agent2ssh integrate add 生成>'
+```
+
+Skill 安装到 `~/.dsh/skills/agent2ssh`（同样受 `DSH_HOME` 影响）。探测把 `dsh` 命令、DeepSeek Harness 应用，以及 `$DSH_HOME` / `$DSH_HOME/profiles` 当作已安装。DSH 的 HMR 会监听 home patch 文件；若未开启热重载，重启 DSH 后加载。
 
 ---
 

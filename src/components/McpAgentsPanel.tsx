@@ -5,6 +5,7 @@ import claudeLogo from "../assets/logos/claude.png";
 import codebuddyLogo from "../assets/logos/codebuddy.png";
 import codexLogo from "../assets/logos/codex.svg";
 import cursorLogo from "../assets/logos/cursor.png";
+import dshLogo from "../assets/logos/dsh.png";
 import qoderLogo from "../assets/logos/qoder.png";
 import qoderCnLogo from "../assets/logos/qoder-cn.png";
 import traeLogo from "../assets/logos/trae.png";
@@ -28,6 +29,7 @@ const AGENT_LOGOS: Record<string, string> = {
   claude_desktop: claudeLogo,
   codex: codexLogo,
   cursor: cursorLogo,
+  dsh: dshLogo,
   codebuddy: codebuddyLogo,
   windsurf: windsurfLogo,
   workbuddy: workbuddyLogo,
