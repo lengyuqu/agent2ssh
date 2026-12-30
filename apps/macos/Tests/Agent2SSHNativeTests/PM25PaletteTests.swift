@@ -9,6 +9,7 @@ private enum RustCatalogReader {
     struct Table {
         let catalog: [String]
         let core: [String]
+        let admin: [String]
         let registered: [String]
     }
 
@@ -29,12 +30,14 @@ private enum RustCatalogReader {
             pattern: #"\("([a-z0-9_]+)",\s*(Core|Ops|Admin|Rules|Diagnostics),"#)
         var catalog: [String] = []
         var core: [String] = []
+        var admin: [String] = []
         for match in row.matches(in: block, range: NSRange(location: 0, length: block.utf16.count)) {
             guard let nameRange = Range(match.range(at: 1), in: block),
                   let groupRange = Range(match.range(at: 2), in: block) else { continue }
             let name = String(block[nameRange])
             catalog.append(name)
             if block[groupRange] == "Core" { core.append(name) }
+            if block[groupRange] == "Admin" { admin.append(name) }
         }
         let toolsSource = try String(
             contentsOf: root.appending(path: "src-tauri/src/bin/agent2ssh_mcp/tools.rs"),
@@ -48,7 +51,7 @@ private enum RustCatalogReader {
                 guard let range = Range(match.range(at: 1), in: defs) else { return nil }
                 return String(defs[range])
             }
-        return Table(catalog: catalog, core: core, registered: registered)
+        return Table(catalog: catalog, core: core, admin: admin, registered: registered)
     }
 }
 
@@ -245,6 +248,9 @@ struct PM25PaletteTests {
         // not the 36-tool default core profile.
         #expect(table.catalog.count == 98)
         #expect(table.core.count == 36)
+        #expect(table.admin.count == 15)
+        #expect(table.core.contains("local_task"))
+        #expect(table.admin.contains("local_environment_inspect"))
         #expect(table.registered.count == 98)
         #expect(Set(table.catalog) == Set(table.registered), "Rust CATALOG 与注册表不一致")
         #expect(table.catalog.count == Set(table.catalog).count, "Rust CATALOG 不得重复")
@@ -359,10 +365,27 @@ struct PM25PaletteTests {
         let loadTools = try #require(byTool["ssh_load_tools"])
         #expect(loadTools.isEnabled)
         #expect(loadTools.detail.contains("MCP 会话"))
-        #expect(loadTools.detail.contains("36"))
-        #expect(loadTools.detail.contains("62"))
-        #expect(loadTools.detail.contains("98"))
+        #expect(loadTools.detail.contains("core 组 \(table.core.count) 项"))
+        #expect(loadTools.detail.contains("其余 \(table.catalog.count - table.core.count) 项"))
+        #expect(loadTools.detail.contains("面板的 \(table.catalog.count) 项目录"))
         #expect(McpPaletteDirectory.entry(named: "ssh_audit_export")?.destination == .page(.audit))
+    }
+
+    @Test func localShellToolsNavigateWithoutTargetingTheSelectedSSHHost() throws {
+        let workspace = seededWorkspace()
+        workspace.selected = "api-prod"
+        let routes: [String: PaletteDestination] = [
+            "local_environment_inspect": .executionForm(.single, host: "local"),
+            "local_exec": .executionForm(.single, host: "local"),
+            "local_task": .settings(.integrations)
+        ]
+        for (tool, destination) in routes {
+            let rows = PaletteModel.mcpCommands(query: ">" + tool, workspace: workspace)
+            let row = try #require(rows.first { $0.title == tool })
+            #expect(row.isEnabled)
+            #expect(row.destination == destination)
+        }
+        #expect(workspace.selected == "api-prod")
     }
 
     @Test func mcpAvailabilityHonorsPrerequisitesAndOffline() throws {
