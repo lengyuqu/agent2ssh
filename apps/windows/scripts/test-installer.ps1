@@ -26,6 +26,56 @@ $uninstaller = Join-Path $target 'unins000.exe'
 $exe = Join-Path $target 'Agent2SSHNative.exe'
 $files = Get-ChildItem -LiteralPath $source -File -Recurse
 
+# Read the existing link through the Unicode shell interface. The fixture
+# intentionally uses Chinese characters even on an English Windows runner.
+# CreateShortcut can return an unsaved object when the link is missing.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+
+public static class InstallerShortcut
+{
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046")]
+    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkW
+    {
+        // GetPath is the first method after IUnknown.
+        [PreserveSig]
+        int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,
+                    int capacity, IntPtr findData, uint flags);
+    }
+
+    public static string ReadTarget(string path)
+    {
+        var clsid = new Guid("00021401-0000-0000-C000-000000000046");
+        var link = Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+        try
+        {
+            ((IPersistFile)link).Load(path, 0);
+            var target = new StringBuilder(32768);
+            int hr = ((IShellLinkW)link).GetPath(target, target.Capacity, IntPtr.Zero, 0);
+            Marshal.ThrowExceptionForHR(hr);
+            if (hr != 0 || target.Length == 0)
+                throw new InvalidOperationException("Shortcut has no filesystem target: " + path);
+            return target.ToString();
+        }
+        finally { Marshal.FinalReleaseComObject(link); }
+    }
+}
+'@
+
+function Assert-InstallerShortcuts {
+    if (!(Test-Path -LiteralPath $menu -PathType Leaf)) { throw "Missing Start menu shortcut: $menu" }
+    if (Test-Path -LiteralPath $desktop) { throw "Unexpected default desktop shortcut: $desktop" }
+    $actual = [InstallerShortcut]::ReadTarget($menu)
+    if (!(Test-Path -LiteralPath $actual -PathType Leaf) -or
+        [IO.Path]::GetFullPath($actual) -ne [IO.Path]::GetFullPath($exe)) {
+        throw "Start menu shortcut '$menu' targets '$actual', expected '$exe'"
+    }
+}
+
 function Invoke-Setup([string]$file, [string[]]$options) {
     $info = [Diagnostics.ProcessStartInfo]::new($file)
     $info.UseShellExecute = $false
@@ -47,8 +97,7 @@ try {
         if ($entry.DisplayVersion -ne $manifest.appVersion -or $entry.InstallLocation.TrimEnd('\') -ne $target) {
             throw 'Installed app registration mismatch'
         }
-        $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
-        if ($shortcut.TargetPath -ne $exe -or (Test-Path -LiteralPath $desktop)) { throw 'Shortcut mismatch' }
+        Assert-InstallerShortcuts
         foreach ($file in $files) {
             $dest = Join-Path $target ([IO.Path]::GetRelativePath($source, $file.FullName))
             if ((Get-FileHash -LiteralPath $dest).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {

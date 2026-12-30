@@ -82,7 +82,7 @@ struct NativeThemePresentation {
     var sidebar: AnyShapeStyle {
         if let palette { return AnyShapeStyle(NativeAppPalette.color(palette.sidebar)) }
         if reduceTransparency || increasedContrast {
-            return AnyShapeStyle(Color(nsColor: .underPageBackgroundColor))
+            return AnyShapeStyle(OpaqueSystemColor(color: Color(nsColor: .underPageBackgroundColor)))
         }
         return AnyShapeStyle(.bar)
     }
@@ -164,12 +164,25 @@ private extension NSAppearance {
     }
 }
 
+// Some SDKs resolve underPageBackgroundColor with partial alpha. Preserve
+// the current light/dark system color, then enforce the accessibility setting.
+private struct OpaqueSystemColor: ShapeStyle {
+    let color: Color
+
+    func resolve(in environment: EnvironmentValues) -> Color.Resolved {
+        var resolved = color.resolve(in: environment)
+        resolved.opacity = 1
+        return resolved
+    }
+}
+
 private struct NativeOpaqueMaterial: ShapeStyle {
     let floating: Bool
 
     func resolve(in environment: EnvironmentValues) -> AnyShapeStyle {
         if environment.accessibilityReduceTransparency {
-            return AnyShapeStyle(Color(nsColor: floating ? .windowBackgroundColor : .underPageBackgroundColor))
+            let color = Color(nsColor: floating ? .windowBackgroundColor : .underPageBackgroundColor)
+            return AnyShapeStyle(OpaqueSystemColor(color: color))
         }
         return floating ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(.bar)
     }

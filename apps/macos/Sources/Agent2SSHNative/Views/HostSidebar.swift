@@ -539,7 +539,7 @@ struct HostSidebar: View {
                 .frame(width: iconColumn)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField(L("搜索主机、分组或标签"), text: Binding(get: { search }, set: setSearch))
+            TextField(L("搜索主机、分组或标签"), text: Binding(get: { search }, set: { setSearch($0) }))
                 .textFieldStyle(.plain)
                 .font(.system(size: density.fontSize))
                 .focused($searchFocused)

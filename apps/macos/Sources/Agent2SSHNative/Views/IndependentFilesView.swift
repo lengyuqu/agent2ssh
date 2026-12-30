@@ -333,7 +333,9 @@ private struct IndependentFilePane: View {
         let listedLocation = model.listedLocation
         let ancestors = listedLocation == nil ? [] : browser.directoryAncestors
         return VStack(alignment: .leading, spacing: 5) {
-            TextField(L("目录路径"), text: Binding(get: { browser.draft }, set: model.setDraft))
+            // Swift 6.3.3 can crash in IRGen when Binding converts a main-actor
+            // method reference to its setter. Keep the calls inside closures.
+            TextField(L("目录路径"), text: Binding(get: { browser.draft }, set: { model.setDraft($0) }))
                 .font(.system(.body, design: .monospaced))
                 .focused($focusedField, equals: .path)
                 .onSubmit { model.navigate(to: browser.draft) }
@@ -402,7 +404,7 @@ private struct IndependentFilePane: View {
 
     private var filters: some View {
         VStack(alignment: .leading, spacing: 5) {
-            TextField(L("筛选文件"), text: Binding(get: { browser.filter }, set: model.setFilter))
+            TextField(L("筛选文件"), text: Binding(get: { browser.filter }, set: { model.setFilter($0) }))
                 .focused($focusedField, equals: .filter)
                 .onKeyPress(.escape) {
                     guard model.canClearFilters,
@@ -419,7 +421,7 @@ private struct IndependentFilePane: View {
                 }
                 .fixedSize()
                 .accessibilityIdentifier(id + "-type-filter")
-                Toggle(L("显示隐藏文件"), isOn: Binding(get: { browser.showHidden }, set: model.setShowHidden))
+                Toggle(L("显示隐藏文件"), isOn: Binding(get: { browser.showHidden }, set: { model.setShowHidden($0) }))
                     .toggleStyle(.checkbox)
                     .fixedSize()
                     .accessibilityIdentifier(id + "-hidden")
