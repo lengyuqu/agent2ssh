@@ -1058,6 +1058,10 @@ fn save_config_inner(config: &AppConfig, edit: Option<host_privilege::SuEdit<'_>
         }
         replace_file_atomic(&tmp_path, &path)?;
         temp.keep = true;
+        // The new config is visible now, even if final file permissions
+        // cannot be confirmed. A subsequent read must observe the rename
+        // independently of filesystem mtime granularity.
+        HOSTS_CACHE.invalidate();
         // Phase 2 C (CNB #26): record a paired snapshot of the state just
         // committed. Only two-file commits produce a new pair — a hosts-only
         // save leaves secrets.enc untouched. This is best-effort by design:
@@ -1074,15 +1078,10 @@ fn save_config_inner(config: &AppConfig, edit: Option<host_privilege::SuEdit<'_>
         // outlive it or recovery would refuse every later write.
         let _ = crate::store_commit::finish();
     }
-    if write_result.is_ok() {
-        // Drop the cached value so this process reads the new hosts immediately,
-        // independent of filesystem mtime granularity. (I5)
-        HOSTS_CACHE.invalidate();
-        if log_started {
-            // Best-effort: hosts.json is already committed. A leftover log
-            // whose target hash matches is cleared by the next lock holder.
-            let _ = crate::store_commit::finish();
-        }
+    if write_result.is_ok() && log_started {
+        // Best-effort: hosts.json is already committed. A leftover log
+        // whose target hash matches is cleared by the next lock holder.
+        let _ = crate::store_commit::finish();
     }
     write_result
 }
