@@ -5408,7 +5408,8 @@ fn local_exec_route_runs_the_shared_preflight() {
         "local_exec does not run the shared gate chain: a local command would skip \
          the execution gate, the rate limiter, the token scope and the approval policy"
     );
-    let execute = body.find("exec_local_core_with_shutdown(req, s.shutdown.clone())");
+    let execute =
+        body.find("exec_local_core_with_startup_info(req, &launch, Some(s.shutdown.clone()))");
     assert!(
         execute.is_some(),
         "local_exec must pass its shutdown token to the local executor"

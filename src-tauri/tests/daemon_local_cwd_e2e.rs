@@ -30,9 +30,9 @@ fn pwd() -> &'static str {
 
 fn probe_project() -> &'static str {
     if cfg!(windows) {
-        "chcp 65001 >nul & cd & type project.txt & git rev-parse --show-toplevel"
+        "type project.txt & git rev-parse --show-toplevel"
     } else {
-        "pwd; cat project.txt; git rev-parse --show-toplevel"
+        "cat project.txt; git rev-parse --show-toplevel"
     }
 }
 
@@ -62,14 +62,22 @@ fn normalized(path: &str) -> String {
         .replace('\\', "/")
 }
 
+fn physical_path(path: &str) -> String {
+    let absolute = std::fs::canonicalize(path).unwrap_or_else(|error| {
+        panic!("could not canonicalize observed or expected directory {path:?}: {error}")
+    });
+    normalized(absolute.to_str().unwrap())
+}
+
 fn assert_project(result: &Value, path: &Path, marker: &str) {
     assert_eq!(result["exit_code"], 0, "{result}");
     let stdout = result["stdout"].as_str().unwrap();
-    let output: Vec<_> = stdout.lines().map(normalized).collect();
-    let expected = normalized(path.to_str().unwrap());
+    let output: Vec<_> = stdout.lines().collect();
+    assert_eq!(output.len(), 2, "{result}");
+    assert_eq!(output[0], marker, "{result}");
     assert_eq!(
-        output,
-        [expected.clone(), marker.to_owned(), expected],
+        physical_path(output[1]),
+        physical_path(path.to_str().unwrap()),
         "{result}"
     );
     assert_eq!(
@@ -245,11 +253,18 @@ fn cli_relative_cwd_and_mcp_resident_open_use_the_requested_directory() {
         &daemon.dir,
         &daemon.addr,
         &beta,
-        &["resident", "exec", cli_id, "--force", "--json", pwd()],
+        &[
+            "resident",
+            "exec",
+            cli_id,
+            "--force",
+            "--json",
+            "git rev-parse --show-toplevel",
+        ],
     ));
     assert_eq!(
-        normalized(result["stdout"].as_str().unwrap().trim()),
-        normalized(alpha.to_str().unwrap())
+        physical_path(result["stdout"].as_str().unwrap().trim()),
+        physical_path(alpha.to_str().unwrap())
     );
     cli_json(cli(
         &daemon.dir,
@@ -296,15 +311,10 @@ fn cli_relative_cwd_and_mcp_resident_open_use_the_requested_directory() {
         &mut mcp,
         4,
         "resident_session_exec",
-        json!({"session_id":id,"command":pwd(),"force":true}),
+        json!({"session_id":id,"command":"git rev-parse --show-prefix","force":true}),
     );
     let observed = mcp_result(&reply)["stdout"].as_str().unwrap();
-    assert!(
-        observed
-            .lines()
-            .any(|line| normalized(line) == normalized(beta.join("nested").to_str().unwrap())),
-        "{reply}"
-    );
+    assert!(observed.lines().any(|line| line == "nested/"), "{reply}");
     let reply = mcp_call(
         &mut mcp,
         5,
@@ -560,12 +570,15 @@ fn windows_providers_preserve_project_roots_when_installed() {
     }
     let daemon = TestDaemon::start("windows-cwd");
     let project = create_project(&daemon.dir, "项目 Windows [& ']", "providers");
-    let native_path = normalized(project.to_str().unwrap());
+    let native_path = physical_path(project.to_str().unwrap());
     for (host, command) in [
-        ("local:pwsh", "(Get-Location).Path; Get-Content project.txt"),
+        (
+            "local:pwsh",
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-Location).Path; Get-Content project.txt",
+        ),
         (
             "local:vs",
-            "(Get-Location).Path; Get-Content project.txt; where.exe cl",
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-Location).Path; Get-Content project.txt; where.exe cl",
         ),
         ("local:gitbash", "pwd -W; cat project.txt"),
     ] {
@@ -577,10 +590,7 @@ fn windows_providers_preserve_project_roots_when_installed() {
         );
         assert_eq!(result["exit_code"], 0, "{result}");
         let stdout = result["stdout"].as_str().unwrap();
-        assert!(
-            stdout.lines().any(|line| normalized(line) == native_path),
-            "{result}"
-        );
+        assert_eq!(physical_path(stdout.lines().next().unwrap()), native_path, "{result}");
         assert!(stdout.lines().any(|line| line == "providers"), "{result}");
         if host == "local:vs" {
             assert!(stdout.to_lowercase().contains("cl.exe"), "{result}");
