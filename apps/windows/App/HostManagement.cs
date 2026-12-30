@@ -180,9 +180,9 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(ai, "HostAiAllowed");
         var password = new SecretChange("HostPassword", "登录账户密码", optionalNewValue: original == null);
         var passphrase = new SecretChange("HostPassphrase", "私钥口令", optionalNewValue: original == null);
-        var su = privilege is { SuPassword: not CredentialStateV1.Unavailable }
+        var su = privilege != null
             ? new SecretChange("HostSuPassword", "su 密码", optionalNewValue: original == null,
-                canClear: privilege.SuPassword == CredentialStateV1.Configured)
+                canClear: privilege.SuPassword != CredentialStateV1.NotConfigured)
             : null;
         var (vault, clearUnlock) = InlineVault(source, vaultTask.Result, ct);
         void ClearDraftSecrets()
@@ -206,11 +206,10 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(keyOptions, "HostKeyOptions");
         var keyControls = Form(keyField, AuthenticationHint("优先尝试此密钥，其次尝试 SSH Agent 和默认密钥。"), managed, keyOptions);
         var passwordControls = Form(passwordField.View,
-            HostCredentialHint("密钥未能登录时用于 SSH 登录，也用于常规 sudo 验证。", managedCredentials?.LoginPassword));
-        var reconfirm = new CheckBox { Content = AuthenticationHint("已核对 su 密码仍适用于新的连接目标。"),
-            Visibility = Visibility.Collapsed, IsChecked = false };
-        AutomationProperties.SetAutomationId(reconfirm, "HostConfirmSuBinding");
-        AutomationProperties.SetName(reconfirm, "已核对 su 密码仍适用于新的连接目标");
+            HostCredentialHint("密钥未能登录时用于 SSH 登录。", managedCredentials?.LoginPassword));
+        var bindingHint = AuthenticationHint("保留会沿用旧目标的绑定，原 su 密码在新目标不可用。可替换为新目标的密码或清除原值。");
+        bindingHint.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(bindingHint, "HostSuBindingHint");
         var suControls = new StackPanel { Spacing = 6, Visibility = privilege == null ? Visibility.Collapsed : Visibility.Visible };
         if (privilege is { } state)
         {
@@ -223,24 +222,20 @@ public sealed partial class MainWindow
             AutomationProperties.SetAutomationId(label, "HostSuPasswordState");
             suControls.Children.Add(label);
             if (suField != null) suControls.Children.Add(suField.View);
-            suControls.Children.Add(AuthenticationHint("仅用于 su 目标账户。未保存时按需询问。"));
-            suControls.Children.Add(reconfirm);
+            suControls.Children.Add(AuthenticationHint("仅保存此主机的 su 密码。当前服务不支持自动验证。"));
+            suControls.Children.Add(bindingHint);
         }
         bool ConnectionTargetChanged() => original != null &&
             (Optional(address) != initial.Host || Optional(user) != initial.User ||
-             (TryPort(port, out ushort newPort) ? newPort : 22) != (initial.Port ?? 22) ||
-             Selected(jump) != initial.JumpHost || Selected(proxy) != initial.ProxyId);
+             (TryPort(port, out ushort newPort) ? newPort : 22) != (initial.Port ?? 22));
         void UpdateSuBinding()
         {
-            reconfirm.IsChecked = false;
-            reconfirm.Visibility = privilege?.SuPassword == CredentialStateV1.Configured && ConnectionTargetChanged()
+            bindingHint.Visibility = privilege is { SuPassword: not CredentialStateV1.NotConfigured } && ConnectionTargetChanged()
                 ? Visibility.Visible : Visibility.Collapsed;
         }
         address.TextChanged += (_, _) => UpdateSuBinding();
         user.TextChanged += (_, _) => UpdateSuBinding();
         port.TextChanged += (_, _) => UpdateSuBinding();
-        proxy.SelectionChanged += (_, _) => UpdateSuBinding();
-        jump.SelectionChanged += (_, _) => UpdateSuBinding();
         var routeOptions = new Expander
         {
             Header = "代理、跳板与其他选项",
@@ -317,14 +312,8 @@ public sealed partial class MainWindow
                 if (original != null && IsRetained(original.Name) &&
                     (profile.ChangesConnection(original) || newPassword != null || newPassphrase != null))
                     throw new InvalidOperationException("请先解除这台主机的保持连接");
-                if (reconfirm.Visibility == Visibility.Visible && reconfirm.IsChecked != true && suAction == SuPasswordActionV1.Keep)
-                {
-                    reconfirm.Focus(FocusState.Programmatic);
-                    reconfirm.StartBringIntoView();
-                    throw new InvalidOperationException("请核对已保存的 su 密码与新连接目标的绑定。");
-                }
                 var saving = DaemonClient.DialogCancellation.Value;
-                if (newPassword != null || newPassphrase != null || suAction == SuPasswordActionV1.Replace)
+                if (newPassword != null || newPassphrase != null || suAction != SuPasswordActionV1.Keep)
                     await RequireUnlocked(source, saving);
                 HostEntry saved;
                 try
@@ -340,6 +329,13 @@ public sealed partial class MainWindow
                     conflicted = profile;
                     throw;
                 }
+                catch (ManagementResultUnknownException)
+                {
+                    ClearDraftSecrets();
+                    throw;
+                }
+                saving.ThrowIfCancellationRequested();
+                if (closed || review?.Client != source) throw new DaemonInstanceChangedException();
                 savedHost = saved;
                 ClearDraftSecrets();
                 HostManagementNotice.Text = $"已保存 {saved.Name}";

@@ -25,10 +25,13 @@ internal static class DesktopPrivilegeTests
             Check(!update.ValidFor(state with { Revision = "changed" }, null), "stale host revision");
         }
         var capabilities = root.GetProperty("capabilities");
-        Check(!DesktopPrivilege.SupportsReview(Read<string[]>(capabilities.GetProperty("current")).Contains) &&
-            DesktopPrivilege.SupportsReview(Read<string[]>(capabilities.GetProperty("candidate")).Contains) &&
-            !DesktopPrivilege.SupportsReview(Read<string[]>(capabilities.GetProperty("incompatible")).Contains),
-            "exact capability gating");
+        var candidate = Read<string[]>(capabilities.GetProperty("candidate"));
+        Check(!DesktopPrivilege.SupportsReview(Read<string[]>(capabilities.GetProperty("current")).Contains, _ => true) &&
+            DesktopPrivilege.SupportsReview(candidate.Contains, method => method == "su") &&
+            !DesktopPrivilege.SupportsReview(candidate.Contains, _ => false) &&
+            !DesktopPrivilege.SupportsReview(candidate.Contains, method => method == "unknown") &&
+            !DesktopPrivilege.SupportsReview(Read<string[]>(capabilities.GetProperty("incompatible")).Contains, _ => true),
+            "review requires exact capabilities and a supported privilege method");
         await VerifyHostWrite(state, root.GetProperty("legacy_host"));
 
         var prompts = root.GetProperty("desktop_prompts");
@@ -153,14 +156,15 @@ internal static class DesktopPrivilegeTests
             [new Uri(listener.Prefixes.Single()), status, "0.7.0"], null)!;
         typeof(DaemonClient).GetProperty("DiscoveryInstanceId", flags)!.SetValue(client, instance);
 
-        async Task Health(string[] caps)
+        async Task Health(string[] caps, bool replaced = false)
         {
             var context = await listener.GetContextAsync().WaitAsync(ct);
             Check(context.Request.RawUrl == "/health", "health verifies the original daemon");
             context.Response.ContentType = "application/json";
             context.Response.Close(JsonSerializer.SerializeToUtf8Bytes(new
             {
-                ok = true, pid = 11, config_dir = config, version = "0.7.0", capabilities = caps, instance_id = instance
+                ok = true, pid = 11, config_dir = config, version = "0.7.0", capabilities = caps,
+                instance_id = replaced ? Guid.NewGuid() : instance, privilege_methods = Array.Empty<string>()
             }), false);
         }
 
@@ -219,11 +223,14 @@ internal static class DesktopPrivilegeTests
         Check(adapter.HostWrites == 3, "capability loss cannot send a privileged host update");
 
         refreshing = client.Verify(ct);
-        await Health([DesktopPrivilege.Hosts]);
+        await Health([DesktopPrivilege.Hosts, DesktopPrivilege.Exec, DesktopPrivilege.Prompts]);
         await refreshing;
+        Check(!client.SupportsPrivilegeReview, "protocol-only health cannot expose a managed task review");
         var local = client.CreateHostPrivilegeAdapter();
         Check(local != null, "capable local service selects the production host adapter");
-        var lost = client.SaveHostPrivilege(local, state, existing, existing, Answer, null, SuPasswordActionV1.Replace, Answer, ct);
+        int backupEvents = 0;
+        client.BackupConfigurationChanged += (_, _) => backupEvents++;
+        var lost = client.SaveHostPrivilege(local, state, existing, existing, null, null, SuPasswordActionV1.Replace, Answer, ct);
         await Health([DesktopPrivilege.Hosts]);
         await Health([DesktopPrivilege.Hosts]);
         var attempted = await listener.GetContextAsync().WaitAsync(ct);
@@ -237,17 +244,88 @@ internal static class DesktopPrivilegeTests
                 !data.GetProperty("write").GetProperty("host").TryGetProperty("su_password", out _), "managed write uses the frozen envelope");
         }
         attempted.Response.Abort();
-        await Throws<ManagementResultUnknownException>(() => lost);
 
-        reading = client.ReadHostPrivilege(local, existing.Name, ct);
+        async Task ReplyToInventory(params HostEntry[] hosts)
+        {
+            await Health([DesktopPrivilege.Hosts]);
+            var inventory = await listener.GetContextAsync().WaitAsync(ct);
+            Check(inventory.Request.RawUrl == "/hosts" && inventory.Request.HttpMethod == "GET" &&
+                inventory.Request.Headers["X-Agent2SSH-Workflow-Instance"] == instance.ToString("D"), "readback uses bound inventory");
+            inventory.Response.ContentType = "application/json";
+            inventory.Response.Close(JsonSerializer.SerializeToUtf8Bytes(hosts, DaemonClient.ReviewJson), false);
+        }
+
+        async Task ReplyToState(string alias, HostPrivilegeStateV1? observed)
+        {
+            await Health([DesktopPrivilege.Hosts]);
+            var reconcile = await listener.GetContextAsync().WaitAsync(ct);
+            Check(reconcile.Request.RawUrl == "/desktop/host-privileges/state" && reconcile.Request.HttpMethod == "POST" &&
+                reconcile.Request.Headers["X-Agent2SSH-Workflow-Instance"] == instance.ToString("D"), "readback uses bound host-state route");
+            using var request = await JsonDocument.ParseAsync(reconcile.Request.InputStream, cancellationToken: ct);
+            Check(request.RootElement.GetProperty("host").GetString() == alias, "readback queries the expected alias");
+            reconcile.Response.ContentType = "application/json";
+            if (observed == null) reconcile.Response.StatusCode = (int)HttpStatusCode.NotFound;
+            reconcile.Response.Close(JsonSerializer.SerializeToUtf8Bytes(observed, DesktopPrivilege.Json), false);
+        }
+
+        async Task CheckUnknown(Task operation, params string[] observations)
+        {
+            try { await operation; }
+            catch (ManagementResultUnknownException error)
+            {
+                Check(error.Message.Contains("结果仍待确认") && observations.All(error.Message.Contains) &&
+                    !error.ToString().Contains(Answer) && backupEvents == 0,
+                    "readback gives observations without acknowledging a write or notifying backup");
+                return;
+            }
+            throw new InvalidOperationException("The unknown host write was acknowledged.");
+        }
+
+        await ReplyToInventory(existing);
+        await ReplyToState(existing.Name, state with { Revision = "observed-new-revision" });
         await Health([DesktopPrivilege.Hosts]);
+        await CheckUnknown(lost, "资料与提交的资料一致", "su 密码已配置", "修订已变化");
+
+        async Task<HttpListenerContext> WaitForWrite()
+        {
+            await Health([DesktopPrivilege.Hosts]);
+            await Health([DesktopPrivilege.Hosts]);
+            var context = await listener.GetContextAsync().WaitAsync(ct);
+            Check(context.Request.RawUrl == "/desktop/host-privileges" && context.Request.HttpMethod == "PUT", "expected one host write");
+            await context.Request.InputStream.CopyToAsync(Stream.Null, ct);
+            return context;
+        }
+
+        var renamed = existing with { Name = "rename-target" };
+        var rename = client.SaveHostPrivilege(local, state, existing, renamed, null, null, SuPasswordActionV1.Keep, null, ct);
+        var failure = await WaitForWrite();
+        failure.Response.StatusCode = (int)HttpStatusCode.InternalServerError;
+        failure.Response.Close();
+        await ReplyToInventory(renamed);
+        await ReplyToState(renamed.Name, state with { Host = renamed.Name });
+        await ReplyToState(existing.Name, null);
         await Health([DesktopPrivilege.Hosts]);
-        var reconcile = await listener.GetContextAsync().WaitAsync(ct);
-        Check(reconcile.Request.RawUrl == "/desktop/host-privileges/state" && reconcile.Request.HttpMethod == "POST" &&
-            reconcile.Request.Headers["X-Agent2SSH-Workflow-Instance"] == instance.ToString("D"), "lost receipt is followed by a bound read only");
-        reconcile.Response.ContentType = "application/json";
-        reconcile.Response.Close(JsonSerializer.SerializeToUtf8Bytes(state, DesktopPrivilege.Json), false);
-        Check((await reading)!.Privilege == state, "read-only reconciliation succeeds");
+        await CheckUnknown(rename, "目标别名当前资料与提交的资料一致", "原别名当前不存在");
+
+        var uncertainCreate = client.SaveHostPrivilege(local, createState, null, renamed, null, null, SuPasswordActionV1.Keep, null, ct);
+        (await WaitForWrite()).Response.Abort();
+        await ReplyToInventory();
+        await ReplyToState(renamed.Name, null);
+        await Health([DesktopPrivilege.Hosts]);
+        await CheckUnknown(uncertainCreate, "目标别名当前不存在");
+
+        var staleAck = client.SaveHostPrivilege(local, state, existing, existing, null, null, SuPasswordActionV1.Keep, null, ct);
+        var lateReply = await WaitForWrite();
+        lateReply.Response.ContentType = "application/json";
+        lateReply.Response.Close(JsonSerializer.SerializeToUtf8Bytes(existing, DesktopPrivilege.Json), false);
+        await Health([DesktopPrivilege.Hosts], replaced: true);
+        await Throws<DaemonInstanceChangedException>(() => staleAck);
+        Check(backupEvents == 0, "late acknowledgement cannot trigger backup");
+
+        var staleReadback = client.SaveHostPrivilege(local, state, existing, existing, null, null, SuPasswordActionV1.Keep, null, ct);
+        (await WaitForWrite()).Response.Abort();
+        await Health([DesktopPrivilege.Hosts], replaced: true);
+        await Throws<DaemonInstanceChangedException>(() => staleReadback);
 
         reading = client.ReadHostPrivilege(local, existing.Name, ct);
         await Health([DesktopPrivilege.Hosts]);

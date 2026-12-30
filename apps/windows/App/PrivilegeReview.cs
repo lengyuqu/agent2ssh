@@ -54,7 +54,7 @@ public sealed partial class MainWindow
     private async Task ReadDesktopPrivilege(ReviewConnection connection)
     {
         if (!IsCurrentReview(connection) || connection.ReadingPrivilege) return;
-        if (connection.PrivilegeSession is not { } session || !DesktopPrivilege.SupportsReview(connection.Client.Supports))
+        if (connection.PrivilegeSession is not { } session || !connection.Client.SupportsPrivilegeReview)
         {
             if (connection.PrivilegeSnapshot != null)
             {
@@ -110,7 +110,7 @@ public sealed partial class MainWindow
 
     private bool CanUsePrivilege(ReviewConnection connection) => IsCurrentReview(connection) &&
         connection.PrivilegeReadable && connection.PrivilegeSnapshot != null &&
-        DesktopPrivilege.SupportsReview(connection.Client.Supports);
+        connection.Client.SupportsPrivilegeReview;
 
     private void PaintPrivilegeCards(ReviewConnection connection)
     {

@@ -86,8 +86,9 @@ internal sealed record TrustImport(int Imported, int Skipped, int Conflicts);
 internal sealed record SystemTrust(string HostName, int Port, string Path, string BackupPath, string Revision,
     int Matching, int Removed);
 
-internal sealed class ManagementResultUnknownException(Exception inner)
-    : IOException("结果待确认。请刷新并核对 daemon 中的实际状态，再决定是否提交。", inner);
+internal sealed class ManagementResultUnknownException(Exception inner, string? observation = null)
+    : IOException(observation == null ? "结果待确认。请刷新并核对 daemon 中的实际状态，再决定是否提交。"
+        : $"这次写入的结果仍待确认。\n{observation}", inner);
 
 /// <summary>Structured refusal from the daemon: status, stable machine code and details travel
 /// together so callers can separate e.g. import_plan_changed from a locked credential store.</summary>
@@ -166,8 +167,10 @@ internal sealed partial class DaemonClient
         if (!Endpoint.IsLoopback || DiscoveryInstanceId is not { } instance || MonitorInstanceId(health) != instance ||
             !Guid.TryParse(adapter.Instance, out var adapterInstance) || adapterInstance != instance)
             throw new DaemonInstanceChangedException();
-        var current = HealthCapabilities(health);
-        if (capability == DesktopPrivilege.Prompts ? !DesktopPrivilege.SupportsReview(current.Contains) : !current.Contains(capability))
+        var current = HealthStringSet(health, "capabilities");
+        if (capability == DesktopPrivilege.Prompts
+            ? !DesktopPrivilege.SupportsReview(current.Contains, HealthStringSet(health, "privilege_methods").Contains)
+            : !current.Contains(capability))
             throw new InvalidOperationException("当前 daemon 未声明所需的托管认证能力。");
         ct.ThrowIfCancellationRequested();
     }
