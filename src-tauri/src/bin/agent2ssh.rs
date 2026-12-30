@@ -18,7 +18,7 @@ use agent2ssh::execution_control::{
 };
 use agent2ssh::local_exec::{
     LocalLaunchContext, LocalProgramError, LOCAL_ENVIRONMENT_INFO_CAPABILITY,
-    LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY,
+    LOCAL_EXEC_CWD_CAPABILITY, LOCAL_TASKS_CAPABILITY, RESIDENT_CWD_CAPABILITY,
 };
 use agent2ssh::remote::{
     check_daemon_scope, check_daemon_version, diagnose_daemon, get_daemon, get_daemon_with_scope,
@@ -1633,6 +1633,68 @@ enum LocalCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Start, inspect and stop daemon-owned local shell tasks
+    Task {
+        #[command(subcommand)]
+        command: LocalTaskCommands,
+        /// Print compact JSON
+        #[arg(long, global = true)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum LocalTaskCommands {
+    /// Start an independent background command
+    Start {
+        #[arg(short = 'H', long)]
+        host: String,
+        /// Unique identifier for this intended execution
+        #[arg(long)]
+        request_id: String,
+        #[command(flatten)]
+        launch: LocalShellLaunchArgs,
+        #[arg(long)]
+        timeout_secs: Option<u64>,
+        #[arg(long)]
+        max_output_bytes: Option<usize>,
+        #[arg(long)]
+        stdin: Option<String>,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        change_id: Option<String>,
+        #[arg(long)]
+        side_effect: Option<String>,
+        command: String,
+    },
+    /// Check a request receipt after a lost start response
+    Lookup {
+        request_id: String,
+        /// Source that originally started the request
+        #[arg(long, default_value = "cli")]
+        source: String,
+    },
+    /// List retained local tasks
+    List,
+    /// Read current task status
+    Status { task_id: String },
+    /// Read a page of stdout and stderr at independent byte offsets
+    Poll {
+        task_id: String,
+        #[arg(long, default_value_t = 0)]
+        stdout_offset: u64,
+        #[arg(long, default_value_t = 0)]
+        stderr_offset: u64,
+        #[arg(long)]
+        max_bytes: Option<usize>,
+    },
+    /// Read the final result or error
+    Result { task_id: String },
+    /// Request cancellation and return the current status
+    Stop { task_id: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -2217,6 +2279,93 @@ async fn resident_daemon_request(
         request = request.json(&body);
     }
     local_shell_daemon_response(request.send().await?, path).await
+}
+
+async fn local_task_command(alias: &str, command: LocalTaskCommands) -> Result<serde_json::Value> {
+    use reqwest::Method;
+    use serde_json::json;
+
+    fn task_path(id: &str, suffix: &str) -> Result<String> {
+        let (daemon, task) = id.split_once('.').context("invalid task ID")?;
+        uuid::Uuid::parse_str(daemon).context("invalid task ID")?;
+        uuid::Uuid::parse_str(task).context("invalid task ID")?;
+        Ok(format!("/local-tasks/{id}{suffix}"))
+    }
+
+    let mut query = Vec::new();
+    let (method, route, payload, new_request_id) = match command {
+        LocalTaskCommands::Start {
+            host,
+            request_id,
+            launch,
+            timeout_secs,
+            max_output_bytes,
+            stdin,
+            force,
+            reason,
+            change_id,
+            side_effect,
+            command,
+        } => {
+            let launch = cli_local_launch_context(alias, launch)?;
+            let payload = json!({
+                "host":host, "command":command, "request_id":request_id,
+                "cwd":launch.cwd, "wsl_cwd":launch.wsl_cwd, "program":launch.program,
+                "expected_program":launch.expected_program, "timeout_secs":timeout_secs,
+                "max_output_bytes":max_output_bytes, "stdin":stdin, "force":force,
+                "reason":reason, "change_id":change_id, "side_effect":side_effect, "source":"cli",
+            });
+            (
+                Method::POST,
+                "/local-tasks".into(),
+                Some(payload),
+                Some(request_id),
+            )
+        }
+        LocalTaskCommands::Lookup { request_id, source } => {
+            query.extend([("request_id", request_id), ("source", source)]);
+            (Method::GET, "/local-tasks/lookup".into(), None, None)
+        }
+        LocalTaskCommands::List => (Method::GET, "/local-tasks".into(), None, None),
+        LocalTaskCommands::Status { task_id } => {
+            (Method::GET, task_path(&task_id, "")?, None, None)
+        }
+        LocalTaskCommands::Poll {
+            task_id,
+            stdout_offset,
+            stderr_offset,
+            max_bytes,
+        } => (
+            Method::POST,
+            task_path(&task_id, "/output")?,
+            Some(
+                json!({ "stdout_offset":stdout_offset, "stderr_offset":stderr_offset, "max_bytes":max_bytes }),
+            ),
+            None,
+        ),
+        LocalTaskCommands::Result { task_id } => {
+            (Method::GET, task_path(&task_id, "/result")?, None, None)
+        }
+        LocalTaskCommands::Stop { task_id } => {
+            (Method::POST, task_path(&task_id, "/stop")?, None, None)
+        }
+    };
+    require_local_daemon_capabilities(alias, [Some(LOCAL_TASKS_CAPABILITY), None]).await?;
+    let mut request = remote_config_request(alias, method, &route)?.query(&query);
+    if let Some(payload) = payload {
+        request = request.json(&payload);
+    }
+    let response = async {
+        let response = request.send().await?;
+        local_shell_daemon_response(response, &route).await
+    }
+    .await;
+    if let Some(id) = new_request_id {
+        return response.with_context(|| {
+            format!("check local task lookup with request ID {id:?} before retrying")
+        });
+    }
+    response
 }
 
 /// True when the daemon was not reached at all, so nothing was sent.
@@ -5533,6 +5682,15 @@ async fn async_main() -> Result<()> {
             }
         },
         Commands::Local { command } => match command {
+            LocalCommands::Task { command, json } => {
+                let alias = daemon_alias.as_deref().unwrap_or("localhost");
+                let response = local_task_command(alias, command).await?;
+                if json {
+                    println!("{}", serde_json::to_string(&response)?);
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&response)?);
+                }
+            }
             LocalCommands::Exec {
                 host,
                 launch,

@@ -14,7 +14,7 @@ use agent2ssh::highlight::{
 };
 use agent2ssh::local_exec::{
     LocalLaunchContext, LocalProgramError, LOCAL_ENVIRONMENT_INFO_CAPABILITY,
-    LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY,
+    LOCAL_EXEC_CWD_CAPABILITY, LOCAL_TASKS_CAPABILITY, RESIDENT_CWD_CAPABILITY,
 };
 use agent2ssh::notify::{load_webhook_config, save_webhook_config};
 use agent2ssh::redaction::{
@@ -583,6 +583,19 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
                 .with_hint(sftp_error_hint(code, body["details"]["operation"].as_str()));
         }
         match body["code"].as_str() {
+            Some(code @ ("task_daemon_restarted" | "task_expired_or_unknown" | "task_request_conflict" | "task_receipt_unavailable"))
+                if context == "local daemon /local-tasks" =>
+            {
+                let kind = match code {
+                    "task_daemon_restarted" => "task_daemon_restarted",
+                    "task_expired_or_unknown" => "task_expired_or_unknown",
+                    "task_request_conflict" => "task_request_conflict",
+                    _ => "task_receipt_unavailable",
+                };
+                return error.with_kind(kind)
+                    .with_details(body["details"].as_object().cloned().unwrap_or_default())
+                    .with_hint("Use local_task lookup with the original request ID. An unavailable receipt does not establish that the command failed to run.");
+            }
             Some("task_daemon_restarted") => {
                 return error.with_kind("task_daemon_restarted").with_hint(
                     "Remote outcome may be unknown; inspect the target before retrying.",
@@ -3855,6 +3868,77 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
         // this process and a high-risk command fails closed. A send that fails
         // after the request went out is not retried. Resident sessions stay
         // daemon-only: their shell lives in the daemon.
+        McpTool::LocalTask => {
+            use reqwest::Method;
+
+            let action = args["action"]
+                .as_str()
+                .ok_or_else(|| McpError::invalid_args("action is required"))?;
+            let required = |name: &str| {
+                args[name]
+                    .as_str()
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| {
+                        McpError::invalid_args(&format!("{name} is required for {action}"))
+                    })
+            };
+            let source = mcp_source();
+            let mut body = args.clone();
+            let mut query = Vec::new();
+            let (method, segments, payload) = match action {
+                "start" => {
+                    required("request_id")?;
+                    required("host")?;
+                    required("command")?;
+                    body["source"] = json!(source);
+                    (Method::POST, vec!["local-tasks"], Some(&body))
+                }
+                "lookup" => {
+                    query.push(("request_id", required("request_id")?));
+                    query.push(("source", args["source"].as_str().unwrap_or(&source)));
+                    (Method::GET, vec!["local-tasks", "lookup"], None)
+                }
+                "list" => (Method::GET, vec!["local-tasks"], None),
+                "status" => (Method::GET, vec!["local-tasks", required("task_id")?], None),
+                "poll" => (
+                    Method::POST,
+                    vec!["local-tasks", required("task_id")?, "output"],
+                    Some(&body),
+                ),
+                "result" => (
+                    Method::GET,
+                    vec!["local-tasks", required("task_id")?, "result"],
+                    None,
+                ),
+                "stop" => (
+                    Method::POST,
+                    vec!["local-tasks", required("task_id")?, "stop"],
+                    None,
+                ),
+                _ => return Err(McpError::invalid_args("unknown local_task action")),
+            };
+            let unavailable = || {
+                McpError::internal(
+                    "local tasks require a running daemon with local.tasks capability",
+                )
+                .with_kind("daemon_unavailable")
+            };
+            if !require_daemon_feature_if_reachable(LOCAL_TASKS_CAPABILITY).await? {
+                return Err(unavailable());
+            }
+            let response = daemon_request_with_query::<Value>(method, &segments, payload, "/local-tasks", &query).await
+                .map_err(|error| {
+                    if action == "start" {
+                        error.with_hint("Use local_task with action=lookup and the same request_id. A missing receipt does not establish that the command failed to run.")
+                    } else {
+                        error
+                    }
+                })?;
+            match response {
+                DaemonAttempt::Handled(value) => value,
+                DaemonAttempt::Fallback => return Err(unavailable()),
+            }
+        }
         McpTool::LocalExec => {
             let host = args["host"]
                 .as_str()

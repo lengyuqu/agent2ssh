@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
-const STREAM_LIMIT: usize = 1024 * 1024;
+pub(super) const STREAM_LIMIT: usize = 1024 * 1024;
 const PAGE_LIMIT: usize = 64 * 1024;
 const TASK_LIMIT: usize = 64;
 const RETENTION: Duration = Duration::from_secs(3600);
@@ -19,7 +19,7 @@ const RECEIPT_LIMIT: usize = 8192;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum TaskState {
+pub(super) enum TaskState {
     Queued,
     WaitingApproval,
     Running,
@@ -97,18 +97,29 @@ struct JobState {
 }
 
 pub(super) struct Task {
-    id: String,
+    pub(super) id: String,
     owner: [u8; 32],
     host: String,
-    source: String,
+    pub(super) source: String,
     request_id: Option<String>,
     batch_request_id: Option<String>,
     created_at: chrono::DateTime<Utc>,
     cancel: ShutdownToken,
+    local: bool,
     state: StdMutex<JobState>,
 }
 
 impl Task {
+    pub(super) fn snapshot(&self) -> Value {
+        self.metadata(&self.lock())
+    }
+    pub(super) fn set_authorized_command(&self, command: &str) {
+        let mut state = self.lock();
+        state.command = command.to_owned();
+        if state.status == TaskState::WaitingApproval {
+            state.status = TaskState::Queued;
+        }
+    }
     fn lock(&self) -> std::sync::MutexGuard<'_, JobState> {
         self.state
             .lock()
@@ -137,10 +148,15 @@ impl Task {
         serde_json::json!({"task_id":self.id,"host":self.host,"source":self.source,
             "request_id":self.request_id,"batch_request_id":self.batch_request_id,"command":state.command,"status":state.status,
             "created_at":self.created_at,"finished":state.status.finished(),"dispatched":state.dispatched,
-            "outcome_unknown":matches!(state.status,TaskState::Unknown|TaskState::TimedOut),
+            "outcome_unknown":state.status == TaskState::Unknown || (!self.local && state.status == TaskState::TimedOut),
             "stdout_bytes":state.stdout.total,"stderr_bytes":state.stderr.total})
     }
-    fn finish(&self, status: TaskState, result: Option<ExecResult>, error: Option<Value>) {
+    pub(super) fn finish(
+        &self,
+        status: TaskState,
+        result: Option<ExecResult>,
+        error: Option<Value>,
+    ) {
         let mut state = self.lock();
         state.status = status;
         state.result = result;
@@ -173,6 +189,9 @@ impl ExecObserver for Task {
     }
     fn output(&self, stderr: bool, bytes: &[u8]) {
         let mut state = self.lock();
+        if self.local && state.status.finished() {
+            return;
+        }
         if stderr {
             state.stderr.push(bytes);
         } else {
@@ -199,6 +218,7 @@ pub(super) struct Registry {
     tasks: StdMutex<HashMap<String, Arc<Task>>>,
     receipt_path: Option<std::path::PathBuf>,
     receipts: StdMutex<Result<Vec<Receipt>, String>>,
+    local: bool,
 }
 
 impl Registry {
@@ -209,11 +229,19 @@ impl Registry {
             tasks: StdMutex::new(HashMap::new()),
             receipt_path: None,
             receipts: StdMutex::new(Ok(Vec::new())),
+            local: false,
         }
     }
 
     pub(super) fn persistent(config_dir: &std::path::Path) -> Self {
-        let path = config_dir.join("task_receipts.json");
+        Self::open(config_dir.join("task_receipts.json"), false)
+    }
+
+    pub(super) fn persistent_local(config_dir: &std::path::Path) -> Self {
+        Self::open(config_dir.join("local_task_receipts.json"), true)
+    }
+
+    fn open(path: std::path::PathBuf, local: bool) -> Self {
         let receipts = match std::fs::read(&path) {
             Ok(bytes) => {
                 serde_json::from_slice::<Vec<Receipt>>(&bytes).map_err(|error| error.to_string())
@@ -226,6 +254,7 @@ impl Registry {
             tasks: StdMutex::new(HashMap::new()),
             receipt_path: Some(path),
             receipts: StdMutex::new(receipts),
+            local,
         }
     }
 
@@ -253,7 +282,15 @@ impl Registry {
             Uuid::parse_str(epoch).map_err(|_| err(StatusCode::BAD_REQUEST, "invalid task ID"))?;
         Uuid::parse_str(job).map_err(|_| err(StatusCode::BAD_REQUEST, "invalid task ID"))?;
         if epoch != self.epoch {
-            return Err((StatusCode::NOT_FOUND, Json(ErrorBody::coded("task_daemon_restarted", "task belongs to another daemon instance; remote outcome may be unknown, do not replay"))));
+            let message = if self.local {
+                "task belongs to another daemon instance; local outcome may be unknown, do not replay"
+            } else {
+                "task belongs to another daemon instance; remote outcome may be unknown, do not replay"
+            };
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(ErrorBody::coded("task_daemon_restarted", message)),
+            ));
         }
         let task = self.lock().get(id).cloned();
         task.filter(|task| task.visible(auth)).ok_or_else(|| (StatusCode::NOT_FOUND, Json(ErrorBody::coded("task_expired_or_unknown", "task is expired, unknown or unavailable to this token; do not replay automatically"))))
@@ -314,6 +351,55 @@ impl Registry {
         }
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
         let fingerprint: [u8; 32] = Sha256::digest(bytes).into();
+        self.reserve(auth, request, request_id, fingerprint, batch_request_id)
+    }
+
+    pub(super) fn lookup(
+        &self,
+        auth: &AuthContext,
+        source: &str,
+        request_id: &str,
+    ) -> Result<Value, HttpError> {
+        let receipts = self.receipts.lock().unwrap_or_else(|e| e.into_inner());
+        let receipts = receipts.as_ref().map_err(|_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "task receipt store unavailable; outcome unknown, do not replay",
+            )
+        })?;
+        let tasks = self.lock();
+        let receipt = receipts.iter().find(|entry| {
+            entry.owner == auth.principal
+                && entry.source == source
+                && entry.request_id == request_id
+                && (tasks.contains_key(&entry.task_id)
+                    || Utc::now().signed_duration_since(entry.created_at)
+                        < chrono::Duration::hours(RECEIPT_HOURS))
+        });
+        let Some(receipt) = receipt else {
+            return Ok(
+                serde_json::json!({"state":"reservation_unavailable", "request_id":request_id, "outcome_unknown":true}),
+            );
+        };
+        match tasks
+            .get(&receipt.task_id)
+            .filter(|task| task.visible(auth))
+        {
+            Some(task) => Ok(serde_json::json!({"state":"available", "task":task.snapshot()})),
+            None => Ok(
+                serde_json::json!({"state":"result_unavailable", "request_id":request_id, "task_id":receipt.task_id, "outcome_unknown":true}),
+            ),
+        }
+    }
+
+    pub(super) fn reserve(
+        &self,
+        auth: &AuthContext,
+        request: &ExecRequest,
+        request_id: Option<String>,
+        fingerprint: [u8; 32],
+        batch_request_id: Option<String>,
+    ) -> Result<(Arc<Task>, bool), HttpError> {
         let source = request.source.as_deref().unwrap_or("daemon");
         // Insertion is serialized across the durable reservation and the live
         // registry. Persist before publishing a job which could dispatch.
@@ -434,6 +520,7 @@ impl Registry {
             batch_request_id,
             created_at: Utc::now(),
             cancel: ShutdownToken::new(),
+            local: self.local,
             state: StdMutex::new(JobState {
                 status: TaskState::Queued,
                 command: request.command.clone(),
@@ -744,10 +831,14 @@ pub(super) async fn list_tasks(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
 ) -> Json<Value> {
-    let snapshot: Vec<_> = state.tasks.lock().values().cloned().collect();
+    list(&state.tasks, &auth)
+}
+
+pub(super) fn list(registry: &Registry, auth: &AuthContext) -> Json<Value> {
+    let snapshot: Vec<_> = registry.lock().values().cloned().collect();
     let tasks: Vec<Value> = snapshot
         .iter()
-        .filter(|task| task.visible(&auth))
+        .filter(|task| task.visible(auth))
         .map(|task| task.metadata(&task.lock()))
         .collect();
     let mut tasks = tasks;
@@ -760,9 +851,15 @@ pub(super) async fn task_status(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpError> {
-    let task = state.tasks.get(&id, &auth)?;
-    let status = task.metadata(&task.lock());
-    Ok(Json(status))
+    status(&state.tasks, &auth, &id)
+}
+
+pub(super) fn status(
+    registry: &Registry,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<Json<Value>, HttpError> {
+    Ok(Json(registry.get(id, auth)?.snapshot()))
 }
 
 #[derive(Deserialize)]
@@ -779,7 +876,16 @@ pub(super) async fn poll_task(
     Path(id): Path<String>,
     Json(query): Json<PollQuery>,
 ) -> Result<Json<Value>, HttpError> {
-    let task = state.tasks.get(&id, &auth)?;
+    poll(&state.tasks, &auth, &id, query)
+}
+
+pub(super) fn poll(
+    registry: &Registry,
+    auth: &AuthContext,
+    id: &str,
+    query: PollQuery,
+) -> Result<Json<Value>, HttpError> {
+    let task = registry.get(id, auth)?;
     let inner = task.lock();
     let limit = query.max_bytes.unwrap_or(16 * 1024);
     if !(1..=PAGE_LIMIT).contains(&limit) {
@@ -805,7 +911,15 @@ pub(super) async fn task_result(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpError> {
-    let task = state.tasks.get(&id, &auth)?;
+    result(&state.tasks, &auth, &id)
+}
+
+pub(super) fn result(
+    registry: &Registry,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<Json<Value>, HttpError> {
+    let task = registry.get(id, auth)?;
     let inner = task.lock();
     let mut result = task.metadata(&inner);
     result["result"] = serde_json::to_value(&inner.result)
@@ -820,7 +934,15 @@ pub(super) async fn stop_task(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpError> {
-    let task = state.tasks.get(&id, &auth)?;
+    stop(&state.tasks, &auth, &id).await
+}
+
+pub(super) async fn stop(
+    registry: &Registry,
+    auth: &AuthContext,
+    id: &str,
+) -> Result<Json<Value>, HttpError> {
+    let task = registry.get(id, auth)?;
     let stopping = {
         let mut inner = task.lock();
         if inner.status.finished() {

@@ -1772,7 +1772,26 @@ pub async fn exec_local_core_with_startup_info(
     context: &LocalLaunchContext,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
 ) -> Result<LocalExecOutcome> {
-    exec_local_core_impl(request, None, shutdown, None, context).await
+    exec_local_core_impl(request, None, shutdown, None, context, None).await
+}
+
+/// Execute the local shell snapshot already bound to a durable task receipt.
+pub async fn exec_local_core_observed(
+    request: ExecRequest,
+    launch: crate::local_exec::LocalTaskLaunch,
+    shutdown: crate::ws_drain::ShutdownToken,
+    observer: Arc<dyn ExecObserver>,
+) -> Result<LocalExecOutcome> {
+    let crate::local_exec::LocalTaskLaunch { plan, context, .. } = launch;
+    exec_local_core_impl(
+        request,
+        None,
+        Some(shutdown),
+        None,
+        &context,
+        Some((plan, observer)),
+    )
+    .await
 }
 
 /// Daemon variant: cancel and reap the local process tree during shutdown.
@@ -1796,6 +1815,7 @@ pub async fn exec_local_core_with_container_target(
         Some(shutdown),
         Some(target),
         &LocalLaunchContext::default(),
+        None,
     )
     .await
     .map(|outcome| outcome.result)
@@ -1814,6 +1834,7 @@ pub(crate) async fn exec_local_core_with_risk_override(
         None,
         None,
         &LocalLaunchContext::default(),
+        None,
     )
     .await
     .map(|outcome| outcome.result)
@@ -1825,6 +1846,7 @@ async fn exec_local_core_impl(
     shutdown: Option<crate::ws_drain::ShutdownToken>,
     target: Option<crate::container_terminal::ContainerOpenRequest>,
     context: &LocalLaunchContext,
+    observed: Option<(crate::local_exec::EnvironmentPlan, Arc<dyn ExecObserver>)>,
 ) -> Result<LocalExecOutcome> {
     validate_command_length(&request.command)?;
 
@@ -1875,7 +1897,10 @@ async fn exec_local_core_impl(
     // environment that cannot be built — Git Bash not installed, no Visual
     // Studio found, a container runtime missing — is a refusal worth recording,
     // not an I/O error from mid-exec.
-    let resolved = if context.has_directory() || context.has_program_constraint() {
+    let (frozen_plan, observer) = observed.unzip();
+    let resolved = if let Some(plan) = frozen_plan {
+        Ok(plan)
+    } else if context.has_directory() || context.has_program_constraint() {
         resolve_plan_for_host_with_context(&request.host, context)
     } else {
         resolve_plan_for_host(&request.host)
@@ -1917,6 +1942,17 @@ async fn exec_local_core_impl(
         if let Some(target) = target {
             crate::container_terminal::verify_capture_target(&target, &plan.program)?;
         }
+        if let Some(observer) = observer {
+            return crate::local_exec::task_capture::capture(
+                &plan,
+                &local_command,
+                local_stdin.as_deref().map(str::as_bytes),
+                timeout_secs,
+                max_bytes,
+                shutdown,
+                observer,
+            );
+        }
         run_local_command_capture(
             &plan,
             &local_command,
@@ -1929,6 +1965,20 @@ async fn exec_local_core_impl(
     .await
     .context("local exec task failed")?
     .map_err(|error| {
+        if let Some(failure) = error.downcast_ref::<crate::local_exec::LocalTaskInterruption>() {
+            if failure.dispatched {
+                append_incomplete_exec_audit(
+                    &request,
+                    risk,
+                    &source,
+                    &error.to_string(),
+                    started.elapsed().as_millis(),
+                );
+            } else {
+                append_rejected_exec_audit(&request, risk, &source, &error.to_string());
+            }
+            return error;
+        }
         if error.is::<crate::container_terminal::ContainerOpenError>() {
             append_rejected_exec_audit(&request, risk, &source, &error.to_string());
             return error;
