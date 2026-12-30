@@ -133,7 +133,7 @@ public sealed partial class MainWindow
         var proxiesTask = source.Proxies(ct);
         var keysTask = source.Supports("keys.manage") ? source.Keys(ct) : Task.FromResult(Array.Empty<ManagedKey>());
         var vaultTask = OpenVaultStatus(source, ct);
-        var adapter = review is { } connection && connection.Client == source ? connection.PrivilegeAdapter : null;
+        var adapter = review is { } connection && connection.Client == source ? connection.HostPrivilegeAdapter : null;
         var privilegeTask = source.ReadHostPrivilege(adapter, original?.Name, ct);
         await Task.WhenAll(groupsTask, proxiesTask, keysTask, vaultTask, privilegeTask);
         var managedCredentials = await privilegeTask;
@@ -185,6 +185,13 @@ public sealed partial class MainWindow
                 canClear: privilege.SuPassword == CredentialStateV1.Configured)
             : null;
         var (vault, clearUnlock) = InlineVault(source, vaultTask.Result, ct);
+        void ClearDraftSecrets()
+        {
+            password.Clear();
+            passphrase.Clear();
+            su?.Clear();
+            clearUnlock();
+        }
         var aliasField = new HostFormField(alias, alias, () => Optional(alias) == null ? "请输入别名" : null);
         var addressField = new HostFormField(address, address, () => Optional(address) == null ? "请输入主机地址" : null);
         var portField = new HostFormField(port, port, () => Optional(port) == null || TryPort(port, out _) ? null : InvalidPortMessage);
@@ -334,9 +341,7 @@ public sealed partial class MainWindow
                     throw;
                 }
                 savedHost = saved;
-                password.Clear();
-                passphrase.Clear();
-                su?.Clear();
+                ClearDraftSecrets();
                 HostManagementNotice.Text = $"已保存 {saved.Name}";
                 if (!remotePage && !TerminalContentVisible) WorkspaceHostNotice.Text = HostManagementNotice.Text;
                 if (inventory != null)
@@ -349,15 +354,12 @@ public sealed partial class MainWindow
                     browsedHost = locatedHost = saved.Name;
                     RebuildList();
                 }
-            }, ct, validate: Validate, isDirty: IsDirty, initialFocus: address);
+            }, ct, validate: Validate, isDirty: IsDirty, initialFocus: address, onInvalidated: ClearDraftSecrets);
         }
         finally
         {
             Root.SizeChanged -= SizeHostForm;
-            password.Clear();
-            passphrase.Clear();
-            su?.Clear();
-            clearUnlock();
+            ClearDraftSecrets();
         }
         if (savedHost is { } savedProfile && !closed && !ct.IsCancellationRequested && client == source)
         {
