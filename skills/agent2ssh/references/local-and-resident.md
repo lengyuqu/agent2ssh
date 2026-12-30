@@ -116,6 +116,26 @@ missing status as inconclusive.
   over `/resident-sessions`; there is deliberately no process-local fallback, so
   a call with no daemon running fails with an error naming what to start.
 
+### Reusing a resident session
+
+Choose a task-specific `reuse_key` on `resident_session_open`. Within one
+MCP process, repeating that open with the same host, initial directory and
+launch configuration returns the existing `id` and `reused: true`. The shell
+keeps changes made by `cd` and previous commands. Omit the key for a fresh
+shell. With a CLI, choose a namespace and use it on every related request.
+
+```bash
+agent2ssh resident --client-namespace build42 open -H local:pwsh --cwd . --reuse-key compile --json
+agent2ssh resident --client-namespace build42 list --json
+```
+
+Use the returned ID for exec and close. To require continuity, include
+`expected_session_id` on the next keyed open (CLI `--expected-session-id`).
+If the daemon reports lost state or changed configuration, inspect the task
+before opening a new shell. A new MCP process has a new namespace. CLI
+processes sharing credentials and a namespace can access the same keyed
+sessions. Reuse requires `resident.reuse`.
+
 For a command backgrounded inside the shell (`(sleep 1; ls) &`), read the
 session's rolling buffer without consuming it — this consumes nothing, counts
 no idle activity, and reports `dead` for a shell that exited on its own, so a

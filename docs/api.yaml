@@ -125,6 +125,16 @@ security:
   - bearerAuth: []
 
 components:
+  parameters:
+    ResidentNamespace:
+      name: X-Agent2SSH-Resident-Namespace
+      in: header
+      required: false
+      description: |
+        Set this header on open, list, read, exec and close for keyed sessions.
+        A namespace separates tasks within a principal. Clients sharing both
+        the credential and the namespace can share those sessions.
+      schema: { type: string, pattern: '^[A-Za-z0-9_.:-]{1,128}$' }
   securitySchemes:
     bearerAuth:
       type: http
@@ -8658,6 +8668,8 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
 
   /resident-sessions:
+    parameters:
+      - $ref: "#/components/parameters/ResidentNamespace"
     post:
       summary: Open a resident session in a local terminal environment
       description: |
@@ -8681,6 +8693,18 @@ paths:
                 - $ref: "#/components/schemas/LocalLaunch"
               properties:
                 host: { type: string, description: "The `local:<id>` environment to live in" }
+                reuse_key:
+                  type: string
+                  description: |
+                    Requires resident.reuse and the client namespace header. Use a
+                    task identifier of 1 to 256 UTF-8 bytes without control characters.
+                    Within a principal and namespace, the host and initial directory
+                    identify the project for this key. Omitting the directory selects
+                    a separate default slot. Omit the key to always open a new shell.
+                expected_session_id:
+                  type: string
+                  format: uuid
+                  description: With reuse_key, require this exact live shell to preserve prior state.
                 source: { type: string }
                 force: { type: boolean }
                 reason: { type: string }
@@ -8696,7 +8720,17 @@ paths:
                   host: { type: string }
                   label: { type: string }
                   warmup_ms: { type: integer }
+                  reused: { type: boolean, description: "True on a reuse hit. The existing shell keeps its current state and warmup_ms is zero." }
                   startup_directory: { $ref: "#/components/schemas/LocalStartupDirectory" }
+        "409":
+          description: |
+            resident_state_lost means the expected session no longer occupies
+            this slot. resident_reuse_conflict means the launch configuration
+            changed. Confirm how to restore the working state before starting
+            another session. A program mismatch also returns a conflict.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "400":
           description: |
             The `host` is not a `local:<id>` environment, names a container, or cannot be
@@ -8778,6 +8812,8 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
 
   /resident-sessions/{id}/exec:
+    parameters:
+      - $ref: "#/components/parameters/ResidentNamespace"
     post:
       summary: Run one command inside a resident session
       description: |
@@ -8877,6 +8913,8 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
 
   /resident-sessions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/ResidentNamespace"
     get:
       summary: Read one resident session, including its buffered output
       description: |
