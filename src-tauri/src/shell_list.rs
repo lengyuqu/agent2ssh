@@ -82,7 +82,7 @@ fn which(name: &str) -> Option<PathBuf> {
 /// Git for Windows can be installed per-user (under `LocalAppData\Programs`)
 /// or into a non-default drive; the per-machine default locations come first.
 #[cfg(windows)]
-fn git_bash_candidate_roots() -> Vec<PathBuf> {
+pub(crate) fn git_bash_candidate_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(pf) = std::env::var_os("ProgramFiles") {
         roots.push(PathBuf::from(pf).join("Git"));
@@ -161,7 +161,7 @@ fn find_git_bash_beyond_path() -> Option<PathBuf> {
 
 /// Parse `/etc/shells` to get additional shell paths on Unix.
 #[cfg(unix)]
-fn parse_etc_shells() -> Vec<String> {
+pub(crate) fn parse_etc_shells() -> Vec<String> {
     let content = match std::fs::read_to_string("/etc/shells") {
         Ok(c) => c,
         Err(_) => return Vec::new(),
@@ -282,10 +282,10 @@ pub fn list_shells() -> Vec<ShellInfo> {
 }
 
 /// Generate a human-friendly display name for a shell.
-fn pretty_name(binary_name: &str, path: &std::path::Path) -> String {
+pub(crate) fn pretty_name(binary_name: &str, path: &std::path::Path) -> String {
     let lower = binary_name.to_lowercase();
     match lower.as_str() {
-        "pwsh" | "pwsh.exe" | "pwsh-preview" => "PowerShell 7".to_string(),
+        "pwsh" | "pwsh.exe" | "pwsh-preview" | "pwsh-preview.exe" => "PowerShell 7".to_string(),
         "powershell.exe" => "Windows PowerShell".to_string(),
         "cmd.exe" => "Command Prompt".to_string(),
         "bash" | "bash.exe" => {
