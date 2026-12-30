@@ -1098,7 +1098,7 @@ pub async fn reap_idle_sessions() -> usize {
         .iter()
         .filter_map(|handle| {
             let mut handle = handle.lock().ok()?;
-            (!handle.is_available().ok()?).then_some(handle.id)
+            (!handle.running && !handle.is_available().ok()?).then_some(handle.id)
         })
         .collect();
     let mut closed = 0;
