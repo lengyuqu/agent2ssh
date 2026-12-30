@@ -17,7 +17,7 @@ pub(super) struct AuthContext {
     pub(super) principal: [u8; 32],
 }
 
-fn token_principal(token: &str) -> [u8; 32] {
+pub(super) fn token_principal(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 

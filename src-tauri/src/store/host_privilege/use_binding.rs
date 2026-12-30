@@ -94,27 +94,44 @@ impl HostCredentialBinding {
     /// Capture beside canonical host/route resolution on the trusted server,
     /// before opening the task channel or the user terminal.
     pub fn capture(host: &str, login_account: &str) -> Result<Self, Error> {
+        let (_, binding) = Self::snapshot(host)?;
+        if binding.login_account != login_account {
+            return Err(Error::Stale);
+        }
+        Ok(binding)
+    }
+
+    /// Resolve public routing and credential revisions from the same snapshot.
+    pub fn snapshot(host: &str) -> Result<(HostProfile, Self), Error> {
         let _guard = store_write_lock().map_err(|_| Error::Unavailable)?;
         let config_file = config_path().map_err(|_| Error::Unavailable)?;
         let (disk, config_stamp) = read_current(&config_file)?;
         let profile = profile(&disk, host)?;
-        if crate::embedded_ssh::resolved_username(profile) != login_account {
-            return Err(Error::Stale);
-        }
+        let login_account = crate::embedded_ssh::resolved_username(profile);
         let editor_revision =
             revision(profile, disk.su_passwords.get(host)).map_err(|_| Error::Unavailable)?;
         let revision = super::sha256_bytes(
             &serde_json::to_vec(&(&editor_revision, &config_file, &config_stamp))
                 .map_err(|_| Error::Unavailable)?,
         );
-        Ok(Self {
-            host: host.to_owned(),
-            login_account: login_account.to_owned(),
-            revision,
-            editor_revision,
-            config_file,
-            config_stamp,
-        })
+        Ok((
+            profile.clone().redacted_for_transport(),
+            Self {
+                host: host.to_owned(),
+                login_account,
+                revision,
+                editor_revision,
+                config_file,
+                config_stamp,
+            },
+        ))
+    }
+
+    pub(crate) fn checked_login_config(&self) -> Result<crate::types::AppConfig, Error> {
+        let _guard = store_write_lock().map_err(|_| Error::Unavailable)?;
+        let mut config = self.current()?.config;
+        super::super::internalize_secrets(&mut config, false);
+        Ok(config)
     }
 
     pub fn host(&self) -> &str {

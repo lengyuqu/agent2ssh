@@ -167,7 +167,7 @@ exit_code: 0 | duration_ms: 212 | risk_level: low | host: web1
 
 #### 托管 SSH 任务
 
-`ssh_exec` 与 `ssh_task_start` 可显式请求同一种单主机托管任务。当前 daemon 尚未启用 sudo 或 su。只有本机 daemon 同时声明 `exec.privilege.v1` 和所选方式才会收到提交。
+`ssh_exec` 与 `ssh_task_start` 可显式请求同一种单主机托管任务。本机回环 daemon 支持 Linux 主机上的托管 sudo，按需使用已保存的登录密码。su 和合流输出尚未启用。参见[运行条件](configuration-guide.md#托管-sudo-自动填密)。只有本机 daemon 同时声明 `exec.privilege.v1` 和所选方式才会收到提交。
 
 ```json
 {
@@ -182,11 +182,11 @@ exit_code: 0 | duration_ms: 212 | risk_level: low | host: web1
 }
 ```
 
-`privileged: true` 和本次操作唯一的 `request_id` 是必需的。省略 `method` 使用 sudo，显式传 `"su"` 选择 su。合法的可选业务字段包括 `timeout_secs`、`required_output_mode`（`separate` 或 `combined`）、`reason`、`change_id` 和 `side_effect`。托管请求拒绝未知字段、`force`、业务 stdin、任意目标账户及远端 daemon。审批及身份验证在桌面应用完成。请勿把密码、验证码或凭据引用写入命令或工具参数。
+`privileged: true` 和本次操作唯一的 `request_id` 是必需的。省略 `method` 使用 sudo，显式传 `"su"` 选择 su。合法的可选业务字段包括 `timeout_secs`、`required_output_mode`（`separate` 或 `combined`）、`reason`、`change_id` 和 `side_effect`。托管请求拒绝未知字段、`force`、业务 stdin、任意目标账户及远端 daemon。需要人工审批时，macOS 显示系统确认框。请勿把密码、验证码或凭据引用写入命令或工具参数。
 
 `ssh_exec` 提交后短暂查询，`ssh_task_start` 返回首次回执。若 `structuredContent.in_progress` 为真，使用 `task_id` 调用 `ssh_task_status` 或 `ssh_task_poll`。`waiting_approval` 表示等待审批，`phase=waiting_user` 表示等待桌面验证，`waiting_user_until` 为截止时间。用 `ssh_task_result` 查看最终结果，业务非零退出码在 `result.exit_code`，合流输出在 `result.stdout`。同步调用的拒绝、验证过期、取消和未知结果使用 `isError: true`、`structuredContent.error.code` 和已知任务号。任务查询成功时，原任务的错误在任务对象的 `error` 字段。
 
-`ssh_task_stop` 发起取消。使用 `command_started` 与 `outcome_unknown` 核对业务状态。如果提交后断线且尚无任务号，执行 `ssh_task_list` 并传入原 `request_id`。服务端按同一主体和 `mcp` 来源查询，客户端只接受符合该来源的唯一保留任务。普通调用继续使用 `AGENT2SSH_SOURCE` 的自定义标签。无匹配、旧版查询或结果过期时，结果仍未知。只查询原记录，避免再次提交或改用另一种方式。
+`ssh_task_stop` 发起取消。使用 `command_started` 与 `outcome_unknown` 核对业务状态。如果提交后断线且尚无任务号，执行 `ssh_task_list` 并传入原 `request_id`。回环服务按同一令牌主体和服务端确认的 `daemon` 来源查询，CLI 与 MCP 共用此来源。普通调用继续使用 `AGENT2SSH_SOURCE` 的自定义标签。无匹配、旧版查询或结果过期时，结果仍未知。只查询原记录，避免再次提交或改用另一种方式。
 
 **ssh_exec_multi** -- 多主机并发执行
 

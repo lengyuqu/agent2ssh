@@ -481,6 +481,14 @@ fn management_requires_loopback_admin_and_current_instance_and_keeps_legacy_host
     let exposed = read(&daemon, "/health");
     assert!(has_capability(&exposed, "hosts.write"));
     assert!(!has_capability(&exposed, "hosts.privilege.v1"));
+    assert_eq!(exposed["privilege_methods"], json!([]));
+    let denied = request(&daemon, Method::POST, "/tasks/privileged").json(&json!({
+        "host":HOST, "command":"id -u", "request_id":"non-loopback"
+    }));
+    assert_eq!(
+        send(denied, StatusCode::NOT_IMPLEMENTED)["code"],
+        "unsupported_operation"
+    );
     assert_eq!(
         state(&daemon, instance(&exposed), HOST, StatusCode::FORBIDDEN)["error"],
         "host credential management requires a loopback daemon"
@@ -496,7 +504,7 @@ fn management_requires_loopback_admin_and_current_instance_and_keeps_legacy_host
 }
 
 #[test]
-fn real_daemon_refuses_every_unverified_method_and_withholds_receipts() {
+fn unsupported_methods_and_modes_never_dispatch_or_create_receipts() {
     let mut daemon = start();
     let target = TcpListener::bind("127.0.0.1:0").unwrap();
     target.set_nonblocking(true).unwrap();
@@ -507,7 +515,7 @@ fn real_daemon_refuses_every_unverified_method_and_withholds_receipts() {
     );
     let health = read(&daemon, "/health");
     assert!(has_capability(&health, "exec.privilege.v1"));
-    assert_eq!(health["privilege_methods"], json!([]));
+    assert_eq!(health["privilege_methods"], json!(["sudo"]));
     assert!(!has_capability(&health, "prompts.privilege.v1"));
     assert!(!health["capabilities"]
         .as_array()
@@ -521,14 +529,14 @@ fn real_daemon_refuses_every_unverified_method_and_withholds_receipts() {
         request(daemon, Method::POST, "/tasks/privileged").json(body)
     };
     let task = json!({"request_id":"auth13-refused","host":HOST,"command":"printf auth13"});
-    for method in [None, Some("sudo"), Some("su")] {
-        let mut request = task.clone();
-        if let Some(method) = method {
-            request["method"] = json!(method);
-        }
+    let mut su = task.clone();
+    su["method"] = json!("su");
+    let mut combined = task.clone();
+    combined["required_output_mode"] = json!("combined");
+    for request in [&su, &combined] {
         for _ in 0..2 {
             assert_eq!(
-                send(ask(&daemon, &request), StatusCode::NOT_IMPLEMENTED)["code"],
+                send(ask(&daemon, request), StatusCode::NOT_IMPLEMENTED)["code"],
                 "unsupported_operation"
             );
         }
@@ -602,7 +610,7 @@ fn real_daemon_refuses_every_unverified_method_and_withholds_receipts() {
     let same_addr = daemon.addr.clone();
     daemon.restart_with(&same_addr, secret_env);
     assert_eq!(
-        send(ask(&daemon, &task), StatusCode::NOT_IMPLEMENTED)["code"],
+        send(ask(&daemon, &su), StatusCode::NOT_IMPLEMENTED)["code"],
         "unsupported_operation"
     );
     assert_eq!(
@@ -616,7 +624,7 @@ fn real_daemon_refuses_every_unverified_method_and_withholds_receipts() {
 }
 
 #[test]
-fn cli_and_mcp_report_protocol_available_but_unsupported_methods() {
+fn cli_and_mcp_refuse_unknown_sudo_hosts_and_unsupported_su() {
     let daemon = start();
     let cli = |args: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_agent2ssh"));
@@ -764,4 +772,51 @@ fn a_committed_write_with_unchanged_file_metadata_refreshes_the_inventory() {
     let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(disk["hosts"][0]["tags"], json!(["two"]));
     assert_eq!(read(&daemon, "/hosts"), json!([two]));
+}
+
+#[test]
+fn loopback_sudo_respects_the_gate_and_deduplicates_before_ssh() {
+    let daemon = start();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let host = json!({"name":HOST,"host":"127.0.0.1","port":listener.local_addr().unwrap().port(),"user":"fixture"});
+    send(
+        request(&daemon, Method::PUT, "/hosts").json(&json!({"intent":"create","host":host})),
+        StatusCode::OK,
+    );
+    send(
+        request(&daemon, Method::POST, "/gate/pause").json(&json!({})),
+        StatusCode::OK,
+    );
+    let submit = |cmd: &str| {
+        request(&daemon, Method::POST, "/tasks/privileged")
+            .json(&json!({"host":HOST,"request_id":"same","command":cmd}))
+    };
+    let first = send(submit("id -u"), StatusCode::OK);
+    assert_eq!(first["created"], true);
+    let id = first["task_id"].as_str().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = read(&daemon, &format!("/tasks/{id}"));
+        if status["finished"] == true {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let result = read(&daemon, &format!("/tasks/{id}/result"));
+    assert_eq!(result["error"]["code"], "gate_paused");
+    assert_eq!(result["command_started"], "no");
+    assert_eq!(result["dispatched"], false);
+    let again = send(submit("id -u"), StatusCode::OK);
+    assert_eq!(again["created"], false);
+    assert_eq!(again["task_id"], id);
+    assert_eq!(
+        send(submit("whoami"), StatusCode::CONFLICT)["code"],
+        "request_id_conflict"
+    );
+    let row = read(&daemon, "/tasks?request_id=same&source=desktop");
+    assert_eq!(row["tasks"][0]["task_id"], id);
+    assert_eq!(row["tasks"][0]["source"], "daemon");
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }

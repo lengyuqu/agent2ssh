@@ -218,7 +218,7 @@ struct HostPrivilegeLiveTests {
     private func assertOrdinaryService(_ workspace: Workspace, fixture: TestDaemon, advertisesProtocol: Bool) async throws {
         let health = try await fixture.health()
         #expect(health.supports(PrivilegeCapability.execute) == advertisesProtocol)
-        #expect(health.privilegeMethods == (advertisesProtocol ? [] : nil))
+        #expect(health.privilegeMethods == (advertisesProtocol ? ["sudo"] : nil))
         #expect(!health.supports(PrivilegeCapability.prompts))
         #expect(!health.supports("terminal.credential_use.v1"))
         #expect(workspace.privilegeTaskScope == nil)

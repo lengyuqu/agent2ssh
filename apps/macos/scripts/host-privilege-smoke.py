@@ -92,7 +92,7 @@ class Profile:
                 caps = health["capabilities"]
                 assert "hosts.privilege.v1" in caps
                 assert "exec.privilege.v1" in caps
-                assert health.get("privilege_methods", []) == []
+                assert health.get("privilege_methods") == ["sudo"]
                 assert not {"terminal.credential_use.v1", "prompts.privilege.v1"}.intersection(caps)
                 yield
             finally:
@@ -128,18 +128,21 @@ class Profile:
         (self.config / "mcp_bindings.json").write_text(json.dumps({"keys": {label: binding}}))
         env = dict(self.env, AGENT2SSH_SOURCE=label, AGENT2SSH_BINDING_KEY=binding)
         for method in ("sudo", "su"):
+            # Sudo offers separate output only. Refuse incompatible requests
+            # without trying to connect to the synthetic host.
+            mode = "combined" if method == "sudo" else "separate"
             direct = self.api("POST", "/tasks/privileged", {
                 "request_id": "http-" + method, "host": "fixture",
-                "command": "true", "method": method,
+                "command": "true", "method": method, "required_output_mode": mode,
             }, expected=501)
             assert direct["code"] == MISSING_METHOD
             cmd = [self.helpers / "agent2ssh", "exec", "fixture", "true",
-                   "--privileged", "--method", method, "--request-id", "cli-" + method, "--json"]
+                   "--privileged", "--method", method, "--required-output-mode", mode, "--request-id", "cli-" + method, "--json"]
             cli = subprocess.run(cmd, env=env, capture_output=True, timeout=15)
             self.check_bytes(cli.stdout + cli.stderr)
             assert cli.returncode == 1 and json.loads(cli.stdout)["error"]["code"] == MISSING_METHOD
             for tool in ("ssh_exec", "ssh_task_start"):
-                args = dict(host="fixture", command="true", method=method, privileged=True,
+                args = dict(host="fixture", command="true", method=method, privileged=True, required_output_mode=mode,
                             request_id=tool + "-" + method)
                 call = {"id": 1, "jsonrpc": "2.0", "method": "tools/call",
                         "params": {"name": tool, "arguments": args}}

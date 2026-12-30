@@ -7,8 +7,9 @@ apply; this file is the detail for one area.
 
 Use managed mode when the user explicitly requests one operation under a
 different identity and the local daemon advertises both the protocol
-`exec.privilege.v1` and the requested method. The daemon currently enables
-neither method. An unavailable daemon or unsupported method refuses submission.
+`exec.privilege.v1` and the requested method. The loopback daemon supports sudo with separate output on Linux hosts
+that allow a Python 3 launcher through sudo. It uses the saved login password
+only for an account-matched askpass request. An unavailable daemon or unsupported method refuses submission.
 
 - MCP submits with `ssh_exec` or `ssh_task_start` and
   `{"host":"web1","command":"id","privileged":true,"request_id":"review-42"}`.
@@ -16,8 +17,8 @@ neither method. An unavailable daemon or unsupported method refuses submission.
 - The equivalent CLI is
   `agent2ssh exec web1 "id" --privileged --request-id review-42 --json`.
   Add `--background` for the initial receipt or `--method su` to select su.
-- Put only the business command in `command`. Tell the user to handle approval
-  or verification in the desktop app. Keep credentials, answers and credential
+- Put only the business command in `command`. A macOS user confirms the plan when
+  approval is required. Keep credentials, answers and credential
   references out of every command and tool call. The operation accepts one SSH
   host and excludes force, business stdin and remote daemon aliases.
 - Read `in_progress`, `phase` and `waiting_user_until`. Continue with

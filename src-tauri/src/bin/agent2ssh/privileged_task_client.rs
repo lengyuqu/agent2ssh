@@ -405,7 +405,9 @@ impl TaskClient {
         };
         ManagedTask::parse(row)
             .filter(|task| {
-                task.view.request_id == id && row["source"].as_str() == Some(expected_source)
+                task.view.request_id == id
+                    && (row["source"].as_str() == Some(expected_source)
+                        || (value["managed_source"] == "daemon" && row["source"] == "daemon"))
             })
             .ok_or_else(unknown)
     }

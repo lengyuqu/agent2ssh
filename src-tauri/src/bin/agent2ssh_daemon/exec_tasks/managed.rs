@@ -3,6 +3,8 @@
 
 #[path = "managed/coordinator.rs"]
 pub(crate) mod coordinator;
+#[path = "managed/sudo.rs"]
+mod sudo;
 
 use super::*;
 use agent2ssh::execution_control::managed::{ManagedMethodSupport, ManagedSource};
@@ -22,12 +24,12 @@ use tokio::sync::Notify;
 
 const MAX_USER_WAIT: Duration = Duration::from_secs(120);
 
-pub(crate) fn standard_ssh_methods() -> Vec<PrivilegeMethodV1> {
-    coordinator::STANDARD_SSH_METHODS
-        .iter()
-        .filter(|method| !method.output_modes.is_empty())
-        .map(|method| method.method)
-        .collect()
+pub(crate) fn standard_ssh_methods(local: bool) -> Vec<PrivilegeMethodV1> {
+    if local {
+        vec![PrivilegeMethodV1::Sudo]
+    } else {
+        vec![]
+    }
 }
 
 type RoutedSubmission =
@@ -36,7 +38,7 @@ type DispatchSubmission =
     dyn Fn(AppState, AuthContext, PrivilegedTaskRequestV1) -> RoutedSubmission + Send + Sync;
 
 /// Inserted by a server-side adapter that has verified the request's source
-/// and owns a suitable task channel. Standard HTTP/SSH installs no adapter.
+/// and owns a suitable task channel. Loopback HTTP installs the daemon-owned sudo driver.
 #[derive(Clone)]
 pub(crate) struct VerifiedTransport {
     methods: Vec<ManagedMethodSupport>,
@@ -71,11 +73,17 @@ pub(crate) async fn submit_http(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     transport: Option<Extension<VerifiedTransport>>,
+    local: Option<Extension<crate::host_privileges::LocalManagement>>,
     body: Result<Json<PrivilegedTaskRequestV1>, JsonRejection>,
 ) -> Result<Json<Value>, HttpError> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     let Json(request) = redacted_json(body, "invalid privileged task request")?;
     validate_managed_request(&request)?;
+    let transport = transport.or_else(|| {
+        local
+            .filter(|Extension(local)| local.0)
+            .map(|_| Extension(sudo::adapter(&state, &auth)))
+    });
     let methods = transport
         .as_ref()
         .map_or(coordinator::STANDARD_SSH_METHODS, |adapter| {
@@ -405,7 +413,7 @@ pub(crate) fn lookup(
         })
         .collect();
     Ok(Json(
-        serde_json::json!({"request_id": request_id, "tasks": rows}),
+        serde_json::json!({"request_id": request_id, "tasks": rows,"managed_source":verified_source}),
     ))
 }
 

@@ -1,6 +1,6 @@
 //! Coordinates one admitted operation through a task-owned authentication and
 //! business channel. Standard SSH exec/PTY traffic cannot implement this
-//! boundary. AUTH-13 owns routing and production capability registration.
+//! boundary. The loopback sudo driver uses an isolated askpass bridge.
 
 use super::{start, AppState, AuthContext, Code, HttpError, ManagedTask, Submission, WorkResult};
 use agent2ssh::{
@@ -162,8 +162,8 @@ pub(crate) enum Delivery {
 }
 
 pub(crate) struct TaskReceiver<'a, S> {
-    session: &'a mut S,
-    receipt: &'a mut Option<Delivery>,
+    pub(super) session: &'a mut S,
+    pub(super) receipt: &'a mut Option<Delivery>,
 }
 
 impl<S: Session> TaskReceiver<'_, S> {
@@ -243,7 +243,16 @@ pub(crate) async fn submit_request<D: Driver>(
         .driver
         .resolve(&request.host)
         .await
-        .map_err(|code| protocol_error(StatusCode::BAD_REQUEST, code))?;
+        .map_err(|code| {
+            protocol_error(
+                match code {
+                    Code::UnsupportedOperation => StatusCode::NOT_IMPLEMENTED,
+                    Code::PolicyDenied => StatusCode::FORBIDDEN,
+                    _ => StatusCode::BAD_REQUEST,
+                },
+                code,
+            )
+        })?;
     if context.source != source || context.scope != auth.scope {
         return Err(protocol_error(StatusCode::FORBIDDEN, Code::PolicyDenied));
     }

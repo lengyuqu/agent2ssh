@@ -1912,7 +1912,8 @@ async fn health(
     if local.0 {
         capabilities.push(agent2ssh::privilege_contract::HOSTS_CAPABILITY.into());
     }
-    response["privilege_methods"] = serde_json::json!(exec_tasks::managed::standard_ssh_methods());
+    response["privilege_methods"] =
+        serde_json::json!(exec_tasks::managed::standard_ssh_methods(local.0));
     if let Err(problem) = local_pty::availability() {
         response["local_terminal_problem"] = problem.into();
     } else {
@@ -3593,12 +3594,16 @@ async fn task_list(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     transport: Option<Extension<exec_tasks::managed::VerifiedTransport>>,
+    local: Option<Extension<host_privileges::LocalManagement>>,
     Query(query): Query<exec_tasks::managed::RequestLookup>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     if let Some(id) = query.request_id {
         // Ordinary HTTP authentication identifies the bearer principal but
         // cannot prove which CLI or MCP transport submitted the request.
-        let source = transport.as_ref().map(|adapter| adapter.source());
+        let source = transport
+            .as_ref()
+            .map(|adapter| adapter.source())
+            .or_else(|| local.filter(|Extension(local)| local.0).map(|_| "daemon"));
         return exec_tasks::managed::lookup_request(&s.tasks, &auth, source, &id);
     }
     Ok(exec_tasks::list_tasks(State(s), Extension(auth)).await)

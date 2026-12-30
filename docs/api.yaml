@@ -1936,8 +1936,8 @@ x-agent2ssh-privilege-v1:
   method_support: >-
     The health field privilege_methods lists supported methods
     independently of protocol capability. An absent or empty list enables no
-    methods. The standard SSH production transport publishes an empty list
-    until a verified channel is available for each method.
+    methods. The loopback listener advertises sudo with separate output via a
+    task-owned Linux askpass channel. Other listeners publish an empty list.
     The daemon must still establish support for the resolved host and its actual
     setup. Denials report unsupported_operation before business dispatch.
   request: >-
@@ -3081,7 +3081,7 @@ paths:
                   privilege_methods:
                     type: array
                     items: { type: string, enum: [sudo, su] }
-                    description: Managed methods verified for the serving transport. Empty on standard SSH.
+                    description: Managed methods verified for the serving transport. Loopback supports sudo only.
                   pid: { type: integer }
                   config_dir:
                     type: string
@@ -5412,7 +5412,7 @@ paths:
           in: query
           required: false
           schema: { type: string, minLength: 1, maxLength: 128 }
-          description: Recover a managed receipt only for the authenticated principal and verified transport source. Ordinary HTTP has no verified source for this lookup.
+          description: Recover a managed receipt only for the authenticated principal and verified transport source. Loopback bearer requests share the daemon source.
       responses:
         "200":
           description: Retained tasks
@@ -5440,8 +5440,8 @@ paths:
       summary: Submit an explicit managed SSH task
       description: >-
         Requires exec.privilege.v1 and support for the chosen method on the
-        authenticated transport. Standard SSH currently refuses both methods
-        before resolving a host, opening a connection, or creating a task.
+        authenticated transport. Loopback supports sudo with separate output. The remote
+        Linux account must be allowed to run the one-shot Python 3 launcher via sudo.
       requestBody:
         required: true
         content:

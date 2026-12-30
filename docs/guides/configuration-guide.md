@@ -199,7 +199,15 @@ daemon 重启也会清空。现有会话继续运行，`secrets.enc` 保存的�
 
 主机列表只返回公开资料。凭据状态可显示未设置、已设置或暂不可用。更换地址、端口或登录账户后，请核对绑定，原值可能暂不可用。清除 su 密码不会删除登录密码。旧客户端通过新服务省略 su 字段时保留此项。旧版本直接重写整份 `hosts.json` 可能丢失引用，切换版本前请保留主机文件与凭据库的配对备份。
 
-凭据管理与执行能力分开声明。当前标准 SSH 的 `privilege_methods` 为空，CLI、MCP 和 daemon 会拒绝托管 sudo、su 请求。原生终端的已保存密码发送动作也未启用。保存密码不会改变服务器权限或自动执行命令。
+### 托管 sudo 自动填密
+
+凭据管理与执行能力分开声明。本机回环 daemon 的 `privilege_methods` 为 `["sudo"]`。只有显式托管请求可复用登录密码。普通 exec、交互终端和 su 不自动填密。非回环监听不提供此能力。
+
+托管 sudo 适用于受信任的 Linux 主机。需要 `/usr/bin/python3`、`/usr/bin/sudo`、可执行临时文件的 `/tmp` 和可读取子进程身份的 `/proc`。sudoers 实际授权的是一次性 Python 启动器。仅允许直接执行特定命令的账号可能会被拒绝，保留服务器现有权限即可。启动器按参数列表执行获批的单条命令，业务 stdin 为空，stdout 和 stderr 分开返回。无需安装常驻服务。
+
+`ask` 和 `auto` 在 macOS 弹出单次系统确认框，其他平台没有此确认入口时拒绝执行。`full` 沿用既有授权检查。远端 [sudo 调用 askpass](https://manpages.debian.org/trixie/sudo/sudo.8.en.html) 并确认验证对象为登录账号时才取用一次已保存的登录密码。缺少凭据、验证失败或额外挑战时停止，不会自动重试或切换为 su。
+
+开发时可用 `python3 scripts/smoke-managed-sudo.py src-tauri/target/debug <已信任主机地址>` 复测。先构建启用 daemon 功能的三个工具。脚本交互读取两组专用测试账号，分别要求有密码 sudo 权限和无 sudo 权限。在临时配置内启动独立 daemon，验证 CLI、MCP 的授权结果、重复请求、业务输入输出和凭据使用次数。
 
 ### 注意事项
 
