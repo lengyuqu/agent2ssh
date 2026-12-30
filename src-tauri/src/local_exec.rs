@@ -555,6 +555,7 @@ pub(crate) struct EnvironmentPlan {
     pub(crate) env: Vec<(String, String)>,
     /// Directory the shell is spawned in. `None` inherits the daemon's.
     pub(crate) cwd: Option<PathBuf>,
+    pub(crate) wsl_cd: Option<WslDirectory>,
 }
 
 impl EnvironmentPlan {
@@ -568,6 +569,29 @@ impl EnvironmentPlan {
         self.style.classifier_reads_this_language()
     }
 
+    pub(crate) fn startup_directory(
+        &self,
+        context: &LocalLaunchContext,
+    ) -> Option<LocalStartupDirectory> {
+        let (path, namespace) = match &self.wsl_cd {
+            Some(directory) => (
+                directory.path.clone(),
+                if directory.host_path { "host" } else { "wsl" },
+            ),
+            None => (self.cwd.as_ref()?.to_string_lossy().into_owned(), "host"),
+        };
+        Some(LocalStartupDirectory {
+            path,
+            namespace,
+            source: if context.has_directory() {
+                "request"
+            } else {
+                "environment"
+            },
+            stage: "before_shell_initialization",
+        })
+    }
+
     fn plain(shell: &ShellInfo) -> Self {
         Self {
             program: PathBuf::from(&shell.path),
@@ -578,6 +602,7 @@ impl EnvironmentPlan {
             label: shell.name.clone(),
             env: Vec::new(),
             cwd: None,
+            wsl_cd: None,
         }
     }
 }
@@ -764,6 +789,7 @@ fn vs_dev_shell_plan(installed: &[ShellInfo]) -> Result<EnvironmentPlan> {
         label: format!("{} + Visual Studio developer shell", shell.name),
         env: Vec::new(),
         cwd: None,
+        wsl_cd: None,
     })
 }
 
@@ -798,6 +824,7 @@ fn wsl_plan(distro: Option<&str>, installed: &[ShellInfo]) -> Result<Environment
         },
         env: Vec::new(),
         cwd: None,
+        wsl_cd: None,
     })
 }
 
@@ -931,6 +958,7 @@ fn container_plan(runtime: ContainerRuntime, container_id: &str) -> Result<Envir
         label: format!("{} container {container_id}", runtime.display_name()),
         env: Vec::new(),
         cwd: None,
+        wsl_cd: None,
     })
 }
 
@@ -1006,6 +1034,22 @@ impl LocalLaunchContext {
     }
 }
 
+/// The selected launch path, before shell profiles or an environment prelude.
+/// A WSL launch can be specified in either host or distribution coordinates.
+#[derive(Debug, serde::Serialize)]
+pub struct LocalStartupDirectory {
+    pub path: String,
+    pub namespace: &'static str,
+    pub source: &'static str,
+    pub stage: &'static str,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct WslDirectory {
+    pub(crate) path: String,
+    pub(crate) host_path: bool,
+}
+
 pub const LOCAL_EXEC_CWD_CAPABILITY: &str = "local.exec.cwd";
 pub const RESIDENT_CWD_CAPABILITY: &str = "resident.cwd";
 
@@ -1034,12 +1078,37 @@ pub(crate) fn resolve_plan_for_host_with_context(
             anyhow::bail!("cwd '{cwd}' must be an absolute path on the target machine");
         }
         plan.cwd = Some(path);
+        if plan.style == CommandStyle::WslLoginShell {
+            validate_plan_directory(&plan)?;
+            plan.wsl_cd = Some(WslDirectory {
+                path: cwd.clone(),
+                host_path: true,
+            });
+            plan.cwd = None;
+        }
+        #[cfg(windows)]
+        if plan.style == CommandStyle::CmdSlashC
+            && matches!(
+                plan.cwd.as_deref().and_then(|path| path.components().next()),
+                Some(std::path::Component::Prefix(prefix))
+                    if matches!(prefix.kind(), std::path::Prefix::UNC(..) | std::path::Prefix::VerbatimUNC(..))
+            )
+        {
+            anyhow::bail!("cmd.exe does not support a UNC working directory: '{cwd}'");
+        }
     }
-    if context.wsl_cwd.is_some() && plan.style != CommandStyle::WslLoginShell {
-        anyhow::bail!("wsl_cwd is only supported for WSL environments");
-    }
-    if context.has_directory() && plan.style == CommandStyle::WslLoginShell {
-        anyhow::bail!("explicit WSL working directories are not available");
+    if let Some(directory) = &context.wsl_cwd {
+        if plan.style != CommandStyle::WslLoginShell {
+            anyhow::bail!("wsl_cwd is only supported for WSL environments");
+        }
+        if !directory.starts_with('/') || directory.contains('\0') {
+            anyhow::bail!("wsl_cwd '{directory}' must be an absolute WSL path");
+        }
+        plan.wsl_cd = Some(WslDirectory {
+            path: directory.clone(),
+            host_path: false,
+        });
+        plan.cwd = None;
     }
     validate_plan_directory(&plan)?;
     Ok(plan)
@@ -1284,6 +1353,11 @@ fn with_prelude(plan: &EnvironmentPlan, command: &str) -> String {
 
 fn build_command(plan: &EnvironmentPlan, command: &str) -> Command {
     let command = with_prelude(plan, command);
+    if let Some(mut process) = wsl_startup_process(plan, Some(&command)) {
+        configure_process_group(&mut process);
+        apply_plan_context(&mut process, plan);
+        return process;
+    }
     let (args, raw_command) = plan.style.invocation(&command);
     let mut process = Command::new(&plan.program);
     // WSL's `-d <distribution>` and anything like it lands here, ahead of the
@@ -1306,6 +1380,39 @@ fn build_command(plan: &EnvironmentPlan, command: &str) -> Command {
     configure_process_group(&mut process);
     apply_plan_context(&mut process, plan);
     process
+}
+
+/// WSL's native --cd warns and proceeds when chdir fails. Gate the startup
+/// inside the selected distribution instead. The directory and optional
+/// command cross the launch boundary as arguments, and login initialization
+/// begins only after entering the directory.
+pub(crate) fn wsl_startup_process(
+    plan: &EnvironmentPlan,
+    command: Option<&str>,
+) -> Option<Command> {
+    let directory = plan.wsl_cd.as_ref()?;
+    let starter = r#"
+directory=$2
+fail() { printf "Agent2SSH could not enter WSL working directory '%s'\n" "$2" >&2; exit 125; }
+if [ "$1" = host ]; then
+    directory=$(wslpath -a -u "$2") || fail "$@"
+fi
+CDPATH= cd -- "$directory" || fail "$@"
+shift 2
+if [ "$#" -eq 0 ]; then
+    exec "${SHELL:-/bin/sh}" -l
+fi
+export AGENT2SSH_WSL_START_COMMAND="$1"
+exec "${SHELL:-/bin/sh}" -l -c 'exec sh -c '\''command=$AGENT2SSH_WSL_START_COMMAND; unset AGENT2SSH_WSL_START_COMMAND; exec sh -c "$command"'\'''
+"#;
+    let mut process = Command::new(&plan.program);
+    process
+        .args(&plan.prefix)
+        .args(["--exec", "/bin/sh", "-c", starter, "agent2ssh-wsl-start"])
+        .arg(if directory.host_path { "host" } else { "wsl" })
+        .arg(&directory.path)
+        .args(command);
+    Some(process)
 }
 
 /// Put the child in its own process group so [`kill_process_tree`] can signal
@@ -1925,6 +2032,7 @@ mod tests {
             label: "base".into(),
             env: Vec::new(),
             cwd: None,
+            wsl_cd: None,
         }
     }
 
@@ -1995,6 +2103,7 @@ mod tests {
             label: "test".into(),
             env: Vec::new(),
             cwd: None,
+            wsl_cd: None,
         };
 
         assert_eq!(
