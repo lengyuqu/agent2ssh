@@ -19,6 +19,7 @@ use crate::{
     local_exec::{
         check_exec_depth, resolve_plan_for_host, resolve_plan_for_host_with_context,
         run_local_command_capture, LocalExecShutdown, LocalExecTimeout, LocalLaunchContext,
+        LocalStartupDirectory,
     },
     path_resolver::expand_tilde,
     sanitize::{analyze_command, split_commands, ShapeRisk},
@@ -1753,6 +1754,24 @@ pub async fn exec_local_core_with_context(
     context: &LocalLaunchContext,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
 ) -> Result<ExecResult> {
+    exec_local_core_with_startup_info(request, context, shutdown)
+        .await
+        .map(|outcome| outcome.result)
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct LocalExecOutcome {
+    #[serde(flatten)]
+    pub result: ExecResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_directory: Option<LocalStartupDirectory>,
+}
+
+pub async fn exec_local_core_with_startup_info(
+    request: ExecRequest,
+    context: &LocalLaunchContext,
+    shutdown: Option<crate::ws_drain::ShutdownToken>,
+) -> Result<LocalExecOutcome> {
     exec_local_core_impl(request, None, shutdown, None, context).await
 }
 
@@ -1779,6 +1798,7 @@ pub async fn exec_local_core_with_container_target(
         &LocalLaunchContext::default(),
     )
     .await
+    .map(|outcome| outcome.result)
 }
 
 /// [`exec_local_core`] with a risk override for trusted callers (a playbook, or
@@ -1796,6 +1816,7 @@ pub(crate) async fn exec_local_core_with_risk_override(
         &LocalLaunchContext::default(),
     )
     .await
+    .map(|outcome| outcome.result)
 }
 
 async fn exec_local_core_impl(
@@ -1804,7 +1825,7 @@ async fn exec_local_core_impl(
     shutdown: Option<crate::ws_drain::ShutdownToken>,
     target: Option<crate::container_terminal::ContainerOpenRequest>,
     context: &LocalLaunchContext,
-) -> Result<ExecResult> {
+) -> Result<LocalExecOutcome> {
     validate_command_length(&request.command)?;
 
     // The reserved id is enforced, not assumed. A caller that passed a real host
@@ -1888,6 +1909,7 @@ async fn exec_local_core_impl(
     // Read before `plan` is moved into the blocking task, and before the command
     // runs: the flag describes how the verdict was reached, not what happened.
     let risk_unclassified = !plan.risk_is_classifiable();
+    let startup_directory = plan.startup_directory(context);
 
     let local_command = request.command.clone();
     let local_stdin = request.stdin.clone();
@@ -1983,7 +2005,10 @@ async fn exec_local_core_impl(
         }),
     );
 
-    Ok(result)
+    Ok(LocalExecOutcome {
+        result,
+        startup_directory,
+    })
 }
 
 fn append_rejected_exec_audit(request: &ExecRequest, risk: RiskLevel, source: &str, message: &str) {

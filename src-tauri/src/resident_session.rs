@@ -98,8 +98,8 @@ use crate::{
     events::{publish_event, EventType},
     local_exec::{
         apply_plan_context, check_exec_depth, configure_process_group, kill_process_tree,
-        resolve_plan_for_host_with_context, CommandStyle, EnvironmentPlan, LocalLaunchContext,
-        DEPTH_ENV,
+        resolve_plan_for_host_with_context, wsl_startup_process, CommandStyle, EnvironmentPlan,
+        LocalLaunchContext, LocalStartupDirectory, DEPTH_ENV,
     },
     store::append_audit,
     types::{ExecResult, RiskLevel, LOCAL_ENV_PREFIX},
@@ -355,6 +355,8 @@ pub struct ResidentSessionInfo {
     pub host: String,
     pub label: String,
     pub warmup_ms: u128,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_directory: Option<LocalStartupDirectory>,
 }
 
 /// One session as listed.
@@ -428,6 +430,7 @@ pub async fn resident_open_core_with_context(
     // error from mid-spawn.
     reject_container_host(host)?;
     let plan = resolve_plan_for_host_with_context(host, context)?;
+    let startup_directory = plan.startup_directory(context);
     let depth = check_exec_depth()?;
 
     let max = max_sessions();
@@ -484,6 +487,7 @@ pub async fn resident_open_core_with_context(
         host: host.to_string(),
         label,
         warmup_ms,
+        startup_directory,
     })
 }
 
@@ -497,9 +501,11 @@ fn spawn_and_warm(
     depth: u32,
 ) -> Result<(ResidentHandle, u128)> {
     let started = Instant::now();
-    let mut process = Command::new(&plan.program);
-    process.args(&plan.prefix);
-    process.args(resident_args(plan.style));
+    let mut process = wsl_startup_process(&plan, None).unwrap_or_else(|| {
+        let mut process = Command::new(&plan.program);
+        process.args(&plan.prefix).args(resident_args(plan.style));
+        process
+    });
     configure_process_group(&mut process);
     apply_plan_context(&mut process, &plan);
     process
@@ -548,8 +554,23 @@ fn spawn_and_warm(
         &warm_command,
         &nonce,
     )?;
-    wait_for_sentinel(&mut handle, &nonce, Duration::from_secs(OPEN_TIMEOUT_SECS))
-        .map_err(|error| anyhow!("resident session failed to warm up: {error}"))?;
+    match wait_for_sentinel(&mut handle, &nonce, Duration::from_secs(OPEN_TIMEOUT_SECS))
+        .map_err(|error| anyhow!("resident session failed to warm up: {error}"))?
+    {
+        WaitOutcome::Completed { .. } => {}
+        WaitOutcome::ShellExited { code } => {
+            let buffer = handle.buffer.lock().unwrap_or_else(|p| p.into_inner());
+            let output = String::from_utf8_lossy(&buffer.data);
+            anyhow::bail!(
+                "resident shell exited during warmup ({code:?}): {}",
+                output.trim()
+            );
+        }
+        WaitOutcome::TimedOut { timeout_secs } => {
+            anyhow::bail!("resident session warmup timed out after {timeout_secs}s");
+        }
+        WaitOutcome::Closed => anyhow::bail!("resident session closed during warmup"),
+    }
 
     handle.last_active = started;
     let warmup_ms = started.elapsed().as_millis();
@@ -1047,6 +1068,7 @@ mod tests {
             label: "test".into(),
             env: Vec::new(),
             cwd: None,
+            wsl_cd: None,
         }
     }
 

@@ -1271,6 +1271,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "output_format": {"type":"string","enum":["text","json","compact","summary"],"description":"Optional result presentation; structuredContent is preserved"},
                             "host":   { "type": "string", "description": "'local', 'local:<environment>' or 'local:<runtime>:<container-id>'." },
                             "command": { "type": "string", "description": "The command line to run." },
+                            "cwd": { "type": "string", "description": "Absolute startup directory on the daemon machine. Overrides the environment default. Mutually exclusive with wsl_cwd. Unsupported for containers." },
+                            "wsl_cwd": { "type": "string", "description": "Absolute directory inside the WSL distribution. WSL environments only. Mutually exclusive with cwd." },
                             "timeout_secs": { "type": "integer", "description": "Per-command timeout (default 60). At the deadline the process tree is killed and the error result carries the output printed so far." },
                             "max_output_bytes": { "type": "integer", "description": "How many bytes of stdout and of stderr the result carries inline (default 32768 each). Larger output keeps its head and tail; the full text is saved to a file named in the result." },
                             "force": { "type": "boolean", "description": "Skip the approval prompt for a high-risk command." },
@@ -1288,6 +1290,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "required": ["host"],
                         "properties": {
                             "host":   { "type": "string", "description": "The 'local:<id>' environment to live in." },
+                            "cwd": { "type": "string", "description": "Absolute startup directory on the daemon machine. Overrides the environment default. Mutually exclusive with wsl_cwd." },
+                            "wsl_cwd": { "type": "string", "description": "Absolute directory inside the WSL distribution. WSL environments only. Mutually exclusive with cwd." },
                             "force": { "type": "boolean", "description": "Skip the approval prompt if policy asks for one." },
                             "reason": { "type": "string", "description": "Why this session is opened; recorded in the audit entry." },
                             "change_id": { "type": "string", "description": "Change/ticket id for the audit entry." }
