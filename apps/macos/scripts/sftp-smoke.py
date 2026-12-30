@@ -377,7 +377,12 @@ def run_rate_contract(app):
         stack.callback(tab.close)
         directory = root / "a/remote"
         path = directory / "first denied"
+        # Reads and writes have independent budgets. The list must not
+        # consume the first write, and the next write must not reach sshd.
         assert request(tab.route, {"operation": "list", "path": "."})["entries"]
+        allowed = directory / "first allowed"
+        assert request(tab.route, {"operation": "mkdir", "path": str(allowed)})["ok"]
+        assert allowed.is_dir()
         operation = {"operation": "mkdir", "path": str(path)}
         try:
             request(tab.route, operation)
@@ -391,7 +396,7 @@ def run_rate_contract(app):
         time.sleep(body["sftp_retry_after_secs"])
         assert request(tab.route, operation)["ok"]
         assert path.is_dir()
-        print("PASS marked HTTP 429 occurred before mkdir and exposed the configured 2-second window", flush=True)
+        print("PASS independent read/write limits, HTTP 429 before second mkdir and recovery after 2 seconds", flush=True)
 
 
 if __name__ == "__main__":
