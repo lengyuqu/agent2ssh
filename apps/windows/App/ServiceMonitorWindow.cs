@@ -64,6 +64,27 @@ internal sealed partial class ServiceMonitorWindow : Window
         internal TextBlock Process { get; } = Text("ServiceMonitorProcess" + suffix);
         internal TextBlock Diagnostics { get; } = Text("ServiceMonitorDiagnostics" + suffix);
         internal TextBlock Counters { get; } = Text("ServiceMonitorCounters" + suffix);
+        internal Grid Summary { get; } = new() { ColumnSpacing = 6 };
+        internal TextBlock[] Totals { get; } = Enumerable.Range(0, 4).Select(_ => new TextBlock
+        {
+            FontFamily = new FontFamily("Cascadia Mono"), FontSize = 16, TextWrapping = TextWrapping.Wrap
+        }).ToArray();
+
+        internal void BuildSummary()
+        {
+            if (Summary.Children.Count != 0) return;
+            string[] captions = ["请求", "执行", "审批", "拦截"];
+            for (int i = 0; i < captions.Length; i++)
+            {
+                Summary.ColumnDefinitions.Add(new());
+                var stack = new StackPanel { Spacing = 2 };
+                stack.Children.Add(new TextBlock { Text = captions[i], FontSize = 12, Foreground = UiTheme.Text2Brush });
+                stack.Children.Add(Totals[i]);
+                var tile = UiTheme.Card(stack, new Thickness(8, 6, 8, 6));
+                Grid.SetColumn(tile, i);
+                Summary.Children.Add(tile);
+            }
+        }
         internal TextBlock Trend { get; } = Text("ServiceMonitorTrend" + suffix);
         internal Canvas Graph { get; } = Id(new Canvas { Height = 105, Width = ChartWidth }, "ServiceMonitorGraph" + suffix);
         internal TextBlock Axis { get; } = Text("ServiceMonitorAxis" + suffix);
@@ -419,6 +440,8 @@ internal sealed partial class ServiceMonitorWindow : Window
             else
             {
                 body.Children.Add(target.Process);
+                target.BuildSummary();
+                body.Children.Add(target.Summary);
                 body.Children.Add(target.Counters);
             }
             cards.Children.Add(body);
@@ -443,8 +466,22 @@ internal sealed partial class ServiceMonitorWindow : Window
                 $"版本 {sample.Process.Version} · PID {sample.Process.Pid} · 已运行 {Seconds(sample.Process.UptimeSecs)}\n" +
                 $"配置目录 {Availability(sample.Process.ConfigDirAvailable)} · SSH {Availability(sample.Process.EmbeddedSshAvailable)} · " +
                 $"密钥生成 {Availability(sample.Process.EmbeddedKeygenAvailable)}");
-            SetText(target.Counters, sample?.Counters.Value is { } values ? CounterText(values)
-                : sample?.Counters.Issue?.Message() ?? "等待计数样本");
+            if (sample?.Counters.Value is { } values)
+            {
+                target.Summary.Visibility = Visibility.Visible;
+                SetText(target.Totals[0], values.RequestsTotal.ToString());
+                SetText(target.Totals[1], values.ExecTotal.ToString());
+                SetText(target.Totals[2], values.ApprovalsTotal.ToString());
+                SetText(target.Totals[3], values.ExecBlockedTotal.ToString());
+                var text = CounterText(values);
+                SetText(target.Counters, text[(text.IndexOf('\n') + 1)..]);
+                AutomationProperties.SetName(target.Counters, text);
+            }
+            else
+            {
+                target.Summary.Visibility = Visibility.Collapsed;
+                SetText(target.Counters, sample?.Counters.Issue?.Message() ?? "等待计数样本");
+            }
             if (ShowingDiagnostics)
             {
                 var trend = target.Record.TrendFor(Period);

@@ -202,9 +202,8 @@ public sealed partial class MainWindow
             visibleAudit.Length == entries.Length ? null : $"本地结果筛选后 {visibleAudit.Length} 条",
             query.Since is { } since ? $"起 {since.ToLocalTime():yyyy-MM-dd HH:mm:ss}" : null,
             query.Until is { } until ? $"止 {until.ToLocalTime():yyyy-MM-dd HH:mm:ss}" : null);
-        if (visibleAudit.Length == 0)
-            AuditStatus.Text += entries.Length == 0 ? " · 当前查询暂无记录，可调整主机或日期后重新查询。" :
-                " · 当前筛选无匹配，可选择全部结果。";
+        if (entries.Length > 0 && visibleAudit.Length == 0)
+            AuditStatus.Text += " · 可切换到全部结果";
         RenderAuditCharts(visibleAudit, query);
         UpdateAuditActions();
     }

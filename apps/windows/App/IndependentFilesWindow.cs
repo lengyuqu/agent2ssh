@@ -349,13 +349,14 @@ internal sealed partial class IndependentFilesWindow : Window
 
     private static void SetSummary(TextBlock summary, string text)
     {
-        summary.Text = text;
+        summary.Text = HostAliasDisplay.Fit(text, 28, value => value.Length);
+        AutomationProperties.SetName(summary, text);
         ToolTipService.SetToolTip(summary, text);
     }
 
     private static void DescribeCopy(Button button, TextBlock from, TextBlock to)
     {
-        string direction = $"源 {from.Text}\n目标 {to.Text}";
+        string direction = $"源 {AutomationProperties.GetName(from)}\n目标 {AutomationProperties.GetName(to)}";
         AutomationProperties.SetHelpText(button, direction);
         ToolTipService.SetToolTip(button, direction);
     }

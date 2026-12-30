@@ -20,6 +20,12 @@ internal sealed class RegisteredTunnelsWindow : Window
     }
     private readonly MainWindow owner;
     private readonly CancellationTokenSource lifetime = new();
+    private readonly ComboBox services = Id(new ComboBox { Header = "登记服务", MinWidth = 204,
+        PlaceholderText = "选择登记服务" }, "SourcePicker");
+    private readonly Button reload = Button("刷新服务", "RefreshServices");
+    private readonly FrameworkElement picker;
+    private MonitorRegistry? registry;
+    private DaemonClient? registrySource;
     private readonly TextBlock service = Id(new TextBlock { TextWrapping = TextWrapping.Wrap }, "Service");
     private readonly TextBlock status = Id(new TextBlock { TextWrapping = TextWrapping.Wrap }, "Status");
     private readonly ComboBox host = Id(new ComboBox { Header = "按隧道所属主机筛选", MinWidth = 210 }, "Host");
@@ -48,18 +54,29 @@ internal sealed class RegisteredTunnelsWindow : Window
             root.RowDefinitions.Add(new() { Height = fill ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
             root.Children.Add(element);
         }
-        Row(service);
+        picker = UiTheme.SourceBar(services, reload);
+        picker.Visibility = Visibility.Collapsed;
+        Row(picker);
+        Row(UiTheme.SourceDetails(service));
         Row(Bar(host, clear, refresh));
         Row(status);
         Row(rules, true);
         var dismiss = Button("关闭", "Close");
         Row(Bar(locate, control, dismiss));
-        Content = root;
+        UiTheme.CompactInfo(status, 2);
+        Content = UiTheme.ToolViewport(root, width => width < 515 ? 570 : 412);
         UiTheme.ApplyWindowChrome(this);
         UiTheme.ToolActions(primary: [control], quiet: [clear, dismiss]);
         UiTheme.ToolStatus(status, service);
         UiTheme.ToolLists(rules);
 
+        PaintActions();
+        services.SelectionChanged += async (_, _) =>
+        {
+            if (!updating && !Busy && services.SelectedItem is string alias)
+                await LoadDirect(alias);
+        };
+        reload.Click += async (_, _) => await LoadDirect(null);
         host.SelectionChanged += (_, _) =>
         {
             if (updating || Busy || pinned != null || view == null || host.SelectedItem is not Filter selected) return;
@@ -75,12 +92,82 @@ internal sealed class RegisteredTunnelsWindow : Window
         Closed += (_, _) => { closed = true; lifetime.Cancel(); lifetime.Dispose(); };
     }
 
+    internal void OpenDirect()
+    {
+        Activate();
+        // A topology-scoped window stays pinned until the operator explicitly changes it.
+        if (Busy || picker.Visibility == Visibility.Visible || view != null) return;
+        picker.Visibility = Visibility.Visible;
+        _ = LoadDirect(null);
+    }
+
+    private async Task LoadDirect(string? alias)
+    {
+        if (closed || Busy) return;
+        Busy = true;
+        view = null;
+        pinned = null;
+        stale = false;
+        service.Text = "";
+        host.ItemsSource = null;
+        rules.Items.Clear();
+        var source = owner.RegisteredSettingsSource;
+        PaintActions();
+        try
+        {
+            if (source == null) { status.Text = "本机服务未连接，连接后请刷新服务。"; return; }
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(75));
+            if (alias == null)
+            {
+                registrySource = null;
+                registry = null;
+                services.ItemsSource = null;
+                status.Text = "正在读取登记服务…";
+                var fresh = await DaemonClient.ReadMonitorRegistry(deadline.Token);
+                if (closed) return;
+                if (source != owner.RegisteredSettingsSource) throw new DaemonInstanceChangedException();
+                registrySource = source;
+                registry = fresh;
+                var choices = fresh.Entries.Select(entry => entry.Alias).ToArray();
+                services.ItemsSource = choices;
+                services.SelectedIndex = choices.Length == 1 ? 0 : -1;
+                if (choices.Length != 1)
+                {
+                    status.Text = choices.Length == 0 ? "暂无登记服务，请在服务工作台添加后刷新。" : "请选择登记服务查看隧道。";
+                    return;
+                }
+                alias = choices[0];
+            }
+            if (registry == null || registrySource != source) throw new DaemonInstanceChangedException();
+            status.Text = $"正在读取「{alias}」的隧道…";
+            var snapshot = await source.OpenRegisteredActivity(alias, registry, deadline.Token);
+            if (closed) return;
+            if (source != owner.RegisteredSettingsSource || services.SelectedItem as string != alias ||
+                snapshot.Binding.Target.Alias != alias) throw new DaemonInstanceChangedException();
+            if (snapshot.ForwardRead.Value == null)
+            {
+                status.Text = $"无法读取「{alias}」的隧道规则，请核对服务权限后刷新。";
+                return;
+            }
+            view = snapshot;
+            PaintRows(null);
+        }
+        catch (Exception error)
+        {
+            if (!closed) status.Text = error is DaemonInstanceChangedException
+                ? "服务来源已变化，请刷新服务后重新选择。" : DaemonClient.MonitorFailure(error).Message();
+        }
+        finally { Busy = false; PaintActions(); }
+    }
+
     internal string? Present(RegisteredActivitySnapshot live, RegisteredTunnelScope? scope)
     {
         if (closed || Busy) return "隧道窗口正在核对操作，请稍后重试。";
         if (live.ForwardRead.Value == null) return "无法读取该登记服务的隧道规则。";
         if (scope != null && !scope.StillMatches(live.Binding.Target, live.ForwardRead.Value, live.Rules)) return Stale;
         var previous = view?.Binding.Target.SameTarget(live.Binding.Target) == true ? Selected : null;
+        picker.Visibility = Visibility.Collapsed;
         view = live;
         pinned = scope;
         stale = false;
@@ -120,7 +207,9 @@ internal sealed class RegisteredTunnelsWindow : Window
                 if (rule == selected) rules.SelectedItem = item;
             }
             if (rules.SelectedItem != null) rules.ScrollIntoView(rules.SelectedItem);
-            status.Text = pinned == null ? $"显示 {visible.Length} / {snapshot.Rules.Length} 条隧道" :
+            status.Text = pinned == null ? snapshot.Rules.Length == 0
+                ? $"「{binding.Alias}」暂无隧道规则。"
+                : $"显示 {visible.Length} / {snapshot.Rules.Length} 条隧道" :
                 $"已按拓扑定位 {visible.Length} 条规则 · 原筛选：{saved ?? "全部主机"}";
         }
         finally { updating = false; PaintActions(); }
@@ -187,9 +276,11 @@ internal sealed class RegisteredTunnelsWindow : Window
     {
         if (closed || updating) return;
         clear.Visibility = pinned == null ? Visibility.Collapsed : Visibility.Visible;
-        clear.IsEnabled = refresh.IsEnabled = !Busy;
-        host.IsEnabled = !Busy && pinned == null && !stale;
-        rules.IsEnabled = !Busy && !stale;
+        reload.IsEnabled = !Busy;
+        services.IsEnabled = !Busy && registrySource == owner.RegisteredBroker && services.Items.Count > 0;
+        clear.IsEnabled = refresh.IsEnabled = !Busy && view != null;
+        host.IsEnabled = !Busy && view != null && pinned == null && !stale;
+        rules.IsEnabled = !Busy && view != null && !stale;
         locate.IsEnabled = control.IsEnabled = !Busy && !stale && Selected != null;
     }
 

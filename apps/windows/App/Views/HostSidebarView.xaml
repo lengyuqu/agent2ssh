@@ -25,7 +25,7 @@
                 </Grid>
             </DataTemplate>
     </UserControl.Resources>
-    <Grid Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0" Padding="12,10" RowSpacing="8">
+    <Grid x:Name="HostBody" SizeChanged="LayoutHostActions" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0" Padding="12,10" RowSpacing="8">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
@@ -204,7 +204,7 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="92">
+                        <ScrollViewer x:Name="SelectionScroll" VerticalScrollBarVisibility="Auto" MaxHeight="92">
                             <StackPanel Spacing="2">
                                 <TextBlock x:Name="HostSelectionAlias" x:FieldModifier="internal" FontSize="13" FontWeight="SemiBold"
                                            TextWrapping="Wrap" IsTextSelectionEnabled="True"
@@ -222,7 +222,7 @@
                         </Button>
                     </Grid>
                 </Border>
-                <Grid ColumnSpacing="5" RowSpacing="4" SizeChanged="LayoutHostActions">
+                <Grid ColumnSpacing="5" RowSpacing="4">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
@@ -234,9 +234,9 @@
                     </Grid.ColumnDefinitions>
                     <Button x:Name="OpenHost" x:FieldModifier="internal" Click="OpenSelected" Style="{StaticResource PrimaryButtonStyle}"
                             HorizontalAlignment="Stretch" Content="连接" IsEnabled="False" AutomationProperties.AutomationId="OpenHost"/>
-                    <Button Grid.Column="1" x:Name="OpenHostNewTab" x:FieldModifier="internal" Click="OpenSelectedInNewTab" Padding="9,5" Content="新标签" IsEnabled="False"/>
+                    <Button Grid.Column="1" x:Name="OpenHostNewTab" x:FieldModifier="internal" Click="OpenSelectedInNewTab" AutomationProperties.Name="在新标签打开" ToolTipService.ToolTip="在新标签打开" Padding="9,5" Content="新标签" IsEnabled="False"/>
                     <Button Grid.Column="2" x:Name="OpenHostSplit" x:FieldModifier="internal" Content="分屏 ▾" Padding="9,5" IsEnabled="False"
-                            AutomationProperties.Name="在当前标签分屏">
+                            ToolTipService.ToolTip="在当前标签分屏" AutomationProperties.Name="在当前标签分屏">
                             <Button.Flyout>
                                 <MenuFlyout>
                                     <MenuFlyoutItem Text="向右分屏" Tag="right" Click="SplitSelectedHost"

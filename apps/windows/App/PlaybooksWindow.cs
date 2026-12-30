@@ -441,6 +441,8 @@ public sealed partial class PlaybooksWindow : Window
     /// later draft edits, because the operator still has to know the request may have run.</summary>
     private void SetResult(string text, string? document = null, bool unknown = false)
     {
+        YamlErrorDetails.Visibility = Visibility.Collapsed;
+        YamlErrorText.Text = "";
         resultDocument = document;
         if (unknown && text.Length > 0 && !unconfirmedRuns.Contains(text)) unconfirmedRuns.Add(text);
         noticeUnknown = unconfirmedRuns.Count > 0;
@@ -543,7 +545,7 @@ public sealed partial class PlaybooksWindow : Window
         if (!metadataChosen && MetadataFields is not null &&
             MetadataFields.Children.Count > 0 && PlaybookDescription.FocusState == FocusState.Unfocused &&
             PlaybookRisk.FocusState == FocusState.Unfocused && PlaybookTags.FocusState == FocusState.Unfocused)
-            MetadataToggle.IsChecked = e.NewSize.Height >= 410;
+            MetadataToggle.IsChecked = e.NewSize.Height >= 360;
         LayoutPlaybookForm();
     }
 
@@ -551,7 +553,7 @@ public sealed partial class PlaybooksWindow : Window
     {
         bool expanded = MetadataToggle.IsChecked == true;
         MetadataFields.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-        PlaybookForm.Height = Math.Max(expanded ? 410 : 330, FormViewport.ActualHeight);
+        PlaybookForm.Height = Math.Max(expanded ? 360 : 270, FormViewport.ActualHeight);
     }
 
     private void ToggleYaml(object sender, RoutedEventArgs e)
@@ -587,6 +589,13 @@ public sealed partial class PlaybooksWindow : Window
             SetField(PlaybookYamlText, original);
             EditorChanged();
             SetResult("YAML 已应用到草稿；保存后才能预演。", editing?.Name);
+        }
+        catch (Exception error) when (error.InnerException is YamlDotNet.Core.YamlException)
+        {
+            var reason = (YamlDotNet.Core.YamlException)error.InnerException!;
+            SetResult($"YAML 未应用 · 第 {reason.Start.Line} 行第 {reason.Start.Column} 列附近存在语法错误，请检查缩进、引号和括号。", editing?.Name);
+            YamlErrorText.Text = error.Message;
+            YamlErrorDetails.Visibility = Visibility.Visible;
         }
         catch (Exception error) { SetResult($"YAML 未应用 · {error.Message}", editing?.Name); }
     }

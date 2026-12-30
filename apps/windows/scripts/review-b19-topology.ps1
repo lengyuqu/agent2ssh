@@ -233,17 +233,47 @@ function Select-Choice([string]$id, [string]$name) {
                 }
             }
         } "Choice $name unavailable in $id."
-        $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        if ($id -eq 'Service') { Select-RegisteredRow $box $item $expand $name }
+        else { $item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select() }
     } finally {
         if ($expand.Current.ExpandCollapseState -eq 'Expanded') { $expand.Collapse() }
     }
 }
 function Select-Service([string]$alias) { Select-Choice Service $alias }
+function Test-HubTunnels {
+    Activate-Control (Await { Find $main 'ServicesTab' } 'Service hub unavailable.')
+    Activate-Control (Await { Find $main 'RegisteredHubTunnels' } 'Hub tunnel action unavailable.')
+    $box = Await {
+        $picker = Product-Control RegisteredTunnelsSourcePicker
+        if ($picker -and $picker.Current.IsEnabled) { $picker }
+    } 'The direct tunnel workspace did not load the registry.'
+    Check (!(Product-Control RegisteredTunnelsRefresh).Current.IsEnabled -and
+        !(Product-Control RegisteredTunnelsControl).Current.IsEnabled) 'Unexpected implicit service or rule selection.'
+    $expand = $box.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $expand.Expand()
+    $item = Await { $box.FindFirst([Windows.Automation.TreeScope]::Descendants, (Property name $fullAlias)) } 'Missing test service.'
+    Select-RegisteredRow $box $item $expand $fullAlias
+    $rule = Await { Product-Control "RegisteredTunnelsRule-$($first.id)" } 'Hub did not load the bound tunnel.'
+    $rule.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    $null = Await { (Product-Control RegisteredTunnelsControl).Current.IsEnabled } 'Rule action unavailable after selection.'
+    Activate-Control (Product-Control RegisteredTunnelsRefresh)
+    $null = Await {
+        $row = Product-Control "RegisteredTunnelsRule-$($first.id)"
+        (Product-Control RegisteredTunnelsRefresh).Current.IsEnabled -and
+            (Product-Control RegisteredTunnelsService).Current.Name.Contains($fullAlias) -and
+            $row -and $row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+    } 'Refresh did not retain the verified service and rule.'
+    Close-Target RegisteredTunnelsList
+    Activate-Control (Find $main 'TerminalTab')
+    Pass 'Hub tunnel selection, exact peer rule identity and refresh without mutation.'
+}
+
 function Open-Activity {
     $script:app = Run-Process $appPath @() $broker
     $null = Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start.'
     $script:main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
     $null = Await { Find $main 'TopMenuTools' } 'WinUI navigation did not load.'
+    Test-HubTunnels
     Activate-Control (Await { Find $main 'TopMenuTools' } 'Main navigation menu unavailable.')
     Expand-ReviewRegisteredMenu $main
     Activate-Control (Await { Windows | ForEach-Object { Find $_ 'MenuRegisteredActivity' } | Select-Object -First 1 } 'Registered activity menu unavailable.')

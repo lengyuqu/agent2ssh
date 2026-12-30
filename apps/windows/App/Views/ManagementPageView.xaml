@@ -321,6 +321,10 @@
                                 </DataTemplate>
                             </ListView.ItemTemplate>
                         </ListView>
+                        <TextBlock Grid.Row="1" x:Name="SnippetEmpty" x:FieldModifier="internal"
+                                   AutomationProperties.AutomationId="SnippetEmpty" Visibility="Collapsed"
+                                   TextWrapping="Wrap" Margin="24,8" Foreground="{StaticResource Text2Brush}"
+                                   VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False"/>
                         <Border Grid.Row="2" Style="{StaticResource SettingsCardFooterStyle}">
                             <StackPanel Spacing="8">
                                 <TextBlock x:Name="SnippetInsertHint" TextWrapping="Wrap" x:FieldModifier="internal" FontSize="11.5"
@@ -441,14 +445,14 @@
 
         <!-- Diagnostics -->
         <Grid x:Name="DiagnosticsPane" x:FieldModifier="internal" Visibility="Collapsed" Loaded="DiagnosticsPaneLoaded">
-            <Grid Margin="32,18,32,24" MaxWidth="780" HorizontalAlignment="Stretch" RowSpacing="14">
+            <Grid Margin="32,18,32,24" MaxWidth="780" HorizontalAlignment="Stretch" RowSpacing="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <ScrollViewer MaxHeight="270" VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Stretch">
+                <ScrollViewer x:Name="DiagnosticSummary" MaxHeight="260" VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Stretch">
                 <Border Style="{StaticResource SettingsGroupCardStyle}">
                     <StackPanel>
                         <Border Style="{StaticResource SettingsCardHeaderStyle}">
@@ -493,16 +497,16 @@
                         </StackPanel>
                         <Border Style="{StaticResource SettingsCardFooterStyle}">
                             <app:ActionRow>
-                                <Button x:Name="RegisteredSettings" x:FieldModifier="internal" Content="登记服务设置…"
+                                <Button x:Name="RegisteredSettings" x:FieldModifier="internal" Content="服务设置…"
                                         Style="{StaticResource SettingsGhostButtonStyle}" Click="OpenRegisteredSettingsClick"
                                         AutomationProperties.AutomationId="OpenRegisteredSettingsButton"/>
-                                <Button Content="服务监控…"
+                                <Button Content="监控…"
                                         Style="{StaticResource SettingsGhostButtonStyle}" Click="ShowServiceMonitor"
                                         AutomationProperties.AutomationId="DiagnosticsServiceMonitor"/>
-                                <Button x:Name="DiagnosticsConsole" x:FieldModifier="internal" Content="Web 控制台"
+                                <Button x:Name="DiagnosticsConsole" x:FieldModifier="internal" Content="控制台"
                                         Style="{StaticResource SettingsGhostButtonStyle}" Click="OpenConsole"
                                         AutomationProperties.AutomationId="DiagnosticsConsole"/>
-                                <Button x:Name="DiagnosticsExport" x:FieldModifier="internal" Content="导出日志…"
+                                <Button x:Name="DiagnosticsExport" x:FieldModifier="internal" Content="导出…"
                                         Style="{StaticResource SettingsGhostButtonStyle}" Click="ExportDiagnostics"
                                         AutomationProperties.AutomationId="DiagnosticsExport"/>
                                 <Button x:Name="DiagnosticsClear" x:FieldModifier="internal" Content="清空日志…"
@@ -529,6 +533,8 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="本地诊断日志（尾部）" FontSize="12" FontWeight="SemiBold"
                                    Foreground="{StaticResource Text3Brush}" VerticalAlignment="Center"/>
+                        <ToggleButton Grid.Column="1" x:Name="DiagnosticExpandLog" x:FieldModifier="internal"
+                                      AutomationProperties.AutomationId="DiagnosticExpandLog" Content="展开日志" Click="ToggleLog"/>
                         <Button Grid.Column="1" x:Name="StartDaemonButton" x:FieldModifier="internal" Content="启动本地服务"
                                 Style="{StaticResource SettingsPrimaryButtonStyle}" Click="StartDaemon"
                                 AutomationProperties.AutomationId="StartDaemon"

@@ -135,6 +135,11 @@ internal sealed partial class IndependentFilesPane
         Add(status);
         Add(FileRowCells(null));
         Add(rows, fills: true);
+        rows.SizeChanged += (_, _) =>
+        {
+            if (rows.ActualHeight > 0 && rows.SelectedItem is ListViewItem item)
+                rows.ScrollIntoView(item);
+        };
         endpoint.ItemsSource = new[] { active };
         endpoint.SelectedIndex = 0;
         address.Text = active.Endpoint.Title;

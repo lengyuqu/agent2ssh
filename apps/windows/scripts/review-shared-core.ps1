@@ -206,6 +206,7 @@ description = "use previous stdout"
     if (!$health -or !$health.ok) { throw 'isolated daemon did not become healthy' }
     Write-Host "daemon ready pid=$($health.pid) version=$($health.version) capabilities=$(@($health.capabilities).Count)"
     $token = (Get-Content -Raw -LiteralPath (Join-Path $cfg 'daemon.token')).Trim()
+    if ($health.config_dir.Replace('\\?\','') -ine $cfg) { throw 'Wrong fixture configuration' }
     $headers = @{ Authorization = "Bearer $token" }
     $applied = Invoke-RestMethod "$daemonBase/config/templates/apply" -Method Post -NoProxy -TimeoutSec 10 -Headers $headers `
         -ContentType 'application/json' -Body (@{ templateId = 'development' } | ConvertTo-Json)
@@ -234,19 +235,21 @@ description = "use previous stdout"
         $env:AGENT2SSH_LAYOUT_DIR = Join-Path $testRoot 'layout'
         $env:APPDATA = Join-Path $testRoot 'appdata'
         New-Item -ItemType Directory -Force -Path $env:AGENT2SSH_LAYOUT_DIR, $env:APPDATA | Out-Null
+        $sample = @{name='WUI shared sample';command='echo sample';params=@()} | ConvertTo-Json
+        $null = Invoke-RestMethod "$daemonBase/snippets" -Method Post -Headers $headers -NoProxy -MaximumRedirection 0 -TimeoutSec 10 -ContentType 'application/json' -Body $sample
         $appInfo = [Diagnostics.ProcessStartInfo]::new((Join-Path $pkg 'Agent2SSHNative.exe'))
         $appInfo.WorkingDirectory = $pkg
         $appInfo.UseShellExecute = $false
         $appProc = [Diagnostics.Process]::Start($appInfo)
         try {
-            $ready = Wait-Ctl $appProc 'PreviewStatus'
+            $ready = Wait-Ctl $appProc 'WorkspaceWelcomeTitle'
             $win = $ready.Window
             Invoke-Ctl $win 'ActivityTab'
             $null = Wait-Ctl $appProc 'ReviewTabs'
             Select-ActivityTab $win '任务'
             $jobs = Wait-Ctl $appProc 'JobsStatus'
             Write-Host "PASS UI Activity -> 任务 opened ($($jobs.Control.Current.Name))"
-            $taskList = Find-Ctl $win 'SharedTaskList'
+            $taskList = (Wait-Ctl $appProc 'SharedTaskList').Control
             if (!$taskList) { throw 'UI SharedTaskList missing' }
             $listCond = [System.Windows.Automation.PropertyCondition]::new(
                 [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -293,17 +296,21 @@ description = "use previous stdout"
                 throw 'UI tunnel save_current control missing'
             }
             Write-Host 'PASS UI 隧道 batch/save_current controls rendered'
-            Invoke-Ctl $win 'SettingsTab'
-            $snippetTab = (Wait-Ctl $appProc 'SettingsNav_snippets').Control
-            $snippetTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-            Start-Sleep -Milliseconds 500
-            $runControl = $null
-            for ($i = 0; $i -lt 60 -and !$runControl; $i++) { $runControl = Find-Ctl $win 'SnippetRunSelected'; if (!$runControl) { Start-Sleep -Milliseconds 200 } }
-            if (!$runControl) { throw 'UI SnippetRunSelected control missing' }
-            Write-Host 'PASS UI 命令片段 page exposes 参数执行 control'
-            Invoke-Ctl $win 'SettingsClose'
-            for ($i = 0; $i -lt 30 -and (Find-Ctl $win 'SettingsSearch'); $i++) { Start-Sleep -Milliseconds 150 }
-            if (Find-Ctl $win 'SettingsSearch') { throw 'UI settings overlay stayed open' }
+            . "$PSScriptRoot/review-settings-navigation.ps1"
+            Open-ReviewSettingsPage $win '命令片段' Page_snippets
+            $list = Wait-ReviewSettingsControl $win 'SnippetList'
+            $type = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [Windows.Automation.ControlType]::ListItem)
+            $first = $null
+            for ($i = 0; $i -lt 60 -and !$first; $i++) {
+                $first = $list.FindFirst([Windows.Automation.TreeScope]::Children, $type)
+                if (!$first) { Start-Sleep -Milliseconds 150 }
+            }
+            if (!$first) { throw 'No fixture snippet to select' }
+            $first.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            $null = Wait-ReviewSettingsControl $win 'SnippetRunSelected'
+            Write-Host 'PASS UI 命令片段 page exposes 参数执行 after selection'
+            Close-ReviewSettings $win
             $closedOk = $appProc.CloseMainWindow() -and $appProc.WaitForExit(10000) -and $appProc.ExitCode -eq 0
             if (!$closedOk) { throw "UI app did not close cleanly (exited=$($appProc.HasExited) code=$(try { $appProc.ExitCode } catch { '?' }))" }
             Write-Host "PASS UI native client UI probe closed cleanly$(if ($occupancyShown) { '; session occupancy verified' } else { '; occupancy selector note logged' })"
@@ -312,6 +319,7 @@ description = "use previous stdout"
     }
 }
 finally {
+    if ($start -and $env:AGENT2SSH_CONFIG_DIR -eq $cfg) {
     try {
         $stopOut = Join-Path $testRoot 'daemon-stop.out'
         $stopErr = Join-Path $testRoot 'daemon-stop.err'
@@ -319,6 +327,7 @@ finally {
             -RedirectStandardOutput $stopOut -RedirectStandardError $stopErr -PassThru -WindowStyle Hidden
         if (!$stop.WaitForExit(10000)) { try { $stop.Kill() } catch { } }
     } catch { }
+    }
     if (!$ExternalSshPort) { try { & docker.exe rm -f $container *> $null } catch { } }
     $resolved = [IO.Path]::GetFullPath($testRoot)
     $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())

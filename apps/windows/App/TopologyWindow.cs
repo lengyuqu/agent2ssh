@@ -99,6 +99,7 @@ internal sealed class TopologyWindow : Window
         kind.ItemsSource = new[] { "全部类型" }.Concat(Enum.GetValues<TopologyKind>().Select(TopologyModel.Title)).ToArray();
         state.ItemsSource = new[] { "全部状态" }.Concat(Enum.GetValues<TopologyState>().Select(TopologyModel.Title)).ToArray();
         state.MaxWidth = 160;
+        nodes.ItemTemplate = (DataTemplate)Application.Current.Resources["TopologyListTemplate"];
         kind.SelectedIndex = state.SelectedIndex = 0;
         var zoomIn = MakeButton("+", "TopologyZoomIn", "放大");
         var zoomOut = MakeButton("−", "TopologyZoomOut", "缩小");
@@ -143,6 +144,7 @@ internal sealed class TopologyWindow : Window
             {
                 AutomationProperties.SetAutomationId(e.ItemContainer, $"TopologyRow-{node.Id}");
                 AutomationProperties.SetName(e.ItemContainer, node.Display);
+                ToolTipService.SetToolTip(e.ItemContainer, node.Display);
             }
         };
         nodes.SelectionChanged += (_, _) =>
@@ -152,7 +154,7 @@ internal sealed class TopologyWindow : Window
         refreshButton.Click += async (_, _) => await Refresh(supersedeNavigation: true);
         zoomIn.Click += (_, _) => ZoomBy(1.25f);
         zoomOut.Click += (_, _) => ZoomBy(0.8f);
-        fit.Click += (_, _) => { followFit = true; Fit(); };
+        fit.Click += (_, _) => { followFit = true; Fit(explicitFit: true); };
         reset.Click += (_, _) =>
         {
             followFit = false;
@@ -191,12 +193,7 @@ internal sealed class TopologyWindow : Window
     private static Button MakeButton(string text, string id, string? name = null) =>
         Identified(new Button { Content = text, Padding = new Thickness(8, 5, 8, 5) }, id, name);
 
-    private static StackPanel Horizontal(params UIElement[] controls)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
-        foreach (var control in controls) row.Children.Add(control);
-        return row;
-    }
+    private static ActionRow Horizontal(params UIElement[] controls) => ActionRow.Create(controls);
 
     private static void AddRow(Grid grid, int row, FrameworkElement element)
     {
@@ -210,6 +207,9 @@ internal sealed class TopologyWindow : Window
         bool compact = width < 720;
         if (narrow == compact) return;
         narrow = compact;
+        kind.MinWidth = compact ? 104 : 116;
+        state.MinWidth = compact ? 126 : 150;
+        state.MaxWidth = compact ? 126 : 160;
         graphArea.ColumnDefinitions.Clear();
         graphArea.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(compact ? 158 : 230) });
         graphArea.ColumnDefinitions.Add(new ColumnDefinition());
@@ -346,6 +346,8 @@ internal sealed class TopologyWindow : Window
         nodes.SelectedItem = drawn.FirstOrDefault(node => node.Id == id);
         updatingNodes = false;
         PaintSelection();
+        if (id is { } key && graphButtons.TryGetValue(key, out var node))
+            node.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
     }
 
     private void PaintSelection()
@@ -539,11 +541,13 @@ internal sealed class TopologyWindow : Window
             Points = new PointCollection { d, new Point(tail, d.Y - 4), new Point(tail, d.Y + 4) } });
     }
 
-    private void Fit()
+    private void Fit(bool explicitFit = false)
     {
         if (viewport.ActualWidth <= 0 || viewport.ActualHeight <= 0) return;
         float factor = (float)Math.Clamp(Math.Min(viewport.ActualWidth / layout.Width,
             viewport.ActualHeight / layout.Height), viewport.MinZoomFactor, 1);
+        // A full overview is available via Fit. Keep the initial compact view legible.
+        if (narrow == true && !explicitFit) factor = Math.Max(.75f, factor);
         viewport.ChangeView(0, 0, factor, true);
     }
 

@@ -64,7 +64,12 @@
                              AutomationProperties.Name="Playbook 列表状态"/>
                 </Grid>
             </Border>
-            <ScrollViewer Grid.Column="1" x:Name="FormViewport" HorizontalContentAlignment="Stretch"
+            <Grid Grid.Column="1" RowSpacing="6">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+            <ScrollViewer x:Name="FormViewport" HorizontalContentAlignment="Stretch"
                           VerticalScrollBarVisibility="Auto" SizeChanged="FitPlaybookForm">
             <Grid x:Name="PlaybookForm" RowSpacing="8">
                 <Grid.RowDefinitions>
@@ -156,6 +161,11 @@
                                  AutomationProperties.AutomationId="PlaybookParams"
                                  TextChanged="PlaybookFieldChanged"
                                  AutomationProperties.Name="Playbook 参数"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+            </ScrollViewer>
+                <Border Grid.Row="1" Style="{StaticResource SettingsCardStyle}" Padding="12,6">
                         <Grid ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
@@ -172,10 +182,8 @@
                             <Button Grid.Column="3" x:Name="PlaybookRun" Content="运行" Style="{StaticResource PrimaryButtonStyle}" Click="RunPlaybook"
                                     IsEnabled="False" VerticalAlignment="Center" AutomationProperties.AutomationId="PlaybookRun"/>
                         </Grid>
-                    </StackPanel>
                 </Border>
             </Grid>
-            </ScrollViewer>
         </Grid>
         <Border Grid.Row="2" Background="{StaticResource SidebarBrush}" BorderThickness="0,1,0,0" BorderBrush="{StaticResource LineBrush}" Padding="14,8">
             <StackPanel Spacing="6">
@@ -184,12 +192,29 @@
                          AutomationProperties.AutomationId="PlaybookBindingStatus"
                          AutomationProperties.Name="Playbook 预览绑定状态"/>
                 <Border Style="{StaticResource SettingsMonoContainerStyle}" Padding="10,6">
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
                     <ScrollViewer MinHeight="48" MaxHeight="88" VerticalScrollBarVisibility="Auto">
                         <TextBox x:Name="PlaybookResult" FontFamily="Cascadia Mono" FontSize="{StaticResource CaptionTypeSize}" TextWrapping="Wrap"
                                  IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0" MinHeight="20"
                                  AcceptsReturn="True" AutomationProperties.AutomationId="PlaybookResult"
                                  AutomationProperties.Name="Playbook 结果"/>
                     </ScrollViewer>
+                        <Button Grid.Column="1" x:Name="YamlErrorDetails" Visibility="Collapsed"
+                                Content="错误详情" AutomationProperties.AutomationId="PlaybookYamlErrorDetails">
+                            <Button.Flyout>
+                                <Flyout>
+                                    <ScrollViewer MaxHeight="220" MaxWidth="480">
+                                        <TextBlock x:Name="YamlErrorText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                                   AutomationProperties.AutomationId="PlaybookYamlErrorText"/>
+                                    </ScrollViewer>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                    </Grid>
                 </Border>
             </StackPanel>
         </Border>

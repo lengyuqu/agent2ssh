@@ -561,7 +561,7 @@ public sealed partial class MainWindow
         foreach (var id in cards.Keys.Except(visible.Select(item => item.Id)).ToArray()) RemoveCard(id);
         PlaceCards(PendingCards, pending);
         PlaceCards(DecidedCards, decided);
-        UpdateApprovalFilter(allPending.Length, pending.Length);
+        UpdateApprovalFilter(allPending.Length, pending.Length, distinct.Length > allPending.Length);
         HighlightLocatedApproval();
         PaintApprovalKeyboardSelection();
     }
@@ -591,16 +591,17 @@ public sealed partial class MainWindow
             .Any(field => field?.Contains(term, StringComparison.OrdinalIgnoreCase) == true);
     }
 
-    private void UpdateApprovalFilter(int total, int shown)
+    private void UpdateApprovalFilter(int total, int shown, bool hasHistory = false)
     {
         if (ApprovalFilterSummary == null) return;
         bool filtered = ApprovalFilter.Text.Trim().Length > 0;
-        ReviewSidebarViewHost.ApprovalSearchRow.Visibility = total > 0 || ApprovalFilter.Text.Length > 0 ||
+        ReviewSidebarViewHost.ApprovalSearchRow.Visibility = hasHistory || total > 0 || ApprovalFilter.Text.Length > 0 ||
             ApprovalFilter.FocusState != FocusState.Unfocused ? Visibility.Visible : Visibility.Collapsed;
         RejectVisible.Visibility = ApprovalKeyboardList.Visibility = shown > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ApprovalFilterSummary.Text = !filtered ? "" : shown == 0
+        ApprovalFilterSummary.Text = !filtered || total == 0 ? "" : shown == 0
             ? $"筛选无匹配 · 仍有 {total} 项待审批"
             : $"显示 {shown} / {total} 项待审批";
+        ApprovalFilterSummary.Visibility = ApprovalFilterSummary.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         AutomationProperties.SetHelpText(ApprovalFilterSummary, ApprovalFilterSummary.Text);
         // The batch action applies to what the filter shows, never to the hidden remainder.
         RejectVisible.Content = shown == 0 ? "拒绝全部…" : $"拒绝全部（{shown}）…";

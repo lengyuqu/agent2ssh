@@ -42,7 +42,7 @@ public sealed partial class MainWindow
         return CurrentFileBinding(tab) is { } binding && task.Binding.Matches(binding);
     }
 
-    private async void ToggleFiles(object sender, RoutedEventArgs e)
+    internal async void ToggleFiles(object sender, RoutedEventArgs e)
     {
         if (currentPane is not { } pane || remotePage) return;
         if (pane.RegisteredTarget is { } registered)
@@ -68,15 +68,33 @@ public sealed partial class MainWindow
         if (!open) FocusTerminal();
     }
 
+    private void ShowTerminalSurface(bool show)
+    {
+        var visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (TerminalSurfaceHost.Visibility == visibility) return;
+        TerminalSurfaceHost.Visibility = visibility;
+        Input.IsEnabled = AcceptInput;
+        UpdateFocus();
+    }
+
     internal void SizeFilePanel()
     {
-        if (FilesPanel == null || FilesPanel.Visibility != Visibility.Visible) return;
+        if (FilesPanel == null) return;
+        if (FilesPanel.Visibility != Visibility.Visible)
+        {
+            ShowTerminalSurface(true);
+            return;
+        }
         // The stored ratio is the user's intent; a short window only compresses the
         // rendered height and never writes the compressed value back.
         double available = TerminalPage.ActualHeight;
         if (available <= 0) return;
-        FilesPanel.Height = FilePanelLayout.TerminalPanelHeight(available, ModePreferences.FileHeight,
-            TerminalFilesViewHost.Expanded);
+        bool exclusive = available < 310 && overlay.Region != LayoutRegion.Files;
+        TerminalFilesViewHost.SetExclusive(exclusive);
+        ShowTerminalSurface(!exclusive);
+        Grid.SetRow(FilesPanel, exclusive || overlay.Region == LayoutRegion.Files ? 0 : 1);
+        FilesPanel.Height = exclusive ? available : FilePanelLayout.TerminalPanelHeight(
+            available, ModePreferences.FileHeight, TerminalFilesViewHost.Expanded);
     }
 
     private void SyncFiles()
@@ -90,6 +108,7 @@ public sealed partial class MainWindow
         if (currentPane is not { IsLocal: true } tab || remotePage || !filesShown)
         {
             FilesPanel.Visibility = Visibility.Collapsed;
+            SizeFilePanel();
             TerminalFilesViewHost.ShowEndpoint(false, false);
             if (paintedFileTab != null)
             {

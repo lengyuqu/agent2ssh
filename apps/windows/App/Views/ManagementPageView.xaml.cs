@@ -15,6 +15,15 @@ public sealed partial class ManagementPageView : UserControl
 
     internal void Bind(MainWindow main) => owner = main;
 
+    private void ToggleLog(object sender, RoutedEventArgs args) => SetLogExpanded(DiagnosticExpandLog.IsChecked == true);
+
+    internal void SetLogExpanded(bool expanded)
+    {
+        DiagnosticExpandLog.IsChecked = expanded;
+        DiagnosticExpandLog.Content = expanded ? "还原概览" : "展开日志";
+        DiagnosticSummary.Visibility = expanded ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void LayoutShortcuts(object sender, SizeChangedEventArgs args)
     {
         var grid = (Grid)sender;

@@ -1,5 +1,6 @@
 <Application x:Class="Agent2SSHNative.App"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:local="using:Agent2SSHNative"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Application.Resources>
         <ResourceDictionary>
@@ -842,6 +843,11 @@
                 </Setter>
             </Style>
 
+            <DataTemplate x:Key="TopologyListTemplate">
+                <TextBlock Text="{Binding}" TextWrapping="Wrap" FontSize="12" Margin="0,3"
+                           Foreground="{StaticResource Text1Brush}"/>
+            </DataTemplate>
+
             <DataTemplate x:Key="RegisteredFileTemplate">
                 <Grid ColumnSpacing="8" HorizontalAlignment="Stretch">
                     <Grid.ColumnDefinitions>
@@ -855,7 +861,7 @@
                     <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                     <TextBlock Grid.Column="2" Text="{Binding Detail}" TextAlignment="Right" TextTrimming="CharacterEllipsis"
                                FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                    <TextBlock Grid.Column="3" Text="{Binding Modified}" ToolTipService.ToolTip="{Binding Modified}" TextAlignment="Right" TextTrimming="CharacterEllipsis"
+                    <TextBlock Grid.Column="3" local:FileTimestamp.Full="{Binding Modified}" TextAlignment="Right" TextTrimming="CharacterEllipsis"
                                FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
                 </Grid>
             </DataTemplate>

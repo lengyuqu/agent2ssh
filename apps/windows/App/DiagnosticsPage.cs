@@ -106,6 +106,9 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(DiagnosticsNotice, diagnosticsNotice);
         DiagnosticsNotice.Visibility = string.IsNullOrEmpty(diagnosticsNotice) ? Visibility.Collapsed : Visibility.Visible;
         bool ready = client != null;
+        StartDaemonButton.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        ManagementPageViewHost.DiagnosticExpandLog.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        if (!ready) ManagementPageViewHost.SetLogExpanded(false);
         DiagnosticsRefresh.IsEnabled = ready;
         DiagnosticsExport.IsEnabled = ready;
         DiagnosticsClear.IsEnabled = ready;

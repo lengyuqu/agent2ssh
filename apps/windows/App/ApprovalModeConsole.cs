@@ -67,6 +67,7 @@ public sealed partial class MainWindow
         if (ApprovalModeRow == null) return;
         bool capable = client?.Supports("approval.mode") == true;
         ApprovalModeRow.Visibility = capable ? Visibility.Visible : Visibility.Collapsed;
+        if (!capable) ApprovalModeWarning.Visibility = Visibility.Collapsed;
         if (capable)
         {
             paintingApprovalMode = true;

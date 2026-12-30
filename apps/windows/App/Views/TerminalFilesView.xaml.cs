@@ -59,6 +59,7 @@ public sealed partial class TerminalFilesView : UserControl
     {
         if (width <= 0) return;
         bool narrow = FilePanelLayout.TerminalSingleBrowser(width);
+        UpdatePreviewAction(width);
         if (narrow == singleBrowser) return;
         if (narrow && XamlRoot is { } root)
         {
@@ -90,12 +91,20 @@ public sealed partial class TerminalFilesView : UserControl
         hasPeer = shell && peer;
         if (!shell) LocalShellPeerBody.Content = LocalShellPeerPicker.Content = null;
         LocalShellPeerPicker.Visibility = shell && LocalShellPeerPicker.Content != null ? Visibility.Visible : Visibility.Collapsed;
-        FileLocalPreview.Visibility = FileLocalBack.Visibility = FileLocalTerminalDirectory.Visibility =
+        UpdatePreviewAction(ActualWidth);
+        FileLocalBack.Visibility = FileLocalTerminalDirectory.Visibility =
             FileLocalEdit.Visibility = FileLocalRefresh.Visibility = shell ? Visibility.Visible : Visibility.Collapsed;
         FileUpload.Visibility = FileDownload.Visibility = ParallelSettings.Visibility =
             SshOperations.Visibility = FileMergeUpload.Visibility = InsertRemotePath.Visibility =
                 shell ? Visibility.Collapsed : Visibility.Visible;
         ApplyBrowserLayout();
+    }
+
+    private void UpdatePreviewAction(double width)
+    {
+        bool inline = localShell && width >= 480;
+        FileLocalPreview.Visibility = inline ? Visibility.Visible : Visibility.Collapsed;
+        PreviewRemoteFile.Visibility = inline ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void ApplyBrowserLayout()
@@ -119,11 +128,11 @@ public sealed partial class TerminalFilesView : UserControl
 
     private void UpdateFileHeaderLayout()
     {
-        FileHeaderRow.Visibility = showFileToolbar || FileBrowserSwitch.Visibility == Visibility.Visible ||
+        FileHeaderRow.Visibility = exclusive || showFileToolbar || FileBrowserSwitch.Visibility == Visibility.Visible ||
             LocalShellPeerPicker.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         SharedFilesButton.Visibility = showFileToolbar && !localShell ? Visibility.Visible : Visibility.Collapsed;
-        FileExpand.Visibility = FileMore.Visibility =
-            showFileToolbar ? Visibility.Visible : Visibility.Collapsed;
+        FileExpand.Visibility = exclusive || showFileToolbar ? Visibility.Visible : Visibility.Collapsed;
+        FileMore.Visibility = showFileToolbar ? Visibility.Visible : Visibility.Collapsed;
         FileCollapsedTarget.Visibility = FileHeaderRow.Visibility == Visibility.Visible
             ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -174,8 +183,19 @@ public sealed partial class TerminalFilesView : UserControl
         ToolTipService.SetToolTip(caption, path);
     }
 
+    private bool exclusive;
+
+    internal void SetExclusive(bool value)
+    {
+        if (exclusive == value) return;
+        exclusive = value;
+        UpdateExpandButton();
+        UpdateFileHeaderLayout();
+    }
+
     private void ExpandFilesPanel(object sender, RoutedEventArgs e)
     {
+        if (exclusive) { owner?.ToggleFiles(sender, e); return; }
         Expanded = !Expanded;
         UpdateExpandButton();
         owner?.SizeFilePanel();
@@ -183,8 +203,8 @@ public sealed partial class TerminalFilesView : UserControl
 
     private void UpdateExpandButton()
     {
-        FileExpand.Content = Expanded ? "还原" : "放大";
-        AutomationProperties.SetName(FileExpand, Expanded ? "还原文件区" : "放大文件区");
+        FileExpand.Content = exclusive ? "返回终端" : Expanded ? "还原" : "放大";
+        AutomationProperties.SetName(FileExpand, exclusive ? "返回终端" : Expanded ? "还原文件区" : "放大文件区");
     }
 
     internal void Bind(MainWindow main) => owner = main;

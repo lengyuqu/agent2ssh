@@ -121,19 +121,47 @@ public sealed partial class SettingsSidebarView : UserControl
     }
 
     // Use the TextBox template part instead of overlaying a second clear button.
+    private Button? searchClear;
+
     private void SearchLoaded(object sender, RoutedEventArgs e)
     {
         SearchBox.ApplyTemplate();
         if (Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(SearchBox) == 0 ||
             Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(SearchBox, 0) is not FrameworkElement template ||
             template.FindName("DeleteButton") is not Button clear) return;
+        if (searchClear != null) searchClear.Click -= SearchClearClicked;
+        searchClear = clear;
+        clear.Click += SearchClearClicked;
+        SyncSearchClear();
         AutomationProperties.SetAutomationId(clear, "SettingsSearchClear");
         AutomationProperties.SetName(clear, "清除搜索");
         AutomationProperties.SetAccessibilityView(clear, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Content);
         ToolTipService.SetToolTip(clear, "清除搜索 (Esc)");
     }
 
-    private void SearchChanged(object sender, TextChangedEventArgs e) => UpdateSearch();
+    private void SearchClearClicked(object sender, RoutedEventArgs e)
+    {
+        // The native part may clear an unfocused box without restoring focus.
+        ClearSearch();
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (SearchBox.IsLoaded && SearchBox.Text.Length == 0) FocusSearch();
+        });
+    }
+
+    private void SyncSearchClear()
+    {
+        // The template's ButtonVisible overrides this local value while focused.
+        // When focus moves to a result, keep the same template part available.
+        if (searchClear != null)
+            searchClear.Visibility = SearchBox.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void SearchChanged(object sender, TextChangedEventArgs e)
+    {
+        SyncSearchClear();
+        UpdateSearch();
+    }
 
     private void UpdateSearch()
     {

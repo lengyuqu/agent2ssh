@@ -2,7 +2,18 @@
 # Exercise a separate unpackaged WinUI instance. Never use the personal daemon or layout.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$OutputDirectory,
-      [string]$Theme='dark', [int]$Width=1180, [int]$Height=770, [switch]$Extended, [switch]$Matrix, [switch]$Tools, [switch]$Empty, [switch]$SettingsPages, [switch]$Keyboard, [switch]$Geometry)
+      [string]$Theme='dark', [int]$Width=1180, [int]$Height=770, [switch]$Extended, [switch]$Matrix, [switch]$Tools, [switch]$Empty, [switch]$SettingsPages, [switch]$Keyboard, [switch]$Geometry,
+      [ValidateSet('History','Pending','Empty')][string]$ReviewState='History',
+      [switch]$ReviewOnly, [switch]$PreviewCheck, [ValidateSet('light','dracula','dark','app','system')][string]$PreviewPalette='light')
+if ($ReviewOnly) {
+    if ($Geometry -or $PreviewCheck -or $Extended -or $Tools -or $Matrix) {throw 'Run -ReviewOnly separately.'}
+    . "$PSScriptRoot/review-winui-geometry.ps1"
+}
+if ($PreviewCheck) {
+    if ($Geometry -or $Tools -or $Extended -or $Matrix) { throw 'Run -PreviewCheck separately with a clean local shell.' }
+    $Empty=$true
+    . "$PSScriptRoot/review-winui-geometry.ps1"
+}
 if($Geometry){
     if($Empty){throw 'Use a separate first-use run without -Geometry.'}
     $Tools=$Extended=$SettingsPages=$true
@@ -148,6 +159,25 @@ try {
         @{name=$alias;host='127.0.0.1';port=2200+$alias.Length;user='developer';tags=@('lab','linux')}
     }
     if($Empty){$hosts=@()}
+    if($PreviewCheck){
+        $PreviewPalette | Set-Content "$layout/terminal-palette.preference"
+        @('WinUI preview readability 0123456789','正文示例 中文文件预览测试','Agent2SSH local shell readme.md') |
+            Set-Content "$cfg\examples/readme.md" -Encoding utf8NoBOM
+    }
+    if($Geometry){
+        $hosts+=@{name='prod-gateway-region-A-node-07';host='127.0.0.1';port=2229;user='developer'}
+    }
+    if($Geometry -or $ReviewOnly){
+        if($ReviewState -ne 'Empty'){
+            # Synthetic records only. Seed before starting the isolated daemon. Never respond.
+            if([IO.Path]::GetFileName($cfg) -notlike 'Agent2SSH-WUI-*'){throw 'Not a temporary UI fixture'}
+            $decision=if($ReviewState -eq 'Pending'){'pending'}else{'rejected'}
+            'east','west' | ForEach-Object {
+                @{id=[Guid]::NewGuid().ToString();host="sample-$_";command="echo Review-$_";risk_level='medium';
+                  requested_at=[DateTime]::UtcNow.ToString('o');ttl_secs=1200;status=$decision}|ConvertTo-Json -Compress
+            } | Set-Content -LiteralPath "$cfg/approvals.jsonl" -Encoding utf8NoBOM
+        }
+    }
     if($Tools){
         $peer=[IO.Directory]::CreateDirectory("$cfg/peer").FullName
         $listener.Start()
@@ -195,7 +225,18 @@ try {
         $null=Wait-WuiElement HostList
     }
     Save-WuiFrame '01-workspace'
-    if($Geometry){Assert-WuiBounds $main OpenHost 28 90}
+    if($ReviewOnly){
+        Invoke-WuiButton ApprovalsTab
+        Test-WuiApprovalLayout $main
+        Save-WuiFrame 'review-state'
+        Invoke-WuiButton CloseReviewSidebar
+        return
+    }
+    if($PreviewCheck){ Test-WuiLocalPreview $main; return }
+    if($Geometry){
+        Assert-WuiBounds $main OpenHost 28 90
+        Test-WuiHostSelection $main
+    }
     if($Extended){
         if($Empty){Invoke-WuiButton WorkspaceAddHost}else{Invoke-WuiButton HostCreate;Invoke-WuiButton HostCreateItem}
         $null=Wait-WuiElement HostAliasInput
@@ -237,6 +278,7 @@ try {
         Save-WuiFrame '09-audit'
         Invoke-WuiButton TerminalTab
         Invoke-WuiButton ApprovalsTab
+        if($Geometry){Test-WuiApprovalLayout $main}
         Save-WuiFrame '10-review'
         Invoke-WuiButton CloseReviewSidebar
         Test-WuiChild '10-tunnels' @('TopMenuTools','MenuTunnels','TunnelCreateBatch')
@@ -308,7 +350,16 @@ try {
                     'snippets' {Assert-WuiBounds $settings SnippetStatus 12 300}
                     'recordings' {Assert-WuiBounds $settings RecordingStatus 12 300}
                     'about' {Test-WuiSettingsLayout $settings}
-                    'diagnostics' {Assert-WuiBounds $settings DiagnosticsClear 26 65}
+                    'diagnostics' {
+                        Assert-WuiBounds $settings DiagnosticsClear 26 65
+                        Assert-WuiBounds $settings DiagnosticsLog 56
+                        (Wait-WuiElement DiagnosticExpandLog $settings).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+                        Start-Sleep -Milliseconds 400
+                        Assert-WuiBounds $settings DiagnosticsLog 210
+                        Save-WuiFrame 'geometry-full-log' $settings
+                        (Wait-WuiElement DiagnosticExpandLog $settings).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()
+                        Start-Sleep -Milliseconds 400
+                    }
                 }
                 if($page -in 'snippets','recordings','about','diagnostics'){Save-WuiFrame "geometry-$page" $settings}
             }

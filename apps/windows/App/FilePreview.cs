@@ -192,8 +192,11 @@ public sealed partial class MainWindow
             editor.SetText(TextSetOptions.None, document?.Display ?? "");
             editor.Selection.SetRange(0, 0);
         });
-        RefreshPreviewColors();
         FilePreviewText.Visibility = document == null ? Visibility.Collapsed : Visibility.Visible;
+        RefreshPreviewColors();
+        // RichEdit can reapply its native theme after the first SetText/Visible pass.
+        // A plain document has no later syntax pass to repair the default ink.
+        if (document != null) QueuePreviewColors();
         FilePreviewFind.IsEnabled = FilePreviewWrap.IsEnabled = document != null;
     }
 
@@ -277,6 +280,7 @@ public sealed partial class MainWindow
             var system = systemContrast ? new Windows.UI.ViewManagement.UISettings() : null;
             var ink = system?.UIElementColor(Windows.UI.ViewManagement.UIElementType.WindowText) ?? previewColors.Text.ToWinColor();
             var paper = system?.UIElementColor(Windows.UI.ViewManagement.UIElementType.Window) ?? Renderer.TerminalBackground;
+            FilePreviewText.Foreground = new SolidColorBrush(ink);
             FilePreviewText.Background = new SolidColorBrush(paper);
             UpdatePreviewDocument(editor =>
             {

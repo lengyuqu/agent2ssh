@@ -15,9 +15,29 @@ public sealed partial class HostSidebarView : UserControl
 
     private void LayoutHostActions(object sender, SizeChangedEventArgs args)
     {
-        bool compact = args.NewSize.Width < 206;
-        ShellCaption.Text = compact ? "Shell" : "默认 Shell";
-        Search.PlaceholderText = compact ? "搜索主机…" : "搜索主机、分组或标签…";
+        bool narrow = args.NewSize.Width < 231;
+        bool low = args.NewSize.Height < 465;
+        bool compact = narrow && !low;
+        ShellCaption.Text = narrow ? "Shell" : "默认 Shell";
+        Search.PlaceholderText = narrow ? "搜索主机…" : "搜索主机、分组或标签…";
+        HostBody.RowSpacing = low ? 3 : 8;
+        HostBody.Padding = new Thickness(12, low ? 3 : 10, 12, low ? 3 : 10);
+        HostSelectionAddress.Visibility = low ? Visibility.Collapsed : Visibility.Visible;
+        HostSelectionAlias.MaxLines = low ? 1 : 0;
+        HostSelectionAlias.TextTrimming = TextTrimming.CharacterEllipsis;
+        RenderSelection();
+        SelectionScroll.MaxHeight = low ? 24 : 92;
+        HostSelectionDetail.Padding = low ? new Thickness(6, 1, 4, 1) : new Thickness(10, 8, 10, 8);
+        if (low && narrow)
+        {
+            OpenHostNewTab.Content = new FontIcon { Glyph = "\uE710", FontSize = 13 };
+            OpenHostSplit.Content = new FontIcon { Glyph = "\uE8A9", FontSize = 13 };
+        }
+        else
+        {
+            OpenHostNewTab.Content = "新标签";
+            OpenHostSplit.Content = "分屏 ▾";
+        }
         Grid.SetColumnSpan(OpenHost, compact ? 3 : 1);
         Grid.SetColumn(OpenHostNewTab, compact ? 0 : 1);
         Grid.SetColumnSpan(OpenHostNewTab, compact ? 2 : 1);
@@ -37,6 +57,20 @@ public sealed partial class HostSidebarView : UserControl
     private void DoubleOpen(object sender, DoubleTappedRoutedEventArgs e) => owner?.DoubleOpen(sender, e);
     private void EditHost(object sender, RoutedEventArgs e) => owner?.EditHost(sender, e);
     private void FilterHosts(object sender, TextChangedEventArgs e) => owner?.FilterHosts(sender, e);
+    internal void SetSelectedAlias(string name)
+    {
+        HostSelectionAlias.Tag = name;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(HostSelectionAlias, name);
+        RenderSelection();
+    }
+
+    private void RenderSelection()
+    {
+        string name = HostSelectionAlias.Tag as string ?? "";
+        HostSelectionAlias.Text = HostSelectionAlias.MaxLines == 1
+            ? FitLabel(HostSelectionAlias, name, ActualWidth - 78) : name;
+    }
+
     private static void RenderHostAlias(Grid row)
     {
         if (row.DataContext is not MainWindow.Item item || row.Children.Count == 0 ||
@@ -44,6 +78,11 @@ public sealed partial class HostSidebarView : UserControl
         // The label's own width can shrink after assigning trimmed text. Measure
         // against the stretched row so a fitting name stays whole and grows back.
         double width = Math.Max(0, row.ActualWidth - row.Padding.Left - row.Padding.Right - label.Margin.Left);
+        label.Text = FitLabel(label, item.Name, width);
+    }
+
+    private static string FitLabel(TextBlock label, string name, double width)
+    {
         var measure = new TextBlock
         {
             FontFamily = label.FontFamily,
@@ -51,7 +90,7 @@ public sealed partial class HostSidebarView : UserControl
             FontWeight = label.FontWeight,
             Language = label.Language
         };
-        label.Text = HostAliasDisplay.Fit(item.Name, width, text =>
+        return HostAliasDisplay.Fit(name, width, text =>
         {
             measure.Text = text;
             measure.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));

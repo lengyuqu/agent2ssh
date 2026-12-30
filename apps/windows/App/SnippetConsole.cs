@@ -182,8 +182,13 @@ public sealed partial class MainWindow
         SnippetInsertHint.Visibility = SnippetInsertSelected.Visibility = SnippetDetails.Visibility =
             chosen == null ? Visibility.Collapsed : Visibility.Visible;
         SnippetDetails.Text = chosen == null ? "" : chosen.Command;
+        var empty = ManagementPageViewHost.SnippetEmpty;
+        empty.Visibility = ready && !snippetsUnavailable && visible.Length == 0 && snippetNotice == null
+            ? Visibility.Visible : Visibility.Collapsed;
+        empty.Text = snippets.Length == 0 ? "新建一个常用命令，例如查看磁盘用量 df -h。" : "没有匹配的片段，请修改或清空搜索条件。";
         SnippetStatus.Text = snippetNotice ?? (snippetsUnavailable ? "当前 daemon 没有命令片段接口" :
             snippets.Length == 0 ? "暂无片段。点击“新建”保存常用命令。" :
+            chosen == null && visible.Length > 0 ? $"本机 · {visible.Length} 条片段，选择后可预览和执行。" :
             query.Length == 0 ? $"{snippets.Length} 条片段" : $"{visible.Length} / {snippets.Length} 条匹配");
         SnippetInsertHint.Text = currentPane is { IsLocal: true, Session.Writable: true } pane
             ? $"插入到「{pane.Label}」的当前窗格，不会自动回车。"

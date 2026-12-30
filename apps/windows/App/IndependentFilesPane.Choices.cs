@@ -121,17 +121,8 @@ internal sealed partial class IndependentFilesPane
                 VerticalAlignment = VerticalAlignment.Center,
                 TextAlignment = index == 0 ? TextAlignment.Left : TextAlignment.Right
             };
-            if (!header)
-            {
-                ToolTipService.SetToolTip(label, text);
-                if (index == 2 && text.Length == 16)
-                {
-                    // Preserve the full timestamp for assistive technology and the hover tip.
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(label, text);
-                    label.SizeChanged += (_, args) =>
-                        label.Text = args.NewSize.Width < 76 ? text[5..10] : args.NewSize.Width < 112 ? text[5..] : text;
-                }
-            }
+            if (!header && index == 2) FileTimestamp.SetFull(label, text);
+            else if (!header) ToolTipService.SetToolTip(label, text);
             Grid.SetColumn(label, index);
             cells.Children.Add(label);
         }

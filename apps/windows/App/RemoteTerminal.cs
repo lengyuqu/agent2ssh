@@ -21,7 +21,7 @@ public sealed partial class MainWindow
     private DateTimeOffset nextRediscoverAt;
     private Inventory? inventory;
     private bool remotePage;
-    private bool AcceptInput => !remotePage && (remote?.Writable ?? (currentPane == null && offlineDemoOpen));
+    private bool AcceptInput => !remotePage && TerminalSurfaceHost?.Visibility != Visibility.Collapsed && (remote?.Writable ?? (currentPane == null && offlineDemoOpen));
 
     private void Page(FrameworkElement page)
     {
@@ -251,8 +251,10 @@ public sealed partial class MainWindow
         OpenHost.Content = current ? "返回终端" : "连接";
         var detail = HostSidebarViewHost;
         detail.HostSelectionDetail.Visibility = !batchMode && selected != null ? Visibility.Visible : Visibility.Collapsed;
-        detail.HostSelectionAlias.Text = selected?.Host.Name ?? "";
+        detail.SetSelectedAlias(selected?.Host.Name ?? "");
         detail.HostSelectionAddress.Text = selected?.Host.Address ?? "";
+        ToolTipService.SetToolTip(detail.HostSelectionDetail, selected == null ? null :
+            $"{selected.Host.Name}\n{selected.Host.Address}");
         detail.HostEditSelected.IsEnabled = !managementBusy && Supports("hosts.write") && selected != null;
         // A collected batch disables the single-host actions so a click cannot open a host
         // the user is about to delete.

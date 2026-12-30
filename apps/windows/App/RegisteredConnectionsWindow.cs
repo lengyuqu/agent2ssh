@@ -80,7 +80,12 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         sort.ItemsSource = Enum.GetValues<HostSortOrder>().Select(order => order.Title()).ToArray();
         sort.SelectedIndex = 0;
 
-        AddRow(UiTheme.SourceBar(services, refreshServices));
+        var sourceBar = UiTheme.SourceBar(services, refreshServices);
+        var header = new StackPanel { Spacing = 4 };
+        header.Children.Add(sourceBar);
+        AutomationProperties.SetName(services, "登记服务");
+        AutomationProperties.SetName(search, "搜索主机");
+        AutomationProperties.SetName(sort, "排序");
         var searchRow = new Grid { ColumnSpacing = 8, RowSpacing = 6 };
         searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -89,29 +94,52 @@ internal sealed partial class RegisteredConnectionsWindow : Window
         searchRow.Children.Add(search);
         Grid.SetColumn(sort, 1);
         searchRow.Children.Add(sort);
-        AddRow(searchRow);
-        AddRow(Bar(filter, display, clearFilters, refresh));
-        AddRow(Bar(restoreDirectory, returnOrigin));
-        AddRow(matchCount);
-        AddRow(status);
-        AddRow(result);
+        header.Children.Add(searchRow);
+        header.Children.Add(Bar(filter, display, clearFilters, refresh, restoreDirectory, returnOrigin));
+        var info = new Grid { ColumnSpacing = 8 };
+        info.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        info.ColumnDefinitions.Add(new());
+        info.Children.Add(matchCount);
+        Grid.SetColumn(status, 1);
+        info.Children.Add(status);
+        header.Children.Add(info);
+        header.Children.Add(result);
+        AddRow(header);
         AddRow(hosts, fill: true);
-        AddRow(detail);
-        AddRow(Bar(terminal, files));
-        AddRow(terminalNotice);
-        AddRow(Bar(connect, disconnect, reconnect, review, close));
-        hosts.MinHeight = 110;
-        root.Height = 525;
+        var footer = new StackPanel { Spacing = 4 };
+        footer.Children.Add(detail);
+        footer.Children.Add(terminalNotice);
+        footer.Children.Add(Bar(terminal, files, connect, disconnect, reconnect, review, close));
+        AddRow(footer);
+        foreach (var text in new[] { status, detail, terminalNotice, result })
+            UiTheme.CompactInfo(text, text == result ? 2 : 1);
+
         var viewport = new ScrollViewer { Content = root, HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        void Fit()
+        {
+            // Bound the list in both layouts. Only scroll the form for wrapping toolbars
+            // and outstanding write notices that no longer fit above/below a full row.
+            root.Height = Math.Max(viewport.ActualHeight, header.ActualHeight + footer.ActualHeight +
+                root.Padding.Top + root.Padding.Bottom + root.RowSpacing * 2 + 104);
+        }
+        header.SizeChanged += (_, _) => Fit();
+        footer.SizeChanged += (_, _) => Fit();
         viewport.SizeChanged += (_, args) =>
         {
+            bool tight = args.NewSize.Height < 550;
+            root.Padding = new Thickness(tight ? 9 : 16);
+            root.RowSpacing = tight ? 5 : 10;
+            sourceBar.Padding = tight ? new Thickness(8, 4, 8, 4) : new Thickness(12, 9, 12, 11);
+            services.Header = tight ? null : "登记服务";
+            search.Header = tight ? null : "搜索";
+            sort.Header = tight ? null : "排序";
             bool stackSearch = args.NewSize.Width < 350;
             Grid.SetColumn(sort, stackSearch ? 0 : 1);
             Grid.SetRow(sort, stackSearch ? 1 : 0);
             searchRow.ColumnSpacing = stackSearch ? 0 : 8;
             searchRow.RowSpacing = stackSearch ? 6 : 0;
-            root.Height = Math.Max(args.NewSize.Width < 430 ? 610 : 525, args.NewSize.Height);
+            Fit();
         };
         Content = viewport;
         UiTheme.ApplyWindowChrome(this);

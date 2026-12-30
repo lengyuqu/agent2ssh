@@ -734,17 +734,20 @@ function Test-P2Surfaces {
     Assert-Fixture
     # PW08: the approval sidebar gained a filter row and a batch reject.
     Invoke-Button ApprovalsTab
-    Wait-Review { $null -ne (Get-Control ApprovalFilter) } 'PW08: approval filter row'
-    # The posture load repaints the sidebar once it returns; wait for the filter to settle so the
-    # element read a moment ago is still the one on screen.
-    Wait-Ui 1200
-    Wait-Review { $null -ne (Get-Control ApprovalFilter) } 'PW08: approval filter row after settle'
-    P1-SetText $window 'ApprovalFilter' 'no-such-host'
+    Wait-Review { Get-Control ApprovalHistoryScope } 'PW08: history scope'
     Wait-Ui 500
-    $summary = (P1-Control $window 'ApprovalFilterSummary').Current.HelpText
-    Write-Host "PW08 filter summary: [$summary]"
-    P1-SetText $window 'ApprovalFilter' ''
-    Wait-Ui 300
+    if (Get-Control ApprovalFilter) {
+        P1-SetText $window 'ApprovalFilter' 'no-such-host'
+        Wait-Ui 500
+        Assert-View ((P1-Control $window 'ApprovalFilter').GetCurrentPattern(
+            [System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'no-such-host') 'Filter cannot be edited'
+        Assert-View (!(Get-Control RejectVisible)) 'Reject all must not target filtered-out requests'
+        P1-SetText $window 'ApprovalFilter' ''
+        Wait-Ui 300
+    } else {
+        Assert-View ((Get-Label ApprovalHistoryScope) -like '*0 / 0*' -and
+            (Get-Label ApprovalHeading) -like '*暂无待审批*' -and !(Get-Control RejectVisible)) 'Filter missing with review data'
+    }
     P1-Snapshot '07-approval-filter'
 
     # The rail resumes the last activity section, which can be Tunnels here.

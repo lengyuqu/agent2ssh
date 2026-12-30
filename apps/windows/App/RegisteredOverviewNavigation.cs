@@ -22,7 +22,7 @@ public sealed partial class MainWindow
 
     internal void OpenRegisteredTunnels()
     {
-        if (MayOpenServiceTools) TunnelWorkspace().Activate();
+        if (MayOpenServiceTools) TunnelWorkspace().OpenDirect();
     }
 
     private static bool ReturnTo(Window? origin, Func<bool> current)

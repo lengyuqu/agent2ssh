@@ -462,7 +462,8 @@ public sealed partial class ExecutionWindow : Window
         // Keep the title, mode picker, command, status, and at least two lines of output
         // outside the options scroller. Only the form scrolls when advanced input grows.
         double limit = Math.Max(54, Root.ActualHeight - 400);
-        SingleOptionsViewport.MaxHeight = BatchOptionsViewport.MaxHeight = limit;
+        SingleOptionsViewport.MaxHeight = limit + 16;
+        BatchOptionsViewport.MaxHeight = limit + 52;
         PingOptionsViewport.MaxHeight = Math.Max(90, Root.ActualHeight - 275);
     }
 
@@ -513,8 +514,10 @@ public sealed partial class ExecutionWindow : Window
         if (running == null && !ping && boundRoutes && !client.Supports("exec.tasks.bound_routes") &&
             (batch ? multiTasks : !local && tasks) && string.IsNullOrEmpty(ResultStatus.Text))
             ResultStatus.Text = "当前 daemon 不支持绑定后台任务目标，请升级 daemon；前台执行仍可用。";
-        BackgroundSingleButton.Visibility = tasks ? Visibility.Visible : Visibility.Collapsed;
-        BackgroundBatchButton.Visibility = multiTasks ? Visibility.Visible : Visibility.Collapsed;
+        RunSingleButton.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
+        RunBatchButton.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
+        BackgroundSingleButton.Visibility = !batch && tasks ? Visibility.Visible : Visibility.Collapsed;
+        BackgroundBatchButton.Visibility = batch && multiTasks ? Visibility.Visible : Visibility.Collapsed;
         ToolTipService.SetToolTip(BackgroundSingleButton, client.Supports("exec.tasks.bound_routes")
             ? "由 daemon 托管；在活动 → 任务查看结果。" : "请升级 daemon 以绑定后台任务目标。");
         ToolTipService.SetToolTip(BackgroundBatchButton, client.Supports("exec.tasks.bound_routes")
