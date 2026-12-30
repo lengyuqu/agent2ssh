@@ -13134,6 +13134,8 @@ paths:
         An unavailable command falls back to SFTP. A valid unequal digest
         rejects publication and preserves the staged file.
         Wait for status succeeded before using the destination, even at bytes == total.
+        Successful transfers report phase completed in status and list responses.
+        For single-file transfers the completed phase counters reflect bytes and total.
         With intact metadata and an unchanged source and destination, a full
         staged file can resume verification without copying the content again.
       parameters:

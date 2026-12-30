@@ -40,10 +40,12 @@ use agent2ssh::{
     SftpUploadRequest, TeamConfigExport,
 };
 use anyhow::Result;
+use ipnet::IpNet;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
+use std::net::IpAddr;
 
 #[path = "agent2ssh_mcp/auth.rs"]
 mod agent2ssh_mcp_auth;
@@ -325,6 +327,118 @@ fn mcp_host_tags(host: &str) -> Vec<String> {
         .find(|h| h.name == host)
         .map(|h| h.tags)
         .unwrap_or_default()
+}
+
+/// Both inventory tools select rows before formatting either MCP representation.
+struct HostListFilter<'a> {
+    host: Option<&'a str>,
+    ip: Option<IpNet>,
+    group: Option<&'a str>,
+    keyword: Option<String>,
+    group_names: HashMap<String, String>,
+}
+
+impl<'a> HostListFilter<'a> {
+    // Inventory filters operate on configured literals only. Never resolve
+    // hostnames or contact an SSH endpoint during discovery.
+    fn address(value: &str) -> Option<IpAddr> {
+        let value = value.trim();
+        if let Some(inner) = value.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return inner.parse().ok().map(IpAddr::V6);
+        }
+        value.parse().ok()
+    }
+
+    fn network(value: &str) -> Result<IpNet, McpError> {
+        let invalid = || {
+            McpError::invalid_args("ip must be an IPv4 or IPv6 address or CIDR, e.g. 192.0.2.10, 192.0.2.0/24 or 2001:db8::/64")
+        };
+        let value = value.trim();
+        let Some((address, prefix)) = value.split_once('/') else {
+            return Self::address(value).map(IpNet::from).ok_or_else(invalid);
+        };
+        if address.trim() != address || !prefix.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid());
+        }
+        let address = Self::address(address).ok_or_else(invalid)?;
+        IpNet::new(address, prefix.parse().map_err(|_| invalid())?).map_err(|_| invalid())
+    }
+
+    fn parse(args: &'a Value) -> Result<Self, McpError> {
+        let args = args.as_object().ok_or_else(|| {
+            McpError::invalid_args(
+                "Pass arguments as a JSON object with optional host, ip, group and keyword fields",
+            )
+        })?;
+        let field = |key: &str| {
+            args.get(key)
+                .map(|value| {
+                    value
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| {
+                            McpError::invalid_args(format!("{key} must be a non-empty string"))
+                        })
+                })
+                .transpose()
+        };
+        Ok(Self {
+            host: field("host")?,
+            ip: field("ip")?.map(Self::network).transpose()?,
+            group: field("group")?,
+            keyword: field("keyword")?.map(|s| s.trim().to_lowercase()),
+            group_names: HashMap::new(),
+        })
+    }
+
+    fn needs_profile(&self) -> bool {
+        self.ip.is_some() || self.group.is_some() || self.keyword.is_some()
+    }
+
+    fn local_hosts(&mut self) -> Result<Vec<HostProfile>, McpError> {
+        let config = agent2ssh::store::load_config().map_err(McpError::from)?;
+        self.group_names = config.groups.into_iter().map(|g| (g.id, g.name)).collect();
+        Ok(config.hosts)
+    }
+
+    fn matches(&self, alias: &str, profile: Option<&HostProfile>) -> bool {
+        let group_name = profile
+            .and_then(|p| self.group_names.get(&p.group))
+            .map(String::as_str);
+        if self.host.is_some_and(|name| alias != name)
+            || self.ip.is_some_and(|net| {
+                profile
+                    .and_then(|p| Self::address(&p.host))
+                    .is_none_or(|address| !net.contains(&address))
+            })
+            || self.group.is_some_and(|group| {
+                profile.is_none_or(|p| p.group != group && group_name != Some(group))
+            })
+        {
+            return false;
+        }
+        let Some(keyword) = &self.keyword else {
+            return true;
+        };
+        // Explicit fields only. Never match credentials, key paths or init commands.
+        let contains = |s: &str| s.to_lowercase().contains(keyword);
+        contains(alias)
+            || profile.is_some_and(|p| {
+                [
+                    Some(p.host.as_str()),
+                    Some(p.group.as_str()),
+                    group_name,
+                    p.user.as_deref(),
+                    p.env.as_deref(),
+                    p.role.as_deref(),
+                    p.owner.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(contains)
+                    || p.tags.iter().any(|tag| contains(tag))
+            })
+    }
 }
 
 fn local_daemon_client() -> std::result::Result<Option<(reqwest::Client, String, String)>, McpError>
@@ -1664,6 +1778,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             serde_json::to_value(import_ssh_config_core(path).map_err(McpError::from)?)?
         }
         McpTool::SshListHosts => {
+            let mut filter = HostListFilter::parse(&args)?;
             let hosts = if let Some(alias) = args["daemon_alias"]
                 .as_str()
                 .filter(|alias| *alias != "localhost")
@@ -1686,12 +1801,12 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     })
                     .collect::<Vec<_>>()
             } else {
-                list_hosts_core().map_err(McpError::from)?
+                filter.local_hosts()?
             };
             serde_json::to_value(
                 hosts
                     .into_iter()
-                    .filter(|row| args["host"].as_str().is_none_or(|name| row.name == name))
+                    .filter(|row| filter.matches(&row.name, Some(row)))
                     .map(HostProfile::redacted_for_transport)
                     .collect::<Vec<_>>(),
             )?
@@ -3066,6 +3181,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             }
         }
         McpTool::SshConnectionStatus => {
+            let mut filter = HostListFilter::parse(&args)?;
             // The daemon's connections are the ones an exec will use, so they are
             // the ones worth reporting when it is running.
             let mut statuses = match daemon_request::<Value>(
@@ -3079,11 +3195,23 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 DaemonAttempt::Handled(statuses) => statuses,
                 DaemonAttempt::Fallback => serde_json::to_value(list_active_connections().await)?,
             };
-            if let Some(name) = args["host"].as_str() {
+            if filter.host.is_some() || filter.needs_profile() {
+                // Connection rows only carry the alias. Join metadata only when
+                // needed, retaining the daemon's visibility, order and live state.
+                let mut profiles = HashMap::new();
+                if filter.needs_profile() {
+                    for profile in filter.local_hosts()? {
+                        profiles.insert(profile.name.clone(), profile.redacted_for_transport());
+                    }
+                }
                 statuses
                     .as_array_mut()
                     .ok_or_else(|| McpError::internal("invalid daemon connection status list"))?
-                    .retain(|row| row["host"].as_str() == Some(name));
+                    .retain(|row| {
+                        row["host"]
+                            .as_str()
+                            .is_some_and(|alias| filter.matches(alias, profiles.get(alias)))
+                    });
             }
             statuses
         }

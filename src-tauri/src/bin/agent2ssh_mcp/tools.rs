@@ -151,15 +151,6 @@ pub(super) fn resolve_tool_call(name: &str, mut args: Value) -> Result<ToolCall,
         .ok_or_else(|| McpError::unknown_tool(name))?;
     validate_required_args(definition, &args)?;
     let tool = tool_kind(name).ok_or_else(|| McpError::unknown_tool(name))?;
-    if matches!(tool, McpTool::SshListHosts | McpTool::SshConnectionStatus)
-        && args
-            .get("host")
-            .is_some_and(|host| host.as_str().is_none_or(|v| v.trim().is_empty()))
-    {
-        return Err(McpError::invalid_args(
-            "host must be a non-empty SSH host alias",
-        ));
-    }
     if tool == McpTool::SshSftpChmod {
         // The dedicated tool uses familiar octal notation. The shared file
         // operation and daemon use the numeric permission bits.
@@ -305,14 +296,19 @@ fn validate_required_args(definition: &Value, args: &Value) -> Result<(), McpErr
 }
 
 pub(super) fn tool_definitions() -> Vec<Value> {
+    let host_filters = json!({
+        "host": {"type":"string","minLength":1,"description":"Exact, case-sensitive SSH alias."},
+        "ip": {"type":"string","minLength":1,"description":"Exact IPv4 or IPv6 address, or CIDR such as 192.0.2.0/24 or 2001:db8::/64. Matches all configured aliases for the address, without DNS lookups."},
+        "group": {"type":"string","minLength":1,"description":"Exact, case-sensitive group ID or local display name."},
+        "keyword": {"type":"string","minLength":1,"description":"Case-insensitive substring of alias, address, user, group, tags, environment, role or owner."}
+    });
+    let mut inventory_filters = host_filters.clone();
+    inventory_filters["daemon_alias"] = json!({"type":"string","description":"Configured daemon alias. Omit for the local host registry."});
     json!([
                 {
                     "name": "ssh_list_hosts",
-                    "description": "List configured SSH profiles, optionally filtered by exact host alias. With daemon_alias, only hosts visible to the remote bearer and scope are returned.",
-                    "inputSchema": { "type": "object", "properties": {
-                        "host": {"type":"string","minLength":1,"description":"Exact, case-sensitive host alias. Omit for all visible hosts. No match returns an empty list."},
-                        "daemon_alias":{"type":"string","description":"Configured daemon alias; omit for the local host registry."}
-                    } }
+                    "description": "List visible SSH profiles. Combine host, ip, group and keyword to narrow results. No match returns an empty list. With daemon_alias, use the remote group ID. Remote scope still applies.",
+                    "inputSchema": { "type": "object", "properties": inventory_filters }
                 },
                 {
                     "name": "ssh_list_daemons",
@@ -374,7 +370,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     }}
                 },
                 {
-                    "name": "ssh_transfer","description":"Start, list, pause, resume or inspect verified daemon transfers. Poll status until succeeded. Check verification_method: remote_sha256 hashes on the SSH host, sftp_readback reports progress in phase_bytes/phase_total. Resume with the same transfer_id, even after all bytes were staged.",
+                    "name": "ssh_transfer","description":"Start, list, pause, resume or inspect verified daemon transfers. Success reports status=succeeded and phase=completed. Check verification_method: remote_sha256 hashes on the SSH host, sftp_readback reports progress in phase_bytes/phase_total. Resume with the same transfer_id, even after all bytes were staged.",
                     "inputSchema":{"type":"object","required":["action"],"properties":{
                         "action":{"type":"string","enum":["start","list","status","pause","resume"]},
                         "host":{"type":"string"},"operation":{"type":"string","enum":["upload","download"]},
@@ -691,8 +687,9 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_sftp_upload",
-                    "description": "Upload a local file to a remote host via embedded SFTP. For large files or slow links use managed=true, omit timeout_secs and poll ssh_transfer with the returned transfer_id until succeeded.",
+                    "description": "managed=true and timeout_secs are mutually exclusive. Upload via SFTP. For large files or slow links set managed=true, omit timeout_secs and poll ssh_transfer with the returned transfer_id until succeeded.",
                     "inputSchema": {
+                        "description": "When managed=true, omit timeout_secs. The two options are mutually exclusive.",
                         "type": "object",
                         "required": ["host", "local_path", "remote_path"],
                         "not": { "required": ["managed", "timeout_secs"], "properties": { "managed": { "const": true } } },
@@ -939,10 +936,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_connection_status",
-                    "description": "List configured hosts, explicitly retained connections and automatic daemon reuse. Pass host for just one alias.",
-                    "inputSchema": { "type": "object", "properties": {
-                        "host": {"type":"string","minLength":1,"description":"Exact, case-sensitive host alias. Omit for all hosts. No match returns an empty list."}
-                    } }
+                    "description": "List configured hosts, retained connections and automatic reuse. Combine host, ip, group and keyword to narrow results. No match returns an empty list.",
+                    "inputSchema": { "type": "object", "properties": host_filters }
                 },
                 {
                     "name": "ssh_connect",

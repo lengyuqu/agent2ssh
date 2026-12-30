@@ -1576,9 +1576,26 @@ async fn mcp_lists_core_tools_by_default_and_hidden_ones_still_run() {
     );
     assert!(tool("ssh_exec").unwrap().get("annotations").is_none());
     for name in ["ssh_list_hosts", "ssh_connection_status"] {
-        assert_eq!(
-            tool(name).unwrap()["inputSchema"]["properties"]["host"]["type"],
-            "string"
+        for field in ["host", "ip", "group", "keyword"] {
+            assert_eq!(
+                tool(name).unwrap()["inputSchema"]["properties"][field]["type"],
+                "string"
+            );
+        }
+        let ip = tool(name).unwrap()["inputSchema"]["properties"]["ip"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(ip.contains("IPv4") && ip.contains("IPv6") && ip.contains("CIDR"));
+    }
+    for description in [
+        &tool("ssh_sftp_upload").unwrap()["description"],
+        &tool("ssh_sftp_upload").unwrap()["inputSchema"]["description"],
+    ] {
+        let text = description.as_str().unwrap();
+        assert!(
+            text.contains("managed=true")
+                && text.contains("timeout_secs")
+                && text.contains("mutually exclusive")
         );
     }
     for name in ["ssh_sftp_upload", "ssh_sftp_download"] {

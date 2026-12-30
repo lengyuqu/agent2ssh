@@ -1865,19 +1865,22 @@ fn batch3_value(response: Value) -> Value {
 }
 
 #[test]
-fn list_tools_filter_exact_alias_before_formatting_with_and_without_daemon() {
+fn list_tools_filter_before_formatting_with_and_without_daemon() {
     let mut daemon = TestDaemon::start("list-aliased");
     let hosts = (0..65)
         .map(|i| {
             json!({
                 "name":if i==64 {"fenxiao".to_string()} else {format!("fenxiao-{i}")},
-                "host":"127.0.0.1", "user":"alice", "port":22
+                "host":format!("192.0.2.{}", i+1), "user":"alice", "port":22,
+                "group":if i >= 63 {"east"} else {"east-backup"},
+                "tags":if i == 64 {vec!["BlueDB"]} else {vec![]},
+                "init_command":"private-marker"
             })
         })
         .collect::<Vec<_>>();
     std::fs::write(
         daemon.dir.join("hosts.json"),
-        serde_json::to_vec(&json!({"schema_version":1,"hosts":hosts})).unwrap(),
+        serde_json::to_vec(&json!({"schema_version":1,"hosts":hosts,"groups":[{"id":"east","name":"华东"},{"id":"east-backup","name":"华东备份"}]})).unwrap(),
     )
     .unwrap();
     for online in [true, false] {
@@ -1899,6 +1902,35 @@ fn list_tools_filter_exact_alias_before_formatting_with_and_without_daemon() {
             assert_eq!(rows[0][field], "fenxiao");
             mcp.call(2, tool, json!({"host":"Fenxiao"}));
             assert_eq!(batch3_value(mcp.next_response())["result"], json!([]));
+            for (args, expected) in [
+                (json!({"group":"华东"}), vec!["fenxiao-63", "fenxiao"]),
+                (json!({"group":"east"}), vec!["fenxiao-63", "fenxiao"]),
+                (json!({"group":"EAST"}), vec![]),
+                (json!({"keyword":"  bLuEdB "}), vec!["fenxiao"]),
+                (json!({"keyword":"192.0.2.65"}), vec!["fenxiao"]),
+                (
+                    json!({"keyword":"XIAO-","group":"华东"}),
+                    vec!["fenxiao-63"],
+                ),
+                (
+                    json!({"host":"fenxiao","group":"华东","keyword":"db"}),
+                    vec!["fenxiao"],
+                ),
+                (json!({"host":"fenxiao","group":"华东备份"}), vec![]),
+                (json!({"keyword":"private-marker"}), vec![]),
+            ] {
+                mcp.call(5, tool, args.clone());
+                let response = mcp.next_response();
+                let text: Value = serde_json::from_str(result_text(&response)).unwrap();
+                assert_eq!(response["result"]["structuredContent"]["result"], text);
+                let aliases: Vec<_> = text
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row[field].as_str().unwrap())
+                    .collect();
+                assert_eq!(aliases, expected, "{tool} {args} online={online}");
+            }
             mcp.call(3, tool, json!({}));
             assert_eq!(
                 batch3_value(mcp.next_response())["result"]
@@ -1907,9 +1939,115 @@ fn list_tools_filter_exact_alias_before_formatting_with_and_without_daemon() {
                     .len(),
                 65
             );
-            for invalid in [json!(" "), json!(false), json!(null)] {
-                mcp.call(4, tool, json!({"host":invalid}));
-                assert_eq!(error_code(&mcp.next_response()), "invalid_arguments");
+            for filter in ["host", "ip", "group", "keyword"] {
+                for invalid in [json!(" "), json!(false), json!(null)] {
+                    mcp.call(4, tool, json!({(filter):invalid}));
+                    assert_eq!(error_code(&mcp.next_response()), "invalid_arguments");
+                }
+            }
+            mcp.call(6, tool, json!(r#"{"host":"fenxiao"}"#));
+            let rejected = mcp.next_response();
+            assert_eq!(error_code(&rejected), "invalid_arguments");
+            assert!(result_text(&rejected).contains("JSON object"));
+            assert!(!result_text(&rejected).contains("fenxiao-"));
+        }
+    }
+}
+
+#[test]
+fn list_tools_match_ip_literals_and_cidr_with_and_without_daemon() {
+    let mut daemon = TestDaemon::start("inventory-networks");
+    let inventory = json!({
+        "schema_version": 1,
+        "groups": [{"id":"blue","name":"蓝组"}],
+        "hosts": [
+            {"name":"primary","host":"192.0.2.10","user":"alice","port":22,"group":"blue","tags":["Edge"]},
+            {"name":"other","host":"192.0.2.10","user":"bob","port":2222},
+            {"name":"longer","host":"192.0.2.100"},
+            {"name":"boundary","host":"192.0.2.128"},
+            {"name":"six","host":"2001:0DB8:0000:0000:0000:0000:0000:0001"},
+            {"name":"brackets","host":"[2001:db8::1]","port":2200},
+            {"name":"neighbor","host":"2001:db8::2"},
+            {"name":"elsewhere","host":"2001:db8:0:1::1"},
+            {"name":"192.0.2.10","host":"localhost"}
+        ]
+    });
+    std::fs::write(
+        daemon.dir.join("hosts.json"),
+        serde_json::to_vec(&inventory).unwrap(),
+    )
+    .unwrap();
+    for online in [true, false] {
+        if !online {
+            daemon.child.kill().unwrap();
+            daemon.child.wait().unwrap();
+        }
+        let mut mcp = McpSession::start(&daemon);
+        for (tool, field) in [
+            ("ssh_list_hosts", "name"),
+            ("ssh_connection_status", "host"),
+        ] {
+            for (args, expected) in [
+                (json!({"ip":"192.0.2.10"}), vec!["primary", "other"]),
+                (json!({"ip":"192.0.2.10/32"}), vec!["primary", "other"]),
+                (
+                    json!({"ip":"192.0.2.10/25"}),
+                    vec!["primary", "other", "longer"],
+                ),
+                (json!({"ip":"192.0.2.128/25"}), vec!["boundary"]),
+                (
+                    json!({"ip":"0.0.0.0/0"}),
+                    vec!["primary", "other", "longer", "boundary"],
+                ),
+                (json!({"ip":"127.0.0.1"}), vec![]),
+                (json!({"ip":"2001:db8::1"}), vec!["six", "brackets"]),
+                (json!({"ip":"[2001:db8::1]"}), vec!["six", "brackets"]),
+                (json!({"ip":"2001:db8::1/128"}), vec!["six", "brackets"]),
+                (json!({"ip":"2001:db8::/127"}), vec!["six", "brackets"]),
+                (
+                    json!({"ip":"2001:db8::/64"}),
+                    vec!["six", "brackets", "neighbor"],
+                ),
+                (
+                    json!({"ip":"::/0"}),
+                    vec!["six", "brackets", "neighbor", "elsewhere"],
+                ),
+                (
+                    json!({"ip":"192.0.2.0/24","host":"primary","keyword":"edge","group":"蓝组"}),
+                    vec!["primary"],
+                ),
+                (json!({"ip":"192.0.2.10","keyword":"bob"}), vec!["other"]),
+                (json!({"ip":"192.0.2.10","host":"longer"}), vec![]),
+            ] {
+                mcp.call(1, tool, args.clone());
+                let response = mcp.next_response();
+                let text: Value = serde_json::from_str(result_text(&response)).unwrap();
+                assert_eq!(batch3_value(response)["result"], text);
+                let aliases: Vec<_> = text
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row[field].as_str().unwrap())
+                    .collect();
+                assert_eq!(aliases, expected, "{tool} {args} online={online}");
+            }
+            for invalid in [
+                "localhost",
+                "192.0.2",
+                "192.0.2.10:22",
+                "192.0.2.0/33",
+                "192.0.2.0/",
+                "192.0.2.0/-1",
+                "2001:db8::/129",
+                "::/64/0",
+                "[::1]:22",
+            ] {
+                mcp.call(2, tool, json!({"ip":invalid}));
+                assert_eq!(
+                    error_code(&mcp.next_response()),
+                    "invalid_arguments",
+                    "{invalid}"
+                );
             }
         }
     }
@@ -2741,10 +2879,15 @@ fn managed_replace_creates_missing_and_only_overwrites_regular_files() {
         };
         let created = run(true);
         assert_eq!(created["status"], "succeeded", "{created}");
+        assert_eq!(created["phase"], "completed");
+        assert_eq!(created["phase_bytes"], created["total"]);
+        assert_eq!(created["phase_total"], created["total"]);
         assert_eq!(created["verification_method"], "remote_sha256", "{created}");
         assert_eq!(std::fs::read(&dest).unwrap(), b"new");
         std::fs::write(&dest, b"old").unwrap();
-        assert_eq!(run(false)["status"], "failed");
+        let conflict = run(false);
+        assert_eq!(conflict["status"], "failed");
+        assert_ne!(conflict["phase"], "completed");
         assert_eq!(std::fs::read(&dest).unwrap(), b"old");
         let replaced = run(true);
         assert_eq!(replaced["status"], "succeeded", "{replaced}");
@@ -2753,6 +2896,16 @@ fn managed_replace_creates_missing_and_only_overwrites_regular_files() {
         std::fs::create_dir(&dest).unwrap();
         assert_eq!(run(true)["status"], "failed");
         assert!(dest.is_dir());
+    }
+    let list = batch3_value(rig.call(6, "ssh_transfer", json!({"action":"list"})));
+    let rows = list["transfers"].as_array().unwrap();
+    assert_eq!(rows.len(), 8);
+    for row in rows {
+        assert_eq!(
+            row["status"] == "succeeded",
+            row["phase"] == "completed",
+            "{row}"
+        );
     }
 }
 
@@ -3862,6 +4015,26 @@ fn batch4_host_suggestions_use_bearer_and_remote_scope() {
         6,
         "ssh_list_hosts",
         json!({"daemon_alias":"narrow","host":"prod-wbe2"}),
+    ));
+    assert_eq!(hidden["result"], json!([]));
+    let scoped = batch3_value(rig.call(
+        7,
+        "ssh_list_hosts",
+        json!({
+            "daemon_alias":"narrow","group":"default","keyword":"PROD"
+        }),
+    ));
+    assert_eq!(scoped["result"], selected["result"]);
+    let network = batch3_value(rig.call(
+        8,
+        "ssh_list_hosts",
+        json!({"daemon_alias":"narrow","ip":"127.0.0.0/8","keyword":"prod"}),
+    ));
+    assert_eq!(network["result"], selected["result"]);
+    let hidden = batch3_value(rig.call(
+        9,
+        "ssh_list_hosts",
+        json!({"daemon_alias":"narrow","ip":"127.0.0.1","host":"prod-wbe2"}),
     ));
     assert_eq!(hidden["result"], json!([]));
     let cli = std::process::Command::new(env!("CARGO_BIN_EXE_agent2ssh"))

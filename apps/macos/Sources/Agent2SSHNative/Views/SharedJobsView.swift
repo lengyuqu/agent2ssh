@@ -1000,7 +1000,7 @@ struct ManagedTransfersView: View {
                 let destination = "\(operation.destinationHost ?? "") · \(operation.destinationPath ?? "")"
                 Text("\(origin) → \(destination)")
                     .font(.caption.monospaced()).textSelection(.enabled)
-                if let phase = row.phase {
+                if let phase = row.phase, phase == "downloading" || phase == "uploading" {
                     Text(phase == "downloading" ? L("源端下载") : L("目标端上传"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -1307,7 +1307,7 @@ private struct ManagedFileBatchCard: View {
                         }
                     }
                     if let transfer = row.transfer {
-                        if let phase = transfer.phase {
+                        if let phase = transfer.phase, phase == "downloading" || phase == "uploading" {
                             Text(phase == "downloading" ? L("源端下载") : L("目标端上传"))
                                 .font(.caption2).foregroundStyle(.secondary)
                         }

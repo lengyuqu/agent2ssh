@@ -713,17 +713,18 @@ impl TransferRecord {
         } else {
             None
         };
-        let phase = self
-            .exchange_stage
-            .as_ref()
-            .map(|stage| {
-                if stage.digest.lock().unwrap().is_some() {
-                    "uploading"
-                } else {
-                    "downloading"
-                }
+        let completed = state.status == TransferStatus::Succeeded;
+        let phase = if completed {
+            Some("completed")
+        } else if let Some(stage) = &self.exchange_stage {
+            Some(if stage.digest.lock().unwrap().is_some() {
+                "uploading"
+            } else {
+                "downloading"
             })
-            .or_else(|| file_phase.map(|p| p.name));
+        } else {
+            file_phase.map(|p| p.name)
+        };
         let mut snapshot = json!({"transfer_id":self.transfer.id,"host":self.host,"source":self.source,"phase":phase,
             "operation":self.operation,"terminal_id":self.terminal_id,"attempt":self.attempt,
             "status":state.status,"recovered_after_restart":self.restored,"pause_requested":state.status == TransferStatus::Running && self.transfer.cancelled.load(Ordering::Relaxed),
@@ -731,8 +732,16 @@ impl TransferRecord {
             "sha256":self.transfer.sha256.lock().unwrap().clone(),"result":state.result,"error":state.error});
         self.transfer.report_verification(&mut snapshot);
         if let Some(progress) = file_phase {
-            snapshot["phase_bytes"] = json!(if copying { bytes } else { progress.bytes });
-            snapshot["phase_total"] = json!(if copying { total } else { progress.total });
+            snapshot["phase_bytes"] = json!(if copying || completed {
+                bytes
+            } else {
+                progress.bytes
+            });
+            snapshot["phase_total"] = json!(if copying || completed {
+                total
+            } else {
+                progress.total
+            });
         }
         snapshot
     }

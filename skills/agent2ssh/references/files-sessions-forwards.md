@@ -7,6 +7,12 @@ apply; this file is the detail for one area.
 
 ### Transfer files
 
+For large MCP transfers set `managed: true` and omit `timeout_secs` and
+`max_mb`. Poll `ssh_transfer` by ID. At 100% copied, `remote_sha256` waits
+for the remote digest. For `sftp_readback`, follow `phase_bytes` and
+`phase_total`. Wait for `status: succeeded` and `phase: completed`.
+Resume a paused transfer with the same ID, even with a full-length partial.
+
 ```bash
 agent2ssh sftp put  prod ./build.tar.gz /opt/app/build.tar.gz --json
 agent2ssh sftp get  prod /var/log/app.log ./app.log --json

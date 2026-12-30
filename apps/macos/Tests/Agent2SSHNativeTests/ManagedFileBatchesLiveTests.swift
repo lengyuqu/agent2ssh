@@ -68,6 +68,7 @@ struct ManagedFileBatchesLiveTests {
         #expect(run.error == nil, "\(run.error ?? "")")
         #expect(run.rows.allSatisfy { $0.state == .succeeded },
             "\(run.rows.map { ($0.unit.relativePath, $0.state.rawValue, $0.error ?? "") })")
+        #expect(run.rows.allSatisfy { $0.transfer?.phase == "completed" })
         #expect(run.completed == run.plan.itemCount)
     }
 
@@ -131,8 +132,9 @@ struct ManagedFileBatchesLiveTests {
         // IDs must never appear in the daemon's registry.
         let cancelDir = root.appending(path: "parallel-cancel")
         try FileManager.default.createDirectory(at: cancelDir, withIntermediateDirectories: true)
-        let cancelPlan = try await ManagedFilePlanner.build(workspace: workspace, source: from,
+        let cancelPreview = try await ManagedFilePlanner.build(workspace: workspace, source: from,
             destination: .remote(route), destinationPath: cancelDir.path)
+        let cancelPlan = try await ManagedFilePlanner.confirm(workspace: workspace, plan: cancelPreview, choices: [:])
         let cancel = workspace.managedFileBatches.start(cancelPlan, concurrency: 1, workspace: workspace)
         try await until("first file active") { cancel.rows.contains { $0.state == .running && ($0.transfer?.bytes ?? 0) > 0 } }
         cancel.cancelRemaining()
@@ -207,7 +209,8 @@ struct ManagedFileBatchesLiveTests {
         try Data("approval fixture".utf8).write(to: approvalSource)
         let deniedId = UUID()
         let deniedRequest = ManagedTransferRequest(host: "poc", operation: "exchange", path: approvalSource.path,
-            localPath: nil, transferId: deniedId, replace: false, destinationHost: "poc-b", destinationPath: approvalTarget.path)
+            localPath: nil, transferId: deniedId, replace: false, destinationHost: "poc-b", destinationPath: approvalTarget.path,
+            expectedRoutes: plan.routes.map(RemoteEditorRoutePayload.init))
         let deniedTask = Task {
             try await workspace.sharedPost(ManagedTransfer.self, "/transfers", capability: "sftp.managed_exchange",
                 revision: revision, body: deniedRequest, timeout: 60)

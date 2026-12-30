@@ -71,6 +71,7 @@ dependencies = [
  "hex",
  "hmac",
  "http-body-util",
+ "ipnet",
  "libc",
  "md-5",
  "pageant",

@@ -15,10 +15,10 @@ This file holds what always applies. The detail for each area is in
 
 ## Rules that always apply
 
-1. **Hosts are addressed by alias.** Start with `ssh_list_hosts` (CLI:
-   `agent2ssh host list --json`) and use an alias from it. If you know the alias,
-   pass `{"host":"fenxiao"}` to `ssh_list_hosts` or `ssh_connection_status` for
-   an exact match without the rest of the inventory.
+1. **Hosts are addressed by alias.** Find aliases with `ssh_list_hosts` (CLI
+   `agent2ssh host list --json`). Both `ssh_list_hosts` and `ssh_connection_status`
+   accept `host` (exact alias), `ip` (IPv4, IPv6 or CIDR), `group` and `keyword`
+   together, e.g. `{"ip":"192.0.2.0/24","keyword":"web"}`.
 2. **Confirm with the user before `force: true`.** A `high`-risk command (see
    Risk Levels below) needs their yes first; say exactly what it will do.
 3. **Read results as they come.** `ssh_exec` (and `local_exec`,
@@ -107,7 +107,7 @@ Explain the exact command and its effect first.
 | Run on many hosts | `agent2ssh exec-multi h1 h2 --command "..."` / `ssh_exec_multi` |
 | Upload file | `agent2ssh sftp put <host> <local> <remote>` / `ssh_sftp_upload` |
 | Transfer large files or use a slow link | Use `ssh_sftp_upload` or `ssh_sftp_download` with `managed: true`, omit `timeout_secs` and `max_mb`. Only set `replace: true` when overwriting a regular file is allowed. Missing files are created either way. |
-| Check managed progress | Poll `ssh_transfer` (ops group) with `action: "status"` and the returned ID until `succeeded`. At 100% copied, `verification_method: remote_sha256` waits for a remote digest. For `sftp_readback`, follow `phase_bytes` / `phase_total`. Resume paused transfers with the same ID, even with a complete partial. |
+| Check managed progress | Poll `ssh_transfer` (ops) with `action: "status"` and the returned ID until `status: succeeded` (`phase: completed`). Resume paused transfers with the same ID. |
 | Download file | `agent2ssh sftp get <host> <remote> <local>` / `ssh_sftp_download` |
 | Read file bytes | `agent2ssh sftp read <host> <path>` / `ssh_sftp_read` |
 | Create/replace file bytes | `agent2ssh sftp write <host> <path>` (stdin) / `ssh_sftp_write` |

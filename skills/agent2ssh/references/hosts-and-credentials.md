@@ -5,6 +5,19 @@ apply; this file is the detail for one area.
 
 ## Host Management
 
+Pass filters as a JSON object in MCP `arguments` to `ssh_list_hosts` or
+`ssh_connection_status`. Every supplied filter must match. No matches return
+an empty array. Omit filters for all visible hosts.
+
+- `host` matches an exact case-sensitive alias. `group` takes an exact ID or
+  local display name. For `ssh_list_hosts` with `daemon_alias`, use the remote ID.
+- `ip` compares literal addresses without DNS resolution. `{"ip":"192.0.2.10"}`
+  selects all profiles for that address regardless of port or user. IPv6
+  spelling is normalized. Use `{"ip":"2001:db8::/64"}` for a subnet.
+- `keyword` searches alias, address, user, group, tags, environment, role and
+  owner by case-insensitive substring. Combine filters to narrow the list,
+  e.g. `{"ip":"192.0.2.0/24","group":"production","keyword":"web"}`.
+
 Before executing commands, confirm the host exists:
 
 ```bash

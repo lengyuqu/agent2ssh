@@ -35,7 +35,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 
 ### Changed
 - The daemon, CLI and MCP server now report 0.7.0. The native applications keep their independent versions.
-- MCP tools `ssh_list_hosts` and `ssh_connection_status` accept an exact `host` filter. SFTP upload and download schemas flag `timeout_secs` as incompatible with `managed: true`.
+- MCP tools `ssh_list_hosts` and `ssh_connection_status` combine `ip` (IPv4, IPv6 or CIDR), exact `host` and `group` filters and case-insensitive `keyword` search. SFTP upload and download schemas flag `timeout_secs` as incompatible with `managed: true`. Successful transfers report `phase: "completed"` in both status and list responses.
 - Managed SFTP transfers, terminal transfers and SSH exchanges prefer SHA-256 on the connected host for full-file checks. Status reports `remote_sha256` or `sftp_readback`. A missing or unauthorized tool falls back to SFTP. A mismatched digest stops publication.
 - Managed SFTP uploads and downloads accept missing destinations with `replace: true`. They report verification progress separately from copied bytes and can recheck a fully staged file after interruption without sending the payload again.
 - Ordinary uploads can reconnect once after a lost SFTP write response and verify a nonempty remote prefix before continuing. Managed uploads can recover once before publication and verify the entire staged file.
