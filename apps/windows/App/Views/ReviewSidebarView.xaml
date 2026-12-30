@@ -96,6 +96,11 @@
                         <TextBlock x:Name="ApprovalKeyboardSelected" x:FieldModifier="internal" TextWrapping="Wrap" Visibility="Collapsed"
                                    AutomationProperties.AutomationId="ApprovalKeyboardSelected"
                                    AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock x:Name="PrivilegeReviewStatus" x:FieldModifier="internal" TextWrapping="Wrap"
+                                   Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"
+                                   AutomationProperties.AutomationId="PrivilegeReviewStatus"/>
+                        <StackPanel x:Name="PrivilegeReviewCards" x:FieldModifier="internal" Spacing="8"
+                                    AutomationProperties.AutomationId="PrivilegeReviewCards"/>
                         <StackPanel x:Name="PendingCards" x:FieldModifier="internal" Spacing="8"/>
                         <Button x:Name="ApprovalRelated" x:FieldModifier="internal" Visibility="Collapsed" Content="查看关联事件" Click="OpenApprovalEvents" IsEnabled="False"
                                 AutomationProperties.AutomationId="ApprovalRelated"/>

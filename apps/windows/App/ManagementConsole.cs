@@ -343,7 +343,7 @@ public sealed partial class MainWindow
 
     private async Task<bool> EditDialog(string title, string primary, FrameworkElement fields, Func<Task> apply,
         CancellationToken ct, string? target = null, Func<bool>? validate = null, Func<bool>? isDirty = null,
-        Control? initialFocus = null)
+        Control? initialFocus = null, Action? onInvalidated = null)
     {
         // Two ContentDialogs on one XamlRoot crash the window inside combase (E_UNEXPECTED), so a
         // second request is refused rather than allowed to race the first. The flag is released
@@ -633,6 +633,14 @@ public sealed partial class MainWindow
                 }
             }
         };
+        bool dialogVisible = true;
+        using var invalidation = onInvalidated == null ? default : lifecycle.Register(() =>
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!dialogVisible) return;
+                onInvalidated();
+                if (!submitting) dialog.Hide();
+            }));
         try
         {
             bool accepted = await dialog.ShowThemedAsync() == ContentDialogResult.Primary;
@@ -640,6 +648,7 @@ public sealed partial class MainWindow
         }
         finally
         {
+            dialogVisible = false;
             managementDialogSubmitting = false;
             stopActiveManagementDialog = null;
             requestCloseHostDialog = null;

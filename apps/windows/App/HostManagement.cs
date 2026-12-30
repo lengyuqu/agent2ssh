@@ -35,40 +35,45 @@ public sealed partial class MainWindow
     {
         private readonly ComboBox mode;
         private readonly PasswordBox input;
-        private readonly bool replaceDirectly;
-        private string? Action => replaceDirectly ? "replace" : Selected(mode);
+        private readonly bool optionalNewValue;
+        internal SuPasswordActionV1 Action => optionalNewValue
+            ? (input.Password.Length > 0 ? SuPasswordActionV1.Replace : SuPasswordActionV1.Keep)
+            : Selected(mode) switch
+        {
+            "replace" => SuPasswordActionV1.Replace,
+            "clear" => SuPasswordActionV1.Clear,
+            _ => SuPasswordActionV1.Keep
+        };
         internal StackPanel View { get; }
-        internal bool Changed => Action != "keep";
+        internal bool Changed => optionalNewValue ? input.Password.Length > 0 : Action != SuPasswordActionV1.Keep;
         internal PasswordBox Input => input;
-        internal string? MissingReplacement => Action == "replace" && input.Password.Length == 0
+        internal string? MissingReplacement => Action == SuPasswordActionV1.Replace && input.Password.Length == 0
             ? $"请输入{input.Header}" : null;
 
-        internal SecretChange(string id, string heading, bool replaceDirectly = false)
+        internal SecretChange(string id, string heading, bool optionalNewValue = false, bool canClear = true)
         {
-            this.replaceDirectly = replaceDirectly;
-            mode = SelectField(id + "Action", heading, [new("keep", "保留"), new("replace", "替换"), new("clear", "清除")], "keep");
+            this.optionalNewValue = optionalNewValue;
+            Choice[] choices = [new("keep", "保留"), new("replace", "替换")];
+            if (canClear) choices = [.. choices, new("clear", "清除")];
+            mode = SelectField(id + "Action", heading, choices, "keep");
+            mode.MinWidth = 0;
             input = SecretField(id, heading);
-            input.Visibility = replaceDirectly ? Visibility.Visible : Visibility.Collapsed;
-            mode.SelectionChanged += (_, _) =>
-            {
-                input.Visibility = Selected(mode) == "replace" ? Visibility.Visible : Visibility.Collapsed;
-                if (input.Visibility == Visibility.Collapsed) Clear();
-            };
-            View = replaceDirectly ? Form(input) : Form(mode, input);
+            input.PasswordRevealMode = PasswordRevealMode.Hidden;
+            input.Visibility = optionalNewValue ? Visibility.Visible : Visibility.Collapsed;
+            mode.SelectionChanged += (_, _) => input.Visibility = Action == SuPasswordActionV1.Replace
+                ? Visibility.Visible : Visibility.Collapsed;
+            View = optionalNewValue ? Form(input) : Form(mode, input);
         }
 
         internal void Clear() => input.Password = "";
 
-        internal string? Read()
+        internal string? Read() => Action switch
         {
-            return Action switch
-            {
-                "clear" => "",
-                "replace" when input.Password.Length > 0 => input.Password,
-                "replace" => throw new ArgumentException($"请输入{input.Header}"),
-                _ => null
-            };
-        }
+            SuPasswordActionV1.Clear => "",
+            SuPasswordActionV1.Replace when input.Password.Length == 0 => throw new ArgumentException($"请输入{input.Header}"),
+            SuPasswordActionV1.Replace => input.Password,
+            _ => null
+        };
     }
 
     private sealed class HostFormField
@@ -128,7 +133,11 @@ public sealed partial class MainWindow
         var proxiesTask = source.Proxies(ct);
         var keysTask = source.Supports("keys.manage") ? source.Keys(ct) : Task.FromResult(Array.Empty<ManagedKey>());
         var vaultTask = OpenVaultStatus(source, ct);
-        await Task.WhenAll(groupsTask, proxiesTask, keysTask, vaultTask);
+        var adapter = review is { } connection && connection.Client == source ? connection.PrivilegeAdapter : null;
+        var privilegeTask = source.ReadHostPrivilege(adapter, original?.Name, ct);
+        await Task.WhenAll(groupsTask, proxiesTask, keysTask, vaultTask, privilegeTask);
+        var managedCredentials = await privilegeTask;
+        var privilege = managedCredentials?.Privilege;
         var initial = original ?? new HostEntry("", "");
         var alias = Field("HostAliasInput", "别名", initial.Name);
         var address = Field("HostAddressInput", "主机地址", initial.Host);
@@ -169,38 +178,62 @@ public sealed partial class MainWindow
             initial.RiskOverride), initial.RiskOverride);
         var ai = new CheckBox { Content = "允许 Agent 执行", IsChecked = initial.AiAllowed };
         AutomationProperties.SetAutomationId(ai, "HostAiAllowed");
-        var methods = new Choice[]
-        {
-            new("prompt", "连接时认证"), new("key", "私钥"), new("password", "密码"),
-            new("key-password", "私钥与密码")
-        };
-        var auth = SelectField("HostAuthenticationMethod", "认证方式",
-            original == null ? methods[..3] : methods, initial.KeyPath == null ? "prompt" : "key");
-        var password = new SecretChange("HostPassword", "SSH 密码", replaceDirectly: original == null);
-        var passphrase = new SecretChange("HostPassphrase", "持久私钥口令");
+        var password = new SecretChange("HostPassword", "登录账户密码", optionalNewValue: original == null);
+        var passphrase = new SecretChange("HostPassphrase", "私钥口令", optionalNewValue: original == null);
+        var su = privilege is { SuPassword: not CredentialStateV1.Unavailable }
+            ? new SecretChange("HostSuPassword", "su 密码", optionalNewValue: original == null,
+                canClear: privilege.SuPassword == CredentialStateV1.Configured)
+            : null;
         var (vault, clearUnlock) = InlineVault(source, vaultTask.Result, ct);
         var aliasField = new HostFormField(alias, alias, () => Optional(alias) == null ? "请输入别名" : null);
         var addressField = new HostFormField(address, address, () => Optional(address) == null ? "请输入主机地址" : null);
         var portField = new HostFormField(port, port, () => Optional(port) == null || TryPort(port, out _) ? null : InvalidPortMessage);
-        bool UsesKey() => Selected(auth) is "key" or "key-password";
-        bool UsesPassword() => Selected(auth) is "password" or "key-password";
-        var privateKeyField = new HostFormField(keyField, keyPath, () =>
-            UsesKey() && Optional(keyPath) == null ? "请选择私钥文件或受管密钥" : null);
-        var passwordField = new HostFormField(password.View, password.Input, () =>
-            UsesPassword() ? password.MissingReplacement : null);
-        var passphraseField = new HostFormField(passphrase.View, passphrase.Input, () =>
-            UsesKey() ? passphrase.MissingReplacement : null);
+        var passwordField = new HostFormField(password.View, password.Input, () => password.MissingReplacement);
+        var passphraseField = new HostFormField(passphrase.View, passphrase.Input, () => passphrase.MissingReplacement);
+        var suField = su == null ? null : new HostFormField(su.View, su.Input, () => su.MissingReplacement);
         var keyOptions = new Expander
         {
-            Header = "私钥口令", Content = Form(passphraseField.View)
+            Header = "私钥口令", Content = Form(passphraseField.View, HostCredentialHint("用于解锁私钥。", managedCredentials?.Passphrase)),
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
         AutomationProperties.SetAutomationId(keyOptions, "HostKeyOptions");
-        var keyControls = Form(privateKeyField.View, managed, keyOptions);
-        var hint = new TextBlock
+        var keyControls = Form(keyField, AuthenticationHint("优先尝试此密钥，其次尝试 SSH Agent 和默认密钥。"), managed, keyOptions);
+        var passwordControls = Form(passwordField.View,
+            HostCredentialHint("密钥未能登录时用于 SSH 登录，也用于常规 sudo 验证。", managedCredentials?.LoginPassword));
+        var reconfirm = new CheckBox { Content = AuthenticationHint("已核对 su 密码仍适用于新的连接目标。"),
+            Visibility = Visibility.Collapsed, IsChecked = false };
+        AutomationProperties.SetAutomationId(reconfirm, "HostConfirmSuBinding");
+        AutomationProperties.SetName(reconfirm, "已核对 su 密码仍适用于新的连接目标");
+        var suControls = new StackPanel { Spacing = 6, Visibility = privilege == null ? Visibility.Collapsed : Visibility.Visible };
+        if (privilege is { } state)
         {
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = (Brush)Application.Current.Resources["Text2Brush"]
-        };
+            var label = AuthenticationHint(state.SuPassword switch
+            {
+                CredentialStateV1.Configured => "su 密码已配置",
+                CredentialStateV1.NotConfigured => "su 密码未配置",
+                _ => "su 密码不可用"
+            });
+            AutomationProperties.SetAutomationId(label, "HostSuPasswordState");
+            suControls.Children.Add(label);
+            if (suField != null) suControls.Children.Add(suField.View);
+            suControls.Children.Add(AuthenticationHint("仅用于 su 目标账户。未保存时按需询问。"));
+            suControls.Children.Add(reconfirm);
+        }
+        bool ConnectionTargetChanged() => original != null &&
+            (Optional(address) != initial.Host || Optional(user) != initial.User ||
+             (TryPort(port, out ushort newPort) ? newPort : 22) != (initial.Port ?? 22) ||
+             Selected(jump) != initial.JumpHost || Selected(proxy) != initial.ProxyId);
+        void UpdateSuBinding()
+        {
+            reconfirm.IsChecked = false;
+            reconfirm.Visibility = privilege?.SuPassword == CredentialStateV1.Configured && ConnectionTargetChanged()
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+        address.TextChanged += (_, _) => UpdateSuBinding();
+        user.TextChanged += (_, _) => UpdateSuBinding();
+        port.TextChanged += (_, _) => UpdateSuBinding();
+        proxy.SelectionChanged += (_, _) => UpdateSuBinding();
+        jump.SelectionChanged += (_, _) => UpdateSuBinding();
         var routeOptions = new Expander
         {
             Header = "代理、跳板与其他选项",
@@ -214,8 +247,8 @@ public sealed partial class MainWindow
         userAndPort.Children.Add(user);
         Grid.SetColumn(portField.View, 1);
         userAndPort.Children.Add(portField.View);
-        var fields = Form(addressField.View, userAndPort, aliasField.View, auth, hint, keyControls,
-            passwordField.View, vault, routeOptions);
+        var fields = Form(addressField.View, userAndPort, aliasField.View, keyControls,
+            passwordControls, suControls, vault, routeOptions);
         fields.Spacing = 8;
         // Size from the available workspace, not the current field text. Long
         // paths scroll in the editor without moving the dialog or Browse column.
@@ -223,26 +256,10 @@ public sealed partial class MainWindow
             fields.Width = Math.Clamp(Root.ActualWidth - 112, 250, 440);
         SizeHostForm(null, null);
 
-        void UpdateAuth()
-        {
-            keyControls.Visibility = UsesKey() ? Visibility.Visible : Visibility.Collapsed;
-            passwordField.View.Visibility = UsesPassword() ? Visibility.Visible : Visibility.Collapsed;
-            vault.Visibility = (UsesPassword() || UsesKey() && keyOptions.IsExpanded) &&
-                vaultTask.Result?.Ready != true ? Visibility.Visible : Visibility.Collapsed;
-            hint.Text = Selected(auth) switch
-            {
-                "prompt" when original != null => "使用已保存的密码，或在连接时按提示认证。",
-                "prompt" => "连接时按服务端提示认证。",
-                _ => ""
-            };
-            hint.Visibility = hint.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        }
-        auth.SelectionChanged += (_, _) => UpdateAuth();
-        keyOptions.Expanding += (_, _) => UpdateAuth();
-        keyOptions.Collapsed += (_, _) => UpdateAuth();
-        UpdateAuth();
+        vault.Visibility = vaultTask.Result?.Ready == true ? Visibility.Collapsed : Visibility.Visible;
 
-        HostFormField[] validated = [addressField, portField, aliasField, privateKeyField, passwordField, passphraseField];
+        HostFormField[] validated = [addressField, portField, aliasField, passwordField, passphraseField];
+        if (suField != null) validated = [.. validated, suField];
         bool Validate()
         {
             HostFormField? first = null;
@@ -265,8 +282,7 @@ public sealed partial class MainWindow
         bool? initialAi = ai.IsChecked;
         bool IsDirty() => !textFields.Select(field => field.Text).SequenceEqual(initialText, StringComparer.Ordinal) ||
             !choiceFields.Select(Selected).SequenceEqual(initialChoices, StringComparer.Ordinal) ||
-            ai.IsChecked != initialAi || (initial.KeyPath != null && !UsesKey()) ||
-            (original == null ? password.Input.Password.Length > 0 : password.Changed) || passphrase.Changed;
+            ai.IsChecked != initialAi || password.Changed || passphrase.Changed || su?.Changed == true;
         // A conflict is detected inside the dialog (the daemon answers 409) but explained after it
         // closes: a second ContentDialog cannot open while the first is still up.
         HostEntry? conflicted = null;
@@ -280,24 +296,36 @@ public sealed partial class MainWindow
                 {
                     Name = Required(alias), Host = Required(address), User = Optional(user),
                     Port = Optional(port) == null ? null : Port(port),
-                    KeyPath = UsesKey() ? Optional(keyPath) : null, Group = Selected(group) ?? "default",
+                    KeyPath = Optional(keyPath), Group = Selected(group) ?? "default",
                     JumpHost = Selected(jump), ProxyId = Selected(proxy), RiskOverride = Selected(risk),
                     Tags = tags.Text.Split(new[] { ',', '，' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
                         .Distinct(StringComparer.Ordinal).ToArray(),
                     Env = Optional(env), Role = Optional(role), Owner = Optional(owner), InitCommand = Optional(init),
                     AiAllowed = ai.IsChecked == true
                 };
-                string? newPassword = UsesPassword() ? password.Read() : null;
-                string? newPassphrase = UsesKey() ? passphrase.Read() : null;
+                string? newPassword = password.Read();
+                string? newPassphrase = passphrase.Read();
+                var suAction = su?.Action ?? SuPasswordActionV1.Keep;
+                string? replacementSu = suAction == SuPasswordActionV1.Replace ? su!.Read() : null;
                 if (original != null && IsRetained(original.Name) &&
                     (profile.ChangesConnection(original) || newPassword != null || newPassphrase != null))
                     throw new InvalidOperationException("请先解除这台主机的保持连接");
-                if (newPassword != null || newPassphrase != null)
-                    await RequireUnlocked(source, ct);
+                if (reconfirm.Visibility == Visibility.Visible && reconfirm.IsChecked != true && suAction == SuPasswordActionV1.Keep)
+                {
+                    reconfirm.Focus(FocusState.Programmatic);
+                    reconfirm.StartBringIntoView();
+                    throw new InvalidOperationException("请核对已保存的 su 密码与新连接目标的绑定。");
+                }
+                var saving = DaemonClient.DialogCancellation.Value;
+                if (newPassword != null || newPassphrase != null || suAction == SuPasswordActionV1.Replace)
+                    await RequireUnlocked(source, saving);
                 HostEntry saved;
                 try
                 {
-                    saved = await source.SaveHost(original, profile, newPassword, newPassphrase, ct);
+                    saved = privilege == null
+                        ? await source.SaveHost(original, profile, newPassword, newPassphrase, saving)
+                        : await source.SaveHostPrivilege(adapter, privilege!, original, profile, newPassword, newPassphrase,
+                            suAction, replacementSu, saving);
                 }
                 catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.Conflict)
                 {
@@ -308,6 +336,7 @@ public sealed partial class MainWindow
                 savedHost = saved;
                 password.Clear();
                 passphrase.Clear();
+                su?.Clear();
                 HostManagementNotice.Text = $"已保存 {saved.Name}";
                 if (!remotePage && !TerminalContentVisible) WorkspaceHostNotice.Text = HostManagementNotice.Text;
                 if (inventory != null)
@@ -327,6 +356,7 @@ public sealed partial class MainWindow
             Root.SizeChanged -= SizeHostForm;
             password.Clear();
             passphrase.Clear();
+            su?.Clear();
             clearUnlock();
         }
         if (savedHost is { } savedProfile && !closed && !ct.IsCancellationRequested && client == source)
@@ -346,6 +376,21 @@ public sealed partial class MainWindow
             if (current != null) await ShowHostConflict(source, before, current, draft, ct);
         }
     }
+
+    private static TextBlock HostCredentialHint(string description, CredentialStateV1? state) =>
+        AuthenticationHint(state switch
+        {
+            CredentialStateV1.Configured => "已配置。 " + description,
+            CredentialStateV1.NotConfigured => "未配置。 " + description,
+            CredentialStateV1.Unavailable => "当前凭据不可用。 " + description,
+            _ => description
+        });
+
+    private static TextBlock AuthenticationHint(string text) => new()
+    {
+        Text = text, TextWrapping = TextWrapping.Wrap,
+        Foreground = (Brush)Application.Current.Resources["Text2Brush"]
+    };
 
     private Task DeleteHostEntry(HostEntry host) =>
         RunManagement(async (source, ct) =>

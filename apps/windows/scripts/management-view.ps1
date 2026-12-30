@@ -182,12 +182,11 @@ function Add-ManagementHost([string]$alias, [int]$port, [string]$user, [string]$
     Field HostAddressInput '127.0.0.1'
     Field HostUserInput $user
     Field HostPortInput "$port"
-    foreach ($id in 'HostAddressInput','HostUserInput','HostPortInput','HostAuthenticationMethod') {
+    foreach ($id in 'HostAddressInput','HostUserInput','HostPortInput','HostKeyPathInput') {
         Assert-View (Wux-Visible $id) "First-screen host field $id"
     }
     Assert-View (!(Wux-Visible HostProxyInput) -and !(Wux-Visible HostTagsInput)) 'Advanced fields begin collapsed'
     if ($key) {
-        Select-Index HostAuthenticationMethod 1
         Assert-View (Wux-Visible HostKeyPathInput) 'Private key field is visible on the first screen'
         Field HostKeyPathInput $key
     }
@@ -220,7 +219,7 @@ function Test-ManagementView {
 
     # Exercise both first-connection methods while the workspace tab is still
     # visible, before the proxy and trust cases fill the virtualized tab strip.
-    Test-WuxPasswordHost $fixture.promptPort
+    Test-WuxPasswordHost $fixture.promptPort $plain
     Management-Pane credentials
     Wait-Review { (Get-Label VaultStatus) -like '凭据自动加密*' } 'Automatic credential storage unavailable'
 
