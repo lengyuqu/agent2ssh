@@ -19,10 +19,6 @@
 //!
 //! These return a named error rather than pretending to work:
 //!
-//! - `auth_methods` — russh does not expose the server's advertised list, so
-//!   the "do not attempt a method the server never offered" short-circuit is
-//!   gone. `embedded_ssh` prints "[unknown]" and tries anyway, which fails
-//!   closed at the server.
 //! - `set_keepalive` — only effective before `handshake()`; russh fixes the
 //!   interval at connect time. `keepalive_send()` still works afterwards.
 //!
@@ -34,9 +30,11 @@ mod channel;
 mod forward;
 mod sftp;
 
+use std::collections::HashSet;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use russh::client::{Config, Handle};
 use russh::Disconnect;
@@ -48,8 +46,8 @@ pub use forward::Listener;
 pub use sftp::{sftp_channel_lost, File, Sftp};
 
 use super::types::{
-    DisconnectCode, Error, ErrorKind, HashType, HostKeyKind, KeyboardInteractivePrompt, MethodType,
-    Prompt,
+    AuthFailure, DisconnectCode, Error, ErrorKind, HashType, HostKeyKind,
+    KeyboardInteractivePrompt, MethodType, Prompt,
 };
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -90,12 +88,6 @@ where
 
 fn other(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::Other, message)
-}
-
-fn unsupported(what: &str) -> Error {
-    other(format!(
-        "the russh transport backend does not implement {what} yet"
-    ))
 }
 
 /// A private key on disk, used as a `Signer` with the hash the caller chooses.
@@ -334,6 +326,17 @@ async fn rsa_hash_alg(
     })
 }
 
+fn accepted_auth_factor(result: &russh::client::AuthResult) -> bool {
+    matches!(
+        result,
+        russh::client::AuthResult::Success
+            | russh::client::AuthResult::Failure {
+                partial_success: true,
+                ..
+            }
+    )
+}
+
 /// Whether a successful first attempt used the legacy SHA-1 `ssh-rsa` signature.
 ///
 /// `hash_alg` is `None` for every non-RSA key by construction (`rsa_hash_alg`
@@ -492,6 +495,7 @@ struct Inner {
     /// which hosts still demand a signature OpenSSH has refused since 8.8.
     legacy_sha1_signature: AtomicBool,
     authenticated: AtomicBool,
+    auth_deadline: OnceLock<Instant>,
     pending: Mutex<Pending>,
     forwards: Arc<forward::Registry>,
     /// `Handle` is not `Clone`, and authentication needs `&mut`, so this is a
@@ -551,6 +555,7 @@ impl Session {
                 banner: Arc::new(Mutex::new(None)),
                 legacy_sha1_signature: AtomicBool::new(false),
                 authenticated: AtomicBool::new(false),
+                auth_deadline: OnceLock::new(),
                 pending: Mutex::new(Pending::default()),
                 handle: Arc::new(tokio::sync::RwLock::new(None)),
                 lifetime: tokio::sync::watch::channel(()).0,
@@ -784,20 +789,100 @@ fn apply_prefs(config: &mut Config, prefs: &[(MethodType, String)]) -> Result<()
 }
 
 impl Session {
+    pub(crate) fn set_auth_deadline(&self, deadline: Instant) {
+        let _ = self.inner.auth_deadline.set(deadline);
+    }
+
+    pub(crate) fn ensure_auth_connection_live(&self) -> Result<(), Error> {
+        self.ensure_connected()?;
+        if self
+            .inner
+            .handle
+            .try_read()
+            .is_ok_and(|guard| guard.as_ref().is_some_and(Handle::is_closed))
+        {
+            return Err(other("SSH connection closed during authentication"));
+        }
+        Ok(())
+    }
+
+    fn run_auth<T, F>(&self, operation: &str, uses_ssh: bool, future: F) -> Result<T, Error>
+    where
+        T: Send,
+        F: std::future::Future<Output = Result<T, Error>> + Send,
+    {
+        if uses_ssh {
+            self.ensure_auth_connection_live()?;
+        }
+        let bounded = async {
+            let Some(&deadline) = self.inner.auth_deadline.get() else {
+                return future.await;
+            };
+            if Instant::now() < deadline {
+                if let Ok(result) = tokio::time::timeout_at(deadline.into(), future).await {
+                    return result;
+                }
+            }
+            if uses_ssh {
+                self.ops.abort();
+            }
+            Err(other(format!(
+                "SSH {operation} timed out at the connection deadline"
+            )))
+        };
+        if uses_ssh {
+            self.run(operation, bounded)
+        } else {
+            self.inner.settings.run_independent(operation, bounded)
+        }
+    }
+
     fn auth_result(
+        &self,
         result: russh::client::AuthResult,
-        authenticated: &AtomicBool,
+        refusal: impl FnOnce() -> String,
     ) -> Result<(), Error> {
         match result {
             russh::client::AuthResult::Success => {
-                authenticated.store(true, Ordering::SeqCst);
+                self.inner.authenticated.store(true, Ordering::SeqCst);
                 Ok(())
             }
-            russh::client::AuthResult::Failure { .. } => Err(Error::new(
-                ErrorKind::PublicKeyRefused,
-                "the server rejected these credentials",
-            )),
+            russh::client::AuthResult::Failure {
+                remaining_methods,
+                partial_success,
+            } => {
+                // russh also reports an empty method set when its auth reply
+                // receiver closes. Either way, there is no next method to try.
+                if remaining_methods.is_empty() {
+                    self.ensure_auth_connection_live()?;
+                }
+                let message = if partial_success {
+                    "the server accepted this factor and requires further authentication".into()
+                } else {
+                    refusal()
+                };
+                Err(
+                    Error::new(ErrorKind::PublicKeyRefused, message).with_auth_failure(
+                        AuthFailure {
+                            methods: remaining_methods.iter().map(Into::into).collect(),
+                            partial_success,
+                        },
+                    ),
+                )
+            }
         }
+    }
+
+    pub(crate) fn userauth_none(&self, username: &str) -> Result<(), Error> {
+        self.ensure_auth_connection_live()?;
+        let result = self.run_auth("authentication method discovery", true, async {
+            let mut guard = self.inner.handle.write().await;
+            let handle = guard
+                .as_mut()
+                .ok_or_else(|| other("handshake has not run"))?;
+            Ok(handle.authenticate_none(username).await?)
+        })?;
+        self.auth_result(result, || "the server requires authentication".into())
     }
 
     pub fn userauth_pubkey_file(
@@ -807,23 +892,65 @@ impl Session {
         privatekey: &std::path::Path,
         passphrase: Option<&str>,
     ) -> Result<(), Error> {
-        self.ensure_connected()?;
+        self.authenticate_file(username, pubkey, privatekey, passphrase, None)
+            .map(|_| ())
+    }
+
+    /// An identity may appear on disk and in an agent. Compare the actual
+    /// offered wire identity (including the certificate, when present).
+    pub(crate) fn userauth_pubkey_file_once(
+        &self,
+        username: &str,
+        pubkey: Option<&std::path::Path>,
+        privatekey: &std::path::Path,
+        passphrase: Option<&str>,
+        attempted: &mut HashSet<Vec<u8>>,
+    ) -> Result<bool, Error> {
+        self.authenticate_file(username, pubkey, privatekey, passphrase, Some(attempted))
+    }
+
+    fn authenticate_file(
+        &self,
+        username: &str,
+        pubkey: Option<&std::path::Path>,
+        privatekey: &std::path::Path,
+        passphrase: Option<&str>,
+        attempted: Option<&mut HashSet<Vec<u8>>>,
+    ) -> Result<bool, Error> {
+        self.ensure_auth_connection_live()?;
+        let unavailable =
+            |error: Error| Error::new(ErrorKind::AuthIdentityUnavailable, error.message());
         // russh derives the public half from the private key, so a mismatched
         // separate `.pub` file is ignored rather than rejected.
-        let key = load_private_key(privatekey, passphrase)?;
+        let key = load_private_key(privatekey, passphrase).map_err(unavailable)?;
+        let cert = pubkey
+            .map(read_certificate)
+            .transpose()
+            .map_err(unavailable)?;
+        let blob = attempted.as_ref().and_then(|_| {
+            match &cert {
+                Some(cert) => cert.to_bytes(),
+                None => key.public_key().to_bytes(),
+            }
+            .ok()
+        });
+        if let (Some(attempted), Some(blob)) = (&attempted, &blob) {
+            if attempted.contains(blob) {
+                return Ok(false);
+            }
+        }
 
         // `pubkey` is the `-cert.pub` sibling when the app found one
         // (`embedded_ssh::user_certificate_for`). It is a *certificate*, not a
         // plain public key, and the server only accepts the certificate form
         // when the key itself is not authorized — which is exactly the
         // `TrustedUserCAKeys` setup this exists for.
-        if let Some(cert_path) = pubkey {
-            let cert = read_certificate(cert_path)?;
+        let result = if let Some(cert) = &cert {
             let is_rsa = key.algorithm().is_rsa();
             let mut signer = LocalKeySigner {
                 key: std::sync::Arc::clone(&key),
             };
-            let result = self.run("certificate authentication", async {
+            self.run_auth("certificate authentication", true, async {
                 let mut guard = self.inner.handle.write().await;
                 let Some(handle) = guard.as_mut() else {
                     return Err(other("handshake has not run"));
@@ -839,83 +966,91 @@ impl Session {
                     None => None,
                 };
                 handle
-                    .authenticate_certificate_with(username, cert, hash_alg, &mut signer)
+                    .authenticate_certificate_with(username, cert.clone(), hash_alg, &mut signer)
                     .await
                     .map_err(|error| {
-                        other(format!("the key could not sign the certificate: {error}"))
+                        let message = format!("the key could not sign the certificate: {error}");
+                        if handle.is_closed() {
+                            other(message)
+                        } else {
+                            Error::new(ErrorKind::AuthIdentityUnavailable, message)
+                        }
                     })
-            })?;
-            // A refusal here is the case K3 exists for: the server says only
-            // "rejected", and the certificate on disk can answer two of the three
-            // reasons — expired, or issued for another user — without asking it
-            // again.
-            return match Self::auth_result(result, &self.inner.authenticated) {
-                // `auth_result` rebuilt the certificate; keep the one already read.
-                Err(error) if error.kind() == ErrorKind::PublicKeyRefused => {
-                    let cert = read_certificate(cert_path)?;
-                    Err(Error::new(
-                        ErrorKind::PublicKeyRefused,
-                        explain_certificate_refusal(&cert, username),
-                    ))
+            })?
+        } else {
+            // The file-backed key signs directly when no certificate is supplied.
+            self.run_auth("public-key authentication", true, async {
+                let mut guard = self.inner.handle.write().await;
+                let Some(handle) = guard.as_mut() else {
+                    return Err(other("handshake has not run"));
+                };
+                let is_rsa = key.algorithm().is_rsa();
+                let hash_alg = rsa_hash_alg(handle, is_rsa).await?;
+                let signer = russh::keys::PrivateKeyWithHashAlg::new(key.clone(), hash_alg);
+                let first = handle.authenticate_publickey(username, signer).await?;
+                if !is_rsa
+                    || hash_alg.is_none()
+                    || handle.is_closed()
+                    || !matches!(
+                        &first,
+                        russh::client::AuthResult::Failure {
+                            remaining_methods,
+                            partial_success: false,
+                        } if remaining_methods.contains(&russh::MethodKind::PublicKey)
+                    )
+                {
+                    // `hash_alg.is_none()` on a successful *RSA* auth means the server
+                    // advertised no SHA-2 algorithm, so this connection went out with
+                    // the legacy signature rather than being downgraded to it. A
+                    // non-RSA key never gets here with a hash at all.
+                    if used_legacy_sha1_signature(accepted_auth_factor(&first), is_rsa, hash_alg) {
+                        self.inner
+                            .legacy_sha1_signature
+                            .store(true, Ordering::Relaxed);
+                    }
+                    return Ok(first);
                 }
-                other => other,
-            };
-        }
-
-        // `authenticate_publickey` takes a `PrivateKeyWithHashAlg`, which is the
-        // signer here; the `_with` variant would need a caller-supplied `Signer`
-        // and buys nothing for a key that is on disk.
-        let result = self.run("public-key authentication", async {
-            let mut guard = self.inner.handle.write().await;
-            let Some(handle) = guard.as_mut() else {
-                return Err(other("handshake has not run"));
-            };
-            let is_rsa = key.algorithm().is_rsa();
-            let hash_alg = rsa_hash_alg(handle, is_rsa).await?;
-            let signer = russh::keys::PrivateKeyWithHashAlg::new(key.clone(), hash_alg);
-            let first = handle.authenticate_publickey(username, signer).await?;
-            if first.success() || !is_rsa || hash_alg.is_none() {
-                // `hash_alg.is_none()` on a successful *RSA* auth means the server
-                // advertised no SHA-2 algorithm, so this connection went out with
-                // the legacy signature rather than being downgraded to it. A
-                // non-RSA key never gets here with a hash at all.
-                if used_legacy_sha1_signature(first.success(), is_rsa, hash_alg) {
+                // A server old enough that `server-sig-algs` lists only `ssh-rsa`,
+                // or one that never sent the extension, may refuse the SHA-2
+                // attempt. One legacy retry is what a pre-7.2 server needs, and it
+                // is attempted only after the modern signature was refused.
+                let signer = russh::keys::PrivateKeyWithHashAlg::new(key.clone(), None);
+                let retried = handle.authenticate_publickey(username, signer).await?;
+                // Only when the fallback is what succeeded: the first attempt was
+                // already recorded as clean, and a second failure leaves nothing to
+                // report.
+                if accepted_auth_factor(&retried) {
                     self.inner
                         .legacy_sha1_signature
                         .store(true, Ordering::Relaxed);
                 }
-                return Ok(first);
-            }
-            // A server old enough that `server-sig-algs` lists only `ssh-rsa`,
-            // or one that never sent the extension, may refuse the SHA-2
-            // attempt. One legacy retry is what a pre-7.2 server needs, and it
-            // is attempted only after the modern signature was refused.
-            let signer = russh::keys::PrivateKeyWithHashAlg::new(key.clone(), None);
-            let retried = handle.authenticate_publickey(username, signer).await?;
-            // Only when the fallback is what succeeded: the first attempt was
-            // already recorded as clean, and a second failure leaves nothing to
-            // report.
-            if retried.success() {
-                self.inner
-                    .legacy_sha1_signature
-                    .store(true, Ordering::Relaxed);
-            }
-            Ok(retried)
-        })?;
-
-        Self::auth_result(result, &self.inner.authenticated)
+                Ok(retried)
+            })?
+        };
+        // Record a wire result. A failed local signer leaves another source
+        // free to use the same identity if it can produce the signature.
+        if let (Some(attempted), Some(blob)) = (attempted, blob) {
+            attempted.insert(blob);
+        }
+        self.auth_result(result, || {
+            cert.as_ref().map_or_else(
+                || "the server rejected this public key".into(),
+                |cert| explain_certificate_refusal(cert, username),
+            )
+        })
+        .map(|()| true)
     }
 
     pub fn userauth_password(&self, username: &str, password: &str) -> Result<(), Error> {
         self.ensure_connected()?;
-        let result = self.run("password authentication", async {
+        let result = self.run_auth("password authentication", true, async {
             let mut guard = self.inner.handle.write().await;
             let handle = guard
                 .as_mut()
                 .ok_or_else(|| other("handshake has not run"))?;
             Ok::<_, Error>(handle.authenticate_password(username, password).await?)
         })?;
-        Self::auth_result(result, &self.inner.authenticated)
+        self.auth_result(result, || "the server rejected the account password".into())
     }
 
     pub fn userauth_keyboard_interactive<P: KeyboardInteractivePrompt>(
@@ -926,7 +1061,7 @@ impl Session {
         use russh::client::KeyboardInteractiveAuthResponse as Response;
 
         self.ensure_connected()?;
-        let mut response = self.run("keyboard-interactive authentication", async {
+        let mut response = self.run_auth("keyboard-interactive authentication", true, async {
             let mut guard = self.inner.handle.write().await;
             let handle = guard
                 .as_mut()
@@ -944,11 +1079,17 @@ impl Session {
                     self.inner.authenticated.store(true, Ordering::SeqCst);
                     return Ok(());
                 }
-                Response::Failure { .. } => {
-                    return Err(Error::new(
-                        ErrorKind::PublicKeyRefused,
-                        "keyboard-interactive authentication was refused",
-                    ))
+                Response::Failure {
+                    remaining_methods,
+                    partial_success,
+                } => {
+                    return self.auth_result(
+                        russh::client::AuthResult::Failure {
+                            remaining_methods,
+                            partial_success,
+                        },
+                        || "keyboard-interactive authentication was refused".into(),
+                    );
                 }
                 Response::InfoRequest {
                     name,
@@ -962,18 +1103,26 @@ impl Session {
                             echo: prompt.echo,
                         })
                         .collect();
-                    let answers = prompter.prompt(&name, &instructions, &converted)?;
-                    response = self.run("keyboard-interactive authentication response", async {
-                        let mut guard = self.inner.handle.write().await;
-                        let handle = guard
-                            .as_mut()
-                            .ok_or_else(|| other("handshake has not run"))?;
-                        Ok::<_, Error>(
-                            handle
-                                .authenticate_keyboard_interactive_respond(answers)
-                                .await?,
-                        )
-                    })?;
+                    let answers = prompter
+                        .prompt(&name, &instructions, &converted)
+                        .inspect_err(|_| {
+                            self.ops.abort();
+                        })?;
+                    response = self.run_auth(
+                        "keyboard-interactive authentication response",
+                        true,
+                        async {
+                            let mut guard = self.inner.handle.write().await;
+                            let handle = guard
+                                .as_mut()
+                                .ok_or_else(|| other("handshake has not run"))?;
+                            Ok::<_, Error>(
+                                handle
+                                    .authenticate_keyboard_interactive_respond(answers)
+                                    .await?,
+                            )
+                        },
+                    )?;
                 }
             }
         }
@@ -984,19 +1133,6 @@ impl Session {
         // `Agent::connect`, because libssh2's two-step shape is what the
         // caller in `embedded_ssh` follows.
         Ok(Agent::new(self.clone()))
-    }
-
-    /// Not implemented, and the error is not inert downstream.
-    ///
-    /// `embedded_ssh::authenticate` reads this through `unwrap_or("")`, so the
-    /// diagnostic log records `auth_methods: ""` for every host and the two
-    /// branches that consult the advertised set — the `keyboard-interactive`
-    /// label and the `advertised methods [unknown]` wording — can never see a
-    /// real value. Reading it needs the server's list out of `russh`, which
-    /// reports it only as `remaining_methods` on a failed `userauth`, i.e. after
-    /// the attempt this would be describing.
-    pub fn auth_methods(&self, _username: &str) -> Result<&str, Error> {
-        Err(unsupported("auth_methods"))
     }
 
     pub fn banner(&self) -> Option<String> {

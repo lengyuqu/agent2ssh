@@ -24,6 +24,8 @@ pub enum ErrorKind {
     KeyExchange,
     /// The server rejected the offered credentials.
     PublicKeyRefused,
+    /// A local key could not be read, decoded or used to sign.
+    AuthIdentityUnavailable,
     /// Nothing is waiting in a forwarded-connection queue.
     ///
     /// This is the only thing that constructs it (`russh_impl::forward::Registry::take`).
@@ -39,6 +41,13 @@ pub enum ErrorKind {
     Other,
 }
 
+/// The latest SSH USERAUTH_FAILURE as reported by the peer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AuthFailure {
+    pub(crate) methods: Vec<&'static str>,
+    pub(crate) partial_success: bool,
+}
+
 /// A transport error: a category plus the transport's own description.
 ///
 /// The message is the transport's `Display` verbatim, so what a user reads comes
@@ -47,6 +56,7 @@ pub enum ErrorKind {
 pub struct Error {
     kind: ErrorKind,
     message: String,
+    auth_failure: Option<Box<AuthFailure>>,
 }
 
 impl Error {
@@ -54,7 +64,17 @@ impl Error {
         Self {
             kind,
             message: message.into(),
+            auth_failure: None,
         }
+    }
+
+    pub(crate) fn with_auth_failure(mut self, failure: AuthFailure) -> Self {
+        self.auth_failure = Some(Box::new(failure));
+        self
+    }
+
+    pub(crate) fn auth_failure(&self) -> Option<&AuthFailure> {
+        self.auth_failure.as_deref()
     }
 
     pub fn kind(&self) -> ErrorKind {

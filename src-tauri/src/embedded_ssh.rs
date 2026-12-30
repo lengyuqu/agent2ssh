@@ -1,6 +1,9 @@
 pub mod file_hash;
 
-use crate::transport::{Error, HashType, HostKeyKind, KeyboardInteractivePrompt, Prompt, Session};
+use crate::transport::{
+    Error, ErrorKind as SshErrorKind, HashType, HostKeyKind, KeyboardInteractivePrompt, Prompt,
+    Session,
+};
 use anyhow::{anyhow, Context, Result};
 use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
@@ -9,7 +12,7 @@ use base64::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{ErrorKind, Read, Write},
     net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs},
     path::{Component, Path},
@@ -2310,6 +2313,8 @@ fn connect_embedded_ssh_inner(
     snapshot: Option<&crate::types::AppConfig>,
     keepalive_secs: Option<u32>,
 ) -> Result<(Session, String)> {
+    let deadline =
+        Instant::now() + Duration::from_millis(u64::from(session_timeout_ms(timeout_secs)));
     let _hop = crate::connection_diagnostics::hop(
         &host.name,
         depth,
@@ -2345,15 +2350,13 @@ fn connect_embedded_ssh_inner(
     tcp.set_read_timeout(Some(Duration::from_secs(timeout_secs)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(timeout_secs)))?;
     session.set_tcp_stream(tcp);
-    // Socket-level timeouts alone do not bound libssh2: its blocking-mode waits
-    // loop internally without a deadline, so a peer that accepts the TCP
-    // connection and then goes silent leaves `handshake` blocked forever.
-    // Measured against a blackhole listener, `connect_embedded_ssh` never
-    // returned — callers that wrap the connect in `tokio::time::timeout` gave up
-    // on schedule but leaked the blocked worker and its socket (`ping_hosts_core`
-    // and `collect_health_snapshot` both did, once per host, per poll). Give the
-    // session the same budget the socket has so blocking calls fail instead.
-    session.set_timeout(session_timeout_ms(timeout_secs));
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(anyhow!("SSH connection timed out before handshake"));
+    }
+    // Bound handshake and authentication using the same connection budget.
+    session.set_timeout(remaining.as_millis().max(1) as u32);
+    session.set_auth_deadline(deadline);
     if let Some(interval) = keepalive_secs {
         session.set_keepalive(true, interval);
     }
@@ -2382,7 +2385,7 @@ fn connect_embedded_ssh_inner(
 
     let username = resolved_username(host);
     let auth_method = crate::connection_diagnostics::measure("authentication", || {
-        authenticate(&session, host, &username, timeout_secs)
+        authenticate(&session, host, &username, deadline)
     })?;
 
     if !session.authenticated() {
@@ -2404,6 +2407,7 @@ fn connect_embedded_ssh_inner(
         })),
     );
 
+    session.set_timeout(session_timeout_ms(timeout_secs));
     Ok((session, auth_method))
 }
 
@@ -2442,6 +2446,7 @@ pub fn set_prompt_waiter(waiter: crate::prompt_waiter::PromptWaiter) {
 }
 
 struct KeyboardInteractivePrompter<'a> {
+    session: &'a Session,
     username: &'a str,
     password: Option<&'a str>,
     deadline: Instant,
@@ -2520,9 +2525,26 @@ impl KeyboardInteractivePrompt for KeyboardInteractivePrompter<'_> {
         // Publish every challenge before waiting. The operator may answer the
         // fields in any order, while SSH must receive them in server order.
         for (index, _guard, receiver) in pending {
-            answers[index] = receiver
-                .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| timeout())?;
+            loop {
+                self.session.ensure_auth_connection_live()?;
+                let remaining = self.deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(timeout());
+                }
+                match receiver.recv_timeout(remaining.min(Duration::from_millis(100))) {
+                    Ok(answer) => {
+                        answers[index] = answer;
+                        break;
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err(Error::new(
+                            SshErrorKind::Other,
+                            "SSH keyboard-interactive challenge was cancelled",
+                        ));
+                    }
+                }
+            }
         }
         Ok(answers)
     }
@@ -2625,233 +2647,281 @@ fn old_handshake_does_not_evict_a_replaced_passphrase_or_another_alias() {
     passphrase_cache_evict(&other);
 }
 
+/// Tracks which factors the server permits on this connection. A method
+/// postponed by the server stays available if a later accepted factor unlocks it.
+struct SshAuthentication<'a> {
+    session: &'a Session,
+    host: &'a HostProfile,
+    username: &'a str,
+    methods: Vec<&'static str>,
+    factors: Vec<&'static str>,
+    identities: HashSet<Vec<u8>>,
+    last_refusal: Option<Error>,
+}
+
+impl SshAuthentication<'_> {
+    fn allows(&self, method: &str) -> bool {
+        self.methods.contains(&method)
+    }
+
+    fn record(&mut self, method: &'static str, result: Result<(), Error>) -> Result<bool> {
+        let status = match result {
+            Ok(()) => {
+                self.factors.push(method);
+                self.methods.clear();
+                "accepted"
+            }
+            Err(error) => {
+                if let Some(failure) = error.auth_failure() {
+                    self.methods.clone_from(&failure.methods);
+                    if failure.partial_success {
+                        self.factors.push(method);
+                        "additional_factor_required"
+                    } else {
+                        if method != "none" {
+                            self.last_refusal = Some(error);
+                        }
+                        "refused"
+                    }
+                } else if error.kind() == SshErrorKind::AuthIdentityUnavailable {
+                    self.last_refusal = Some(error);
+                    "unavailable"
+                } else {
+                    return Err(error.into());
+                }
+            }
+        };
+        let _ = crate::diagnostics::append_diagnostic_log(
+            "info",
+            "embedded_ssh",
+            "ssh authentication attempt",
+            Some(serde_json::json!({
+                "host": self.host.name,
+                "method": method,
+                "result": status,
+                "remaining_methods": self.methods,
+            })),
+        );
+        Ok(status == "accepted")
+    }
+
+    fn key_file(&mut self, method: &'static str, path: &Path, cert: Option<&Path>) -> Result<bool> {
+        let cache_key = format!("host:{}", self.host.name);
+        let passphrase = PassphraseAttempt::new(&cache_key);
+        let legacy_before = self.session.used_legacy_sha1_signature();
+        let result = self.session.userauth_pubkey_file_once(
+            self.username,
+            cert,
+            path,
+            passphrase.value(self.host.passphrase.as_deref()),
+            &mut self.identities,
+        );
+        if !legacy_before && self.session.used_legacy_sha1_signature() {
+            note_legacy_sha1_signature(self.host, "transport fallback");
+        }
+        match result {
+            Ok(true) => self.record(method, Ok(())),
+            Ok(false) => Ok(false), // The same wire identity was already offered.
+            Err(error) => {
+                if error.kind() == SshErrorKind::AuthIdentityUnavailable
+                    || error
+                        .auth_failure()
+                        .is_some_and(|failure| !failure.partial_success)
+                {
+                    passphrase.failed(&cache_key);
+                }
+                self.record(method, Err(error))
+            }
+        }
+    }
+}
+
 fn authenticate(
     session: &Session,
     host: &HostProfile,
     username: &str,
-    timeout_secs: u64,
+    deadline: Instant,
 ) -> Result<String> {
-    let auth_methods = session.auth_methods(username).unwrap_or("").to_string();
-    let _ = crate::diagnostics::append_diagnostic_log(
-        "info",
-        "embedded_ssh",
-        "ssh auth methods advertised",
-        Some(serde_json::json!({
-            "host": host.name,
-            "username": username,
-            "auth_methods": auth_methods,
-        })),
-    );
-
-    if let Some(marker) = host
-        .password
-        .as_deref()
-        .filter(|value| crate::secrets::is_secret_ref(value))
-    {
-        let guidance = if crate::secrets::is_legacy_keyring_ref(marker) {
-            "legacy OS keyring reference; re-enter the password so it can be stored in secrets.enc"
-        } else {
-            // A kept reference can mean a locked store, a CNB #26 content-tag
-            // mismatch, or a malformed marker. None of them may be sent as a
-            // password; say what to do instead of claiming it is only "locked".
-            "unresolved app-managed secret reference; unlock the credential store with the master password, or re-enter the credential if it was changed or an older hosts.json was restored"
-        };
-        return Err(anyhow!("SSH password for '{}' is a {guidance}", host.name));
+    let mut auth = SshAuthentication {
+        session,
+        host,
+        username,
+        methods: Vec::new(),
+        factors: Vec::new(),
+        identities: HashSet::new(),
+        last_refusal: None,
+    };
+    if auth.record("none", session.userauth_none(username))? {
+        return Ok("none".into());
     }
 
-    if let Some(password) = host
-        .password
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
-        let methods = auth_methods
-            .split(',')
-            .map(str::trim)
-            .collect::<std::collections::HashSet<_>>();
-        let mut failures = Vec::new();
-        let password_advertised = auth_methods.is_empty() || methods.contains("password");
-
-        if password_advertised {
-            match session.userauth_password(username, password) {
-                Ok(()) if session.authenticated() => return Ok("password".into()),
-                Ok(()) => failures.push("password returned without authenticating".to_string()),
-                Err(error) => failures.push(format!("password: {error}")),
-            }
-        }
-
-        let mut prompter = KeyboardInteractivePrompter {
-            username,
-            password: Some(password),
-            deadline: Instant::now() + Duration::from_secs(timeout_secs),
-        };
-        match session.userauth_keyboard_interactive(username, &mut prompter) {
-            Ok(()) => return Ok("keyboard-interactive".into()),
-            Err(error) => failures.push(format!("keyboard-interactive: {error}")),
-        }
-
-        if !failures.is_empty() {
-            return Err(anyhow!(
-                "SSH password authentication failed for '{}' using advertised methods [{}]: {}",
-                host.name,
-                if auth_methods.is_empty() {
-                    "unknown"
-                } else {
-                    auth_methods.as_str()
-                },
-                failures.join("; ")
-            ));
-        }
-    }
-
-    if let Some(key_path) = host
+    let mut explicit = host
         .key_path
         .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
-        validate_key_path(key_path)?;
-        let path = expand_tilde(key_path);
-        let cache_key = format!("host:{}", host.name);
-        let attempt = PassphraseAttempt::new(&cache_key);
-        let passphrase = attempt.value(host.passphrase.as_deref());
-        // No "key format inspected" diagnostic any more: it existed to explain
-        // failures caused by the backend not understanding a key's encoding, and
-        // the current transport reads every format this crate writes.
-        // An OpenSSH user certificate sits next to its key as `<key>-cert.pub`.
-        // Handing it to the transport as the public-key file makes the handshake
-        // offer the certificate instead of the bare key, which is what a server
-        // that only trusts a CA (`TrustedUserCAKeys`) will accept.
-        let cert = user_certificate_for(Path::new(&path));
-        let pubkey = cert.as_deref();
-        if let Some(cert) = &cert {
-            let _ = crate::diagnostics::append_diagnostic_log(
-                "info",
-                "embedded_ssh",
-                "ssh user certificate found next to key",
-                Some(
-                    serde_json::json!({ "host": host.name, "certificate": cert.display().to_string() }),
-                ),
-            );
-        }
-        match session.userauth_pubkey_file(username, pubkey, Path::new(&path), passphrase) {
-            Ok(()) => {
-                // The transport retries SHA-1 internally and says so afterwards;
-                // this is the first of the two places the fact reaches a caller
-                // that knows the host name.
-                if session.used_legacy_sha1_signature() {
-                    note_legacy_sha1_signature(host, "transport fallback");
-                }
-                return Ok("publickey_file".into());
-            }
-            Err(e) => {
-                // A server old enough to accept only the SHA-1 `ssh-rsa` signature
-                // (OpenSSH before 7.2, many embedded devices) rejects the
-                // rsa-sha2-* signature this transport prefers; the key looks
-                // unauthorized although it is not.
-                //
-                // This branch cannot rescue it. User authentication runs after the
-                // handshake, and `method_pref` refuses a preference once the
-                // handshake is done (`russh_impl::Session::method_pref`), so
-                // `retry_with_legacy_rsa_signature` returns `false` without
-                // offering anything. The fallback that works is inside the
-                // transport: `userauth_pubkey_file` retries with
-                // `PrivateKeyWithHashAlg::new(key, None)` after a refused SHA-2
-                // attempt, which is why the only reachable `detected_by` value is
-                // "transport fallback". Removing the dead branch is a behaviour
-                // decision, recorded as L2-13.
-                if is_publickey_refused(&e)
-                    && retry_with_legacy_rsa_signature(
-                        session,
-                        username,
-                        pubkey,
-                        Path::new(&path),
-                        passphrase,
-                    )
-                {
-                    // The second way a connection lands on SHA-1: this layer
-                    // forced `ssh-rsa` with `method_pref` after the modern
-                    // signature was refused.
-                    note_legacy_sha1_signature(host, "legacy retry");
-                    return Ok("publickey_file".into());
-                }
-                attempt.failed(&cache_key);
-                // If the key is encrypted and no passphrase was provided,
-                // try the host.passphrase directly (first-use cache miss).
-                if passphrase.is_none() {
-                    if let Some(pw) = host.passphrase.as_deref() {
-                        if session
-                            .userauth_pubkey_file(username, None, Path::new(&path), Some(pw))
-                            .is_ok()
-                            && session.authenticated()
-                        {
-                            return Ok("publickey_file".into());
+        .filter(|value| !value.trim().is_empty());
+    let mut agent = std::cell::OnceCell::new();
+    let mut defaults = [
+        ("id_ed25519", "publickey_default_ed25519"),
+        ("id_rsa", "publickey_default_rsa"),
+        ("id_ecdsa", "publickey_default_ecdsa"),
+        ("id_ed25519_sk", "publickey_default_ed25519_sk"),
+        ("id_ecdsa_sk", "publickey_default_ecdsa_sk"),
+    ]
+    .into_iter();
+    let mut try_password = true;
+    let mut password_submitted = false;
+    let mut try_interactive = true;
+    let mut password_notice = None;
+
+    let available_password = || {
+        host.password
+            .as_deref()
+            .filter(|value| !value.trim().is_empty() && !crate::secrets::is_secret_ref(value))
+    };
+
+    loop {
+        if auth.allows("publickey") {
+            if let Some(path) = explicit.take() {
+                match validate_key_path(path) {
+                    Ok(()) => {
+                        let path = expand_tilde(path);
+                        let path = Path::new(&path);
+                        let cert = user_certificate_for(path);
+                        if auth.key_file("publickey_file", path, cert.as_deref())? {
+                            return Ok(auth.factors.join("+"));
                         }
                     }
+                    Err(error) => {
+                        auth.record(
+                            "publickey_file",
+                            Err(Error::new(
+                                SshErrorKind::AuthIdentityUnavailable,
+                                error.to_string(),
+                            )),
+                        )?;
+                    }
                 }
-                return Err(e.into());
+                continue;
             }
-        }
-    }
 
-    // T2-9: Try SSH agent first. "First" is this function's order, not the
-    // connector's: the transport's agent facade opens the OpenSSH named pipe
-    // before Pageant on Windows (`russh_impl::agent::connect_stream`), so a
-    // running-but-useless Pageant is not consulted first either.
-    // Finding 1: Iterate ALL agent identities, not just the first one.
-    if let Ok(mut agent) = session.agent() {
-        if agent.connect().is_ok() && agent.list_identities().is_ok() {
-            for identity in agent.identities().ok().into_iter().flatten() {
-                if agent.userauth(username, &identity).is_ok() && session.authenticated() {
-                    return Ok("agent".into());
-                }
-                // Try next identity — the agent may hold multiple keys and
-                // only one may be authorized for this host.
+            if agent.get().is_none() {
+                let connected = (|| {
+                    let mut agent = session.agent().ok()?;
+                    agent.connect().ok()?;
+                    agent.list_identities().ok()?;
+                    let identities = agent.identities().ok()?.into_iter();
+                    Some((agent, identities))
+                })();
+                let _ = agent.set(connected);
             }
-        }
-    }
-
-    // T2-9: Fallback to default key files (~/.ssh/id_rsa, id_ed25519, id_ecdsa)
-    if let Some(home) = dirs::home_dir() {
-        let ssh_dir = home.join(".ssh");
-        let default_keys = [
-            ("id_ed25519", "publickey_default_ed25519"),
-            ("id_rsa", "publickey_default_rsa"),
-            ("id_ecdsa", "publickey_default_ecdsa"),
-            // Finding 2: FIDO/U2F security key variants.
-            ("id_ed25519_sk", "publickey_default_ed25519_sk"),
-            ("id_ecdsa_sk", "publickey_default_ecdsa_sk"),
-        ];
-        for (filename, label) in &default_keys {
-            let key_file = ssh_dir.join(filename);
-            if key_file.exists() {
-                let cache_key = format!("host:{}", host.name);
-                let attempt = PassphraseAttempt::new(&cache_key);
-                let passphrase = attempt.value(host.passphrase.as_deref());
-                if session
-                    .userauth_pubkey_file(username, None, &key_file, passphrase)
-                    .is_ok()
-                    && session.authenticated()
+            if let Some((agent, identities)) = agent.get_mut().and_then(Option::as_mut) {
+                if let Some(identity) =
+                    identities.find(|identity| !auth.identities.contains(identity.blob()))
                 {
-                    return Ok((*label).into());
+                    let result = agent.userauth(username, &identity);
+                    if !identity.blob().is_empty()
+                        && result
+                            .as_ref()
+                            .is_err_and(|error| error.auth_failure().is_some())
+                    {
+                        auth.identities.insert(identity.blob().to_vec());
+                    }
+                    if auth.record("agent", result)? {
+                        return Ok(auth.factors.join("+"));
+                    }
+                    continue;
                 }
-                attempt.failed(&cache_key);
+            }
+
+            if let Some(home) = dirs::home_dir() {
+                let ssh_dir = home.join(".ssh");
+                let next_key = defaults.find_map(|(filename, method)| {
+                    let path = ssh_dir.join(filename);
+                    path.exists().then_some((path, method))
+                });
+                if let Some((path, method)) = next_key {
+                    if auth.key_file(method, &path, None)? {
+                        return Ok(auth.factors.join("+"));
+                    }
+                    continue;
+                }
             }
         }
+
+        if auth.allows("password") && std::mem::take(&mut try_password) {
+            if let Some(password) = available_password().filter(|_| !password_submitted) {
+                password_submitted = true;
+                if auth.record("password", session.userauth_password(username, password))? {
+                    return Ok(auth.factors.join("+"));
+                }
+                continue;
+            }
+            password_notice = Some(match host.password.as_deref() {
+                Some(marker) if crate::secrets::is_legacy_keyring_ref(marker) => {
+                    "a legacy OS keyring reference; re-enter the password so it can be stored in secrets.enc"
+                }
+                Some(marker) if crate::secrets::is_secret_ref(marker) => {
+                    "an unresolved app-managed secret reference; unlock the credential store with the master password, or re-enter the credential if it was changed or an older hosts.json was restored"
+                }
+                Some(value) if !value.trim().is_empty() => "already submitted",
+                _ => "missing",
+            });
+        }
+
+        if auth.allows("keyboard-interactive") && std::mem::take(&mut try_interactive) {
+            let accepted_before = auth.factors.len();
+            let mut prompter = KeyboardInteractivePrompter {
+                session,
+                username,
+                // A previously submitted password remains consumed even when
+                // the server switches to a keyboard-interactive password prompt.
+                password: if password_submitted {
+                    None
+                } else {
+                    available_password()
+                },
+                deadline,
+            };
+            let auto_answering = prompter.password.is_some();
+            let result = session.userauth_keyboard_interactive(username, &mut prompter);
+            password_submitted |= auto_answering && prompter.password.is_none();
+            if auth.record("keyboard-interactive", result)? {
+                return Ok(auth.factors.join("+"));
+            }
+            // A repeated challenge is allowed only after the server explicitly
+            // accepts a factor. An ordinary refusal consumes this method.
+            try_interactive = auth.factors.len() > accepted_before;
+            continue;
+        }
+
+        break;
     }
 
-    if PROMPT_WAITER.get().is_some() {
-        let mut prompter = KeyboardInteractivePrompter {
-            username,
-            password: None,
-            deadline: Instant::now() + Duration::from_secs(timeout_secs),
-        };
-        session.userauth_keyboard_interactive(username, &mut prompter)?;
-        return Ok("keyboard-interactive".into());
+    session.ensure_auth_connection_live()?;
+    if Instant::now() >= deadline {
+        return Err(anyhow!(
+            "SSH authentication timed out at the connection deadline"
+        ));
     }
-
-    Err(anyhow!(
-        "SSH authentication failed for '{}': no key_path, password, ssh-agent identity, or default key (~/.ssh/id_rsa, id_ed25519, id_ecdsa) succeeded",
-        host.name
-    ))
+    let context = format!(
+        "SSH authentication {} for '{}'; server allows [{}]",
+        if auth.factors.is_empty() {
+            "failed"
+        } else {
+            "requires further factors"
+        },
+        host.name,
+        auth.methods.join(", "),
+    );
+    if let Some(notice) = password_notice {
+        Err(anyhow!("{context}; SSH password is {notice}"))
+    } else if let Some(error) = auth.last_refusal {
+        Err(anyhow!("{context}; {error}"))
+    } else {
+        Err(anyhow!(
+            "{context}; no usable authentication method remains"
+        ))
+    }
 }
 
 /// `session.handshake()`, with the one failure that has an actionable cause
@@ -2876,56 +2946,6 @@ fn handshake_with_hint(session: &mut Session, host: &HostProfile) -> Result<()> 
             error.into()
         }
     })
-}
-
-/// "The server said no to this key".
-///
-/// The numeric libssh2 codes this used to test went with that backend (-18 and
-/// -19 both arrived as `ssh2::Error`, which no longer exists); the transport
-/// reports the same condition as [`ErrorKind::PublicKeyRefused`], set where a
-/// pubkey attempt comes back refused.
-fn is_publickey_refused(error: &Error) -> bool {
-    error.kind() == crate::transport::ErrorKind::PublicKeyRefused
-}
-
-/// Retry public-key authentication with `ssh-rsa` (RSA over SHA-1) as the
-/// signature algorithm. Returns whether it authenticated.
-///
-/// It cannot today, and the reason is structural rather than a missing server:
-/// `method_pref` rejects any preference set after the handshake
-/// (`russh_impl::Session::method_pref`), and this runs during user
-/// authentication, which is later. Even if it got through, `apply_prefs` has an
-/// empty arm for `SignAlgo` — signature algorithms are chosen per attempt, not
-/// negotiated as a list — so the preference would be dropped in silence.
-///
-/// The comment this used to carry ("harmless for non-RSA keys, which ignore the
-/// preference") was wrong on both counts: the preference is never applied, so
-/// nothing gets the chance to ignore it, and `apply_prefs` would drop it for RSA
-/// keys just the same. Kept, together with the caller's branch, because deleting
-/// it is a behaviour decision, not a drive-by deletion.
-///
-/// If it could return `true` it would be the second way a connection lands on
-/// SHA-1, and the caller would record it for the same reason it records the
-/// transport's own fallback: an operator who cannot find out which hosts still
-/// demand `ssh-rsa` cannot plan an upgrade. That sentence is the reason the dead
-/// branch is worth a decision rather than silent deletion.
-fn retry_with_legacy_rsa_signature(
-    session: &Session,
-    username: &str,
-    pubkey: Option<&Path>,
-    private_key: &Path,
-    passphrase: Option<&str>,
-) -> bool {
-    if session
-        .method_pref(crate::transport::MethodType::SignAlgo, "ssh-rsa")
-        .is_err()
-    {
-        return false;
-    }
-    session
-        .userauth_pubkey_file(username, pubkey, private_key, passphrase)
-        .is_ok()
-        && session.authenticated()
 }
 
 /// Record that `host` authenticated with the legacy SHA-1 `ssh-rsa` signature.
@@ -3217,44 +3237,6 @@ mod tests {
         std::fs::write(&cert, "ssh-ed25519-cert-v01@openssh.com AAAA").unwrap();
         assert_eq!(user_certificate_for(&key), Some(cert));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// `retry_with_legacy_rsa_signature` cannot succeed, and the code does not
-    /// say so.
-    ///
-    /// It asks the transport for `method_pref(SignAlgo, "ssh-rsa")` and treats
-    /// `Err` as "no retry". The facade documents that a preference may only be
-    /// set *before* the handshake — by the time a public key is refused, the
-    /// handshake has succeeded — and the backend refuses it there
-    /// (`russh_impl/mod.rs`, "algorithm preferences must be set before the
-    /// handshake"). So the call always returns `Err`, the function always returns
-    /// false, and the SHA-1 fallback a pre-7.2 server needs is the transport's own
-    /// internal one — the comment above the call site says so, and it stopped
-    /// naming `libssh2` when that backend was removed.
-    ///
-    /// A source assertion, because the alternative is a fixture sshd restricted to
-    /// `ssh-rsa` and an `algo set` that should be refused — and this pins the whole
-    /// shape in three lines: the call site exists, it still returns `false` on
-    /// `Err`, and the backend still rejects a preference after connect.
-    #[test]
-    fn the_legacy_rsa_retry_is_dead_because_the_preference_cannot_be_set() {
-        let caller = include_str!("embedded_ssh.rs");
-        // Matched as source text rather than as one long literal, so rustfmt's
-        // wrapping cannot make the assertion pass or fail by accident.
-        assert!(
-            caller.contains("fn retry_with_legacy_rsa_signature("),
-            "the retry seam moved; re-read this assertion before deleting it"
-        );
-        assert!(
-            caller.contains("SignAlgo") && caller.contains("\"ssh-rsa\""),
-            "the retry no longer names the legacy signature algorithm; if it was replaced by a \
-             working fallback, this assertion is the thing to delete"
-        );
-        let backend = include_str!("transport/russh_impl/mod.rs");
-        assert!(
-            backend.contains("algorithm preferences must be set before the handshake"),
-            "the backend guard this depends on is gone; the retry may now be reachable"
-        );
     }
 
     fn test_host() -> HostProfile {
