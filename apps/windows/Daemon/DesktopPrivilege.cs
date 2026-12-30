@@ -77,7 +77,7 @@ internal sealed record PrivilegeBusinessResultV1(int ExitCode);
 // Read model composed by the desktop adapter. Credential state is optional;
 // a missing state cannot tell the client whether saving would replace a value.
 internal sealed record DesktopAuthentication(DesktopPrivilegePromptV1 Prompt, PrivilegeTaskViewV1 Task,
-    CredentialStateV1? SavedCredential)
+    CredentialStateV1? SavedCredential, DesktopSaveTargetV1? SavedChoice = null)
 {
     internal bool IsPending(string instance, DateTimeOffset now) =>
         Prompt is { Binding: { } binding, Plan.IsSupported: true } && binding.DaemonInstanceId == instance &&
@@ -93,6 +93,16 @@ internal sealed record DesktopAuthentication(DesktopPrivilegePromptV1 Prompt, Pr
         {
             ("sudo", DesktopSaveTargetV1.LoginPassword) => DesktopSaveTargetV1.LoginPassword,
             ("su", DesktopSaveTargetV1.SuPassword) => DesktopSaveTargetV1.SuPassword,
+            _ => null
+        }
+        : null;
+
+    internal DesktopSaveTargetV1? AllowedSavedChoice => Prompt.Challenge == DesktopChallengeV1.AccountPassword &&
+        SavedCredential == CredentialStateV1.Configured
+        ? (Prompt.Plan.Identity.Method, SavedChoice) switch
+        {
+            ("sudo", DesktopSaveTargetV1.LoginPassword) => SavedChoice,
+            ("su", DesktopSaveTargetV1.SuPassword) => SavedChoice,
             _ => null
         }
         : null;
@@ -162,11 +172,19 @@ internal interface IDesktopPrivilegeAdapter
     Task Cancel(DesktopPromptBindingV1 binding, CancellationToken ct);
 }
 
+// Available only when the local management adapter can submit the bound
+// action without receiving or sending a password as part of the request.
+internal interface ISavedDesktopPrivilegeAdapter : IDesktopPrivilegeAdapter
+{
+    Task<DesktopPromptReceiptV1> UseSavedPassword(DesktopPromptBindingV1 binding, CancellationToken ct);
+}
+
 internal sealed class DesktopPrivilegeSession(IDesktopPrivilegeAdapter adapter, Func<CancellationToken, Task> verify,
     Func<DateTimeOffset>? clock = null, DesktopPrivilegeAttempts? attempts = null)
 {
     internal string Instance { get; } = adapter.Instance;
     internal DesktopPrivilegeAttempts Attempts { get; } = attempts ?? new();
+    internal bool SupportsSavedPassword => adapter is ISavedDesktopPrivilegeAdapter;
     private DateTimeOffset Now => clock?.Invoke() ?? DateTimeOffset.UtcNow;
 
     internal async Task<DesktopPrivilegeSnapshot> Read(CancellationToken ct)
@@ -190,6 +208,19 @@ internal sealed class DesktopPrivilegeSession(IDesktopPrivilegeAdapter adapter, 
         if (!fresh.Contains(displayed, Now)) return DesktopPromptReceiptV1.Stale;
         if (!Attempts.BeginAnswer(binding)) return DesktopPromptReceiptV1.AlreadyHandled;
         return await adapter.Answer(binding, answer, save, ct);
+    }
+
+    internal async Task<DesktopPromptReceiptV1> UseSavedPassword(DesktopAuthentication displayed, CancellationToken ct)
+    {
+        var binding = displayed.Prompt.Binding;
+        if (adapter is not ISavedDesktopPrivilegeAdapter saved || displayed.AllowedSavedChoice is null)
+            return DesktopPromptReceiptV1.Stale;
+        if (!Attempts.CanAnswer(binding)) return DesktopPromptReceiptV1.AlreadyHandled;
+        var fresh = await Read(ct);
+        if (displayed.Deadline <= Now) return DesktopPromptReceiptV1.Expired;
+        if (!fresh.Contains(displayed, Now)) return DesktopPromptReceiptV1.Stale;
+        if (!Attempts.BeginAnswer(binding)) return DesktopPromptReceiptV1.AlreadyHandled;
+        return await saved.UseSavedPassword(binding, ct);
     }
 
     internal async Task<bool> Cancel(DesktopAuthentication displayed, CancellationToken ct)

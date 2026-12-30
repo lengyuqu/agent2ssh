@@ -157,6 +157,15 @@ final class PrivilegeDesktopModel {
         }
     }
 
+    func useSavedPassword(for prompt: DesktopPrivilegePrompt, now: Date = .now,
+                          in scope: PrivilegeDesktopScope, adapter: any SavedPrivilegeTaskAdapter,
+                          stillCurrent: @MainActor () -> Bool) async {
+        guard stillCurrent(), actionable(prompt, in: scope, now: now)?.offerSavedPassword(for: prompt) != nil else { return }
+        await perform(.prompt(prompt.binding), in: scope, adapter: adapter, stillCurrent: stillCurrent) {
+            Feedback(receipt: try await adapter.useSavedPassword(for: prompt.binding, in: scope))
+        }
+    }
+
     func cancel(_ prompt: DesktopPrivilegePrompt, now: Date = .now, in scope: PrivilegeDesktopScope,
                 adapter: any PrivilegeTaskAdapter, stillCurrent: @MainActor () -> Bool) async {
         guard stillCurrent(), actionable(prompt, in: scope, now: now) != nil else { return }

@@ -5815,6 +5815,8 @@
 "需要登录账户密码" = "Login account password required";
 "验证已过期，正在核对任务。" = "Verification expired. Checking the task.";
 "验证并在成功后替换" = "Verify and Replace on Success";
+"使用已保存的登录账户密码" = "Use Saved Login Password";
+"使用已保存的 su 密码" = "Use Saved su Password";
 "验证并继续" = "Verify and Continue";
 "验证成功后为此主机保存 su 密码。" = "Save the su password for this host after verification.";
 "验证成功后保存为登录账户密码，用于 SSH 密码兜底和 sudo。" = "After verification, save as the login account password for SSH fallback and sudo.";

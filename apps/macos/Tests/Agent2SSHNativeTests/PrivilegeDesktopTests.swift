@@ -71,7 +71,7 @@ private struct PrivilegeFixtures: Decodable {
 }
 
 @MainActor
-private final class PrivilegeMock: PrivilegeTaskAdapter, HostPrivilegeAdapter {
+private final class PrivilegeMock: SavedPrivilegeTaskAdapter, HostPrivilegeAdapter {
     struct SimulatedFailure: Error {}
     var rows: [PrivilegeDesktopTask] = []
     var nextRows: [PrivilegeDesktopTask]?
@@ -79,6 +79,7 @@ private final class PrivilegeMock: PrivilegeTaskAdapter, HostPrivilegeAdapter {
     var lastDecision: ApprovalNotificationDecision?
     var hostStatesRead: [String] = []
     var answers: [DesktopPrivilegePrompt.Binding] = []
+    var savedAnswers: [DesktopPrivilegePrompt.Binding] = []
     var saveTargets: [DesktopPrivilegePrompt.SaveTarget?] = []
     var replacements: [Bool] = []
     var cancelled: [DesktopPrivilegePrompt.Binding] = []
@@ -123,6 +124,13 @@ private final class PrivilegeMock: PrivilegeTaskAdapter, HostPrivilegeAdapter {
         return receipt
     }
 
+    func useSavedPassword(for binding: DesktopPrivilegePrompt.Binding,
+                          in scope: PrivilegeDesktopScope) async throws -> DesktopPrivilegeReceipt {
+        savedAnswers.append(binding)
+        if shouldDropReply { throw SimulatedFailure() }
+        return receipt
+    }
+
     func cancel(_ binding: DesktopPrivilegePrompt.Binding, in scope: PrivilegeDesktopScope) async throws {
         cancelled.append(binding)
         if let nextRows { rows = nextRows }
@@ -133,6 +141,34 @@ private final class PrivilegeMock: PrivilegeTaskAdapter, HostPrivilegeAdapter {
 struct PrivilegeDesktopTests {
     private var scope: PrivilegeDesktopScope {
         .init(workspace: UUID(), revision: UUID(), daemonInstanceID: "daemon-fixture")
+    }
+
+    @Test func savedPasswordIntentUsesTheSamePromptAndNeverRetriesAfterLoss() async throws {
+        let fixture = try PrivilegeFixtures.load()
+        let mock = PrivilegeMock(fixture)
+        var row = try fixture.waitingRow("sudo_password", state: .configured)
+        let bindingScope = scope
+        let prompt = try #require(row.prompt)
+        let now = prompt.expiresAt.addingTimeInterval(-60)
+        #expect(row.offerSavedPassword(for: prompt) == nil)
+        row.savedChoice = .suPassword
+        #expect(row.offerSavedPassword(for: prompt) == nil)
+        row.savedChoice = .loginPassword
+        #expect(row.offerSavedPassword(for: prompt) == .loginPassword)
+        var otp = try fixture.waitingRow("one_time_code", state: .configured)
+        otp.savedChoice = .loginPassword
+        let otpPrompt = try #require(otp.prompt)
+        #expect(otp.offerSavedPassword(for: otpPrompt) == nil)
+        let model = PrivilegeDesktopModel()
+        mock.rows = [row]
+        _ = await model.refresh(in: bindingScope, adapter: mock, stillCurrent: { true })
+        mock.shouldDropReply = true
+        await model.useSavedPassword(for: prompt, now: now, in: bindingScope, adapter: mock, stillCurrent: { true })
+        await model.useSavedPassword(for: prompt, now: now, in: bindingScope, adapter: mock, stillCurrent: { true })
+        #expect(mock.savedAnswers == [prompt.binding])
+        #expect(mock.answers.isEmpty)
+        #expect(model.feedback(for: prompt) == .unknown)
+        #expect(mock.reads >= 2)
     }
 
     @Test func hostWriteUsesIndependentCredentialActionsAndKeepsV1MaterialOutOfLegacyJSON() throws {
