@@ -49,10 +49,12 @@ impl Control {
         unsafe { libc::kill(group, libc::SIGKILL) };
         let deadline = Instant::now() + Duration::from_secs(1);
         loop {
-            let group_gone = unsafe { libc::kill(group, 0) } == -1
-                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-            if matches!(child.try_wait(), Ok(Some(_))) && (group_gone || zombies_only(-group)) {
-                return true;
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                let group_gone = unsafe { libc::kill(group, 0) } == -1
+                    && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+                if group_gone || zombies_only(-group) {
+                    return true;
+                }
             }
             if Instant::now() >= deadline {
                 return false;

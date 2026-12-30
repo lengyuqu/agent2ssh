@@ -2,8 +2,8 @@
 
 //! Cross-process local tasks, using separate daemon ports, configs and effects.
 use std::{
-    io::Write,
-    net::TcpStream,
+    io::{BufRead, BufReader, ErrorKind, Write},
+    net::{TcpListener, TcpStream},
     process::Command,
     thread,
     time::{Duration, Instant},
@@ -84,6 +84,24 @@ fn terminal(daemon: &TestDaemon, id: &str) -> Value {
         let result = get(daemon, &format!("{ROUTE}/{id}/result"));
         (result["finished"] == true).then_some(result)
     })
+}
+
+fn shut_down(daemon: &mut TestDaemon) {
+    #[cfg(windows)]
+    post(daemon, "/shutdown", json!({"expect_pid":daemon.child.id()}));
+    #[cfg(unix)]
+    assert_eq!(
+        unsafe { libc::kill(daemon.child.id() as i32, libc::SIGTERM) },
+        0
+    );
+    wait_for(|| {
+        daemon
+            .child
+            .try_wait()
+            .unwrap()
+            .map(|status| json!(status.success()))
+    });
+    assert!(daemon.child.wait().unwrap().success());
 }
 
 fn lookup(daemon: &TestDaemon, key: &str) -> Value {
@@ -269,18 +287,7 @@ fn lost_response_concurrent_matching_ids_conflict_and_restart_never_replay() {
     assert_eq!(conflict(&changed)["code"], "task_request_conflict");
     assert_eq!(terminal(&daemon, &id)["status"], "succeeded");
 
-    #[cfg(windows)]
-    post(
-        &daemon,
-        "/shutdown",
-        json!({"expect_pid":daemon.child.id()}),
-    );
-    #[cfg(unix)]
-    assert_eq!(
-        unsafe { libc::kill(daemon.child.id() as i32, libc::SIGTERM) },
-        0
-    );
-    assert!(daemon.child.wait().unwrap().success());
+    shut_down(&mut daemon);
     daemon.child = TestDaemon::spawn(&daemon.dir, &daemon.addr);
     daemon.wait_until_serving().unwrap();
     let found = lookup(&daemon, "lost id &? 中文");
@@ -514,6 +521,107 @@ fn timeout_keeps_output_and_confirms_process_stop() {
     assert_eq!(result["status"], "timed_out", "{result}");
     assert_eq!(result["error"]["details"]["process_stopped"], true);
     assert_eq!(bytes(&poll(&daemon, id, 0, 0, 64)["stdout"]), b"early");
+}
+
+#[test]
+fn daemon_shutdown_reaps_a_running_shell_before_exit() {
+    let mut daemon = TestDaemon::start("local-task-shutdown");
+    let command = script(
+        "[Console]::Out.WriteLine($PID); Start-Sleep -Seconds 25",
+        "echo $$; sleep 25",
+    );
+    let metadata = post(&daemon, ROUTE, start_body(&daemon, "shutdown", command));
+    let id = task_id(&metadata);
+    let pid = wait_for(|| {
+        let page = poll(&daemon, id, 0, 0, 64);
+        let data = bytes(&page["stdout"]);
+        let pid = std::str::from_utf8(&data)
+            .ok()?
+            .trim()
+            .parse::<u32>()
+            .ok()?;
+        Some(json!(pid))
+    });
+    let pid: u32 = serde_json::from_value(pid).unwrap();
+    #[cfg(windows)]
+    assert!(windows_pid_running(pid));
+    #[cfg(unix)]
+    assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0);
+    shut_down(&mut daemon);
+    #[cfg(windows)]
+    assert!(!windows_pid_running(pid));
+    #[cfg(unix)]
+    assert_ne!(unsafe { libc::kill(pid as i32, 0) }, 0);
+}
+
+#[test]
+fn mcp_and_cli_discover_capability_before_posting_to_an_older_daemon() {
+    let daemon = TestDaemon::start("local-task-old-client-config");
+    let old = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = old.local_addr().unwrap().to_string();
+    old.set_nonblocking(true).unwrap();
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            let mut socket = loop {
+                match old.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("expected a capability probe: {error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            assert!(first.starts_with("GET /health "), "{first}");
+            loop {
+                let mut header = String::new();
+                if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
+                    break;
+                }
+            }
+            let body = r#"{"capabilities":["exec.tasks"]}"#;
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(old.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    });
+
+    let mut session = McpSession::start_in(&daemon.dir, &addr);
+    session.call(
+        1,
+        "local_task",
+        json!({"action":"start", "host":shell_host(), "command":"echo marker", "request_id":"old"}),
+    );
+    let mcp = session.next_response();
+    assert_eq!(mcp["result"]["isError"], true, "{mcp}");
+    assert!(mcp.to_string().contains("local.tasks"), "{mcp}");
+    let cli = Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
+        .env(agent2ssh::store::CONFIG_DIR_ENV, &daemon.dir)
+        .env("AGENT2SSH_DAEMON_ADDR", &addr)
+        .args([
+            "local",
+            "task",
+            "start",
+            "--host",
+            shell_host(),
+            "--request-id",
+            "old",
+            "echo marker",
+        ])
+        .output()
+        .unwrap();
+    assert!(!cli.status.success());
+    assert!(String::from_utf8_lossy(&cli.stderr).contains("daemon lacks local.tasks"));
+    server.join().unwrap();
 }
 
 #[cfg(windows)]
