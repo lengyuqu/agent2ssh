@@ -1,5 +1,5 @@
-//! AUTH-01 v1 wire shapes for fixtures and downstream implementation.
-//! The live daemon does not advertise or implement these contracts yet.
+//! Managed operation and native credential management v1 contracts.
+//! Method and prompt support are negotiated independently of protocol support.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

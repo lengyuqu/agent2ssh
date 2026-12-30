@@ -1241,12 +1241,15 @@ mod tests {
             "hosts",
             "config/import",
             "secrets/unlock",
+            "desktop/host-privileges/state",
+            "tasks/privileged",
             "tasks/../shutdown",
             "terminal/broadcast",
             "remote-workflow/bind",
         ] {
             assert_eq!(Route::parse(&Method::POST, path), None, "{path}");
         }
+        assert_eq!(Route::parse(&Method::PUT, "desktop/host-privileges"), None);
         assert_eq!(
             Route::parse(&Method::POST, "exec/preview"),
             Some(Route::Preview)

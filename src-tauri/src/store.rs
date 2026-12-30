@@ -11,7 +11,7 @@ use std::{
 use crate::app_state::app_state;
 use crate::types::{
     default_host_group, default_host_groups, AppConfig, AuditDecision, AuditEntry, AuditFilter,
-    ExecResult, RiskLevel,
+    ExecResult, HostProfile, RiskLevel,
 };
 
 pub(crate) mod host_privilege;
@@ -1139,15 +1139,19 @@ fn normalize_config(mut config: AppConfig) -> AppConfig {
         if host.group.is_empty() || !valid_groups.contains(&host.group) {
             host.group = default_group.clone();
         }
-        host.proxy_id = host
-            .proxy_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned);
+        normalize_host_proxy(host);
     }
 
     config
+}
+
+pub(crate) fn normalize_host_proxy(host: &mut HostProfile) {
+    host.proxy_id = host
+        .proxy_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
 }
 
 /// Human approvals granted but not yet matched to the audit entry of the

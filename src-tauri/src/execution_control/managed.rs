@@ -42,7 +42,7 @@ pub enum ManagedSource {
 }
 
 impl ManagedSource {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Daemon => "daemon",
             Self::Mcp => "mcp",
@@ -78,6 +78,16 @@ pub struct ManagedContext {
 pub struct ManagedMethodSupport {
     pub method: PrivilegeMethodV1,
     pub output_modes: Vec<OutputModeV1>,
+}
+
+impl ManagedMethodSupport {
+    pub fn accepts(&self, request: &PrivilegedTaskRequestV1) -> bool {
+        self.method == request.method
+            && !self.output_modes.is_empty()
+            && request
+                .required_output_mode
+                .is_none_or(|mode| self.output_modes.contains(&mode))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -736,13 +746,11 @@ async fn assess_command(
             ErrorCode::PolicyDenied,
             "managed_operation_outside_scope",
         ));
-    } else if context.supported_methods.iter().any(|support| {
-        support.method == request.method
-            && !support.output_modes.is_empty()
-            && request
-                .required_output_mode
-                .is_none_or(|mode| support.output_modes.contains(&mode))
-    }) && command::is_supported(&plan.command)
+    } else if context
+        .supported_methods
+        .iter()
+        .any(|support| support.accepts(request))
+        && command::is_supported(&plan.command)
     {
         assessment.decision = Ok(if policy.mode == ApprovalPosture::Full {
             PreviewDecisionV1::Allowed

@@ -1,17 +1,19 @@
-//! Managed task lifecycle. AUTH-13 supplies the public routes.
+//! Managed task lifecycle and HTTP admission.
 #![cfg_attr(not(test), allow(dead_code))]
 
 #[path = "managed/coordinator.rs"]
 pub(crate) mod coordinator;
 
 use super::*;
+use agent2ssh::execution_control::managed::{ManagedMethodSupport, ManagedSource};
 use agent2ssh::limits::{ExecutionClass, ExecutionLimitRejection};
 use agent2ssh::privilege_contract::{
     ApprovalBasisV1, BusinessResultV1, CommandStartedV1, OperationIdentityV1, OperationPlanV1,
-    OutputModeV1, PrivilegeErrorCodeV1 as Code, PrivilegeTaskViewV1, PrivilegedTaskRequestV1,
-    TaskPhaseV1 as Phase, TaskStatusV1,
+    OutputModeV1, PrivilegeErrorCodeV1 as Code, PrivilegeMethodV1, PrivilegeTaskViewV1,
+    PrivilegedTaskRequestV1, TaskPhaseV1 as Phase, TaskStatusV1,
 };
 use agent2ssh::types::AuditDecision;
+use axum::extract::rejection::JsonRejection;
 use chrono::DateTime;
 use futures_util::FutureExt;
 use std::future::{pending, Future};
@@ -19,6 +21,147 @@ use std::panic::AssertUnwindSafe;
 use tokio::sync::Notify;
 
 const MAX_USER_WAIT: Duration = Duration::from_secs(120);
+
+pub(crate) fn standard_ssh_methods() -> Vec<PrivilegeMethodV1> {
+    coordinator::STANDARD_SSH_METHODS
+        .iter()
+        .filter(|method| !method.output_modes.is_empty())
+        .map(|method| method.method)
+        .collect()
+}
+
+type RoutedSubmission =
+    std::pin::Pin<Box<dyn Future<Output = Result<Json<Value>, HttpError>> + Send>>;
+type DispatchSubmission =
+    dyn Fn(AppState, AuthContext, PrivilegedTaskRequestV1) -> RoutedSubmission + Send + Sync;
+
+/// Inserted by a server-side adapter that has verified the request's source
+/// and owns a suitable task channel. Standard HTTP/SSH installs no adapter.
+#[derive(Clone)]
+pub(crate) struct VerifiedTransport {
+    methods: Vec<ManagedMethodSupport>,
+    source: ManagedSource,
+    submit: Arc<DispatchSubmission>,
+}
+
+impl VerifiedTransport {
+    pub(crate) fn new<D: coordinator::Driver>(
+        methods: Vec<ManagedMethodSupport>,
+        source: ManagedSource,
+        coordinator: Arc<coordinator::Coordinator<D>>,
+    ) -> Self {
+        Self {
+            methods,
+            source,
+            submit: Arc::new(move |state, auth, request| {
+                let coordinator = coordinator.clone();
+                Box::pin(async move {
+                    coordinator::submit_request(&state, auth, request, source, coordinator).await
+                })
+            }),
+        }
+    }
+
+    pub(crate) fn source(&self) -> &'static str {
+        self.source.label()
+    }
+}
+
+pub(crate) async fn submit_http(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    transport: Option<Extension<VerifiedTransport>>,
+    body: Result<Json<PrivilegedTaskRequestV1>, JsonRejection>,
+) -> Result<Json<Value>, HttpError> {
+    REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    let Json(request) = redacted_json(body, "invalid privileged task request")?;
+    validate_managed_request(&request)?;
+    let methods = transport
+        .as_ref()
+        .map_or(coordinator::STANDARD_SSH_METHODS, |adapter| {
+            adapter.methods.as_slice()
+        });
+    require_supported_method(methods, &request)?;
+    let Extension(transport) = transport.ok_or_else(unsupported)?;
+    (transport.submit)(state, auth, request).await
+}
+
+fn validate_managed_request(request: &PrivilegedTaskRequestV1) -> Result<(), HttpError> {
+    validate_managed_id(&request.request_id)?;
+    if request.host.trim().is_empty() || request.command.trim().is_empty() {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "host and business command are required",
+        ));
+    }
+    if is_local_host(&request.host) {
+        return Err(unsupported());
+    }
+    ensure_command_length(&request.command)
+}
+
+fn validate_managed_id(id: &str) -> Result<(), HttpError> {
+    validate_request_id(id)?;
+    if id.chars().any(char::is_control) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "request_id cannot contain control characters",
+        ));
+    }
+    Ok(())
+}
+
+fn require_supported_method(
+    methods: &[ManagedMethodSupport],
+    request: &PrivilegedTaskRequestV1,
+) -> Result<(), HttpError> {
+    let supports_method = methods.iter().any(|support| support.accepts(request));
+    if supports_method {
+        Ok(())
+    } else {
+        Err(unsupported())
+    }
+}
+
+fn unsupported() -> HttpError {
+    protocol_error(StatusCode::NOT_IMPLEMENTED, Code::UnsupportedOperation)
+}
+
+fn protocol_error(status: StatusCode, code: Code) -> HttpError {
+    let value = serde_json::to_value(code).expect("serializable task error code");
+    (
+        status,
+        Json(ErrorBody::coded(
+            value.as_str().expect("task error code is a string"),
+            error_message(code),
+        )),
+    )
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RequestLookup {
+    pub(crate) request_id: Option<String>,
+}
+
+pub(crate) fn lookup_request(
+    registry: &Registry,
+    auth: &AuthContext,
+    verified_source: Option<&str>,
+    request_id: &str,
+) -> Result<Json<Value>, HttpError> {
+    validate_managed_id(request_id)?;
+    let unknown = || protocol_error(StatusCode::NOT_FOUND, Code::RemoteOutcomeUnknown);
+    let verified_source = verified_source.ok_or_else(unknown)?;
+    let result = lookup(registry, auth, verified_source, request_id)?;
+    if result["tasks"]
+        .as_array()
+        .is_some_and(|rows| rows.len() == 1)
+    {
+        Ok(result)
+    } else {
+        Err(unknown())
+    }
+}
 
 /// The caller supplies a server-resolved plan and a stable digest of its route,
 /// permission and credential revisions. Random task and approval IDs and all
@@ -80,7 +223,7 @@ impl ManagedState {
             setup_timeout,
             business_timeout,
         } = input;
-        validate_request_id(&request.request_id)?;
+        validate_managed_request(&request)?;
         // The shared SSH resolver matches the configured host alias exactly.
         // The server binds its route separately in the digest below.
         if plan.host != request.host
@@ -99,7 +242,6 @@ impl ManagedState {
                 )),
             ));
         }
-        ensure_command_length(&plan.command)?;
         check_daemon_scope(
             &auth.scope,
             &plan.host,
@@ -229,7 +371,7 @@ pub(crate) fn lookup(
     verified_source: &str,
     request_id: &str,
 ) -> Result<Json<Value>, HttpError> {
-    validate_request_id(request_id)?;
+    validate_managed_id(request_id)?;
     if verified_source.trim().is_empty() {
         return Err(err(
             StatusCode::FORBIDDEN,

@@ -85,7 +85,7 @@ fn normalize_connect_addr(addr: &str) -> String {
 
 /// Permission scope for a remote daemon, controlling which hosts, tags,
 /// and commands the daemon is allowed to execute.
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct DaemonScope {
     /// Allowed host names (empty = all hosts)
     #[serde(default)]
