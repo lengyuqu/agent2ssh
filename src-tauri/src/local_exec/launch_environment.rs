@@ -222,6 +222,9 @@ impl ResolvedLocalLaunch {
         let mut digest = Sha256::new();
         let plan = &self.plan;
         let info = &self.diagnostic;
+        if plan.style == CommandStyle::WslLoginShell && info.distribution.is_none() {
+            bail!("cannot identify the default WSL distribution; specify local:wsl:<distribution> for a stable launch identity");
+        }
         let program = plan.program.canonicalize()?;
         let metadata = program.metadata()?;
         let modified = metadata.modified().ok();
