@@ -214,17 +214,12 @@ pub(crate) enum BusinessEvent {
 /// revisions, without consulting stored values. AUTH-08 additionally binds
 /// the request, exact plan, source, time budgets and authenticated principal.
 pub(crate) fn binding_digest(context: &ManagedContext) -> [u8; 32] {
-    let source = match context.source {
-        ManagedSource::Daemon => "daemon",
-        ManagedSource::Mcp => "mcp",
-        ManagedSource::Cli => "cli",
-        ManagedSource::Desktop => "desktop",
-    };
     Sha256::digest(
         serde_json::to_vec(&(
-            source,
+            context.source.label(),
             &context.host,
             &context.login_account,
+            &context.scope,
             &context.authorization_revision,
             &context.route_revision,
             &context.credential_revision,
@@ -232,6 +227,41 @@ pub(crate) fn binding_digest(context: &ManagedContext) -> [u8; 32] {
         .expect("serializable managed context revisions"),
     )
     .into()
+}
+
+pub(crate) async fn submit_request<D: Driver>(
+    state: &AppState,
+    auth: AuthContext,
+    request: PrivilegedTaskRequestV1,
+    source: ManagedSource,
+    coordinator: Arc<Coordinator<D>>,
+) -> Result<Json<Value>, HttpError> {
+    use super::{protocol_error, require_supported_method};
+    use axum::http::StatusCode;
+
+    let context = coordinator
+        .driver
+        .resolve(&request.host)
+        .await
+        .map_err(|code| protocol_error(StatusCode::BAD_REQUEST, code))?;
+    if context.source != source || context.scope != auth.scope {
+        return Err(protocol_error(StatusCode::FORBIDDEN, Code::PolicyDenied));
+    }
+    require_supported_method(&context.supported_methods, &request)?;
+    let preview = ManagedAuthorizer::new(&state.limiter, &coordinator.reviews)
+        .preview(&request, &context)
+        .await
+        .preview;
+    let business_timeout = Duration::from_secs(request.timeout_secs.unwrap_or(60));
+    let submission = Submission {
+        request,
+        plan: preview.plan,
+        binding_digest: binding_digest(&context),
+        risk: preview.effective_risk,
+        setup_timeout: Duration::from_secs(15),
+        business_timeout,
+    };
+    submit(state, auth, submission, coordinator).await
 }
 
 /// Call with the plan from AUTH-06's non-charging preview and the digest of

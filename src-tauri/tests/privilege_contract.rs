@@ -358,7 +358,7 @@ fn desktop_prompt_is_distinct_from_agent_task_view() {
 
 #[cfg(feature = "daemon")]
 #[test]
-fn live_legacy_daemon_and_mcp_refuse_new_field_without_saving_or_echoing_it() {
+fn live_daemon_and_mcp_preserve_legacy_host_writes_without_echoing_the_reserved_field() {
     use common::daemon::{McpSession, TestDaemon};
     use reqwest::StatusCode;
 
@@ -370,21 +370,29 @@ fn live_legacy_daemon_and_mcp_refuse_new_field_without_saving_or_echoing_it() {
         .unwrap()
         .json()
         .unwrap();
-    for capability in [EXEC_CAPABILITY, PROMPTS_CAPABILITY, HOSTS_CAPABILITY] {
-        assert!(!health["capabilities"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(capability)));
+    let capabilities = health["capabilities"].as_array().unwrap();
+    for capability in [EXEC_CAPABILITY, HOSTS_CAPABILITY] {
+        assert!(capabilities.contains(&json!(capability)));
     }
-    let unavailable = client
-        .post(daemon.url(PRIVILEGED_TASK_PATH))
-        .bearer_auth(&daemon.token)
-        .json(&fixtures()["requests"]["sudo_default"])
-        .send()
-        .unwrap();
-    // The existing GET /tasks/{id} pattern matches this path, but POST
-    // cannot dispatch through it.
-    assert_eq!(unavailable.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert!(!capabilities.contains(&json!(PROMPTS_CAPABILITY)));
+    assert!(!capabilities
+        .iter()
+        .filter_map(Value::as_str)
+        .any(|capability| { capability.starts_with("terminal.credential") }));
+    assert_eq!(health["privilege_methods"], json!([]));
+    for fixture in ["sudo_default", "su_explicit"] {
+        let unavailable = client
+            .post(daemon.url(PRIVILEGED_TASK_PATH))
+            .bearer_auth(&daemon.token)
+            .json(&fixtures()["requests"][fixture])
+            .send()
+            .unwrap();
+        assert_eq!(unavailable.status(), StatusCode::NOT_IMPLEMENTED);
+        assert_eq!(
+            unavailable.json::<Value>().unwrap()["code"],
+            "unsupported_operation"
+        );
+    }
 
     let legacy = fixtures()["legacy_host"].clone();
     let hosts_url = daemon.url("/hosts");

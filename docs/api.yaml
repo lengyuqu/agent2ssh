@@ -183,7 +183,7 @@ components:
       description: >-
         Legacy wire shape. The reserved su_password field is absent from
         responses and rejected on request input, including null. See the
-        x-agent2ssh-privilege-v1 extension for the separate management draft.
+        desktop host credential management routes for the separate action.
       properties:
         name:      { type: string }
         host:      { type: string }
@@ -204,6 +204,53 @@ components:
         init_command: { type: string, nullable: true, description: "Command run in the remote shell immediately after connect (OpenSSH `RemoteCommand`)." }
         passphrase: { type: string, nullable: true, writeOnly: true, description: "Passphrase for an encrypted private key; accepted on write, persisted as a secret reference in hosts.json, and always null in a response for the same reason as password." }
         ai_allowed: { type: boolean, default: true, description: "false = human-only host; AI/automation sources are refused" }
+
+    HostWriteBody:
+      type: object
+      required: [intent, host]
+      additionalProperties: false
+      properties:
+        intent: { type: string, enum: [create, update] }
+        original_name: { type: string, nullable: true }
+        expected:
+          oneOf:
+            - { $ref: "#/components/schemas/HostProfile" }
+            - { type: "null" }
+        host: { $ref: "#/components/schemas/HostProfile" }
+
+    HostPrivilegeStateV1:
+      type: object
+      additionalProperties: false
+      required: [host, revision, su_password]
+      properties:
+        host: { type: string }
+        revision: { type: string, description: Opaque host and credential revision. }
+        su_password: { type: string, enum: [configured, not_configured, unavailable] }
+
+    HostPrivilegeWriteV1:
+      type: object
+      additionalProperties: false
+      required: [write, action]
+      properties:
+        write: { $ref: "#/components/schemas/HostWriteBody" }
+        action: { type: string, enum: [keep, replace, clear] }
+        expected_revision: { type: string, nullable: true, minLength: 1 }
+        replacement: { type: string, format: password, writeOnly: true, nullable: true, minLength: 1 }
+
+    PrivilegedTaskRequestV1:
+      type: object
+      additionalProperties: false
+      required: [request_id, host, command]
+      properties:
+        request_id: { type: string, minLength: 1, maxLength: 128 }
+        host: { type: string }
+        command: { type: string }
+        method: { type: string, enum: [sudo, su], default: sudo }
+        timeout_secs: { type: integer, nullable: true, minimum: 0 }
+        required_output_mode: { type: string, enum: [separate, combined, null], nullable: true }
+        reason: { type: string, nullable: true }
+        change_id: { type: string, nullable: true }
+        side_effect: { type: string, nullable: true }
 
     HostGroup:
       type: object
@@ -1871,26 +1918,26 @@ components:
         reason: { type: string, nullable: true, description: "Displayable explanation when no container runtime is available; null when an empty list is genuine." }
 
 x-agent2ssh-privilege-v1:
-  status: draft
+  status: host_management_and_task_protocol
   fixture_version: 1
   fixtures: src-tauri/tests/fixtures/privilege-v1.json
   rust_contract: src-tauri/src/privilege_contract.rs
   compatibility: >-
-    The running service advertises none of these capabilities and accepts no
-    managed submission. Existing exec and task routes keep the login identity,
+    Existing exec and task routes keep the login identity,
     their existing business stdin and ordinary approval behavior. The ordinary
     command string never opts into managed behavior. Old clients omit
     su_password on the existing host interfaces. Every explicit occurrence
     there fails, including null, empty strings and replacements.
-  proposed_submission: "POST /tasks/privileged"
+  submission: "POST /tasks/privileged"
   capabilities:
     exec.privilege.v1: Managed task protocol; requires exact capability match on the executing daemon.
-    prompts.privilege.v1: Trusted desktop approval and prompt protocol.
-    hosts.privilege.v1: Native host credential management and state.
+    prompts.privilege.v1: Reserved for trusted desktop approval and prompt protocols; absent in this service.
+    hosts.privilege.v1: Native host credential management and state on the loopback listener.
   method_support: >-
-    The proposed health field privilege_methods lists globally supported methods
+    The health field privilege_methods lists supported methods
     independently of protocol capability. An absent or empty list enables no
-    methods. sudo and su are off by default pending separate platform evidence.
+    methods. The standard SSH production transport publishes an empty list
+    until a verified channel is available for each method.
     The daemon must still establish support for the resolved host and its actual
     setup. Denials report unsupported_operation before business dispatch.
   request: >-
@@ -1975,14 +2022,13 @@ x-agent2ssh-privilege-v1:
     and actual verification
     remain pending. The fixture contains no live response body.
   host_management: >-
-    HostPrivilegeStateV1 exposes only state and a configuration revision.
-    HostPrivilegeUpdateV1 requires the expected revision. An omitted or null
-    action preserves the stored credential; keep, clear and replace are
-    explicit intents. Empty strings are invalid. Replacement material and
-    actual persistence are outside this draft shape. AUTH-05 owns the
-    credential reference and paired storage transaction. Legacy host JSON
-    stays free of the new field until that work, and the old write interface
-    must continue to reject it.
+    HostPrivilegeStateV1 exposes only state and an opaque revision. The
+    desktop update compares the expected public host snapshot and revision
+    in the same transaction as the profile and credential write. Keep,
+    clear and replace are explicit intents. Replace requires a nonempty
+    value and stores it through the encrypted credential backend. If a
+    write receipt is lost, re-read the state and profile before further
+    edits.
   pending_decisions: >-
     Root-only addressing, the trusted approval and answer channel, remote
     verification support and input/output constraints must be confirmed before
@@ -2976,6 +3022,9 @@ paths:
                       compare-and-save. `secrets.unlock` enables the credential
                       status, explicit unlock and interactive SSH prompt flow. `hosts.write`
                       enables explicit host writes and read-only group and proxy choices.
+                      `hosts.privilege.v1` enables native su credential management on loopback.
+                      `exec.privilege.v1` describes managed task protocol support independently
+                      of the methods in `privilege_methods`.
                       `hosts.import_path` advertises the optional import request body.
                       `hosts.fingerprint` enables probing and confirming SSH host keys.
                       `remote.workflow.connection_control` advertises route-bound
@@ -3028,7 +3077,11 @@ paths:
                   instance_id:
                     type: string
                     format: uuid
-                    description: Ephemeral process identifier for approval confirmation; it changes on restart.
+                    description: Ephemeral process identifier for approvals and bound management requests; it changes on restart.
+                  privilege_methods:
+                    type: array
+                    items: { type: string, enum: [sudo, su] }
+                    description: Managed methods verified for the serving transport. Empty on standard SSH.
                   pid: { type: integer }
                   config_dir:
                     type: string
@@ -3200,6 +3253,12 @@ paths:
   /hosts:
     get:
       summary: List host profiles
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: false
+          schema: { type: string, format: uuid }
+          description: Bind this read to the current instance_id from GET /health.
       responses:
         "200":
           content:
@@ -3209,6 +3268,11 @@ paths:
                 items: { $ref: "#/components/schemas/HostProfile" }
         "401":
           description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The supplied daemon instance does not match the running process.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -3286,15 +3350,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [intent, host]
-              additionalProperties: false
-              properties:
-                intent: { type: string, enum: [create, update] }
-                original_name: { type: string, nullable: true }
-                expected: { $ref: "#/components/schemas/HostProfile" }
-                host: { $ref: "#/components/schemas/HostProfile" }
+            schema: { $ref: "#/components/schemas/HostWriteBody" }
             examples:
               create:
                 value: { intent: create, host: { name: build, host: build.example, group: default } }
@@ -3343,6 +3399,151 @@ paths:
               schema: { type: string }
         "500":
           description: The host write task did not complete normally.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /desktop/host-privileges/state:
+    post:
+      summary: Read a host's su credential state
+      description: Requires the unrestricted admin token of a loopback daemon with hosts.privilege.v1.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+          description: Current instance_id from GET /health.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host]
+              additionalProperties: false
+              properties:
+                host: { type: string }
+      responses:
+        "200":
+          description: Host alias, opaque revision and su credential state.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostPrivilegeStateV1" }
+        "400":
+          description: Malformed JSON request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scoped token or non-loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Host alias does not exist.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Missing or mismatched daemon instance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The JSON body exceeds the daemon request size limit.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: Invalid request fields.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: Host credential state is unavailable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /desktop/host-privileges:
+    put:
+      summary: Save one host profile and its su credential
+      description: >-
+        Requires the unrestricted admin token of a loopback daemon with
+        hosts.privilege.v1. An update requires both expected and
+        expected_revision, including for keep. Create omits the original
+        snapshot and revision and accepts keep or replace. Replace requires
+        nonempty replacement material. Keep and clear omit it or send null.
+        Re-read state after a lost receipt before making another edit.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+          description: Current instance_id from GET /health.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HostPrivilegeWriteV1" }
+      responses:
+        "200":
+          description: Committed host profile with credentials redacted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HostProfile" }
+        "400":
+          description: Invalid host fields, credential action or write intent.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Scoped token or non-loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Original alias does not exist.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: Daemon instance, host snapshot, revision or alias conflict.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The JSON body exceeds the daemon request size limit.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: Invalid request fields.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500":
+          description: host_write_outcome_unknown. Read the bound profile and credential state before making another edit.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -5206,6 +5407,12 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
     get:
       summary: List tasks visible to the bearer
+      parameters:
+        - name: request_id
+          in: query
+          required: false
+          schema: { type: string, minLength: 1, maxLength: 128 }
+          description: Recover a managed receipt only for the authenticated principal and verified transport source. Ordinary HTTP has no verified source for this lookup.
       responses:
         "200":
           description: Retained tasks
@@ -5219,6 +5426,55 @@ paths:
                     items: { $ref: "#/components/schemas/ExecTaskStatus" }
         "401":
           description: Invalid token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: remote_outcome_unknown when the source or a unique original task cannot be verified. This lookup never dispatches a task.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /tasks/privileged:
+    post:
+      summary: Submit an explicit managed SSH task
+      description: >-
+        Requires exec.privilege.v1 and support for the chosen method on the
+        authenticated transport. Standard SSH currently refuses both methods
+        before resolving a host, opening a connection, or creating a task.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PrivilegedTaskRequestV1" }
+      responses:
+        "400":
+          description: Invalid managed request.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The JSON body exceeds the daemon request size limit.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: JSON content type required.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: Invalid managed request fields.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: unsupported_operation for an unverified method or transport.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

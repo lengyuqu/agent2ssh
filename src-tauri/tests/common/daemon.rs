@@ -106,6 +106,42 @@ impl TestDaemon {
         Self::spawn_with_reuse(dir, addr, true, |_, _| {})
     }
 
+    pub fn restart_with(
+        &mut self,
+        bind_address: &str,
+        configure: impl Fn(&mut Command, &std::path::Path),
+    ) {
+        let pid = self.child.id();
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) },
+            0,
+            "stop the owned daemon child"
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert!(self
+            .client()
+            .post(self.url("/shutdown"))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({"expect_pid": pid}))
+            .send()
+            .expect("stop the owned daemon child")
+            .status()
+            .is_success());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = self.child.try_wait().expect("observe isolated daemon exit") {
+                assert!(status.success(), "isolated daemon did not exit cleanly");
+                break;
+            }
+            assert!(Instant::now() < deadline, "isolated daemon did not exit");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        self.child = Self::spawn_with_reuse(&self.dir, bind_address, true, configure);
+        self.wait_until_serving()
+            .expect("restarted daemon is ready");
+    }
+
     fn spawn_with_reuse(
         dir: &std::path::Path,
         addr: &str,

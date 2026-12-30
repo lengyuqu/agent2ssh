@@ -346,9 +346,15 @@ fn update_host_locked(
 #[derive(Debug, thiserror::Error)]
 pub enum HostWriteError {
     #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
     Conflict(String),
     #[error("host not found: {0}")]
     Missing(String),
+}
+
+fn invalid_host_write(error: anyhow::Error) -> HostWriteError {
+    HostWriteError::Invalid(error.to_string())
 }
 
 fn check_jump_references(config: &crate::types::AppConfig, name: &str) -> Result<()> {
@@ -413,7 +419,7 @@ fn write_host_locked(
     validate_host(&host)?;
     let config = load_config()?;
     if !config.groups.iter().any(|group| group.id == host.group) {
-        anyhow::bail!("unknown host group: {}", host.group);
+        return Err(HostWriteError::Invalid(format!("unknown host group: {}", host.group)).into());
     }
     if Some(host.name.as_str()) != original_name
         && config.hosts.iter().any(|item| item.name == host.name)
@@ -459,15 +465,13 @@ pub fn create_host_with_privilege_core(
     host: HostProfile,
     replacement: Option<zeroize::Zeroizing<String>>,
 ) -> Result<HostPrivilegeStateV1> {
-    validate_host_write(&host)?;
     let action = if replacement.is_some() {
         SuPasswordActionV1::Replace
     } else {
         SuPasswordActionV1::Keep
     };
-    let change = su_change(action, replacement.as_deref().map(String::as_str))?;
     let _guard = store_write_lock()?;
-    let saved = write_host_locked(None, None, host, change)?;
+    let saved = write_host_privilege_locked(None, host, action, replacement)?;
     host_privilege_state_locked(&saved.name)
 }
 
@@ -482,12 +486,49 @@ pub fn update_host_with_privilege_core(
     update: &HostPrivilegeUpdateV1,
     replacement: Option<zeroize::Zeroizing<String>>,
 ) -> Result<HostPrivilegeStateV1> {
-    validate_host_write(&host)?;
-    let change = su_change(update.action(), replacement.as_deref().map(String::as_str))?;
     let _guard = store_write_lock()?;
-    check_privilege_revision_locked(original_name, update)?;
-    let saved = write_host_locked(Some(original_name), Some(expected), host, change)?;
+    let saved = write_host_privilege_locked(
+        Some((original_name, expected, &update.expected_revision)),
+        host,
+        update.action(),
+        replacement,
+    )?;
     host_privilege_state_locked(&saved.name)
+}
+
+/// Return the public profile from the same store transaction that compared
+/// and wrote its metadata and su credential.
+pub fn write_host_with_privilege_core(
+    original: Option<(&str, &HostProfile, &str)>,
+    mut host: HostProfile,
+    action: SuPasswordActionV1,
+    replacement: Option<zeroize::Zeroizing<String>>,
+) -> Result<HostProfile> {
+    // The writer already requires a stored, normalized group id.
+    crate::store::normalize_host_proxy(&mut host);
+    let _guard = store_write_lock()?;
+    write_host_privilege_locked(original, host, action, replacement)
+        .map(HostProfile::redacted_for_transport)
+}
+
+fn write_host_privilege_locked(
+    original: Option<(&str, &HostProfile, &str)>,
+    host: HostProfile,
+    action: SuPasswordActionV1,
+    replacement: Option<zeroize::Zeroizing<String>>,
+) -> Result<HostProfile> {
+    validate_host_write(&host).map_err(invalid_host_write)?;
+    let change = su_change(action, replacement.as_deref().map(String::as_str))
+        .map_err(invalid_host_write)?;
+    if let Some((name, expected, revision)) = original {
+        check_privilege_revision_locked(name, revision)?;
+        write_host_locked(Some(name), Some(expected), host, change)
+    } else {
+        if matches!(change, host_privilege::SuChange::Clear) {
+            return Err(HostWriteError::Invalid("create accepts keep or replace".into()).into());
+        }
+        write_host_locked(None, None, host, change)
+    }
 }
 
 /// Update just the su credential for the given revision. This also suits a
@@ -499,7 +540,7 @@ pub fn update_host_su_password_core(
 ) -> Result<HostPrivilegeStateV1> {
     let change = su_change(update.action(), replacement.as_deref().map(String::as_str))?;
     let _guard = store_write_lock()?;
-    let current = check_privilege_revision_locked(name, update)?;
+    let current = check_privilege_revision_locked(name, &update.expected_revision)?;
     if matches!(change, host_privilege::SuChange::Keep) {
         return Ok(current);
     }
@@ -516,10 +557,10 @@ pub fn update_host_su_password_core(
 
 fn check_privilege_revision_locked(
     name: &str,
-    update: &HostPrivilegeUpdateV1,
+    expected_revision: &str,
 ) -> Result<HostPrivilegeStateV1> {
     let state = host_privilege_state_locked(name)?;
-    if state.revision != update.expected_revision {
+    if state.revision != expected_revision {
         return Err(HostWriteError::Conflict(format!(
             "host '{name}' changed since the credential editor was opened"
         ))
@@ -2764,15 +2805,18 @@ fn longest_common_prefix(strings: &[&str]) -> String {
 
 fn validate_host(host: &HostProfile) -> Result<()> {
     if host.su_password.is_some() {
-        anyhow::bail!("su_password is unavailable on this host profile interface");
+        return Err(HostWriteError::Invalid(
+            "su_password is unavailable on this host profile interface".into(),
+        )
+        .into());
     }
     if host.name.trim().is_empty() {
-        return Err(anyhow!("host alias is required"));
+        return Err(HostWriteError::Invalid("host alias is required".into()).into());
     }
     // Finding 1: Validate host name for OSC safety at save time.
-    crate::osc_ipc::validate_osc_name(host.name.trim())?;
+    crate::osc_ipc::validate_osc_name(host.name.trim()).map_err(invalid_host_write)?;
     if host.host.trim().is_empty() {
-        return Err(anyhow!("host address is required"));
+        return Err(HostWriteError::Invalid("host address is required".into()).into());
     }
     if let Some(proxy_id) = host
         .proxy_id
@@ -2785,7 +2829,9 @@ fn validate_host(host: &HostProfile) -> Result<()> {
             .iter()
             .any(|proxy| proxy.id == proxy_id)
         {
-            return Err(anyhow!("unknown proxy profile: {proxy_id}"));
+            return Err(
+                HostWriteError::Invalid(format!("unknown proxy profile: {proxy_id}")).into(),
+            );
         }
     }
     Ok(())

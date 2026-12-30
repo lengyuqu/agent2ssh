@@ -1,18 +1,23 @@
-//! Optional test-only loopback routes shared by the real CLI and MCP clients.
-//! These routes cannot be compiled into the daemon's production listener.
+//! Test-only loopback transport for the production submission and lookup
+//! handlers, driven by the real CLI and MCP clients.
 
 use super::*;
-use crate::exec_tasks::{poll_task, stop_task, task_result, task_status};
+use crate::{
+    exec_tasks::{
+        managed::{submit_http, VerifiedTransport},
+        poll_task, stop_task, task_result, task_status,
+    },
+    task_list,
+};
 use agent2ssh::privilege_contract::{EXEC_CAPABILITY, PRIVILEGED_TASK_PATH};
 use axum::{
-    extract::{Query, Request},
+    extract::Request,
     http::{header::AUTHORIZATION, StatusCode},
     middleware::{self, Next},
     response::Response,
     routing::{get, post},
     Extension, Router,
 };
-use serde::Deserialize;
 use serde_json::json;
 use std::{path::Path, process::Stdio};
 use tokio::{io::AsyncWriteExt, net::TcpListener, process::Command};
@@ -20,11 +25,6 @@ use tokio::{io::AsyncWriteExt, net::TcpListener, process::Command};
 const TOKEN: &str = "synthetic-auth12a-wire-token";
 const SOURCE: &str = "auth12a-wire-fixture";
 const BINDING: &str = "synthetic-auth12a-wire-binding";
-
-#[derive(Deserialize)]
-struct RequestLookup {
-    request_id: String,
-}
 
 async fn bearer(request: Request, next: Next) -> Result<Response, StatusCode> {
     let required = format!("Bearer {TOKEN}");
@@ -47,12 +47,17 @@ impl Drop for Server {
     }
 }
 
-async fn serve(rig: &Rig, source: &'static str) -> (String, Server) {
-    let state = rig.state.clone();
+async fn serve(rig: &Rig, source: ManagedSource) -> (String, Server) {
     let auth = rig.agent.clone();
     let coordinator = rig.coordinator.clone();
-    let lookup_state = state.clone();
-    let lookup_auth = auth.clone();
+    let methods = rig
+        .fixtures
+        .context
+        .lock()
+        .unwrap()
+        .supported_methods
+        .clone();
+    let transport = VerifiedTransport::new(methods, source, coordinator);
     let router = Router::new()
         .route(
             "/health",
@@ -63,38 +68,14 @@ async fn serve(rig: &Rig, source: &'static str) -> (String, Server) {
                 }))
             }),
         )
-        .route(
-            PRIVILEGED_TASK_PATH,
-            post(
-                move |Json(request): Json<PrivilegedTaskRequestV1>| async move {
-                    let context = coordinator.driver.resolve(&request.host).await.unwrap();
-                    let preview = ManagedAuthorizer::new(&state.limiter, &coordinator.reviews)
-                        .preview(&request, &context)
-                        .await
-                        .preview;
-                    let input = Submission {
-                        request,
-                        plan: preview.plan,
-                        binding_digest: binding_digest(&context),
-                        risk: RiskLevel::High,
-                        setup_timeout: Duration::from_secs(10),
-                        business_timeout: Duration::from_secs(5),
-                    };
-                    submit(&state, auth, input, coordinator).await
-                },
-            ),
-        )
-        .route(
-            "/tasks",
-            get(move |Query(query): Query<RequestLookup>| async move {
-                lookup(&lookup_state.tasks, &lookup_auth, source, &query.request_id)
-            }),
-        )
+        .route(PRIVILEGED_TASK_PATH, post(submit_http))
+        .route("/tasks", get(task_list))
         .route("/tasks/{id}", get(task_status))
         .route("/tasks/{id}/result", get(task_result))
         .route("/tasks/{id}/stop", post(stop_task))
         .route("/tasks/{id}/output", post(poll_task))
-        .layer(Extension(rig.agent.clone()))
+        .layer(Extension(auth))
+        .layer(Extension(transport))
         .layer(middleware::from_fn(bearer))
         .with_state(rig.state.clone());
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -183,7 +164,7 @@ pub(super) async fn actual_clients(cli: &Path, mcp: &Path) {
         },
     );
     rig.change_context(|context| context.source = ManagedSource::Cli);
-    let (address, _server) = serve(&rig, "cli").await;
+    let (address, _server) = serve(&rig, ManagedSource::Cli).await;
     let client = Client::new(address);
     let started = client
         .cli(
@@ -218,7 +199,24 @@ pub(super) async fn actual_clients(cli: &Path, mcp: &Path) {
     assert_eq!(terminal(&task).await["result"]["exit_code"], 0);
     let result = client.cli(cli, &["task", "result", id, "--json"]).await;
     assert_eq!(result["result"]["exit_code"], 0);
+    let repeated = client
+        .cli(
+            cli,
+            &[
+                "exec",
+                HOST,
+                "printf original",
+                "--privileged",
+                "--request-id",
+                "auth12a-cli",
+                "--background",
+                "--json",
+            ],
+        )
+        .await;
+    assert_eq!(repeated["task_id"], id);
     assert_eq!(rig.counts().launches.len(), 1);
+    assert_eq!(rig.counts().cards, 1);
 
     let rig = Rig::new(
         ApprovalPosture::Full,
@@ -227,7 +225,7 @@ pub(super) async fn actual_clients(cli: &Path, mcp: &Path) {
             ..Default::default()
         },
     );
-    let (address, _server) = serve(&rig, "mcp").await;
+    let (address, _server) = serve(&rig, ManagedSource::Mcp).await;
     let client = Client::new(address);
     let result = client
         .mcp(
@@ -249,4 +247,24 @@ pub(super) async fn actual_clients(cli: &Path, mcp: &Path) {
     assert_eq!(counts.sent, 1);
     assert_eq!(counts.cards, 0);
     assert_eq!(counts.launches.len(), 1);
+
+    let mut rig = Rig::new(ApprovalPosture::Ask, Scenario::default());
+    let (address, _server) = serve(&rig, ManagedSource::Mcp).await;
+    let client = Client::new(address);
+    let started = client.mcp(
+        mcp,
+        "ssh_task_start",
+        json!({"host":HOST, "command":"printf original", "privileged":true, "request_id":"auth13-route-changes"}),
+    ).await;
+    let id = started["task_id"].as_str().unwrap();
+    let card = rig.next_card().await;
+    assert_eq!(card.view.task_id, id);
+    rig.change_context(|context| context.route_revision = "changed-while-waiting".into());
+    rig.review(&card, DesktopReviewDecision::Approve);
+    let task = rig.state.tasks.get(id, &rig.agent).unwrap();
+    let result = terminal(&task).await;
+    assert_eq!(result["error"]["code"], "plan_changed");
+    assert_eq!(result["command_started"], "no");
+    assert!(rig.counts().launches.is_empty());
+    assert_eq!(rig.counts().sent, 0);
 }
