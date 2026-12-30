@@ -66,7 +66,7 @@ impl Snapshot {
                 let _: serde_json::Value = serde_json::from_str(&file.content)
                     .with_context(|| format!("invalid JSON in {}", file.path))?;
                 if file.path == "hosts.json" {
-                    let _: crate::types::AppConfig = serde_json::from_str(&file.content)
+                    crate::store::host_privilege::parse_disk_config(file.content.as_bytes())
                         .context("invalid host profiles in backup")?;
                 }
             } else {

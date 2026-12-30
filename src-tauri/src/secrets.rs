@@ -177,6 +177,13 @@ pub fn host_passphrase_account(host_name: &str) -> String {
     format!("host-key-passphrase:{host_name}")
 }
 
+/// The v1 privilege contract fixes the su target account to root.
+pub(crate) fn host_su_account(host_name: &str) -> String {
+    format!("{HOST_SU_PREFIX}{host_name}")
+}
+
+const HOST_SU_PREFIX: &str = "host-su-root:";
+
 /// Stable account name for a proxy profile's encrypted password.
 pub fn proxy_account(proxy_id: &str) -> String {
     format!("proxy:{proxy_id}")
@@ -1850,8 +1857,189 @@ pub(crate) fn prepare_store() -> Result<()> {
     Ok(())
 }
 
+/// A su change is prepared while holding the leaf lock. The hosts writer logs
+/// the prepared ciphertext hash before publishing either file.
+pub(crate) struct HostSuStore {
+    store: EncryptedStoreV2,
+    key: StoreKey,
+    path: std::path::PathBuf,
+    lock: FileLockGuard,
+}
+
+pub(crate) struct PreparedHostSuStore {
+    pub(crate) generation: u64,
+    pub(crate) bytes: Vec<u8>,
+    path: std::path::PathBuf,
+    _lock: FileLockGuard,
+}
+
+impl HostSuStore {
+    pub(crate) fn open(initialize: bool) -> Result<Self> {
+        if initialize {
+            prepare_store()?;
+        } else if !try_unlock_from_env() {
+            return Err(UnlockConflict(
+                "unlock the credential store before editing the saved su password",
+            )
+            .into());
+        }
+        let lock = secrets_write_lock()?;
+        let path = secrets_path()?;
+        let key = cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
+        let mut raw = std::fs::read(&path).context("failed to read secrets store")?;
+        // The per-account API already migrates v1 on its first write. Prepare
+        // that same upgrade while still holding the credential write lock.
+        if serde_json::from_slice::<serde_json::Value>(&raw)?
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(1)
+            < 2
+        {
+            save_map(&load_map()?)?;
+            raw = std::fs::read(&path).context("failed to read upgraded secrets store")?;
+        }
+        let store = read_unlocked_v2(&raw, &key)?;
+        Ok(Self {
+            store,
+            key,
+            path,
+            lock,
+        })
+    }
+
+    pub(crate) fn replace(&mut self, host: &str, password: &str) -> Result<String> {
+        let account = host_su_account(host);
+        self.seal_new_version(account, password)
+    }
+
+    pub(crate) fn seal_host_or_proxy(&mut self, account: &str, password: &str) -> Result<String> {
+        if let Some(entry) = self.store.entries.get(account) {
+            if decrypt_v2_secret(&self.key, account, entry)?.as_str() == password {
+                return Ok(if is_valid_tag(&entry.tag) {
+                    tagged_secret_ref(&entry.tag)
+                } else {
+                    SECRET_REF.to_owned()
+                });
+            }
+        }
+        self.seal_new_version(account.to_owned(), password)
+    }
+
+    fn seal_new_version(&mut self, account: String, password: &str) -> Result<String> {
+        let (nonce, ciphertext) = encrypt_entry(&self.key.key, &account, password.as_bytes())?;
+        let tag = new_content_tag()?;
+        self.store.entries.insert(
+            account,
+            EncryptedEntry {
+                nonce: b64().encode(nonce),
+                ciphertext: b64().encode(ciphertext),
+                tag: tag.clone(),
+            },
+        );
+        Ok(tagged_secret_ref(&tag))
+    }
+
+    pub(crate) fn rename(&mut self, from: &str, to: &str, reference: &str) -> Result<String> {
+        let password = read_su_entry(&self.store, &self.key, from, reference)
+            .context("the saved su password is unavailable. Replace or clear it before renaming")?;
+        let replacement = self.replace(to, &password)?;
+        self.remove(from);
+        Ok(replacement)
+    }
+
+    pub(crate) fn remove(&mut self, host: &str) -> bool {
+        self.store.entries.remove(&host_su_account(host)).is_some()
+    }
+
+    pub(crate) fn prepare(mut self) -> Result<PreparedHostSuStore> {
+        self.store.entries.remove(ROTATED_EMPTY_STORE_ACCOUNT);
+        if !self.store.entries.contains_key(KEY_CHECK_ACCOUNT) {
+            let (account, entry) = key_check_entry(&self.key.key)?;
+            self.store.entries.insert(account, entry);
+        }
+        add_empty_store_rotation_check(&mut self.store.entries, &self.key.key)?;
+        self.store.generation = self
+            .store
+            .generation
+            .checked_add(1)
+            .context("credential store generation exhausted")?;
+        Ok(PreparedHostSuStore {
+            generation: self.store.generation,
+            bytes: serde_json::to_vec_pretty(&self.store)?,
+            path: self.path,
+            _lock: self.lock,
+        })
+    }
+}
+
+impl PreparedHostSuStore {
+    pub(crate) fn publish(&self) -> Result<()> {
+        atomic_write_file(&self.path, &self.bytes)
+    }
+}
+
+fn read_unlocked_v2(raw: &[u8], key: &StoreKey) -> Result<EncryptedStoreV2> {
+    let store: EncryptedStoreV2 =
+        serde_json::from_slice(raw).context("invalid credential store")?;
+    if b64().decode(&store.salt)? != key.salt {
+        return Err(UnlockConflict("the credential store changed. Unlock it again").into());
+    }
+    verify_key_check(&key.key, &store.entries)?;
+    Ok(store)
+}
+
+fn read_su_entry(
+    store: &EncryptedStoreV2,
+    key: &StoreKey,
+    host: &str,
+    reference: &str,
+) -> Result<zeroize::Zeroizing<String>> {
+    let Some(SecretRef::Tagged(tag)) = parse_secret_ref(reference) else {
+        anyhow::bail!("invalid su credential reference");
+    };
+    let account = host_su_account(host);
+    let entry = store
+        .entries
+        .get(&account)
+        .filter(|entry| entry.tag == tag)
+        .context("su credential reference does not match the saved entry")?;
+    decrypt_v2_secret(key, &account, entry)
+}
+
+fn decrypt_v2_secret(
+    key: &StoreKey,
+    account: &str,
+    entry: &EncryptedEntry,
+) -> Result<zeroize::Zeroizing<String>> {
+    let nonce = b64().decode(&entry.nonce)?;
+    let ciphertext = b64().decode(&entry.ciphertext)?;
+    let raw = zeroize::Zeroizing::new(decrypt_entry(&key.key, account, &nonce, &ciphertext)?);
+    Ok(zeroize::Zeroizing::new(
+        std::str::from_utf8(&raw)?.to_owned(),
+    ))
+}
+
+/// Check the exact entry from one ciphertext snapshot. No plaintext leaves
+/// this module through the management API.
+pub(crate) fn host_su_available(host: &str, reference: &str, generation: u64) -> bool {
+    fn check(host: &str, reference: &str, generation: u64) -> Result<bool> {
+        if !try_unlock_from_env() {
+            return Ok(false);
+        }
+        let key = cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
+        let raw = std::fs::read(secrets_path()?)?;
+        let store = read_unlocked_v2(&raw, &key)?;
+        Ok(store.generation >= generation
+            && !read_su_entry(&store, &key, host, reference)?.is_empty())
+    }
+    check(host, reference, generation).unwrap_or(false)
+}
+
 /// Store `secret` for `account`, initializing the encrypted store on demand.
 pub fn store_secret(account: &str, secret: &str) -> Result<()> {
+    if account.starts_with(HOST_SU_PREFIX) {
+        anyhow::bail!("su credentials require a paired host update");
+    }
     if is_internal_account(account) {
         return Err(anyhow!(
             "'{KEY_CHECK_ACCOUNT}' is a reserved internal account and cannot be stored"
@@ -1879,13 +2067,27 @@ pub fn store_secret(account: &str, secret: &str) -> Result<()> {
 /// the account has no stored secret (the caller treats a missing secret as "no
 /// password" rather than leaking the marker into an auth attempt).
 pub fn get_secret(account: &str) -> Option<String> {
+    if account.starts_with(HOST_SU_PREFIX) || is_internal_account(account) {
+        return None;
+    }
     if backend_is_memory() {
         return memory_store().lock().unwrap().get(account).cloned();
     }
     if !is_unlocked() && !try_unlock_from_env() {
         return None;
     }
-    load_map().ok().and_then(|m| m.get(account).cloned())
+    let key = cached_store_key()?;
+    let raw = std::fs::read(secrets_path().ok()?).ok()?;
+    if let Ok(store) = read_unlocked_v2(&raw, &key) {
+        // The per-entry store keeps a corrupt or unavailable su entry from
+        // affecting SSH credentials stored under another account.
+        decrypt_v2_secret(&key, account, store.entries.get(account)?)
+            .ok()
+            .map(|value| value.to_string())
+    } else {
+        // Legacy v1 has no individual entries.
+        load_map().ok().and_then(|mut map| map.remove(account))
+    }
 }
 
 /// S9: Check whether a secret exists for `account` **without decrypting**.
@@ -1942,6 +2144,9 @@ pub fn secret_exists(account: &str) -> bool {
 /// surface that the credential may still exist on disk. A missing entry is
 /// not an error.
 pub fn delete_secret(account: &str) -> Result<()> {
+    if account.starts_with(HOST_SU_PREFIX) {
+        anyhow::bail!("su credentials require a paired host update");
+    }
     if backend_is_memory() {
         memory_store().lock().unwrap().remove(account);
         return Ok(());
