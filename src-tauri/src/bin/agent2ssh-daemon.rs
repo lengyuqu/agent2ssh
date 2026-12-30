@@ -1887,8 +1887,8 @@ async fn health() -> Json<serde_json::Value> {
                          "playbooks.dry_run_expected", "redact.clipboard", "sftp.terminal.directory_copy", "sftp.terminal.client_directory", "sftp.browser.attach",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "containers.capture-target", "integrations.mcp",
-                         "integrations.skills", "cli.path", agent2ssh::resident_session::COMMAND_STATUS_CAPABILITY,
-                         "approval.mode", "local-environments.list", "local-environments.shells", LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY, LOCAL_ENVIRONMENT_INFO_CAPABILITY, "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
+                         "integrations.skills", "cli.path",
+                         "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file", remote_workflow::APPROVAL_REWRITE_CAPABILITY,
                          "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY, remote_workflow::management::CONNECTION_CONTROL_CAPABILITY, remote_workflow::activity::CAPABILITY, "remote.workflow.session_usage", remote_workflow::service_settings::EXTENDED],
         "instance_id": *APPROVAL_INSTANCE,
@@ -1899,6 +1899,15 @@ async fn health() -> Json<serde_json::Value> {
         // stop path can compare before it asks for a shutdown (K14).
         "config_dir": serving_config_dir(),
     });
+    response["capabilities"].as_array_mut().unwrap().extend(
+        [
+            LOCAL_EXEC_CWD_CAPABILITY,
+            RESIDENT_CWD_CAPABILITY,
+            LOCAL_ENVIRONMENT_INFO_CAPABILITY,
+            agent2ssh::resident_session::COMMAND_STATUS_CAPABILITY,
+        ]
+        .map(serde_json::Value::from),
+    );
     if let Err(problem) = local_pty::availability() {
         response["local_terminal_problem"] = problem.into();
     } else {
