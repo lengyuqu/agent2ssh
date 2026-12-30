@@ -145,12 +145,12 @@ pub(crate) fn capture(
     write_child_input(&mut child, stdin);
 
     let completion = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
+        match control.is_finished(&mut child) {
+            Ok(true) => break Ok(()),
             Err(_) => break Err(LocalTaskStop::Unknown),
-            Ok(None) if cancelled() => break Err(LocalTaskStop::Cancelled),
-            Ok(None) if Instant::now() >= deadline => break Err(LocalTaskStop::TimedOut),
-            Ok(None) => thread::sleep(POLL_INTERVAL),
+            Ok(false) if cancelled() => break Err(LocalTaskStop::Cancelled),
+            Ok(false) if Instant::now() >= deadline => break Err(LocalTaskStop::TimedOut),
+            Ok(false) => thread::sleep(POLL_INTERVAL),
         }
     };
     let mut streams = Streams::new(max_bytes);
@@ -162,6 +162,13 @@ pub(crate) fn capture(
     let stopped = control.settle(&mut child, completion.is_ok());
     streams.collect(&rx, STREAM_SETTLE_GRACE);
     drop(reader_control);
+    let completion = completion.and_then(|()| {
+        child
+            .try_wait()
+            .ok()
+            .flatten()
+            .ok_or(LocalTaskStop::Unknown)
+    });
     finish(completion, streams, stopped, timeout_secs)
 }
 
@@ -254,4 +261,21 @@ fn finish(
         message,
     }
     .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_without_tree_confirmation_is_an_unknown_outcome() {
+        let error = finish(Err(LocalTaskStop::Cancelled), Streams::new(32), false, 60)
+            .err()
+            .expect("unconfirmed stop cannot be reported as success");
+        let failure = error.downcast_ref::<LocalTaskInterruption>().unwrap();
+        assert_eq!(failure.reason, LocalTaskStop::Unknown);
+        assert!(failure.dispatched);
+        assert!(!failure.process_stopped);
+        assert!(!failure.output_complete);
+    }
 }

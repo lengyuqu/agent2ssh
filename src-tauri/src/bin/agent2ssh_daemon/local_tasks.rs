@@ -68,27 +68,27 @@ pub(super) async fn start(
     tokio::spawn(async move {
         let registry = state.local_tasks.clone();
         let worker_auth = auth.clone();
-        let reservation = tokio::task::spawn_blocking(move || {
-            let launch =
-                resolve_local_task_launch(&request.host, body.launch).map_err(|error| {
-                    match error.downcast_ref::<LocalProgramError>() {
+        let reservation =
+            tokio::task::spawn_blocking(move || {
+                let launch = resolve_local_task_launch(&request.host, body.launch.clone())
+                    .map_err(|error| match error.downcast_ref::<LocalProgramError>() {
                         Some(error) => local_program_error(error),
                         None => err(StatusCode::BAD_REQUEST, error),
-                    }
-                })?;
-            let fingerprint = work_receipts::fingerprint(&(&request, launch.fingerprint()))?;
-            let (task, created) = registry.reserve(
-                &worker_auth,
-                &request,
-                Some(body.request_id),
-                fingerprint,
-                None,
-            )?;
-            Ok::<_, (StatusCode, Json<ErrorBody>)>((task, created, request, launch))
-        })
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
-        .and_then(|result| result);
+                    })?;
+                let fingerprint =
+                    work_receipts::fingerprint(&(&request, &body.launch, launch.fingerprint()))?;
+                let (task, created) = registry.reserve(
+                    &worker_auth,
+                    &request,
+                    Some(body.request_id),
+                    fingerprint,
+                    None,
+                )?;
+                Ok::<_, (StatusCode, Json<ErrorBody>)>((task, created, request, launch))
+            })
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
+            .and_then(|result| result);
         let (task, created, request, launch) = match reservation {
             Ok(reserved) => reserved,
             Err(error) => {
