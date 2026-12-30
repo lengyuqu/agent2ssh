@@ -1811,9 +1811,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             let request_id = args["request_id"]
                 .as_str()
                 .ok_or_else(|| McpError::invalid_args("request_id must be a string"))?;
-            TaskClient::lookup(request_id, &mcp_source())
-                .await?
-                .into_payload()
+            TaskClient::lookup(request_id, "mcp").await?.into_payload()
         }
         McpTool::SshTaskList => {
             let mut value = TaskClient::local()?.list(None).await?;

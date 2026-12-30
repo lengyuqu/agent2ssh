@@ -347,7 +347,8 @@ impl TaskClient {
 
     /// Read-only recovery after a lost acknowledgement. The server must
     /// scope this query to the authenticated principal and trusted source.
-    pub async fn lookup(id: &str, source: &str) -> Result<ManagedTask, TaskError> {
+    /// The caller supplies its fixed transport label for response validation.
+    pub async fn lookup(id: &str, expected_source: &'static str) -> Result<ManagedTask, TaskError> {
         if !valid_request_id(id) {
             return Err(TaskError::invalid(
                 "request_id must be 1–128 bytes without control characters.",
@@ -364,7 +365,9 @@ impl TaskClient {
             return Err(unknown());
         };
         ManagedTask::parse(row)
-            .filter(|task| task.view.request_id == id && row["source"].as_str() == Some(source))
+            .filter(|task| {
+                task.view.request_id == id && row["source"].as_str() == Some(expected_source)
+            })
             .ok_or_else(unknown)
     }
 }

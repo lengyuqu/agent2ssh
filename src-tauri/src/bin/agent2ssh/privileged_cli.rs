@@ -106,8 +106,7 @@ impl ManagedTaskCommands {
         check_route(alias)?;
         let (id, read, json) = match self {
             Self::Lookup { request_id, json } => {
-                let task =
-                    TaskClient::lookup(request_id, &agent2ssh::source_from_transport()).await?;
+                let task = TaskClient::lookup(request_id, "cli").await?;
                 return print_task(task, *json, false);
             }
             Self::Status { task_id, json } => (task_id, TaskRead::Status, *json),

@@ -17,7 +17,6 @@ fn fixture() -> Value {
 
 fn wire_task(name: &str) -> Value {
     let mut task = fixture()["tasks"][name].clone();
-    task["source"] = json!(SOURCE);
     task["credential_ref"] = json!(PRIVATE_MARKER);
     task["prompt_id"] = json!(PRIVATE_MARKER);
     task["answer"] = json!(PRIVATE_MARKER);
@@ -650,28 +649,38 @@ async fn terminal_errors_and_unknown_outcomes_are_structured_and_redacted() {
 async fn lost_acknowledgement_is_recovered_read_only_or_stays_unknown() {
     for state in [
         "retained",
-        "wrong_source",
+        "wrong_transport",
+        "custom_label",
         "ambiguous",
         "old_list",
         "unavailable",
     ] {
         let daemon = MockDaemon::start(move |request| match request.path.as_str() {
             "/health" => health("candidate", Some("sudo_only")).into(),
-            "/tasks/privileged" => Reply::Lost,
-            "/tasks?request_id=request-sudo-ok" => {
+            "/tasks/privileged" => {
+                assert!(request.body.get("source").is_none());
+                Reply::Lost
+            }
+            "/tasks?request_id=request-sudo-ok" | "/tasks?request_id=request-cli-ok" => {
+                let request_id = request.path.split_once('=').unwrap().1;
+                let (source, other_source) = if request_id == "request-cli-ok" {
+                    ("cli", "mcp")
+                } else {
+                    ("mcp", "cli")
+                };
                 let mut task = wire_task("sudo_ok");
                 task.as_object_mut().unwrap().remove("result");
+                task["request_id"] = json!(request_id);
+                task["source"] = json!(match state {
+                    "wrong_transport" => other_source,
+                    "custom_label" => SOURCE,
+                    _ => source,
+                });
                 match state {
-                    "retained" => json!({"request_id":"request-sudo-ok","tasks":[task]}).into(),
-                    "wrong_source" => {
-                        task["source"] = json!("other-source");
-                        json!({"request_id":"request-sudo-ok","tasks":[task]}).into()
-                    }
-                    "ambiguous" => {
-                        json!({"request_id":"request-sudo-ok","tasks":[task,task]}).into()
-                    }
+                    "ambiguous" => json!({"request_id":request_id,"tasks":[task,task]}).into(),
                     "old_list" => json!({"tasks":[task]}).into(),
-                    _ => json!({"request_id":"request-sudo-ok","tasks":[]}).into(),
+                    "unavailable" => json!({"request_id":request_id,"tasks":[]}).into(),
+                    _ => json!({"request_id":request_id,"tasks":[task]}).into(),
                 }
             }
             _ => panic!("unexpected route: {}", request.path),
@@ -690,19 +699,19 @@ async fn lost_acknowledgement_is_recovered_read_only_or_stays_unknown() {
                 "id",
                 "--privileged",
                 "--request-id",
-                "request-sudo-ok",
+                "request-cli-ok",
                 "--json",
             ])
             .await;
         assert_eq!(
             cli_error(&cli_lost, "remote_outcome_unknown")["request_id"],
-            "request-sudo-ok"
+            "request-cli-ok"
         );
         let mcp = clients
             .mcp("ssh_task_list", json!({"request_id":"request-sudo-ok"}))
             .await;
         let cli = clients
-            .cli(&["task", "lookup", "request-sudo-ok", "--json"])
+            .cli(&["task", "lookup", "request-cli-ok", "--json"])
             .await;
         if state == "retained" {
             assert_eq!(mcp["structuredContent"]["task_id"], "task-sudo-ok");
@@ -719,9 +728,39 @@ async fn lost_acknowledgement_is_recovered_read_only_or_stays_unknown() {
             );
         }
         assert_eq!(daemon.managed_submissions(), 2);
-        assert_eq!(daemon.count("GET", "/tasks?request_id=request-sudo-ok"), 2);
+        assert_eq!(daemon.count("GET", "/tasks?request_id=request-sudo-ok"), 1);
+        assert_eq!(daemon.count("GET", "/tasks?request_id=request-cli-ok"), 1);
         assert_eq!(daemon.count("POST", "/exec"), 0);
     }
+}
+
+#[tokio::test]
+async fn ordinary_exec_keeps_the_configured_source_label() {
+    let daemon = MockDaemon::start(|request| {
+        assert_eq!(request.path, "/exec");
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.body["source"], SOURCE);
+        json!({"host":"contract-host","command":"id","exit_code":0,
+            "stdout":"business output","stderr":"","duration_ms":1,"risk_level":"low"})
+        .into()
+    })
+    .await;
+    let clients = Clients::new(&daemon.addr);
+    std::fs::write(
+        clients.dir.path().join("remotes.toml"),
+        format!("[[remotes]]\nalias = \"mock\"\nurl = \"http://{}\"\ntoken = \"synthetic-mock-token\"\n", daemon.addr),
+    ).unwrap();
+    let cli = clients
+        .cli(&["--daemon", "mock", "exec", "contract-host", "id", "--json"])
+        .await;
+    assert!(cli.status.success());
+    assert_eq!(read_json(&cli)["exit_code"], 0);
+    let mcp = clients
+        .mcp("ssh_exec", json!({"host":"contract-host","command":"id"}))
+        .await;
+    assert_eq!(mcp["structuredContent"]["exit_code"], 0);
+    assert_eq!(daemon.count("POST", "/exec"), 2);
+    assert_eq!(daemon.managed_submissions(), 0);
 }
 
 #[tokio::test]

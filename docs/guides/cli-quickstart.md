@@ -238,7 +238,7 @@ agent2ssh task lookup review-42 --json
 
 带 `--json` 时，已产生业务结果的退出码为 0，远端业务退出码在 `result.exit_code`。仍在处理时退出码也为 0，此时以 `in_progress` 和 `task_id` 接续。托管提交或业务前置失败退出 1，`error.code` 区分 `daemon_unavailable`、`privilege_version_unsupported`、`unsupported_operation`、`approval_rejected`、`auth_expired`、`operation_cancelled` 和 `remote_outcome_unknown` 等状态。去掉 `--json` 时，已取得业务结果的命令返回该业务退出码。
 
-提交后掉线且尚未收到 `task_id` 时，用同一调用来源和原 `request_id` 执行 `task lookup`。它只查归属明确且仍保留的原任务。旧 daemon 不支持此查询，任务过期、服务重启后查不到任务或查询结果有歧义时，结果仍未知。保留原请求号及审计线索，避免再次提交。服务离线、协议或方法不可用时，客户端在执行前拒绝。
+提交后掉线且尚未收到 `task_id` 时，用原 `request_id` 执行 `task lookup`。它只查由同一主体通过 CLI 提交且仍保留的原任务，并核对 daemon 确认的 `cli` 来源。普通调用继续使用 `AGENT2SSH_SOURCE` 的自定义标签。旧 daemon 不支持此查询，任务过期、服务重启后查不到任务或查询结果有歧义时，结果仍未知。保留原请求号及审计线索，避免再次提交。服务离线、协议或方法不可用时，客户端在执行前拒绝。
 
 ### 多主机并发执行
 

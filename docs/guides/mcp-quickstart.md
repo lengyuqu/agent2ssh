@@ -186,7 +186,7 @@ exit_code: 0 | duration_ms: 212 | risk_level: low | host: web1
 
 `ssh_exec` 提交后短暂查询，`ssh_task_start` 返回首次回执。若 `structuredContent.in_progress` 为真，使用 `task_id` 调用 `ssh_task_status` 或 `ssh_task_poll`。`waiting_approval` 表示等待审批，`phase=waiting_user` 表示等待桌面验证，`waiting_user_until` 为截止时间。用 `ssh_task_result` 查看最终结果，业务非零退出码在 `result.exit_code`，合流输出在 `result.stdout`。同步调用的拒绝、验证过期、取消和未知结果使用 `isError: true`、`structuredContent.error.code` 和已知任务号。任务查询成功时，原任务的错误在任务对象的 `error` 字段。
 
-`ssh_task_stop` 发起取消。使用 `command_started` 与 `outcome_unknown` 核对业务状态。如果提交后断线且尚无任务号，用同一调用来源执行 `ssh_task_list`，传入原 `request_id` 查询。只有服务端确认同一主体和来源且找到唯一保留任务时才返回任务。无匹配、旧版查询或结果过期时，结果仍未知。只查询原记录，避免再次提交或改用另一种方式。
+`ssh_task_stop` 发起取消。使用 `command_started` 与 `outcome_unknown` 核对业务状态。如果提交后断线且尚无任务号，执行 `ssh_task_list` 并传入原 `request_id`。服务端按同一主体和 `mcp` 来源查询，客户端只接受符合该来源的唯一保留任务。普通调用继续使用 `AGENT2SSH_SOURCE` 的自定义标签。无匹配、旧版查询或结果过期时，结果仍未知。只查询原记录，避免再次提交或改用另一种方式。
 
 **ssh_exec_multi** -- 多主机并发执行
 
