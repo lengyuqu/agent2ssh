@@ -16,7 +16,7 @@ struct TransferQueuePresentation {
         self.task = task
         let run = directoryRun.flatMap { $0.taskID == task.id ? $0 : nil }
 
-        skipped = run?.skipped ?? 0
+        skipped = run?.skipped ?? task.directorySkipped
         if task.batchUnconfirmed || task.batchFailure != nil || task.batchCancelled {
             let step = run.flatMap { $0.steps.indices.contains($0.next) ? $0.steps[$0.next] : nil }
             // A recheck can fail on an earlier directory. Use the current

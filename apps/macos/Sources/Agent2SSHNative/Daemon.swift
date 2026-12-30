@@ -881,15 +881,15 @@ actor Daemon {
         return request
     }
 
-    func localTerminalRequest(revision: UUID?, environmentID: String = "local") throws -> URLRequest {
+    func localTerminalRequest(revision: UUID?, environmentID: String = "local", startDirectory: String? = nil) throws -> URLRequest {
         try requireRevision(revision)
         guard remoteWorkflow == nil, let health = credentials?.health else { throw Self.bindingChanged }
         return try Self.localTerminalHandshake(try authenticated(""), health: health, revision: revision,
-                                               environmentID: environmentID)
+                                               environmentID: environmentID, startDirectory: startDirectory)
     }
 
     static func localTerminalHandshake(_ authenticated: URLRequest, health: Health, revision: UUID?,
-                                       environmentID: String = "local") throws -> URLRequest {
+                                       environmentID: String = "local", startDirectory: String? = nil) throws -> URLRequest {
         guard let revision, health.revision == revision, health.supports("terminal.local"),
               let instance = health.instanceId, UUID(uuidString: instance) != nil,
               LocalEnvironment.isTerminalID(environmentID),
@@ -906,6 +906,12 @@ actor Daemon {
         var request = authenticated
         request.setValue(instance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
         components.scheme = "ws"
+        if let startDirectory {
+            guard health.supports("terminal.local.start_directory"),
+                  startDirectory.hasPrefix("/"), !startDirectory.utf8.contains(0) else { throw Self.bindingChanged }
+            request.setValue(Data(startDirectory.utf8).base64EncodedString(),
+                             forHTTPHeaderField: "X-Agent2SSH-Local-Directory")
+        }
         components.path = "/local-terminal"
         components.percentEncodedQuery = "host=\(DaemonSettings.pathSegment(environmentID))"
         request.url = components.url

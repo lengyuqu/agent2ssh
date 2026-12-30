@@ -141,6 +141,27 @@ final class LocalTerminalPeerBinding {
     private(set) var issue: String?
     private(set) var intent: LocalTerminalPeerIntent?
     private(set) var closed = false
+    private(set) var parked: [TerminalFiles.ParkedDirectory] = []
+    private var parkedIntents: [UUID: LocalTerminalPeerIntent] = [:]
+
+    @discardableResult
+    func park() -> Bool {
+        guard !transferring, let saved = files.parkDirectory() else { return false }
+        parked.append(saved)
+        parkedIntents[saved.task.id] = intent
+        intent = nil
+        issue = nil
+        return true
+    }
+
+    func restore(_ id: UUID) {
+        guard current, !transferring, !busy, let index = parked.firstIndex(where: { $0.task.id == id }) else { return }
+        if (files.directoryRun?.remaining ?? 0) > 0, !park() { return }
+        guard files.restoreParked(parked[index]) else { return }
+        parked.remove(at: index)
+        intent = parkedIntents.removeValue(forKey: id)
+        issue = nil
+    }
     private var attachment: UUID?
     @ObservationIgnored private weak var source: TerminalSession?
     @ObservationIgnored private weak var workspace: Workspace?
@@ -257,12 +278,46 @@ final class LocalTerminalPeerBinding {
         return true
     }
 
+    private var drag: (id: UUID, intent: LocalTerminalPeerIntent)?
+
+    func dropID(on side: FileSide) -> UUID? {
+        drag?.intent.plan.direction == side.other ? drag?.id : nil
+    }
+
+    func cancelDrag(_ id: UUID) {
+        if drag?.id == id { drag = nil }
+    }
+
+    func beginDrag(_ side: FileSide, entry: FileEntry) -> UUID? {
+        drag = nil
+        guard let source, current, !transferring, !busy else { return nil }
+        let browser = side == .local ? source.files.local : files.remote
+        if !browser.selection.contains(entry.id) { browser.selection = [entry.id] }
+        guard let intent = LocalTerminalPeerIntent(side, local: source.files.local, remote: files.remote) else { return nil }
+        let id = UUID()
+        drag = (id, intent)
+        return id
+    }
+
+    func finishDrag(_ side: FileSide, id: UUID) {
+        guard let pending = drag, pending.id == id else { return }
+        drag = nil
+        guard let source, pending.intent.plan.direction == side,
+              let workspace, workspace.terminal === source, source.files.showsLocalPeer,
+              pending.intent.matches(local: source.files.local, remote: files.remote) else {
+            issue = L("文件端点、目录或选区已变化，请重新选择。")
+            return
+        }
+        prepare(side)
+    }
+
     func prepare(_ side: FileSide) {
         guard let source, !source.files.running, files.directoryPreview == nil,
-              (files.directoryRun?.remaining ?? 0) == 0,
               let next = LocalTerminalPeerIntent(side, local: source.files.local, remote: files.remote),
               reserve() else { issue = L("文件端点、目录或选区已变化，请重新选择。"); return }
-        if let task = files.task { files.dismissTask(task.id) }
+        if (files.directoryRun?.remaining ?? 0) > 0 {
+            guard park() else { return }
+        } else if let task = files.task { files.dismissTask(task.id) }
         issue = nil
         intent = next
         files.previewBrowserTransfer(next.plan, host: target.name)
@@ -332,10 +387,16 @@ final class LocalTerminalPeerBinding {
     func close() {
         guard !closed else { return }
         closed = true
+        drag = nil
         connection?.cancel()
         cancel()
         independent?.close()
         independent = nil
+        for saved in parked {
+            if let id = saved.checkpoint?.id { files.directoryQueueStore?.release(id) }
+        }
+        parked.removeAll()
+        parkedIntents.removeAll()
         files.disconnect()
     }
 }

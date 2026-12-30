@@ -75,10 +75,24 @@ impl Rig {
         route: Option<&str>,
         token: Option<&str>,
     ) -> Result<Socket, u16> {
+        self.open_with_directory(path, instance, route, token, None)
+    }
+
+    fn open_with_directory(
+        &self,
+        path: &str,
+        instance: Option<&str>,
+        route: Option<&str>,
+        token: Option<&str>,
+        directory: Option<&str>,
+    ) -> Result<Socket, u16> {
         let mut request = format!("ws://{}{path}", self.daemon.addr)
             .into_client_request()
             .unwrap();
         let headers = request.headers_mut();
+        if let Some(value) = directory {
+            headers.insert("x-agent2ssh-local-directory", value.parse().unwrap());
+        }
         if let Some(token) = token {
             headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
         }
@@ -132,6 +146,8 @@ impl Rig {
         assert_eq!(event["target_kind"], "local");
         assert_eq!(event["host"], host);
         assert_eq!(event["shell"], shell);
+        #[cfg(target_os = "macos")]
+        assert!(event["start_directory"].as_str().unwrap().starts_with('/'));
         assert!(event["address"].is_string() && event["username"].is_string());
         assert_eq!(event.get("fingerprint_sha256"), Some(&Value::Null));
         assert_eq!(event.get("host_key_algorithm"), Some(&Value::Null));
@@ -627,6 +643,39 @@ fn unacknowledged_input_is_not_audited_as_submitted() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn launch_directory_is_bound_to_just_one_local_shell() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let rig = Rig::new();
+    assert!(rig.get("/health")["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "terminal.local.start_directory"));
+    let open = |value: &str| {
+        rig.open_with_directory(
+            LOCAL,
+            Some(&rig.instance),
+            None,
+            Some(&rig.daemon.token),
+            Some(value),
+        )
+    };
+    let dir = rig.daemon.dir.join("项目 it's here");
+    fs::create_dir(&dir).unwrap();
+    assert_eq!(open("not base64!").unwrap_err(), 400);
+    assert_eq!(open(&STANDARD.encode(".")).unwrap_err(), 400);
+    let mut socket = open(&STANDARD.encode(dir.to_str().unwrap())).unwrap();
+    let event: Value = serde_json::from_str(&socket.read().unwrap().into_text().unwrap()).unwrap();
+    assert_eq!(event["start_directory"], dir.to_str().unwrap());
+    send(&mut socket, "echo ready > marker");
+    wait_for(|| dir.join("marker").is_file());
+    drop(socket);
+    let (_, event) = rig.connect();
+    assert_ne!(event["start_directory"], dir.to_str().unwrap());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn named_plan_is_pinned_and_revalidated_before_each_new_launch() {
     let rig = Rig::new();
     let dir = &rig.daemon.dir;
@@ -676,6 +725,7 @@ A2S_LOCAL_MARKER = "launch-only-value"
     assert!(!cwd.join("count").exists());
     let (mut default, _) = rig.connect();
     let (mut socket, event) = rig.connect_to("local:dev", "bash");
+    assert_eq!(event["start_directory"], cwd.to_str().unwrap());
     assert_eq!(rig.open(path, Some(&rig.instance), None).unwrap_err(), 429);
     fs::write(&config, "[[environment]]\nid='dev'\nbase='pwsh'\n").unwrap();
     fs::write(

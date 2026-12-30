@@ -6348,7 +6348,16 @@ paths:
         and shell is the actual program basename. Broadcast targets must pair
         that host with the current terminal_id. No SSH or SFTP attachment is
         created. Reopening starts a new shell with a fresh UUID.
+        With terminal.local.start_directory (macOS), connected.start_directory
+        is the launch path before shell startup files and the environment
+        prelude run. It is not a live working directory. Without that capability,
+        omit the optional directory header.
       parameters:
+        - name: X-Agent2SSH-Local-Directory
+          in: header
+          required: false
+          description: Base64 of an absolute UTF-8 launch path on this Mac. Requires terminal.local.start_directory.
+          schema: { type: string, format: byte }
         - name: X-Agent2SSH-Workflow-Instance
           in: header
           required: true

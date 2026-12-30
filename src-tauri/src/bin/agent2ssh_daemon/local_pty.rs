@@ -78,6 +78,36 @@ impl Plan {
         anyhow::bail!("Named local terminals are not supported on this platform")
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn start_directory(&self) -> &std::path::Path {
+        match self {
+            Self::Default { cwd, .. } => cwd,
+            Self::Named(launch) => &launch.cwd,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn with_start_directory(
+        mut self,
+        headers: &axum::http::HeaderMap,
+    ) -> anyhow::Result<Self> {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let mut values = headers.get_all("x-agent2ssh-local-directory").iter();
+        if let Some(value) = values.next() {
+            anyhow::ensure!(values.next().is_none(), "Multiple local directories");
+            let path = PathBuf::from(String::from_utf8(STANDARD.decode(value.as_bytes())?)?);
+            anyhow::ensure!(
+                path.is_absolute() && path.is_dir(),
+                "Local directory unavailable"
+            );
+            match &mut self {
+                Self::Default { cwd, .. } => *cwd = path,
+                Self::Named(launch) => launch.cwd = path,
+            }
+        }
+        Ok(self)
+    }
+
     pub(super) fn shell(&self) -> String {
         match self {
             Self::Default { program, .. } => program

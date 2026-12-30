@@ -125,7 +125,7 @@ struct TerminalPage: View {
                                   || draft?.openedFromRecovery == true) {
                     divider(mainHeight: height, limit: fileLimit)
                     TerminalFilesView(session: session, workspace: workspace, layout: layout,
-                                      enabled: panel.browserEnabled) {
+                                      enabled: panel.browserEnabled, onHostAction: { action = $0 }) {
                         layout.set(.files, shown: false)
                         session.focus()
                     }
@@ -171,6 +171,20 @@ struct TerminalPage: View {
             .help(L("拖动调整文件面板高度"))
     }
 
+    private var localWelcomeActions: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Button(L("打开本机终端"), systemImage: "terminal") { workspace.openLocalTerminal() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(workspace.localTerminalUnavailable != nil)
+                    .accessibilityIdentifier("welcome-local-terminal")
+                LocalTerminalEnvironmentMenu(workspace: workspace, source: "welcome").fixedSize()
+            }
+            Text(workspace.localTerminalUnavailable ?? L("命令在本机运行，识别出的命令可能需要审批。"))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     private func sessionNotice(_ session: TerminalSession) -> some View {
         HStack(spacing: 10) {
             Image(systemName: session.error == nil ? "terminal" : "exclamationmark.triangle.fill")
@@ -196,11 +210,16 @@ struct TerminalPage: View {
             }
             Spacer()
             if session.isClosed {
+                if session.isLocalShell, session.host != "local", session.error != nil {
+                    LocalEnvironmentEditorButton(workspace: workspace)
+                    Button(L("打开默认终端")) { workspace.openLocalTerminal() }
+                        .disabled(workspace.localTerminalUnavailable != nil)
+                }
                 if workspace.canReopen(session) {
                     Button(session.reopenLabel) { workspace.openTerminal(for: session.host, reopening: session) }
                         .disabled(!workspace.available)
                         .accessibilityIdentifier(session.recoveryIntent == nil ? "reopen-terminal" : "work-recovery-reconnect")
-                } else {
+                } else if !session.isLocalShell {
                     Button(L("选择主机"), action: search)
                 }
             }
@@ -223,14 +242,15 @@ struct TerminalPage: View {
         case .failed: accent = .orange
         case .empty, .hosts: accent = NativeAppColors.accent
         }
+        let localWelcome = workspace.remoteServiceName == nil && workspace.available && state == .empty
         return VStack(spacing: 16) {
-            Image(systemName: presentation.icon)
+            Image(systemName: localWelcome ? "terminal" : presentation.icon)
                 .font(.system(size: 42, weight: .medium))
                 .foregroundStyle(accent)
                 .frame(width: 76, height: 76)
                 .background(accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 20))
             VStack(spacing: 6) {
-                Text(presentation.title).font(.title2.weight(.semibold)).lineLimit(2)
+                Text(localWelcome ? L("打开终端") : presentation.title).font(.title2.weight(.semibold)).lineLimit(2)
                 switch state {
                 case .waitingService(let status):
                     Text(status).textSelection(.enabled).accessibilityIdentifier("welcome-status")
@@ -246,7 +266,7 @@ struct TerminalPage: View {
                         .font(.callout).foregroundStyle(.secondary)
                         .accessibilityIdentifier("welcome-error")
                 case .empty:
-                    Text(presentation.showsCreate || presentation.showsImport || workspace.canImportNetcatty
+                    Text(localWelcome ? L("直接使用本机，或添加 SSH 主机。") : presentation.showsCreate || presentation.showsImport || workspace.canImportNetcatty
                          ? L("配置主机后即可打开 SSH 终端。")
                          : L("当前 daemon 缺少主机写入与导入能力；更新 daemon 后可从主机栏新增或导入主机。"))
                         .accessibilityIdentifier("welcome-empty-detail")
@@ -258,6 +278,7 @@ struct TerminalPage: View {
                     }
                 }
             }
+            if localWelcome { localWelcomeActions }
             HStack(spacing: 10) {
                 switch state {
                 case .waitingService:
@@ -291,17 +312,7 @@ struct TerminalPage: View {
                     }
                 }
             }.controlSize(density.controlSize)
-            if workspace.remoteServiceName == nil && workspace.available {
-                HStack {
-                    Button(L("打开本机终端"), systemImage: "terminal") { workspace.openLocalTerminal() }
-                        .disabled(workspace.localTerminalUnavailable != nil)
-                        .accessibilityIdentifier("welcome-local-terminal")
-                    LocalTerminalEnvironmentMenu(workspace: workspace, source: "welcome")
-                        .fixedSize()
-                }
-                Text(workspace.localTerminalUnavailable ?? L("命令在本机运行，识别出的命令可能需要审批。"))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            if !localWelcome && workspace.remoteServiceName == nil && workspace.available { localWelcomeActions }
             if case .hosts = state {
                 hint("⌘F", L("搜索主机"))
             }
@@ -470,6 +481,13 @@ struct TerminalTabBar: View {
                 }
                     .disabled(workspace.localTerminalUnavailable != nil)
                     .accessibilityIdentifier("new-local-terminal")
+                if let id = workspace.terminal?.localEnvironmentID, id != "local" {
+                    Button(L("用当前环境新建标签 · \(id)")) {
+                        scope.afterTracking(in: workspace) { workspace.openLocalTerminal(environmentID: id) }
+                    }
+                    .disabled(workspace.localTerminalUnavailable(environmentID: id) != nil)
+                    .accessibilityIdentifier("new-current-local-environment")
+                }
                 LocalTerminalEnvironmentMenu(workspace: workspace, source: "new")
                 if let reason = workspace.localTerminalUnavailable { Text(reason) }
                 Divider()

@@ -135,11 +135,28 @@ struct L2PeerTransferTests {
         while local.files.local.loading || peer.files.remote.loading { await Task.yield() }
         local.files.local.selection = [Data("source".utf8)]
         first.files.remote.draft = "/other draft"
-        peer.prepare(.local)
+        local.files.showsLocalPeer = true
+        workspace.tabs.activate(local)
+        let source = try #require(local.files.local.selectedFile)
+        let stale = try #require(peer.beginDrag(.local, entry: source))
+        peer.files.remote.draft = "/new target"
+        peer.finishDrag(.local, id: stale)
+        #expect(peer.files.directoryPreview == nil && !peer.transferring)
+        peer.files.remote.returnToListedDirectory()
+        let cancelled = try #require(peer.beginDrag(.local, entry: source))
+        #expect(peer.dropID(on: .remote) == cancelled && peer.dropID(on: .local) == nil)
+        peer.cancelDrag(cancelled)
+        #expect(peer.dropID(on: .remote) == nil)
+        let fresh = try #require(peer.beginDrag(.local, entry: source))
+        peer.cancelDrag(cancelled)
+        peer.finishDrag(.local, id: stale)
+        #expect(!peer.transferring)
+        peer.finishDrag(.local, id: fresh)
         #expect(first.files.running && local.files.transferring)
         await peer.files.waitForWorkForTest()
         let preview = try #require(peer.files.directoryPreview)
         #expect(preview.terminal == id && preview.plan.destination == "/remote")
+        #expect(preview.singleFile?.name == "source" && preview.singleFile?.size == 1)
         #expect(!first.files.running && !local.files.transferring)
         #expect(first.files.remote.draft == "/other draft" && first.files.task == nil)
         #expect(local.files.sessionID == nil)

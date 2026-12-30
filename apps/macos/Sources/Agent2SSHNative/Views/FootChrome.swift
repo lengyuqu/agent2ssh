@@ -381,6 +381,7 @@ struct FooterTransfer {
 
     var symbol: String {
         if needsAttention { return "exclamationmark.circle" }
+        if task.skippedAll { return "forward.end.circle" }
         if task.state == .finished { return "checkmark.circle" }
         if task.state == .cancelled { return "xmark.circle" }
         return task.direction == .local ? "square.and.arrow.up" : "square.and.arrow.down"

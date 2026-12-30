@@ -14,6 +14,15 @@ enum FilePath {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.utf8.contains(0)
     }
 
+    static func localInsertion(_ path: String, shell: String?, changeDirectory: Bool) -> String? {
+        guard let quoted = shellQuoted(path) else { return nil }
+        if shell?.lowercased() == "pwsh" {
+            let literal = "'" + path.replacingOccurrences(of: "'", with: "''") + "'"
+            return (changeDirectory ? "Set-Location -LiteralPath " : "") + literal
+        }
+        return (changeDirectory ? "cd " : "") + quoted
+    }
+
     static func shellQuoted(_ path: String) -> String? {
         guard path.hasPrefix("/"), !path.unicodeScalars.contains(where: {
             CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0)

@@ -110,6 +110,39 @@ import Testing
         #expect(files.directoryRun?.remaining == 0)
     }
 
+    @Test @MainActor func parkingKeepsTheOriginalTransferUntilRestored() async throws {
+        let fixture = try makeSource()
+        defer { try? FileManager.default.removeItem(atPath: fixture.source) }
+        let files = TerminalFiles()
+        let api = Probe(paused: true)
+        files.bind(api, hostKey: "fixture-key")
+        files.transfer(fixture.plan, host: "fixture")
+        await files.waitForWorkForTest()
+        files.confirmDirectoryTransfer([:])
+        await files.waitForWorkForTest()
+        let task = try #require(files.task)
+        let saved = try #require(files.parkDirectory())
+        #expect(files.task == nil && files.directoryRun == nil)
+        #expect(files.restoreParked(saved))
+        #expect(files.task?.id == task.id && files.directoryRun?.remaining == 2)
+        #expect(!files.restoreParked(saved))
+        files.disconnect()
+        #expect(!files.restoreParked(saved))
+    }
+
+    @Test @MainActor func allSkippedAndMixedResultsAreVisibleOutsideTheQueue() {
+        var task = TransferTask(id: UUID(), direction: .remote, host: "a", fileName: "report",
+                                destination: "/tmp", itemCount: 0, files: [], directoryRemaining: 0,
+                                directorySkipped: 1)
+        #expect(task.skippedAll && task.localDestinationURL == nil)
+        #expect(task.stateLabel == L("跳过 \(1) 项"))
+        #expect(TransferQueuePresentation(task: task).completedLabel == task.stateLabel)
+        task = TransferTask(id: UUID(), direction: .local, host: "a", fileName: "report",
+                            destination: "/tmp", itemCount: 2, files: [], directoryRemaining: 0,
+                            directorySkipped: 1)
+        #expect(!task.skippedAll && task.stateLabel == L("已完成 \(2) 项，跳过 \(1) 项"))
+    }
+
     @Test func wireConditionsAndCompletedReceiptsDecode() throws {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase

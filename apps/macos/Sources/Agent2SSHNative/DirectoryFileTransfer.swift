@@ -59,6 +59,17 @@ struct DirectoryTransferPreview: Identifiable, Sendable {
     private let tree: Tree
     var conflicts: [Conflict] { tree.conflicts }
     var count: Int { tree.count }
+    var singleFile: FileEntry? {
+        guard tree.items.count == 1, let entry = tree.items.first?.entry, entry.kind == .regular,
+              tree.items.first?.conflict == nil else { return nil }
+        return entry
+    }
+
+    func versions(for conflict: Conflict) -> (FileEntry, FileEntry)? {
+        guard let item = tree.items.first(where: { $0.conflict?.id == conflict.id }),
+              let existing = item.existing else { return nil }
+        return (item.entry, existing)
+    }
 
     struct Tree: Sendable {
         let source: String

@@ -3177,19 +3177,19 @@ final class Workspace {
         openLocalTerminal(environmentID: old?.localEnvironmentID ?? inheritedID ?? "local", reopening: old, split: direction)
     }
 
-    func openLocalTerminal(environmentID: String, split: TerminalSplitDirection? = nil) {
-        openLocalTerminal(environmentID: environmentID, reopening: nil, split: split)
+    func openLocalTerminal(environmentID: String, split: TerminalSplitDirection? = nil, startDirectory: String? = nil) {
+        openLocalTerminal(environmentID: environmentID, reopening: nil, split: split, startDirectory: startDirectory)
     }
 
     private func openLocalTerminal(environmentID id: String, reopening old: TerminalSession?,
-                                   split direction: TerminalSplitDirection?) {
+                                   split direction: TerminalSplitDirection?, startDirectory: String? = nil) {
         if let reason = localTerminalUnavailable(environmentID: id) { noteError(reason); return }
         guard let daemon, let revision, direction == nil || tabs.displayed,
               let pane = tabs.openLocal(environmentID: id, reopening: old, split: direction) else { return }
         selectLocalTerminalRow()
         mainPageRequest = .terminal
         configureTerminalView(pane)
-        pane.start(on: daemon, revision: revision, capabilities: hostCapabilities)
+        pane.start(on: daemon, revision: revision, capabilities: hostCapabilities, startDirectory: startDirectory)
     }
 
     func canReconnectRestoredPane(_ pane: TerminalSession) -> Bool {

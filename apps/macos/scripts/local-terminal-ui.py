@@ -65,7 +65,8 @@ SAMPLE = "isolated"
             (root / "environment").write_text(target)
 
         if files:
-            (root / "home" / "local-probe.txt").write_text("initial")
+            initial = directory if named else root / "home"
+            (initial / "local-probe.txt").write_text("initial")
             folder = root / "工作 目录"
             folder.mkdir()
             (folder / "located.txt").write_text("position")

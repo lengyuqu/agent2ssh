@@ -49,6 +49,40 @@ import Testing
         #expect(AuditTargetMapping.of(host: "local:gone", hosts: [], environments: catalog).target == nil)
     }
 
+    @Test func localPathDraftMatchesTheShellAndNeverSubmits() {
+        let path = "/tmp/it's a [项目]"
+        #expect(FilePath.localInsertion(path, shell: "zsh", changeDirectory: true) == #"cd '/tmp/it'\''s a [项目]'"#)
+        #expect(FilePath.localInsertion(path, shell: "pwsh", changeDirectory: true)
+                == "Set-Location -LiteralPath '/tmp/it''s a [项目]'")
+        #expect(FilePath.localInsertion(path + "\n", shell: "sh", changeDirectory: false) == nil)
+    }
+
+    @Test func explicitDirectoryRequiresCapabilityAndNeverEntersTheURL() throws {
+        let folder = "/tmp/开发 空间/it's here"
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:50123")!)
+        request.setValue("Bearer fixture", forHTTPHeaderField: "Authorization")
+        func handshake(_ caps: Set<String>, _ path: String) throws -> URLRequest {
+            let health = Health(ok: true, version: "0.7.0", pid: 1, configDir: NSTemporaryDirectory(),
+                                capabilities: Array(caps), revision: revision, instanceId: instance.uuidString)
+            return try Daemon.localTerminalHandshake(request, health: health, revision: revision,
+                                                      environmentID: "local:dev", startDirectory: path)
+        }
+        let newer = capabilities.union(["terminal.local.start_directory"])
+        #expect(throws: (any Error).self) { try handshake(capabilities, folder) }
+        #expect(throws: (any Error).self) { try handshake(newer, "../folder") }
+        let result = try handshake(newer, folder)
+        #expect(result.url?.query == "host=local%3Adev")
+        #expect(result.value(forHTTPHeaderField: "X-Agent2SSH-Local-Directory") == Data(folder.utf8).base64EncodedString())
+        let pane = TerminalSession(target: .namedEnvironment("local:dev"), number: 1)
+        try accept(pane, connected("local:dev").replacingOccurrences(of: "null}", with: "null,\"start_directory\":\"/tmp\"}"))
+        #expect(pane.initialLocalDirectory?.path == "/tmp" && pane.localDirectoryHint == nil)
+        let dir = FileManager.default.temporaryDirectory
+        pane.receiveOutput(Data("\u{1b}]7;\(dir.absoluteString)\u{7}".utf8))
+        #expect(pane.initialLocalDirectory?.path == dir.path)
+        pane.close()
+        #expect(pane.initialLocalDirectory == nil)
+    }
+
     @Test func namedHandshakeBindsInstanceAndEncodesOnlyOneFullID() throws {
         let health = Health(ok: true, version: "0.7.0", pid: 1, configDir: NSTemporaryDirectory(),
                             capabilities: Array(capabilities), revision: revision, instanceId: instance.uuidString)

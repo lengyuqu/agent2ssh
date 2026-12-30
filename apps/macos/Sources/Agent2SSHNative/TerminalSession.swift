@@ -41,6 +41,11 @@ final class TerminalSession: Identifiable {
     }
     let target: Target
     private(set) var shell: String?
+    private(set) var launchDirectory: URL?
+    var initialLocalDirectory: URL? {
+        guard isLocalShell, isAttached else { return nil }
+        return localDirectoryHint ?? launchDirectory
+    }
     var localEnvironmentID: String? {
         switch target {
         case .local: "local"
@@ -101,7 +106,10 @@ final class TerminalSession: Identifiable {
     var closedMessage: String {
         isLocalShell ? L("本机 Shell 已结束。重新打开将启动新进程。") : L("SSH 连接已结束，仍可查看输出。")
     }
-    var reopenLabel: String { isLocalShell ? L("打开新 Shell") : L("重新连接") }
+    var reopenLabel: String {
+        if isLocalShell, error != nil, let id = localEnvironmentID, id != "local" { return L("重试此环境") }
+        return isLocalShell ? L("打开新 Shell") : L("重新连接")
+    }
     func matches(_ host: Host) -> Bool {
         guard case .ssh(let profile) = target else { return false }
         return recoveryIntent == nil && !host.changesConnection(from: profile)
@@ -388,7 +396,7 @@ final class TerminalSession: Identifiable {
     func start(on daemon: Daemon, revision: UUID? = nil, capabilities: Set<String> = [],
                expectedFileRoute: RemoteEditorRoutePayload? = nil, restoredRoute: RemoteEditorRoutePayload? = nil,
                streamRecoveryScope: StreamRecoveryScope? = nil, container: ContainerCaptureTarget? = nil,
-               onSSHOpenResult: ((RecentSSHFailures.Outcome) -> Void)? = nil) {
+               startDirectory: String? = nil, onSSHOpenResult: ((RecentSSHFailures.Outcome) -> Void)? = nil) {
         boundRoute = restoredRoute
         self.onSSHOpenResult = usesSSH ? onSSHOpenResult : nil
         receiveTask = Task { [weak self] in
@@ -399,7 +407,7 @@ final class TerminalSession: Identifiable {
                     guard restoredRoute == nil, expectedFileRoute == nil, container == nil else {
                         throw DaemonError(message: L("本机终端响应与请求不匹配。"))
                     }
-                    request = try await daemon.localTerminalRequest(revision: revision, environmentID: id)
+                    request = try await daemon.localTerminalRequest(revision: revision, environmentID: id, startDirectory: startDirectory)
                 } else {
                     request = try await daemon.terminalRequest(host: self.host, revision: revision, restoredRoute: restoredRoute, container: container)
                 }
@@ -429,7 +437,11 @@ final class TerminalSession: Identifiable {
                 let handshake = response.flatMap { (400...599).contains($0.statusCode) ? $0.statusCode : nil }
                 if let handshake {
                     let reason = HTTPURLResponse.localizedString(forStatusCode: handshake)
-                    self.issue = .localized("终端握手失败（HTTP \(handshake) · \(reason)）。")
+                    if self.isLocalShell, handshake == 400 {
+                        self.issue = .localized("无法启动 \(host)，请检查环境定义和启动目录。")
+                    } else {
+                        self.issue = .localized("终端握手失败（HTTP \(handshake) · \(reason)）。")
+                    }
                 } else if self.phase != .draining,
                           self.socket?.closeCode == .invalid || self.socket == nil {
                     if self.issue == nil {
@@ -464,6 +476,7 @@ final class TerminalSession: Identifiable {
             let targetKind: String?
             let host: String?
             let shell: String?
+            let startDirectory: String?
         }
         guard phase != .closed, let control = try? Daemon.decode(Control.self, from: Data(json.utf8)) else { return }
         switch control.type {
@@ -485,6 +498,9 @@ final class TerminalSession: Identifiable {
                     return
                 }
                 directoryParser = TerminalDirectoryParser()
+                if let path = control.startDirectory, path.hasPrefix("/"), !path.utf8.contains(0) {
+                    launchDirectory = URL(fileURLWithPath: path, isDirectory: true)
+                }
                 shell = name
                 view.setAccessibilityLabel(accessibilityTitle)
             }
@@ -507,7 +523,13 @@ final class TerminalSession: Identifiable {
             if usesSSH { reportSSHOpenResult(.connected) }
         case "error":
             issue = control.error.map(Issue.raw) ?? .localized("终端错误")
-            if isLocalShell, isOpening { close(); return }
+            if isLocalShell, isOpening {
+                if control.error == "Local terminal initialization failed or shell exited" {
+                    issue = .localized("\(host) 初始化失败或 Shell 已退出，请检查启动命令。")
+                }
+                close()
+                return
+            }
             if usesSSH, phase == .opening {
                 connectionFailure = SSHConnectionFailure(raw: control.error, traceID: sshRequestTraceID)
                 let failure = RecentSSHFailures.failure(raw: control.error, traceID: sshRequestTraceID)
@@ -530,6 +552,13 @@ final class TerminalSession: Identifiable {
     func focus() {
         guard visible else { return }
         view.window?.makeFirstResponder(view)
+    }
+
+    func insertLocalPath(_ path: String, changeDirectory: Bool = false) {
+        guard visible, isAttached, isLocalShell,
+              let text = FilePath.localInsertion(path, shell: shell, changeDirectory: changeDirectory) else { return }
+        focus()
+        view.pasteText(text)
     }
 
     func insertRemotePath(_ path: String) {

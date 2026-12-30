@@ -8,6 +8,7 @@ struct TerminalFilesView: View {
     @State private var preparingManagedBatch = false
     @Bindable var layout: LayoutPreferences
     let enabled: Bool
+    let onHostAction: (HostAction) -> Void
     let close: () -> Void
     @State private var naming: NameAction?
     @State private var deleting: DeleteAction?
@@ -147,7 +148,25 @@ struct TerminalFilesView: View {
                 let columns = FileColumnBudget(width: geometry.size.width)
                 if session.isLocalShell {
                     if localShell {
-                        if files.showsLocalPeer {
+                        if files.showsLocalPeer, files.localPeer == nil,
+                           LocalTerminalPeerTarget.choices(session, in: workspace).isEmpty {
+                            VStack(spacing: 3) {
+                                HStack {
+                                    Text(L("暂无可用的 SSH 文件目标。")).foregroundStyle(.secondary)
+                                        .accessibilityIdentifier("local-peer-empty")
+                                    if workspace.canWriteHosts {
+                                        Button(L("新增主机")) { onHostAction(.create) }.controlSize(.small)
+                                    }
+                                    if workspace.canImportHosts {
+                                        Button(L("导入 SSH 配置")) { onHostAction(.importConfig) }.controlSize(.small)
+                                    }
+                                    Spacer()
+                                }.font(.caption).padding(.horizontal, 8)
+                                pane(.local, columns: columns)
+                            }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("local-peer-panel")
+                        } else if files.showsLocalPeer {
                             HSplitView {
                                 pane(.local, columns: columns)
                                     .frame(minWidth: 170, maxWidth: .infinity, maxHeight: .infinity)
@@ -267,9 +286,19 @@ struct TerminalFilesView: View {
         .onChange(of: workspace.remoteEditors.activeDraft?.fileSide) { old, new in
             if new == nil { focusedSide = old }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if localShell, files.local.settled, files.local.error == nil, !files.running,
+               files.localPeer?.files.directoryPreview == nil { files.refresh(.local) }
+        }
+        .task(id: localShell && !session.isOpening) {
+            if localShell && !session.isOpening { files.loadLocalInitial(session.initialLocalDirectory) }
+        }
+        .task(id: localShell && files.local.hasListing && !files.local.hasPathDraft ? Data(files.local.path.utf8) : nil) {
+            guard localShell, files.local.hasListing, !files.local.hasPathDraft else { return }
+            await LocalDirectoryObservation.watch(files, path: files.local.path)
+        }
         .task(id: remoteEnabled) {
-            if localShell { files.loadLocalInitial() }
-            else if !session.isLocalShell && (remoteEnabled || !files.local.hasListing) { files.loadInitial() }
+            if !session.isLocalShell && (remoteEnabled || !files.local.hasListing) { files.loadInitial() }
         }
     }
 
@@ -409,7 +438,8 @@ struct TerminalFilesView: View {
             }
             Spacer(minLength: 4)
             if localShell {
-                Button(files.showsLocalPeer ? L("收起远端") : L("选择远端"), systemImage: "network") {
+                let label = files.localPeer.map { L("展开远端 · \($0.target.label)") } ?? L("选择远端")
+                Button(files.showsLocalPeer ? L("收起远端") : label, systemImage: "network") {
                     files.showsLocalPeer.toggle()
                 }
                 .disabled(files.showsLocalPeer && files.transferring)
@@ -466,15 +496,16 @@ struct TerminalFilesView: View {
     }
 
     @ViewBuilder private var localDirectoryControl: some View {
-        let hint = session.localDirectoryHint
-        let detail = hint?.path ?? L("终端未报告可访问的本机目录。")
+        let hint = session.initialLocalDirectory
+        let detail = session.localDirectoryHint.map { L("上次上报 · \($0.path)") }
+            ?? hint.map { L("启动目录 · \($0.path)") } ?? L("终端未报告可访问的本机目录。")
         Button(L("定位到终端目录"), systemImage: "scope") {
             guard workspace.isPresentedService, workspace.terminal === session else { return }
-            files.locateLocalDirectory(hint, current: session.localDirectoryHint)
+            files.locateLocalDirectory(hint, current: session.initialLocalDirectory)
         }
         .labelStyle(.iconOnly)
         .disabled(hint == nil || hasPrompt)
-        .help(L("定位到终端目录") + "\n" + detail)
+        .help(detail + "\n" + L("Shell 可通过 OSC 7 上报目录。点击定位，手动浏览时不会自动跳转。"))
         .accessibilityHint(detail)
         .accessibilityIdentifier("file-local-terminal-directory")
         Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -934,6 +965,7 @@ struct TerminalFilesView: View {
             }
         }
         .background(TerminalPaneAnchor(side: side, frames: paneFrames))
+        .peerDropTarget(localShell && files.showsLocalPeer ? files.localPeer : nil, side: side)
     }
 
     private func pathToolbar(_ side: FileSide, browser: FileBrowser, sideEnabled: Bool) -> some View {
@@ -1037,6 +1069,42 @@ struct TerminalFilesView: View {
             .accessibilityIdentifier("file-\(side.rawValue)-return-to-directory")
     }
 
+    @ViewBuilder private func localPathActions(_ path: String, directory: Bool, enabled: Bool) -> some View {
+        if localShell, let id = session.localEnvironmentID {
+            let scope = LocalTerminalMenuScope(workspace)
+            let listed = files.local.path
+            let valid = enabled && session.isAttached && FilePath.shellQuoted(path) != nil
+            Group {
+                Button(L("插入路径到终端")) {
+                    scope.afterTracking(in: workspace) {
+                        guard files.local.isSettled(at: listed) else { return }
+                        session.insertLocalPath(path)
+                    }
+                }.accessibilityIdentifier("local-insert-path")
+                if directory {
+                    Button(L("插入 cd 命令")) {
+                        scope.afterTracking(in: workspace) {
+                            guard files.local.isSettled(at: listed) else { return }
+                            session.insertLocalPath(path, changeDirectory: true)
+                        }
+                    }.accessibilityIdentifier("local-insert-cd")
+                    if workspace.supportsShared("terminal.local.start_directory") {
+                        ForEach([false, true], id: \.self) { split in
+                            Button(split ? L("在此分屏 · \(id)") : L("在此打开本机终端 · \(id)")) {
+                                scope.afterTracking(in: workspace) {
+                                    guard session.isAttached, files.local.isSettled(at: listed) else { return }
+                                    workspace.openLocalTerminal(environmentID: id, split: split ? .right : nil,
+                                                                startDirectory: path)
+                                }
+                            }
+                            .accessibilityIdentifier(split ? "local-split-here" : "local-open-here")
+                        }
+                    }
+                }
+            }.disabled(!valid)
+        }
+    }
+
     private func actions(_ side: FileSide, browser: FileBrowser, enabled: Bool,
                          canNavigate: Bool, compactToolbar: Bool) -> some View {
         let listedPath = browser.loadedAbsolutePath
@@ -1067,6 +1135,11 @@ struct TerminalFilesView: View {
             Divider()
             if compactToolbar { editButton(side, browser: browser, enabled: enabled) }
             if side == .local {
+                if browser.selected.count == 1, let entry = browser.selected.first {
+                    localPathActions(FilePath.join(browser.path, entry.name), directory: entry.isDirectory, enabled: enabled)
+                } else if browser.selected.isEmpty {
+                    localPathActions(browser.path, directory: true, enabled: enabled)
+                }
                 Button(L("在 Finder 中显示"), systemImage: "folder") {
                     guard browser.settled else { return }
                     let urls = browser.selected.map { URL(fileURLWithPath: FilePath.join(browser.path, $0.name)) }
@@ -1182,7 +1255,8 @@ struct TerminalFilesView: View {
                     return
                 }
                 fileDrop.finish(id, to: side.other, current: fileDropScope)
-            })
+            }, including: localShell ? .none : .all)
+        .peerDragSource(localShell && files.showsLocalPeer ? files.localPeer : nil, side: side, entry: entry)
         .onTapGesture(count: 2) {
             guard enabled else { return }
             // A directory still enters itself. A regular file now opens the
@@ -1223,6 +1297,7 @@ struct TerminalFilesView: View {
                 Button(L("插入路径到终端")) { session.insertRemotePath(path) }
                     .disabled(!enabled || FilePath.shellQuoted(path) == nil)
             } else {
+                localPathActions(path, directory: entry.isDirectory, enabled: enabled)
                 Button(L("在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
                     .disabled(!enabled)
             }

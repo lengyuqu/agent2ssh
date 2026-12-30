@@ -48,17 +48,21 @@ struct L2PeerTransferLiveTests {
         let first = try await ssh("a")
         let second = try await ssh("a")
         let other = try await ssh("b")
-        workspace.openLocalTerminal()
+        let source = root.appending(path: "项目 files")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+        workspace.openLocalTerminal(environmentID: "local", startDirectory: source.path)
         let local = try #require(workspace.terminal)
         try await until("local") { local.isLocalShell && local.isAttached }
         try #require(local.files.sessionID == nil)
-        let source = root.appending(path: "source")
+        try #require(local.initialLocalDirectory?.path == source.path)
+        local.files.loadLocalInitial(local.initialLocalDirectory)
+        try await until("project directory") { local.files.local.isSettled(at: source.path) }
         let output = root.appending(path: "output")
         let name = "中文 data.bin"
         let content = Data([0, 1, 255, 3, 4])
         let empty = "empty"
         let slow = "cancel.dat"
-        for folder in [source, output] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
         try content.write(to: source.appending(path: name))
         try Data().write(to: source.appending(path: empty))
         try Data(repeating: 42, count: 16 * 1024 * 1024).write(to: source.appending(path: slow))
@@ -118,7 +122,9 @@ struct L2PeerTransferLiveTests {
         #expect(first.files.remote.selection == selected && first.files.task == nil)
         let conflict = try await preview(peer, .local, [name])
         try #require(conflict.conflicts.count == 1)
-        peer.cancelPreview()
+        try await finish(peer, conflict)
+        try #require(peer.files.task?.skippedAll == true)
+        #expect(try Data(contentsOf: a.appending(path: name)) == content)
         try await navigate(output)
         let download = try await preview(peer, .remote, [name, empty])
         try await finish(peer, download)
@@ -132,9 +138,24 @@ struct L2PeerTransferLiveTests {
         try #require(peer.transferring && first.files.running && local.files.transferring)
         print("Borrowed transfer progress", peer.files.progress?.bytes ?? 0)
         peer.cancel()
-        try await until("cancel") { !peer.transferring }
+        try await until("cancel and destination refresh") { !peer.transferring && !peer.files.remote.loading }
         #expect(!FileManager.default.fileExists(atPath: a.appending(path: slow).path))
         #expect(peer.files.task?.state != .finished)
+        let parkedID = try #require(peer.files.task?.id)
+        let small = "while-paused.txt"
+        try content.write(to: source.appending(path: small))
+        try await navigate(source)
+        let next = try await preview(peer, .local, [small])
+        try #require(peer.parked.map(\.task.id) == [parkedID])
+        try await finish(peer, next)
+        #expect(try Data(contentsOf: a.appending(path: small)) == content)
+        peer.restore(parkedID)
+        try #require(peer.files.task?.id == parkedID && peer.files.canContinueDirectory)
+        peer.resume(parkedID)
+        try await until("resumed after another transfer") { !peer.transferring && !peer.files.remote.loading }
+        try #require(peer.files.task?.state == .finished, "\(peer.issue ?? peer.files.status ?? "resume")")
+        #expect(try Data(contentsOf: a.appending(path: slow)) == Data(contentsOf: source.appending(path: slow)))
+        print("Verified parked 16 MiB transfer, intervening upload and byte-identical resume")
         peer.close()
         first.files.refresh(.remote)
         try await until("B remains live") { !first.files.remote.loading }

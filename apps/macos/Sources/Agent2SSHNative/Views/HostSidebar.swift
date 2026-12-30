@@ -262,7 +262,7 @@ struct HostSidebar: View {
                 .accessibilityIdentifier("hosts-no-match-panel")
             case .firstUse, .noHosts:
                 VStack(spacing: 8) {
-                    Text(L("还没有主机")).foregroundStyle(.secondary)
+                    Text(L("还没有 SSH 主机")).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity).padding(.top, 18)
                 .accessibilityIdentifier("hosts-empty")

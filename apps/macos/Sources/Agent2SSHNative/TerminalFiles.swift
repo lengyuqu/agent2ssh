@@ -338,6 +338,8 @@ struct TransferTask: Identifiable, Sendable {
     var batchUnconfirmed = false
     var directoryRemaining: Int? = nil
     var directoryRunning = false
+    var directorySkipped = 0
+    var skippedAll: Bool { itemCount == 0 && directorySkipped > 0 }
 
     var state: State {
         if files.contains(where: { $0.state == .transferring || $0.state == .resuming }) { return .running }
@@ -370,7 +372,7 @@ struct TransferTask: Identifiable, Sendable {
     }
 
     var localDestinationURL: URL? {
-        guard direction == .remote, state == .finished, destinationPath.hasPrefix("/") else { return nil }
+        guard direction == .remote, state == .finished, !skippedAll, destinationPath.hasPrefix("/") else { return nil }
         return URL(fileURLWithPath: destinationPath)
     }
     var isRunning: Bool { state == .running || state == .cancelling }
@@ -398,7 +400,10 @@ struct TransferTask: Identifiable, Sendable {
         case .resumable: return L("可继续 \(directoryRemaining ?? continuableCount) 项")
         case .restartRequired: return L("需重新开始")
         case .unconfirmed: return L("结果待确认")
-        case .finished: return L("已完成")
+        case .finished:
+            if skippedAll { return L("跳过 \(directorySkipped) 项") }
+            if directorySkipped > 0 { return L("已完成 \(itemCount) 项，跳过 \(directorySkipped) 项") }
+            return L("已完成")
         }
     }
 }
@@ -548,8 +553,13 @@ final class TerminalFiles {
 
     func browser(_ side: FileSide) -> FileBrowser { side == .local ? local : remote }
 
-    func loadLocalInitial() {
-        if !local.hasListing && !local.loading && local.error == nil { refresh(.local) }
+    func loadLocalInitial(_ directory: URL? = nil) {
+        guard !local.hasListing, !local.loading, local.error == nil, !local.hasPathDraft else { return }
+        if let directory {
+            local.load(directory.path, navigation: .visit) { try await Self.list(.local, $0, nil) }
+        } else {
+            refresh(.local)
+        }
     }
 
     /// Only an explicit click can consume a terminal hint. Keep the last good
@@ -816,6 +826,37 @@ final class TerminalFiles {
                                     api: api, reuse: id, restoring: record)
             self.status = L("\(file.label)完成 · \(file.fileName)")
         }
+    }
+
+    // Parking keeps the original transfer and the durable queue claim together.
+    // Only the same live attachment can restore them without going through recovery.
+    struct ParkedDirectory {
+        let task: TransferTask
+        let run: DirectoryTransferRun
+        let checkpoint: DirectoryQueueProgress?
+    }
+
+    func parkDirectory() -> ParkedDirectory? {
+        guard !running, let task, !task.isRunning, let run = directoryRun,
+              task.id == run.taskID, run.remaining > 0, directoryPreview == nil else { return nil }
+        let saved = ParkedDirectory(task: task, run: run, checkpoint: directoryCheckpoint)
+        self.task = nil
+        directoryRun = nil
+        directoryCheckpoint = nil
+        status = nil
+        failed = false
+        return saved
+    }
+
+    func restoreParked(_ saved: ParkedDirectory) -> Bool {
+        guard !running, directoryPreview == nil, sessionID == saved.run.terminal,
+              directoryCheckpoint == nil, (directoryRun?.remaining ?? 0) == 0 else { return false }
+        task = saved.task
+        directoryRun = saved.run
+        directoryCheckpoint = saved.checkpoint
+        status = nil
+        failed = false
+        return true
     }
 
     /// Drops a finished task from the summary. A running one is left alone:
@@ -1295,7 +1336,7 @@ final class TerminalFiles {
         let transfer = TransferTask(id: UUID(), direction: preview.plan.direction, host: preview.host,
             fileName: names.count == 1 ? names[0] : L("\(names[0]) 等 \(names.count) 项"),
             destination: preview.plan.destination, itemCount: result.steps.count, files: files,
-            directoryRemaining: result.steps.count)
+            directoryRemaining: result.steps.count, directorySkipped: result.skipped)
         if !result.steps.isEmpty, let store = directoryQueueStore, store.profile != nil {
             do {
                 guard let hostKey, !hostKey.isEmpty, let directoryQueueRoute,
@@ -2107,7 +2148,7 @@ extension TerminalFiles {
         }
         task = TransferTask(id: progress.id, direction: saved.direction, host: saved.host,
             fileName: saved.name, destination: saved.destination, itemCount: saved.steps.count,
-            files: files, directoryRemaining: saved.steps.count - progress.completed)
+            files: files, directoryRemaining: saved.steps.count - progress.completed, directorySkipped: saved.skipped)
         directoryRun = DirectoryTransferRun(taskID: progress.id, direction: saved.direction,
             destination: saved.destination, steps: saved.steps, skipped: saved.skipped,
             hostKey: saved.hostKey, terminal: api.terminal)

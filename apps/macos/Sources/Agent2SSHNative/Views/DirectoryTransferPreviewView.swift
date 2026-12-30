@@ -61,6 +61,7 @@ struct DirectoryTransferPreviewView: View {
     let preview: DirectoryTransferPreview
     let confirm: ([Int: DirectoryTransferPreview.Decision]) -> Void
     let cancel: () -> Void
+    var connection: String? = nil
     @State private var review = DirectoryTransferReview()
     @State private var reviewingOverwrite = false
 
@@ -70,58 +71,69 @@ struct DirectoryTransferPreviewView: View {
         let resolved = Result { try review.outcome(for: preview, conflicts: conflicts) }
         let outcome = try? resolved.get()
         VStack(alignment: .leading, spacing: 10) {
-            Text(L("目录传输预览")).font(.headline)
-            Text(L("SSH 主机：\(preview.host) · \(preview.plan.label)"))
-                .textSelection(.enabled)
-                .accessibilityIdentifier("file-directory-route")
-            listedPath(L("来源"), path: preview.plan.source, summary: true)
-            listedPath(L("目标"), path: preview.plan.destination, summary: true)
-            Text(L("共 \(preview.count) 项，\(conflicts.count) 项需要选择处理方式"))
-                .foregroundStyle(.secondary)
-            if !conflicts.isEmpty {
-                Toggle(L("仅显示冲突"), isOn: $review.conflictsOnly)
-                    .accessibilityIdentifier("file-directory-conflicts-only")
+            if let connection, let file = preview.singleFile, let step = outcome?.ordinary.first {
+                Text(preview.plan.label + " · " + file.name).font(.headline).textSelection(.enabled)
                 HStack {
-                    bulk(.skip, conflicts: conflicts, id: "skip", title: L("全部跳过"))
-                    bulk(.overwrite, conflicts: conflicts, id: "overwrite", title: L("覆盖可覆盖项"))
-                    bulk(.keepBoth, conflicts: conflicts, id: "keep-both", title: L("为可复制项保留两份"))
+                    Text(connection).accessibilityIdentifier("file-directory-route")
+                    if let size = file.size { Text(TransferQueueByteProgress.bytes(size)) }
                 }
-                Text(L("冲突决策：跳过 \(counts[.skip, default: 0]) · 覆盖 \(counts[.overwrite, default: 0]) · 保留两份 \(counts[.keepBoth, default: 0])"))
-                    .font(.caption)
-                    .accessibilityIdentifier("file-directory-decision-counts")
-            }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(conflicts) { conflict in
-                        conflictRow(conflict, copy: outcome?.copies[conflict.id])
-                    }
-                    ForEach(outcome?.ordinary ?? [], id: \.id) { step in
-                        VStack(alignment: .leading, spacing: 2) {
-                            listedPath(L("来源"), path: step.source)
-                            listedPath(L("目标"), path: step.destination)
-                        }
-                        .accessibilityIdentifier("file-directory-item-" + step.relativePath)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 8)
-            }
-            .frame(minHeight: 110, maxHeight: 310)
-            if let outcome {
-                Text(L("按当前选择处理 \(outcome.stepCount) 项，跳过 \(outcome.skipped) 项。"))
-                    .font(.caption)
+                listedPath(L("来源"), path: step.source)
+                listedPath(L("目标"), path: step.destination)
+            } else {
+                Text(L("目录传输预览")).font(.headline)
+                Text(connection.map { $0 + " · " + preview.plan.label } ?? L("SSH 主机：\(preview.host) · \(preview.plan.label)"))
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("file-directory-route")
+                listedPath(L("来源"), path: preview.plan.source, summary: true)
+                listedPath(L("目标"), path: preview.plan.destination, summary: true)
+                Text(L("共 \(preview.count) 项，\(conflicts.count) 项需要选择处理方式"))
                     .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("file-directory-impact")
-            } else if case .failure(let error) = resolved {
-                Text(error.localizedDescription).foregroundStyle(.orange)
-                    .accessibilityIdentifier("file-directory-resolution-error")
+                if !conflicts.isEmpty {
+                    Toggle(L("仅显示冲突"), isOn: $review.conflictsOnly)
+                        .accessibilityIdentifier("file-directory-conflicts-only")
+                    HStack {
+                        bulk(.skip, conflicts: conflicts, id: "skip", title: L("全部跳过"))
+                        bulk(.overwrite, conflicts: conflicts, id: "overwrite", title: L("覆盖可覆盖项"))
+                        bulk(.keepBoth, conflicts: conflicts, id: "keep-both", title: L("为可复制项保留两份"))
+                    }
+                    Text(L("冲突决策：跳过 \(counts[.skip, default: 0]) · 覆盖 \(counts[.overwrite, default: 0]) · 保留两份 \(counts[.keepBoth, default: 0])"))
+                        .font(.caption)
+                        .accessibilityIdentifier("file-directory-decision-counts")
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(conflicts) { conflict in
+                            conflictRow(conflict, copy: outcome?.copies[conflict.id])
+                        }
+                        ForEach(outcome?.ordinary ?? [], id: \.id) { step in
+                            VStack(alignment: .leading, spacing: 2) {
+                                listedPath(L("来源"), path: step.source)
+                                listedPath(L("目标"), path: step.destination)
+                            }
+                            .accessibilityIdentifier("file-directory-item-" + step.relativePath)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.trailing, 8)
+                }
+                .frame(minHeight: 110, maxHeight: 310)
+                if let outcome {
+                    Text(L("按当前选择处理 \(outcome.stepCount) 项，跳过 \(outcome.skipped) 项。"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("file-directory-impact")
+                } else if case .failure(let error) = resolved {
+                    Text(error.localizedDescription).foregroundStyle(.orange)
+                        .accessibilityIdentifier("file-directory-resolution-error")
+                }
+                if reviewingOverwrite {
+                    Text(L("将覆盖 \(counts[.overwrite, default: 0]) 个目标文件。写入前会重新核对目标。"))
+                        .font(.caption)
+                        .accessibilityIdentifier("file-directory-overwrite-review")
+                }
             }
-            if reviewingOverwrite {
-                Text(L("将覆盖 \(counts[.overwrite, default: 0]) 个目标文件。写入前会重新核对目标。"))
-                    .font(.caption)
-                    .accessibilityIdentifier("file-directory-overwrite-review")
-            }
-            actions(hasOverwrites: counts[.overwrite, default: 0] > 0, canStart: outcome != nil)
+            actions(hasOverwrites: counts[.overwrite, default: 0] > 0, canStart: outcome != nil,
+                    skipAll: outcome?.stepCount == 0 && (outcome?.skipped ?? 0) > 0)
         }
         .padding(20)
         .frame(width: 565)
@@ -130,7 +142,7 @@ struct DirectoryTransferPreviewView: View {
         .accessibilityIdentifier("file-directory-preview")
     }
 
-    private func actions(hasOverwrites: Bool, canStart: Bool) -> some View {
+    private func actions(hasOverwrites: Bool, canStart: Bool, skipAll: Bool) -> some View {
         HStack {
             Spacer()
             if reviewingOverwrite {
@@ -145,7 +157,7 @@ struct DirectoryTransferPreviewView: View {
                     .disabled(!canStart)
                     .accessibilityIdentifier("file-directory-confirm-overwrite")
             } else {
-                Button(L("开始传输")) {
+                Button(skipAll ? L("全部跳过并关闭") : L("开始传输")) {
                     if hasOverwrites { reviewingOverwrite = true }
                     else { confirm(review.choices) }
                 }
@@ -166,6 +178,10 @@ struct DirectoryTransferPreviewView: View {
                     listedPath(L("另一来源"), path: anotherSource)
                 }
                 Text(detail(conflict)).font(.caption).foregroundStyle(.secondary)
+                if let (source, target) = preview.versions(for: conflict) {
+                    Text(L("来源") + " · " + metadata(source) + "\n" + L("目标") + " · " + metadata(target))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 if let copy {
                     listedPath(L("副本"), path: copy)
                         .accessibilityIdentifier("file-directory-copy-path-" + conflict.path)
@@ -192,6 +208,12 @@ struct DirectoryTransferPreviewView: View {
                     .accessibilityIdentifier(id)
             }
         }
+    }
+
+    private func metadata(_ entry: FileEntry) -> String {
+        [entry.size.map { TransferQueueByteProgress.bytes($0) },
+         entry.modifiedUnix.map { Date(timeIntervalSince1970: $0).formatted() }]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     private func listedPath(_ title: String, path: String, summary: Bool = false) -> some View {

@@ -1890,6 +1890,11 @@ async fn health() -> Json<serde_json::Value> {
             .as_array_mut()
             .unwrap()
             .push("terminal.local.environments".into());
+        #[cfg(target_os = "macos")]
+        response["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push("terminal.local.start_directory".into());
     }
     Json(response)
 }
@@ -8968,26 +8973,38 @@ async fn local_terminal_attach(
     let source = source_from_env("daemon_local_terminal");
     reject_if_gate_paused(&source, &params.host, "terminal")?;
     let host = params.host.clone();
-    let plan = tokio::task::spawn_blocking(move || local_pty::Plan::resolve(&host))
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .map_err(|e| {
-            append_operation_audit(
-                &source,
-                &params.host,
-                "terminal_open",
-                RiskLevel::Low,
-                None,
-                0,
-                Some(&e.to_string()),
-            );
-            let status = if named {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE
-            };
-            err(status, e)
-        })?;
+    let explicit_directory = headers.contains_key("x-agent2ssh-local-directory");
+    if explicit_directory && !cfg!(target_os = "macos") {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Local launch directory not supported",
+        ));
+    }
+    let plan = tokio::task::spawn_blocking(move || {
+        let plan = local_pty::Plan::resolve(&host);
+        #[cfg(target_os = "macos")]
+        let plan = plan.and_then(|plan| plan.with_start_directory(&headers));
+        plan
+    })
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .map_err(|e| {
+        append_operation_audit(
+            &source,
+            &params.host,
+            "terminal_open",
+            RiskLevel::Low,
+            None,
+            0,
+            Some(&e.to_string()),
+        );
+        let status = if named || explicit_directory {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        err(status, e)
+    })?;
     reject_if_gate_paused(&source, &params.host, "terminal")?;
     let id = register_limited_session_for_command(
         &state,
@@ -9054,6 +9071,8 @@ async fn handle_terminal(
     let (attachment_tx, mut attachment_rx) = tokio::sync::oneshot::channel();
     let mut ssh_attachment = None;
     let mut shell = None;
+    #[cfg(target_os = "macos")]
+    let mut start_directory = None;
     let (terminal_tx, terminal_rx) = match backend {
         TerminalBackend::Ssh(host, snapshot) => {
             ssh_attachment = agent2ssh::connection::connection_identity(&host)
@@ -9062,6 +9081,10 @@ async fn handle_terminal(
             spawn_terminal_bound(*host, 80, 24, Some(attachment_tx), snapshot)
         }
         TerminalBackend::Local(plan) => {
+            #[cfg(target_os = "macos")]
+            {
+                start_directory = plan.start_directory().to_str().map(str::to_owned);
+            }
             shell = Some(plan.shell());
             plan.spawn()
         }
@@ -9222,6 +9245,11 @@ async fn handle_terminal(
                         if let Some(shell) = &shell {
                             connected["target_kind"] = "local".into();
                             connected["shell"] = shell.as_str().into();
+                            // The launch directory precedes shell profiles and any environment prelude.
+                            #[cfg(target_os = "macos")]
+                            if let Some(path) = &start_directory {
+                                connected["start_directory"] = path.as_str().into();
+                            }
                             agent2ssh::store::append_terminal_open_audit(&source, &host_name, terminal_id, None);
                         }
                         if ws_tx.send(Message::Text(connected.to_string().into())).await.is_err() {

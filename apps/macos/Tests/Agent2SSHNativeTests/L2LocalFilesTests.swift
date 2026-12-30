@@ -110,6 +110,38 @@ struct L2LocalFilesTests {
         #expect(replacement.files !== files && !replacement.files.local.hasListing)
     }
 
+    @Test func visibleFolderCoalescesCreatesRewritesAndDeletesWithoutLosingUserState() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = TerminalFiles()
+        files.loadLocalInitial(root)
+        try await wait(files)
+        try #require(files.local.isSettled(at: root.path))
+        let watch = Task { await LocalDirectoryObservation.watch(files, path: root.path) }
+        defer { watch.cancel() }
+        func until(_ step: String, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(6)
+            while !condition() {
+                guard ContinuousClock.now < deadline else {
+                    throw DaemonError(message: "No \(step) update after \(files.local.sortComputations) reads")
+                }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+        }
+        files.local.filter = "artifact"
+        let url = root.appendingPathComponent("artifact.txt")
+        try Data([1]).write(to: url)
+        try await until("creation") { files.local.visible.first?.size == 1 && !files.local.loading }
+        let id = try #require(files.local.visible.first?.id)
+        files.local.selection = [id]
+        try Data([2, 3, 4, 5]).write(to: url)
+        try await until("rewrite") { files.local.visible.first?.size == 4 && !files.local.loading }
+        #expect(files.local.selection == [id] && files.local.filter == "artifact")
+        try FileManager.default.removeItem(at: url)
+        try await until("deletion") { files.local.visible.isEmpty && !files.local.loading }
+        #expect(files.local.selection.isEmpty)
+    }
+
     @Test func localPreviewAndEditorReadWriteWithoutAnAttachment() async throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }

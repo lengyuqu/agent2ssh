@@ -233,12 +233,19 @@ case "audit":
   print("PASS audit cancellation and insert, Return exactly once")
 case "files":
   guard let terminal = byID("terminal") else { fail("Cannot refocus terminal") }
-  click(terminal)
-  submit(". '\(base.path)/report'")
   // Restoring a saved layout can already have opened the drawer.
   if byID("file-local-list") == nil { press("toggle-terminal-files") }
   guard until({ byID("file-local-entry-local-probe.txt") != nil }) else {
-    fail("Missing local home listing")
+    fail("Missing launch directory listing")
+  }
+  click(terminal)
+  submit("echo created > from-shell.txt")
+  guard until({ byID("file-local-entry-from-shell.txt") != nil }) else {
+    fail("Local file created in the shell did not appear")
+  }
+  submit(". '\(base.path)/report'")
+  guard until({ text("file-local-directory-hint").contains("工作 目录") }) else {
+    fail("Missing new OSC 7 directory hint")
   }
   // Arrival of the OSC report must not navigate the file browser by itself.
   guard byID("file-local-entry-located.txt") == nil else { fail("Unexpected auto-navigation") }
