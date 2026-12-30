@@ -190,6 +190,10 @@ impl Control {
         Ok((child, self))
     }
 
+    pub(super) fn is_finished(&mut self, child: &mut Child) -> io::Result<bool> {
+        child.try_wait().map(|status| status.is_some())
+    }
+
     pub(super) fn settle(&mut self, child: &mut Child, natural_exit: bool) -> bool {
         // Linux descendants are outside the Windows job. Confirm their group
         // exit separately before reclaiming the wsl.exe bridge.
