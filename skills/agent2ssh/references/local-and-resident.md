@@ -29,7 +29,26 @@ approval host patterns and the audit log can each name it without learning a
 new concept. The examples above that name `pwsh`, `vs` or `wsl` are Windows
 shells.
 
-Three things to know:
+### Running in a project directory
+
+Pass the confirmed project directory in `cwd` to `local_exec` or
+`resident_session_open`. An MCP server can start in a different directory
+from the editor. The directory must exist on the daemon machine. On the
+local CLI, `--cwd .` resolves the caller's current directory before dispatch.
+
+```bash
+agent2ssh local exec --host local:pwsh --cwd . "git status --short" --json
+agent2ssh resident open --host local:wsl:Ubuntu --wsl-cwd /home/dev/project --json
+```
+
+Use either a host path in `cwd` or a distribution path in `wsl_cwd`.
+An explicit directory overrides the environment's starting directory.
+Profiles and preludes can still change it. Subsequent commands in a resident
+session keep any directory changes. Containers do not accept these fields.
+If the daemon lacks the required capability, keep the directory constraint
+and upgrade the daemon before sending the command.
+
+### Execution behavior
 
 - **It is authorized like an SSH exec, not like a local shell.** The daemon
   runs the same preflight chain (scope, gate, limits, risk, approval) keyed on
@@ -59,9 +78,13 @@ agent2ssh resident close <session-id>
 # MCP: resident_session_open / resident_session_exec / resident_session_close
 ```
 
-The daemon keeps one shell alive per session and writes each command to its
-stdin, followed by a sentinel line carrying a per-command nonce and the exit
-code. What that buys and what it costs:
+Read `command_status` on each resident result. PowerShell reports the
+last statement's success independently of `exit_code`, which records the
+last native exit code from that submission. A cmdlet can succeed or fail
+with a null native code. A native failure followed by a successful cmdlet
+can return `succeeded` and a nonzero native code together. Inspect
+`command_status_source` when diagnosing a result. Treat an unknown or
+missing status as inconclusive.
 
 - **State persists by design** — cwd, exported variables and the warmed
   environment survive across commands, which is the whole reason to use one.

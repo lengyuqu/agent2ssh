@@ -346,6 +346,38 @@ components:
           nullable: true
           description: Optional on /exec when health declares exec.bound_routes; mismatch returns 409 before dispatch, and execution uses the validated configuration snapshot.
 
+    LocalStartupDirectory:
+      type: object
+      required: [path, namespace, source, stage]
+      description: The selected starting directory before the shell loads profiles or runs a prelude.
+      properties:
+        path: { type: string }
+        namespace: { type: string, enum: [host, wsl] }
+        source: { type: string, enum: [request, environment] }
+        stage: { type: string, enum: [before_shell_initialization] }
+    LocalLaunch:
+      type: object
+      description: |
+        These options apply to a local shell at startup. Check local.exec.cwd for
+        one-shot commands or resident.cwd for resident opens before sending a directory.
+        A request directory overrides the configured directory. If omitted, the
+        existing environment or process default applies. The shell's own startup
+        scripts can change directory. Containers reject these options.
+      not:
+        required: [cwd, wsl_cwd]
+      properties:
+        cwd:
+          type: string
+          description: Absolute directory on the daemon host. For WSL this is a Windows host path.
+        wsl_cwd:
+          type: string
+          description: Absolute Linux directory inside the selected WSL distribution. Use only with WSL.
+        program:
+          type: string
+          description: Select an installed candidate of the requested shell family. Requires local.exec.environment_info.
+        expected_program:
+          type: string
+          description: Require the resolved executable to match this path before launch. Requires local.exec.environment_info.
     ExecResult:
       type: object
       properties:
@@ -4659,6 +4691,7 @@ paths:
             schema:
               allOf:
                 - $ref: "#/components/schemas/ExecRequest"
+                - $ref: "#/components/schemas/LocalLaunch"
                 - type: object
                   properties:
                     container_target:
@@ -4683,7 +4716,12 @@ paths:
         "200":
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ExecResult" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ExecResult"
+                  - type: object
+                    properties:
+                      startup_directory: { $ref: "#/components/schemas/LocalStartupDirectory" }
         "400":
           description: "A host that is not a local id, an unknown environment or container runtime, a malformed container id (`local:docker:` or `local:docker:a:b` — a bare word such as `local:docker:ls` is a well-formed container reference and is not refused here), an argument after an environment that takes none (`local:cmd:ls` answers `'cmd' takes no argument, but got 'ls'`, and a defined environment answers the same way), an empty distribution (`local:wsl:` answers `'local:wsl:' names no distribution`), an environment defined in `environments.toml` whose definition was rejected, a definition whose base is not usable (`environment 'X' is based on ..., which is not usable`), a working directory named by an environment definition that is no longer a directory (checked before every command, not only when the definition was loaded), an environment that cannot be built on this machine (a named environment whose shell is missing answers `no PowerShell found on PATH`, `cmd.exe not found on PATH`, `Git Bash not found: no bash.exe on PATH`, `Visual Studio developer shell not found: ...`, `the Visual Studio developer shell needs PowerShell, which is not on PATH` or `WSL is not available: wsl.exe is not on PATH`; a default shell that is `wsl.exe` answers `... is not a shell: use 'local:wsl'`), a container runtime whose CLI is not installed (`Docker is not installed, so there is nothing to exec into: ...`), a container request carrying stdin, an over-long command, or a command blocked by risk policy. These are different remedies — fix the id, drop the argument, name a distribution, install what the environment needs, or fix the definition — so a client should read the message, not just the code. Two of them share one sentence on purpose: an argument after a built-in and an argument after a defined environment both answer `takes no argument`, and only the `host` tells them apart. Every class above is a refusal decided before anything runs. The handler's last step also maps *any* failure from the local exec itself to 400 with the runner's message, and some of those happen after the process has started — so the code alone cannot separate a refusal from a run that failed, and a client that needs to tell them apart has to read the message, exactly as it does for the refusal classes above."
           content:
@@ -8598,6 +8636,8 @@ paths:
             schema:
               type: object
               required: [host]
+              allOf:
+                - $ref: "#/components/schemas/LocalLaunch"
               properties:
                 host: { type: string, description: "The `local:<id>` environment to live in" }
                 source: { type: string }
@@ -8615,6 +8655,7 @@ paths:
                   host: { type: string }
                   label: { type: string }
                   warmup_ms: { type: integer }
+                  startup_directory: { $ref: "#/components/schemas/LocalStartupDirectory" }
         "400":
           description: |
             The `host` is not a `local:<id>` environment, names a container, or cannot be
@@ -8728,7 +8769,21 @@ paths:
         "200":
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ExecResult" }
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/ExecResult"
+                  - type: object
+                    properties:
+                      command_status:
+                        type: string
+                        enum: [succeeded, failed, unknown]
+                        description: |
+                          Available with resident.command_status. PowerShell reports
+                          the last statement's success separately from the nullable
+                          native exit_code. Missing or unknown status cannot prove success.
+                      command_status_source:
+                        type: string
+                        enum: [powershell_last_statement, powershell_invocation, shell_exit_code, unavailable]
         "400":
           description: |
             Unknown session id (including one whose host the token cannot see), a dead

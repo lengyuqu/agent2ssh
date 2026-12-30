@@ -44,6 +44,10 @@ agent2ssh exec my-host "hostname" --json
 
 如果 Agent 的 PATH 里找不到该程序，填写可执行文件的绝对路径。把 `AGENT2SSH_SOURCE` 设为实际客户端名称，活动和审计记录会显示来源。Codex 使用 TOML 配置。 [客户端配置模板](docs/guides/mcp-client-templates.md) · [MCP 快速入门](docs/guides/mcp-quickstart.md) · [工具参考](docs/skills.md)
 
+### 本机项目
+
+在项目目录运行 `agent2ssh local exec --host local:pwsh --cwd . "git status --short"`。使用 MCP 时，通过 `cwd` 传入项目的绝对路径。打开常驻会话后，后续命令可以沿用切换后的目录和已初始化的工具环境。[本机执行与常驻会话](skills/agent2ssh/references/local-and-resident.md)
+
 ## 架构
 
 - **原生桌面客户端。** macOS 使用 SwiftUI 和 AppKit，Windows 11 使用 WinUI 3 和 Win2D。两个客户端都用 Ghostty VT 管理终端状态，通过同一套 daemon API 使用 SSH 和管理功能。

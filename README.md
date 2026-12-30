@@ -44,6 +44,10 @@ Register `agent2ssh-mcp` as a stdio server in your agent. Use `agent2ssh daemon 
 
 Use an absolute executable path if the agent cannot find it on PATH. Set `AGENT2SSH_SOURCE` to the client's name for activity and audit records. Codex uses a TOML entry. [Client templates](docs/guides/mcp-client-templates.md) · [MCP quickstart](docs/guides/mcp-quickstart.md) · [Tool reference](docs/skills.md)
 
+### Local projects
+
+Run `agent2ssh local exec --host local:pwsh --cwd . "git status --short"` from a project directory. With MCP, pass the project's absolute path in `cwd`. Open a resident session to keep directory changes and initialized tools across calls. [Local execution and resident sessions](skills/agent2ssh/references/local-and-resident.md)
+
 ## Architecture
 
 - **Native desktop clients.** macOS uses SwiftUI and AppKit. Windows 11 uses WinUI 3 and Win2D. Both use Ghostty VT for terminal state and connect to the same daemon API for SSH and management.
