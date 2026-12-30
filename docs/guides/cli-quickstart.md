@@ -213,10 +213,32 @@ agent2ssh exec myserver "sudo systemctl restart nginx" --force
 
 CLI 侧没有审批者，所以命中 `approval_policies` 时一律失败关闭，`--force` 也绕不过去（`--force` 只覆盖「高风险未获批」这一种拒绝）。**本仓只有 daemon 带审批处理器**（`authorize_command_inner` → `authorize_command_with_approval`，`bin/agent2ssh-daemon.rs:689-713`），所以能不能拿到审批，取决于这条命令有没有通往 daemon 的路：
 
-- `exec`：加 `--daemon <远端别名>`，请求转发到那台远端 daemon 的 `/exec`，审批在它那边完成。**本地 daemon 不参与 CLI 执行路径**，它正在运行也一样；`--daemon localhost`（默认值）走的就是本地分支。
+- 普通 `exec`：加 `--daemon <远端别名>`，请求转发到那台远端 daemon 的 `/exec`，审批在它那边完成。普通 `exec` 的本地路径直接建立 SSH 连接，它正在运行也一样；`--daemon localhost`（默认值）走的就是本地分支。
 - `session` / `forward`：**只有 daemon 路径**——默认打本地 daemon，`--daemon <远端别名>` 换成远端（`daemon_client`，`bin/agent2ssh.rs:2570-2840` 九处）。它们本来就能被审批，也没有 `--force`。
 - `exec-multi` / `playbook run`：有 `--force`，但没有 daemon 转发；命中策略只能改策略。
 - `sftp`：既没有转发也没有 `--force`（九个调用点都传 `false`）。要审批只能走 daemon 的 HTTP `/sftp/*` 路由；**桌面端不算出路**，它的 `authorize_desktop_operation`（`tauri_commands.rs:527`）同样没有审批处理器，和 CLI 一样失败关闭。
+
+### 托管 SSH 任务
+
+托管任务适用于本机 daemon 支持的单主机、一次性 SSH 操作。当前 daemon 尚未启用 sudo 或 su。以下示例适用于随后明确声明支持对应方式的 daemon。
+
+```bash
+agent2ssh exec web1 "id" --privileged --request-id review-42 --json
+agent2ssh exec web1 "id" --privileged --method su --request-id review-43 --background --json
+agent2ssh task status <task-id> --json
+agent2ssh task poll <task-id> --stdout-offset 0 --stderr-offset 0
+agent2ssh task result <task-id> --json
+agent2ssh task stop <task-id> --json
+agent2ssh task lookup review-42 --json
+```
+
+`--privileged` 明确选择托管执行，默认方式为 sudo，使用 su 时加 `--method su`。命令位置只填单项业务命令。为每个新操作提供一个稳定且单独的 `--request-id`。可选 `--timeout-secs` 设置业务超时，`--required-output-mode separate|combined` 指定业务输出要求。原因、工单和预计影响分别使用 `--reason`、`--change-id`、`--side-effect`。审批及身份验证由桌面应用处理。托管调用拒绝业务 stdin、`--force`、`--plan`、`--max-output-bytes` 和远端 daemon 别名。请勿在命令参数或审计说明中填写密码、验证码或凭据引用。
+
+默认提交后短暂查询，`--background` 直接返回首次任务回执。若 `in_progress` 为真，使用返回的 `task_id` 查询。审批等待显示 `waiting_approval`，身份验证等待显示 `phase=waiting_user` 与 `waiting_user_until`。`command_started` 区分业务未开始、已开始与无法确认。合流输出放在 stdout，`task poll` 返回两路偏移和下一页位置。取消请求后继续读状态，`outcome_unknown` 为真时只能查询原任务。
+
+带 `--json` 时，已产生业务结果的退出码为 0，远端业务退出码在 `result.exit_code`。仍在处理时退出码也为 0，此时以 `in_progress` 和 `task_id` 接续。托管提交或业务前置失败退出 1，`error.code` 区分 `daemon_unavailable`、`privilege_version_unsupported`、`unsupported_operation`、`approval_rejected`、`auth_expired`、`operation_cancelled` 和 `remote_outcome_unknown` 等状态。去掉 `--json` 时，已取得业务结果的命令返回该业务退出码。
+
+提交后掉线且尚未收到 `task_id` 时，用原 `request_id` 执行 `task lookup`。它只查由同一主体通过 CLI 提交且仍保留的原任务，并核对 daemon 确认的 `cli` 来源。普通调用继续使用 `AGENT2SSH_SOURCE` 的自定义标签。旧 daemon 不支持此查询，任务过期、服务重启后查不到任务或查询结果有歧义时，结果仍未知。保留原请求号及审计线索，避免再次提交。服务离线、协议或方法不可用时，客户端在执行前拒绝。
 
 ### 多主机并发执行
 
