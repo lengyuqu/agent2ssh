@@ -798,6 +798,37 @@ fn pa12_config_templates_list_apply_undo_unknown_and_rollback() {
     );
 }
 
+#[test]
+fn pa06_mcp_dsh_keeps_later_rows_and_restores_unchanged_placeholder() {
+    let daemon = TestDaemon::start_configured("dsh", None, true, |cmd, dir| {
+        cmd.env("DSH_HOME", dir.join("dsh"));
+    });
+    let patch = daemon.dir.join("dsh/cordis.patch.yml");
+    fs::create_dir_all(patch.parent().unwrap()).unwrap();
+    let original = "# settings\r\n[] # empty\r\n";
+    fs::write(&patch, original).unwrap();
+    let route = "/integrations/mcp/dsh";
+    for later in [false, true] {
+        let configured = expect_ok(&daemon, "POST", route, Some(json!({"action":"configure"})));
+        assert_eq!(configured["configured"], true);
+        assert_eq!(configured["needs_rebind"], false);
+        if later {
+            let mut text = fs::read_to_string(&patch).unwrap();
+            text.push_str("- id: later\r\n");
+            fs::write(&patch, text).unwrap();
+            expect_ok(&daemon, "POST", route, Some(json!({"action":"rebind"})));
+        }
+        let removed = expect_ok(&daemon, "DELETE", route, None);
+        assert_eq!(removed["configured"], false);
+        let expected = if later {
+            "# settings\r\n# empty\r\n- id: later\r\n"
+        } else {
+            original
+        };
+        assert!(fs::read_to_string(&patch).unwrap() == expected);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn pa06_mcp_antigravity_blank_config_round_trips_without_overwriting_invalid_json() {

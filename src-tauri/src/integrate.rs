@@ -566,13 +566,21 @@ fn strip_dsh_empty_flow_sequence(raw: &str) -> String {
         return raw.to_string();
     }
     let target = meaningful[0].0;
-    let mut lines: Vec<&str> = raw.lines().collect();
-    lines.remove(target);
-    let mut out = lines.join("\n");
-    if raw.ends_with('\n') && !out.is_empty() {
-        out.push('\n');
+    let mut lines: Vec<&str> = raw.split_inclusive('\n').collect();
+    if let Some(index) = lines[target].find('#') {
+        lines[target] = &lines[target][index..];
+    } else {
+        lines.remove(target);
     }
-    out
+    lines.concat()
+}
+
+fn dsh_prefix(raw: &str) -> String {
+    let mut prefix = strip_dsh_empty_flow_sequence(raw);
+    if !prefix.is_empty() && !prefix.ends_with('\n') {
+        prefix.push('\n');
+    }
+    prefix
 }
 
 fn read_dsh_patch(path: &Path) -> Result<String> {
@@ -588,19 +596,7 @@ fn configure_dsh(path: &Path, command: &str, source: &str, binding_key: &str) ->
     let raw = read_dsh_patch(path)?;
     let updated = match dsh_block_range(&raw)? {
         Some((start, end)) => format!("{}{}{}", &raw[..start], block, &raw[end..]),
-        None => {
-            let mut out = strip_dsh_empty_flow_sequence(&raw);
-            if !out.trim().is_empty() {
-                if !out.ends_with('\n') {
-                    out.push('\n');
-                }
-                if !out.ends_with("\n\n") {
-                    out.push('\n');
-                }
-            }
-            out.push_str(&block);
-            out
-        }
+        None => dsh_prefix(&raw) + &block,
     };
     write_config_atomic(path, updated.as_bytes())?;
     Ok(())
@@ -634,6 +630,10 @@ fn configured_dsh(path: &Path) -> Result<ConfiguredEntry> {
 }
 
 fn uninstall_dsh_patch(path: &Path) -> Result<bool> {
+    remove_dsh_block(path, None)
+}
+
+fn remove_dsh_block(path: &Path, original: Option<&str>) -> Result<bool> {
     if !path.exists() {
         return Ok(false);
     }
@@ -641,19 +641,32 @@ fn uninstall_dsh_patch(path: &Path) -> Result<bool> {
     let Some((start, end)) = dsh_block_range(&raw)? else {
         return Ok(false);
     };
-    let mut remaining = format!("{}{}", &raw[..start], &raw[end..]);
-    if end == raw.len() {
-        // The block was appended after a blank separator line we added; drop
-        // the separator and trailing blank lines so a round trip restores the
-        // original document.
-        remaining = remaining.trim_end_matches(['\r', '\n']).to_string();
-        if !remaining.is_empty() {
-            remaining.push('\n');
+    // Only restore the original byte-for-byte when no other rows changed.
+    // A backup may itself contain a previous CLI-managed entry.
+    if let Some(before) = original {
+        if end == raw.len()
+            && dsh_prefix(before) == raw[..start]
+            && before
+                .lines()
+                .any(|line| !line.split('#').next().unwrap_or("").trim().is_empty())
+        {
+            write_config_atomic(path, before.as_bytes())?;
+            return Ok(true);
         }
     }
+    let mut remaining = format!("{}{}", &raw[..start], &raw[end..]);
     if remaining.trim().is_empty() {
         std::fs::remove_file(path)?;
         return Ok(true);
+    }
+    if remaining
+        .lines()
+        .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+    {
+        if !remaining.ends_with('\n') {
+            remaining.push('\n');
+        }
+        remaining.push_str("[]\n");
     }
     write_config_atomic(path, remaining.as_bytes())?;
     Ok(true)
@@ -1234,6 +1247,9 @@ pub fn list_mcp_client_configs() -> Result<Vec<McpAgentConfigStatus>> {
 
 pub fn configure_mcp_client(client_id: &str) -> Result<McpAgentConfigureResult> {
     let candidate = find_candidate(client_id)?;
+    if matches!(candidate.format, McpConfigFormat::DshPatch) {
+        dsh_block_range(&read_dsh_patch(&candidate.config_path)?)?;
+    }
     let command = resolve_mcp_binary_path()?.display().to_string();
     let binding_key = create_mcp_binding_key(candidate.source)?;
     let backup = backup_config(&candidate.config_path)?;
@@ -1467,6 +1483,10 @@ pub fn configure_mcp_integration(
     if !rebind && current.configured && !current.needs_rebind {
         return Ok(current);
     }
+    if matches!(candidate.format, McpConfigFormat::DshPatch) {
+        configured_dsh(&candidate.config_path)
+            .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    }
     let backup_existed = existing_integration_backup(&candidate.config_path).is_some();
     let marker_existed = integration_origin_was_absent(&candidate.config_path);
     let binding_key = create_mcp_binding_key(candidate.source).map_err(|error| {
@@ -1531,7 +1551,14 @@ pub fn uninstall_mcp_integration(
                 backup.display()
             ))
         })?;
-        write_config_atomic(&candidate.config_path, &bytes).map_err(|error| {
+        let restore = match candidate.format {
+            McpConfigFormat::DshPatch => {
+                remove_dsh_block(&candidate.config_path, std::str::from_utf8(&bytes).ok())
+                    .map(|_| ())
+            }
+            _ => write_config_atomic(&candidate.config_path, &bytes),
+        };
+        restore.map_err(|error| {
             IntegrationError::Internal(format!(
                 "failed to restore {}: {error}",
                 candidate.config_path.display()
@@ -2262,11 +2289,11 @@ mod tests {
         configure_dsh(&path, "agent2ssh-mcp", "dsh", "key").unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(!raw.contains("[]\n- insert"), "placeholder must be removed");
-        assert!(raw.starts_with("# Your patch layer\n\n# >>> agent2ssh:mcp:begin\n"));
+        assert!(raw.starts_with("# Your patch layer\n# >>> agent2ssh:mcp:begin\n"));
         assert!(uninstall_dsh_patch(&path).unwrap());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "# Your patch layer\n"
+            "# Your patch layer\n[]\n"
         );
 
         // An absent file is created, and uninstall deletes it rather than
