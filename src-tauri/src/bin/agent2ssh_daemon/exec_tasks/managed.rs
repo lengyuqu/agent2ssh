@@ -1,5 +1,8 @@
-//! Managed task lifecycle. AUTH-13 supplies the trusted worker and routes.
+//! Managed task lifecycle. AUTH-13 supplies the public routes.
 #![cfg_attr(not(test), allow(dead_code))]
+
+#[path = "managed/coordinator.rs"]
+pub(crate) mod coordinator;
 
 use super::*;
 use agent2ssh::limits::{ExecutionClass, ExecutionLimitRejection};
@@ -267,6 +270,7 @@ pub(crate) fn lookup(
 pub(crate) enum WorkResult {
     Exited(i32),
     Failed(Code),
+    AuthenticationInterrupted,
     /// A definitive refusal of the business request by the executing peer.
     /// Local send failures and channel closure do not establish this evidence.
     DispatchRefused,
@@ -293,10 +297,10 @@ impl ManagedTask {
         self.task.cancel_token()
     }
 
-    fn update(
+    fn update<T>(
         &self,
-        change: impl FnOnce(&mut JobState, &mut ManagedState) -> Result<(), Code>,
-    ) -> Result<(), Code> {
+        change: impl FnOnce(&mut JobState, &mut ManagedState) -> Result<T, Code>,
+    ) -> Result<T, Code> {
         let mut state = self.task.lock();
         let mut managed = state.managed.take().expect("managed task state");
         let result = if managed.active(&self.task, state.status) {
@@ -650,6 +654,7 @@ fn finish(task: &Task, completion: WorkResult) -> AuditRecord {
         WorkResult::Exited(_) if exit.is_some() => None,
         WorkResult::Exited(_) => Some(Code::PlanChanged),
         WorkResult::Failed(code) => Some(*code),
+        WorkResult::AuthenticationInterrupted => Some(Code::AuthenticationFailed),
         WorkResult::DispatchRefused => Some(Code::UnsupportedOperation),
         WorkResult::RateLimited(_) => Some(Code::RateLimited),
         WorkResult::Disconnected if attempted.is_some() => Some(Code::RemoteOutcomeUnknown),
@@ -679,7 +684,11 @@ fn finish(task: &Task, completion: WorkResult) -> AuditRecord {
     managed.outcome_unknown = attempted.is_some() && exit.is_none() && !dispatch_refused;
     managed.authentication = match (managed.authentication, code) {
         (Authentication::InProgress, Some(Code::AuthExpired)) => Authentication::Expired,
-        (Authentication::InProgress, Some(Code::AuthenticationFailed)) => Authentication::Failed,
+        (Authentication::InProgress, Some(Code::AuthenticationFailed))
+            if !matches!(completion, WorkResult::AuthenticationInterrupted) =>
+        {
+            Authentication::Failed
+        }
         (Authentication::InProgress, _) => Authentication::Interrupted,
         (status, _) => status,
     };
@@ -820,7 +829,9 @@ fn error_message(code: Code) -> &'static str {
         Code::CommandBlocked => "command blocked",
         Code::SshAuthFailed => "SSH setup or login failed before business dispatch",
         Code::AuthExpired => "authentication input expired",
-        Code::AuthenticationFailed => "managed authentication failed before business dispatch",
+        Code::AuthenticationFailed => {
+            "managed authentication did not complete before business dispatch"
+        }
         Code::OperationCancelled => "operation cancelled before business dispatch",
         Code::PlanChanged => "managed plan changed or authorization was withdrawn",
         Code::UnsupportedOperation => "managed operation is unsupported",
