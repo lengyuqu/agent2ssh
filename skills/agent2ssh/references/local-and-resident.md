@@ -170,6 +170,9 @@ agent2ssh local task list --json
    and principal. Read `task` when the state is `available`. Neither an
    unavailable reservation nor an unavailable result proves that the job
    did not run. Check the intended effects before considering another start.
+   Completed tasks are retained for one hour. Receipts normally last 24 hours
+   and stay reserved while the task is retained. Starting with an expired
+   ID can run the command again.
 3. Call `poll` with `task_id`, `stdout_offset` and `stderr_offset`. Each
    stream returns its own `next_offset`. Only the latest 1 MiB of each
    stream is retained. A `gap` identifies lost bytes. Decode `content_base64`

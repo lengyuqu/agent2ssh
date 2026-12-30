@@ -5119,6 +5119,9 @@ paths:
         pending. A retained duplicate returns the original task with created
         set to false. On a lost reply, use GET /local-tasks/lookup with the
         same principal, source and request_id. Never replay an uncertain start.
+        Completed tasks stay available for one hour. Receipts normally last
+        24 hours and remain reserved while a task is retained. After receipt
+        expiry, a new start with an old ID can dispatch a new command.
         The default timeout is 60 seconds. A disconnected client can resume
         polling while the daemon retains the task.
       requestBody:

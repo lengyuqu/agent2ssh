@@ -46,7 +46,7 @@ Use an absolute executable path if the agent cannot find it on PATH. Set `AGENT2
 
 ### Local projects
 
-Run `agent2ssh local exec --host local:pwsh --cwd . "git status --short"` from a project directory. With MCP, pass the project's absolute path in `cwd`. Open a resident session to keep directory changes and initialized tools across calls. [Local execution and resident sessions](skills/agent2ssh/references/local-and-resident.md)
+Run `agent2ssh local exec --host local:pwsh --cwd . "git status --short"` from a project directory. With MCP, pass the project's absolute path in `cwd`. Open a resident session with a task-specific `reuse_key` to keep directory changes and initialized tools across calls. Use `local_task` for an independent background job and keep its request ID for recovery. [Local execution and resident sessions](skills/agent2ssh/references/local-and-resident.md)
 
 ## Architecture
 

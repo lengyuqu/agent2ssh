@@ -46,7 +46,7 @@ agent2ssh exec my-host "hostname" --json
 
 ### 本机项目
 
-在项目目录运行 `agent2ssh local exec --host local:pwsh --cwd . "git status --short"`。使用 MCP 时，通过 `cwd` 传入项目的绝对路径。打开常驻会话后，后续命令可以沿用切换后的目录和已初始化的工具环境。[本机执行与常驻会话](skills/agent2ssh/references/local-and-resident.md)
+在项目目录运行 `agent2ssh local exec --host local:pwsh --cwd . "git status --short"`。使用 MCP 时，通过 `cwd` 传入项目的绝对路径。用任务专属的 `reuse_key` 打开常驻会话，后续命令可以沿用切换后的目录和已初始化的工具环境。使用 `local_task` 启动独立后台任务，保留请求 ID 以便断线后查询。[本机执行与常驻会话](skills/agent2ssh/references/local-and-resident.md)
 
 ## 架构
 
