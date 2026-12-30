@@ -3,6 +3,10 @@ import Observation
 
 @MainActor @Observable
 final class CredentialStore {
+    // Managed validation is scoped to tasks and never uses the SSH login
+    // prompt list or its answer route.
+    let privilege = PrivilegeDesktopModel()
+
     private(set) var supported = false
     private(set) var canChangePassword = false
     private(set) var canUnlock = false

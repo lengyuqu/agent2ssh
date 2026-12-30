@@ -243,7 +243,7 @@ struct TopChrome: View {
     }
 
     private var approvalsButton: some View {
-        let count = workspace.approvals.count
+        let count = workspace.reviewPendingCount
         let shown = approvalShown ?? layout.shown(.review)
         return Button(action: toggleApprovals) {
             HStack(spacing: 4) {
@@ -260,7 +260,8 @@ struct TopChrome: View {
         }
         .buttonStyle(ChromeButtonStyle(selected: shown))
         .fixedSize()
-        .help(count > 0 ? L("\(count) 个待审批请求  ⌥⌘A") : L("审批请求与最近处理记录  ⌥⌘A"))
+        .help(workspace.privilegePendingCount > 0 ? L("\(count) 项待审批或验证  ⌥⌘A")
+              : count > 0 ? L("\(count) 个待审批请求  ⌥⌘A") : L("审批请求与最近处理记录  ⌥⌘A"))
         .accessibilityLabel(count > 0 ? L("审批，\(count) 个待处理") : L("审批"))
         .accessibilityIdentifier("toggle-approvals")
     }

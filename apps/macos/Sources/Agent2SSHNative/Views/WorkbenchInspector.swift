@@ -42,7 +42,7 @@ struct WorkbenchInspector: View {
     private var header: some View {
         HStack(spacing: 6) {
             tab(.approvals, title: L("审批"), symbol: "checkmark.shield",
-                id: "workbench-inspector-approvals", count: workspace.approvals.count.formatted())
+                id: "workbench-inspector-approvals", count: workspace.reviewPendingCount.formatted())
             tab(.tasks, title: L("任务"), symbol: "list.bullet",
                 id: "workbench-inspector-tasks")
             Button(action: close) {
@@ -83,7 +83,7 @@ struct WorkbenchInspector: View {
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .padding(.horizontal, 5).padding(.vertical, 2)
                     .background(.quaternary, in: Capsule())
-                    .accessibilityLabel(L("待审批数量"))
+                    .accessibilityLabel(workspace.privilegePendingCount > 0 ? L("待审批或验证数量") : L("待审批数量"))
                     .accessibilityValue(count)
                     .accessibilityIdentifier("approval-count")
             }

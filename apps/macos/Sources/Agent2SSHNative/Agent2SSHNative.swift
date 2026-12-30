@@ -393,6 +393,15 @@ struct MainWindow: View {
             }
     }
 
+    private struct PrivilegeWatch: Hashable {
+        let scope: PrivilegeDesktopScope?
+        let adapter: ObjectIdentifier?
+    }
+
+    private var privilegeWatch: PrivilegeWatch {
+        .init(scope: workspace.privilegeTaskScope, adapter: workspace.privilegeTaskAdapter.map(ObjectIdentifier.init))
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // The sidebar material can extend into the top safe area.
@@ -410,6 +419,9 @@ struct MainWindow: View {
             } else {
                 localBody
             }
+        }
+        .task(id: privilegeWatch) {
+            await workspace.observePrivilegeTasks(in: workspace.privilegeTaskScope)
         }
         .task(id: scenePhase) {
             if scenePhase == .active { await workspace.remoteWorkflow.refreshServiceAvailability() }
@@ -1471,6 +1483,14 @@ struct MainWindow: View {
             // list.
             workspace.locateRequest = LocateRequest(target: .approval(route.id),
                                                     revision: route.revision)
+        case .privilege:
+            Task {
+                if await workspace.locatePrivilegeTask(route) {
+                    revealInspector(.approvals)
+                } else {
+                    workspace.noteAction(L("无法确认这条通知对应的原任务。请打开原服务的任务列表核对。"))
+                }
+            }
         case .activity:
             guard route.revision == nil || route.revision == workspace.hostRevision else {
                 workspace.noteAction(L("这条通知来自上一个 daemon 实例，对应事件已无法定位。"))
