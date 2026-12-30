@@ -12,6 +12,10 @@ use agent2ssh::resident_session::{
     resident_close_core, resident_exec_core, resident_list_core, resident_open_core,
     ResidentSessionInfo,
 };
+#[cfg(windows)]
+use agent2ssh::resident_session::{
+    resident_exec_with_status_core, CommandStatus, CommandStatusSource, ResidentExecResult,
+};
 use uuid::Uuid;
 
 // Keeps the audit log and config of these tests off the real `~/.agent2ssh`.
@@ -52,6 +56,22 @@ async fn exec(session: &ResidentSessionInfo, command: &str) -> agent2ssh::types:
     )
     .await
     .expect("resident exec should succeed")
+}
+
+#[cfg(windows)]
+async fn exec_with_status(session: &ResidentSessionInfo, command: &str) -> ResidentExecResult {
+    resident_exec_with_status_core(
+        session.id,
+        command.to_string(),
+        Some(15),
+        agent2ssh::types::RiskLevel::Low,
+        "test",
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("resident exec {command:?}: {error}"))
 }
 
 #[tokio::test]
@@ -194,6 +214,144 @@ async fn native_command_exit_code_reaches_the_result() {
     assert_eq!(result.exit_code, None);
     assert!(result.stdout.contains("hello"));
 
+    resident_close_core(session.id).await.expect("close");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[serial_test::serial]
+async fn powershell_reports_last_statement_separately_from_the_current_frame_native_code() {
+    use CommandStatus::{Failed, Succeeded, Unknown};
+    use CommandStatusSource::{PowershellInvocation, PowershellLastStatement};
+
+    unlock_session_cap();
+    let session = open_session().await;
+    let cases = [
+        ("Write-Output ok", Succeeded, None, PowershellLastStatement),
+        (
+            "Write-Error nonterminating",
+            Failed,
+            None,
+            PowershellLastStatement,
+        ),
+        ("cmd /c exit 0", Succeeded, Some(0), PowershellLastStatement),
+        ("cmd /c exit 7", Failed, Some(7), PowershellLastStatement),
+        (
+            "cmd /c exit -17",
+            Failed,
+            Some(-17),
+            PowershellLastStatement,
+        ),
+        (
+            "cmd /c exit 7; Write-Output ok",
+            Succeeded,
+            Some(7),
+            PowershellLastStatement,
+        ),
+        (
+            "Write-Output fresh",
+            Succeeded,
+            None,
+            PowershellLastStatement,
+        ),
+        ("throw 'terminating'", Failed, None, PowershellInvocation),
+        ("Write-Output (1 + * 3)", Failed, None, PowershellInvocation),
+        ("return 'early'", Unknown, None, PowershellInvocation),
+    ];
+    for (command, status, exit_code, source) in cases {
+        let result = exec_with_status(&session, command).await;
+        assert_eq!(result.command_status, status, "{command}: {result:?}");
+        assert_eq!(
+            result.command_status_source, source,
+            "{command}: {result:?}"
+        );
+        assert_eq!(result.exec.exit_code, exit_code, "{command}: {result:?}");
+        assert!(result.exec.stderr.is_empty());
+    }
+
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    // Render the state value as ASCII so this checks the input and retained
+    // script state independently of the shell's console output code page.
+    let result = exec_with_status(
+        &session,
+        "if ($true) {\n  $saved = '持久状态'\n  function Get-ResidentState {\n    [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($saved))\n  }\n}\nGet-ResidentState",
+    )
+    .await;
+    assert_eq!(result.command_status, Succeeded);
+    let expected = STANDARD.encode("持久状态");
+    assert_eq!(result.exec.stdout.trim(), expected);
+    let result = exec_with_status(&session, "Get-ResidentState; Get-Variable __a2s_status_*").await;
+    assert_eq!(result.exec.stdout.trim(), expected);
+    resident_close_core(session.id).await.expect("close");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[serial_test::serial]
+async fn merged_output_is_ordered_before_the_frame_and_truncation_is_per_capture() {
+    unlock_session_cap();
+    let session = open_session().await;
+    let result = exec_with_status(
+        &session,
+        "[Console]::Write('stdout-1'); [Console]::Error.Write('stderr-2'); [Console]::Write('stdout-3')",
+    )
+    .await;
+    assert_eq!(result.command_status, CommandStatus::Succeeded);
+    assert_eq!(result.exec.stdout, "stdout-1stderr-2stdout-3");
+    assert!(result.exec.stderr.is_empty());
+
+    let large = exec_with_status(
+        &session,
+        "[Console]::Write('x' * (4MB + 4096)); [Console]::Error.Write('tail')",
+    )
+    .await;
+    assert_eq!(large.command_status, CommandStatus::Succeeded);
+    assert!(large.exec.truncated);
+    assert!(large.exec.dropped_bytes >= 4096);
+    assert!(large.exec.stdout.ends_with("tail"));
+
+    let next = exec_with_status(&session, "Write-Output next").await;
+    assert_eq!(next.exec.stdout.trim(), "next");
+    assert!(!next.exec.truncated);
+    assert_eq!(next.exec.dropped_bytes, 0);
+    resident_close_core(session.id).await.expect("close");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[serial_test::serial]
+async fn malformed_completion_kills_the_session_before_another_command_can_run() {
+    unlock_session_cap();
+    let session = open_session().await;
+    let malformed = resident_exec_core(
+        session.id,
+        "$global:LASTEXITCODE = 'invalid-native-code'".to_string(),
+        Some(5),
+        agent2ssh::types::RiskLevel::Low,
+        "test",
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect_err("the completion frame contains an invalid native code");
+    assert!(malformed
+        .to_string()
+        .contains("invalid resident command completion frame"));
+    let dead = resident_exec_core(
+        session.id,
+        "Write-Output should-not-run".to_string(),
+        Some(5),
+        agent2ssh::types::RiskLevel::Low,
+        "test",
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect_err("refuse the next command after a corrupt frame");
+    assert!(dead.to_string().contains("session is dead"));
     resident_close_core(session.id).await.expect("close");
 }
 

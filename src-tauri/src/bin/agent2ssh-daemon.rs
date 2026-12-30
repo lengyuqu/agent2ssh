@@ -1883,7 +1883,7 @@ async fn health() -> Json<serde_json::Value> {
                          "playbooks.dry_run_expected", "redact.clipboard", "sftp.terminal.directory_copy", "sftp.terminal.client_directory", "sftp.browser.attach",
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "containers.capture-target", "integrations.mcp",
-                         "integrations.skills", "cli.path",
+                         "integrations.skills", "cli.path", agent2ssh::resident_session::COMMAND_STATUS_CAPABILITY,
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file", remote_workflow::APPROVAL_REWRITE_CAPABILITY,
                          "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY, remote_workflow::management::CONNECTION_CONTROL_CAPABILITY, remote_workflow::activity::CAPABILITY, "remote.workflow.session_usage", remote_workflow::service_settings::EXTENDED],
@@ -5344,7 +5344,7 @@ async fn resident_session_exec(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<Uuid>,
     Json(req): Json<ResidentExecBody>,
-) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Json<agent2ssh::resident_session::ResidentExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
 
     let host = agent2ssh::resident_session::session_host(id)
@@ -5374,7 +5374,7 @@ async fn resident_session_exec(
     .await?;
 
     let started = Instant::now();
-    let result = agent2ssh::resident_session::resident_exec_core(
+    let result = agent2ssh::resident_session::resident_exec_with_status_core(
         id,
         req.command,
         req.timeout_secs,

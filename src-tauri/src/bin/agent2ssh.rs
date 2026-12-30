@@ -2079,6 +2079,23 @@ fn print_daemon_exec_result(result: &serde_json::Value, json: bool) -> Result<()
     }
 }
 
+fn print_resident_exec_result(mut result: serde_json::Value, json: bool) -> Result<()> {
+    agent2ssh::resident_session::fill_legacy_command_status(&mut result);
+    if !json {
+        let exit_code = result["exit_code"]
+            .as_i64()
+            .map_or_else(|| "none".to_string(), |code| code.to_string());
+        eprintln!(
+            "command_status: {} | command_status_source: {} | exit_code: {exit_code}",
+            result["command_status"].as_str().unwrap_or("unknown"),
+            result["command_status_source"]
+                .as_str()
+                .unwrap_or("unavailable"),
+        );
+    }
+    print_daemon_exec_result(&result, json)
+}
+
 /// Background event subscriber for CLI mode. Prints safety-relevant events
 /// (approval requests, anomalies, gate rejections) to stderr so they are
 /// visible during normal exec/multi-exec without requiring the user to run
@@ -5364,7 +5381,7 @@ async fn async_main() -> Result<()> {
                     })),
                 )
                 .await?;
-                print_daemon_exec_result(&result, json)?;
+                print_resident_exec_result(result, json)?;
             }
             ResidentCommands::Close { session_id, json } => {
                 let body: serde_json::Value = remote_config(

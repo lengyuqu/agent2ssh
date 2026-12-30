@@ -265,8 +265,16 @@ fn push_stream_section(text: &mut String, label: &str, stream: Option<&Value>) {
 /// An exec result as a header line plus the output as the command printed it.
 fn render_exec_text(result: &Map<String, Value>) -> String {
     let mut header = Vec::new();
+    let resident = result.get("command_status").and_then(Value::as_str);
+    if let Some(status) = resident {
+        header.push(format!("command_status: {status}"));
+        if let Some(source) = result.get("command_status_source").and_then(Value::as_str) {
+            header.push(format!("command_status_source: {source}"));
+        }
+    }
     header.push(match result.get("exit_code").and_then(Value::as_i64) {
         Some(code) => format!("exit_code: {code}"),
+        None if resident.is_some() => "exit_code: none".to_string(),
         None => "exit_code: none (no exit status reported)".to_string(),
     });
     if let Some(duration) = result.get("duration_ms").and_then(Value::as_u64) {
@@ -285,8 +293,13 @@ fn render_exec_text(result: &Map<String, Value>) -> String {
             .get("dropped_bytes")
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        let location = if resident.is_some() {
+            "start"
+        } else {
+            "middle"
+        };
         text.push_str(&format!(
-            "note: the capture itself overflowed and dropped {dropped} bytes from the middle\n"
+            "note: the capture itself overflowed and dropped {dropped} bytes from the {location}\n"
         ));
     }
     if result.get("risk_unclassified").and_then(Value::as_bool) == Some(true) {
@@ -300,7 +313,12 @@ fn render_exec_text(result: &Map<String, Value>) -> String {
     if empty(stdout) && empty(stderr) {
         text.push_str("(no output)\n");
     }
-    push_stream_section(&mut text, "stdout", stdout);
+    let stdout_label = if resident.is_some() {
+        "merged output"
+    } else {
+        "stdout"
+    };
+    push_stream_section(&mut text, stdout_label, stdout);
     push_stream_section(&mut text, "stderr", stderr);
     text
 }
