@@ -91,11 +91,13 @@ impl std::fmt::Display for LocalProgramError {
             LocalProgramUnsupported => {
                 f.write_str("program and expected_program are only supported for shell execution")
             }
-            LocalProgramUnavailable => write!(
-                f,
-                "program '{}' is not an available candidate for this environment",
-                self.program.as_deref().unwrap_or_default()
-            ),
+            LocalProgramUnavailable => {
+                if let Some(program) = self.program.as_deref() {
+                    write!(f, "program '{program}' is not an available candidate for this environment")
+                } else {
+                    f.write_str("the selected environment has no executable to match against expected_program")
+                }
+            }
         }
     }
 }
@@ -160,6 +162,9 @@ pub(super) fn select_program(
         ),
         None => candidates.first(),
     };
+    if expected.is_some() && actual.is_none() {
+        return Err(LocalProgramError::new(LocalProgramUnavailable, context).into());
+    }
     if let (Some(expected), Some(actual)) = (expected, actual) {
         if !same_program(actual.path(), expected) {
             let mut error = LocalProgramError::new(LocalProgramMismatch, context);

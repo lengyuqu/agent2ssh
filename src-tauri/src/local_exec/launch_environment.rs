@@ -331,7 +331,8 @@ fn query_version(plan: &EnvironmentPlan) -> Option<String> {
             "-Command",
             "$PSVersionTable.PSVersion.ToString()",
         ][..],
-        CommandStyle::CmdSlashC => &["/D", "/C", "ver"],
+        // /U gives a pipe UTF-16 instead of the console's active code page.
+        CommandStyle::CmdSlashC => &["/D", "/U", "/C", "ver"],
         CommandStyle::WslLoginShell | CommandStyle::PosixDashC => &["--version"],
     };
     let mut process = Command::new(&plan.program);
@@ -399,9 +400,10 @@ mod tests {
     fn fingerprint_covers_configuration_and_initialization_changes() {
         let fixture = tempfile::tempdir().unwrap();
         let dir = fixture.path().to_str().unwrap().replace('\\', "/");
+        let base = if cfg!(windows) { "cmd" } else { "sh" };
         let config = |value: &str, prelude: &str| {
             EnvironmentRegistry::parse(&format!(
-                "[[environment]]\nid = 'fingerprint'\ncwd = '{dir}'\nprelude = '{prelude}'\n[environment.env]\nA2S_TEST = '{value}'\n"
+                "[[environment]]\nid = 'fingerprint'\nbase = '{base}'\ncwd = '{dir}'\nprelude = '{prelude}'\n[environment.env]\nA2S_TEST = '{value}'\n"
             ))
         };
         let launch = |registry: &EnvironmentRegistry| {
@@ -426,21 +428,20 @@ mod tests {
             launch(&config("one", "echo two")).fingerprint().unwrap()
         );
 
+        let mut different_cwd = launch(&registry);
+        different_cwd.diagnostic.launcher_directory = std::env::current_dir().unwrap();
+        assert_ne!(before, different_cwd.fingerprint().unwrap());
+
         let mut updated = launch(&registry);
         let boot = fixture.path().join("bootstrap.ps1");
         std::fs::write(&boot, b"setup A").unwrap();
         updated.initialization_script = Some(boot.clone());
         let before_setup = updated.fingerprint().unwrap();
         std::fs::write(&boot, b"setup B").unwrap();
-        assert_ne!(before_setup, updated.fingerprint().unwrap());
+        let after_setup = updated.fingerprint().unwrap();
+        assert_ne!(before_setup, after_setup);
         updated.plan.prefix.push("--different-argument".into());
-        assert_ne!(before, updated.fingerprint().unwrap());
-
-        updated.diagnostic.launcher_directory = std::env::current_dir().unwrap();
-        assert_ne!(
-            updated.fingerprint().unwrap(),
-            baseline.fingerprint().unwrap()
-        );
+        assert_ne!(after_setup, updated.fingerprint().unwrap());
         let report = serde_json::to_string(&baseline.diagnostic).unwrap();
         assert!(!report.contains("A2S_TEST"));
         assert!(!report.contains("echo one"));
