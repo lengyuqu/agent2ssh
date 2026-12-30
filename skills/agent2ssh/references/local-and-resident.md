@@ -48,6 +48,22 @@ session keep any directory changes. Containers do not accept these fields.
 If the daemon lacks the required capability, keep the directory constraint
 and upgrade the daemon before sending the command.
 
+For a named WSL directory, a failure to enter the directory inside the
+distribution stops the launcher before the user command runs. Check the
+diagnostic on stderr together with the launcher exit code (125). An
+application can return 125 independently.
+
+### Choosing a shell executable
+
+Use the admin tool `local_environment_inspect` with `host` and optional
+`probe_version: true`, or run
+`agent2ssh local-environments inspect -H local:pwsh --probe-version --json`.
+The response shows the selected executable and candidates. To select a
+candidate, use its absolute path in `program`. To require a previously
+observed executable, set `expected_program`. A mismatch stops the launch.
+Both fields require `local.exec.environment_info`. Ordinary execution can
+use the existing defaults without requesting the admin catalog.
+
 ### Execution behavior
 
 - **It is authorized like an SSH exec, not like a local shell.** The daemon

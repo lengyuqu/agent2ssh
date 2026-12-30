@@ -1,6 +1,6 @@
 # Agent2SSH MCP Tools Reference
 
-Agent2SSH exposes 96 tools via the Model Context Protocol (MCP) stdio server. By default `tools/list` offers the 35 **core** tools and leaves the rest unlisted — see [Which tools are listed](#which-tools-are-listed).
+Agent2SSH exposes 97 tools via the Model Context Protocol (MCP) stdio server. By default `tools/list` offers the 35 **core** tools and leaves the rest unlisted — see [Which tools are listed](#which-tools-are-listed).
 
 ## Which tools are listed
 
@@ -10,7 +10,7 @@ Every tool in a `tools/list` answer contributes to context usage. The server lis
 |-------|-------|---------------|
 | `core` (always listed) | 35 | `ssh_list_hosts`, `ssh_add_host`, `ssh_exec`, `ssh_load_tools`, `ssh_task_*` (6), `ssh_exec_multi`, `ssh_ping`, `ssh_risk_check`, `ssh_audit`, `ssh_sftp_read`/`write`/`ls`/`stat`/`mkdir`/`rename`/`rm`/`upload`/`download`, `ssh_session_*` (5), `ssh_connect`, `ssh_disconnect`, `ssh_connection_status`, `local_exec`, `resident_session_*` (3) |
 | `ops` | 25 | `ssh_exec_compare`, `ssh_preview_exec`, `ssh_task_start_multi`, `ssh_transfer`, `ssh_session_usage`, `ssh_sftp_batch`, `ssh_sftp_file`, `ssh_sftp_chmod`, `ssh_sftp_rmdir`, `ssh_sftp_rm_rf`, `ssh_forward_*`, `ssh_playbook_*`, `ssh_snippet_*`, `containers_start_service` |
-| `admin` | 14 | `ssh_list_daemons`, `ssh_import_config`, `ssh_remove_host`, `ssh_gate_status`, `ssh_approval_*`, `ssh_webhook_config`, `ssh_config_*`, `ssh_sync_*` |
+| `admin` | 15 | `local_environment_inspect`, `ssh_list_daemons`, `ssh_import_config`, `ssh_remove_host`, `ssh_gate_status`, `ssh_approval_*`, `ssh_webhook_config`, `ssh_config_*`, `ssh_sync_*` |
 | `rules` | 13 | `ssh_redact_rule_*`, `ssh_highlight_rule_*`, `ssh_algo_prefs_*` |
 | `diagnostics` | 9 | `ssh_audit_export`, `ssh_doctor`, `ssh_metrics`, `ssh_metrics_trend`, `ssh_health_snapshot`, `ssh_daemon_diagnose`, `ssh_daemon_version_check`, `ssh_daemons_view`, `ssh_events_subscribe` |
 
@@ -135,6 +135,7 @@ the `mcp_tools_match_skills_md_documentation` integration test.
 | 94 | `containers_start_service` | Start the local container runtime's background service — the step a stopped runtime needs before discovery or exec can work. Apple container is the runtime with one; Docker and wslc have none and are refused rather than silently accepted. Reports `started`: `false` means the service was already up, so nothing was spawned. Local to the caller, like the CLI command: the service it starts is on this machine, so it does not need a daemon. |
 | 95 | `resident_session_close` | Close a resident session and kill its shell. Authorized as `resident-session close` against the session's own host through scope, execution gate, limits, risk and approval. Closing an already-dead session still reclaims it. To read a session's buffered output without running a command, use `GET /resident-sessions/{id}` on the daemon, authorized as `resident-session read`. |
 | 96 | `ssh_sftp_chmod` | Set permissions via SFTP with `host`, `path` and an octal string such as `"600"` or `"0755"`. Returns updated metadata. |
+| 97 | `local_environment_inspect` | Inspect the launch plan for a local shell. Use `probe_version` to query its version and `program` to select an installed candidate. Requires admin access. |
 
 The local-execution tools above wait for the daemon's execution, shell-warmup and approval deadlines, rather than imposing a separate 30-second HTTP timeout. Connecting to the daemon is limited to 10 seconds in every case; command `timeout_secs` still applies. The session, forward and gate tools (`ssh_session_*`, `ssh_forward_*`, `ssh_gate_status`) use a second client that also caps the whole request at 30 seconds, so a daemon which accepts the connection and then stalls fails them at that cap rather than at any command deadline.
 

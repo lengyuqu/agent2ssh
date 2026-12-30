@@ -59,6 +59,7 @@ This file holds what always applies. The detail for each area is in
 | Interactive REPL / long-running shell | `ssh_session_*` | `references/files-sessions-forwards.md` |
 | Expose a remote/local port | `ssh_forward_*` | `references/files-sessions-forwards.md` |
 | Run a command on this machine, not over SSH | `local_exec` / `agent2ssh local exec` | `references/local-and-resident.md` |
+| Check the selected local shell or its version | `local_environment_inspect` / `agent2ssh local-environments inspect` | `references/local-and-resident.md` |
 | Keep shell state (cwd, exports) across commands | `resident_session_*` | `references/local-and-resident.md` |
 | Review past executions | `ssh_audit` | `references/config-and-audit.md` |
 | Tune redaction / highlight / SSH algorithms | `ssh_redact_rule_*`, `ssh_highlight_rule_*`, `ssh_algo_prefs_*` | `references/config-and-audit.md` |
