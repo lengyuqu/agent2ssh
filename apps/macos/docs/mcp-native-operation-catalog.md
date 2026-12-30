@@ -50,6 +50,7 @@ Base64 走当前服务 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_disconnect` | `core` | 仅导航 | 按别名定位主机栏，手动断开保持连接。 |
 | `ssh_connection_status` | `core` | 专用 | 拓扑详情和连接诊断显示实际状态。 |
 | `local_exec` | `core` | 专用 | 执行窗口单次运行，支持本机或所选服务的命名环境和可捕获的容器目标。 |
+| `local_task` | `core` | 仅导航 | 打开 Agent 集成。通过 CLI 或 MCP 管理本机后台任务，登记服务面板不代为执行。 |
 | `resident_session_open` | `core` | 专用 | M5-04 新建常驻 Shell 表单，面板只预填环境。 |
 | `resident_session_exec` | `core` | 专用 | M5-04 常驻 Shell 详情确认命令后执行。 |
 | `resident_session_close` | `core` | 专用 | M5-04 常驻 Shell 详情确认关闭。 |
@@ -78,6 +79,7 @@ Base64 走当前服务 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_snippet_save` | `ops` | 专用 | 设置 → 命令片段，新增或编辑。 |
 | `ssh_snippet_delete` | `ops` | 专用 | 设置 → 命令片段，手动删除。 |
 | `containers_start_service` | `ops` | 专用 | 活动 → 容器，手动启动有对应能力的运行时。 |
+| `local_environment_inspect` | `admin` | 仅导航 | 从本机执行表单核对环境。程序版本通过对应机器的 CLI 或 MCP 查询，登记服务面板不代为执行。 |
 | `ssh_list_daemons` | `admin` | 专用 | 设置 → 远程服务，列出本地和已登记服务。 |
 | `ssh_import_config` | `admin` | 专用 | 导入窗口预览 OpenSSH 配置后导入。 |
 | `ssh_remove_host` | `admin` | 仅导航 | 输入完整别名定位主机，另行确认删除。 |

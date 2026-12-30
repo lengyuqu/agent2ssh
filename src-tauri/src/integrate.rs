@@ -64,6 +64,9 @@ const SKILL_DIR_NAME: &str = "agent2ssh";
 pub enum McpConfigFormat {
     Json,
     Toml,
+    /// DeepSeek Harness (DSH) profile/home patch layer (`cordis.patch.yml`):
+    /// a top-level YAML array of loader patch entries.
+    DshPatch,
 }
 
 #[derive(Debug, Clone)]
@@ -393,6 +396,282 @@ fn windsurf_mcp_configs() -> Vec<PathBuf> {
     configs
 }
 
+// ── DeepSeek Harness (DSH) ──────────────────────────────────────────────────
+
+/// Markers around the DSH patch entry agent2ssh owns. Configure and rebind
+/// rewrite only the lines between them; uninstall removes the block. The rest
+/// of the file — comments, other rows, `!!js` expressions — is never parsed
+/// or reserialized, so it stays byte-for-byte intact.
+const DSH_PATCH_BEGIN: &str = "# >>> agent2ssh:mcp:begin";
+const DSH_PATCH_END: &str = "# <<< agent2ssh:mcp:end";
+const DSH_SERVER_ROW_ID: &str = "mcp-server-agent2ssh";
+const DSH_SERVER_PLUGIN: &str = "@deepseek-ai/dsh-mcp-manager/server";
+
+/// DSH home directory: a non-empty `$DSH_HOME` wins (with a leading `~`
+/// expanded against the OS home), otherwise `~/.dsh` — the same rule as
+/// `@deepseek-ai/dsh-home-paths`.
+fn dsh_home_from(env_home: Option<&str>, home: &Path) -> PathBuf {
+    let Some(raw) = env_home.map(str::trim).filter(|value| !value.is_empty()) else {
+        return home.join(".dsh");
+    };
+    if raw == "~" {
+        return home.to_path_buf();
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return home.join(rest);
+    }
+    PathBuf::from(raw)
+}
+
+fn dsh_home() -> PathBuf {
+    let env_home = std::env::var("DSH_HOME").ok();
+    dsh_home_from(
+        env_home.as_deref(),
+        &dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+    )
+}
+
+/// The Harness-home patch layer (`$DSH_HOME/cordis.patch.yml`). It applies
+/// after every profile layer, so one row registers agent2ssh for the desktop,
+/// web and CLI profiles alike without touching the profile's own patch file
+/// that Settings and other plugins also edit.
+fn dsh_patch_config() -> PathBuf {
+    dsh_home().join("cordis.patch.yml")
+}
+
+/// DSH discovers user skills under `<dshHome>/skills/<name>/SKILL.md`.
+fn dsh_skill_dir() -> PathBuf {
+    dsh_home().join("skills").join(SKILL_DIR_NAME)
+}
+
+fn dsh_detection_paths() -> Vec<PathBuf> {
+    let home = dsh_home();
+    let mut paths = vec![home.clone(), home.join("profiles")];
+    paths.extend(install_evidence(&["DeepSeek Harness", "DSH"]));
+    unique_paths(paths)
+}
+
+/// Single-quote a YAML scalar. Backslashes (Windows paths) are literal inside
+/// single quotes; an apostrophe is escaped by doubling it.
+fn yaml_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn yaml_unquote(value: &str) -> String {
+    let value = value.trim();
+    if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
+        return value[1..value.len() - 1].replace("''", "'");
+    }
+    if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+        let inner = &value[1..value.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return out;
+    }
+    // Plain scalar: an unquoted trailing comment starts at ` #`.
+    let plain = match value.find(" #") {
+        Some(index) => &value[..index],
+        None => value,
+    };
+    plain.trim().to_string()
+}
+
+fn dsh_patch_block(command: &str, source: &str, binding_key: &str) -> String {
+    [
+        DSH_PATCH_BEGIN.to_string(),
+        "# Managed by Agent2SSH; this block is rewritten on update.".to_string(),
+        "- insert:".to_string(),
+        format!("    - id: {DSH_SERVER_ROW_ID}"),
+        format!("      name: {}", yaml_quote(DSH_SERVER_PLUGIN)),
+        "      config:".to_string(),
+        "        serverName: agent2ssh".to_string(),
+        "        transport: stdio".to_string(),
+        format!("        command: {}", yaml_quote(command)),
+        "        args: []".to_string(),
+        "        env:".to_string(),
+        format!("          AGENT2SSH_SOURCE: {}", yaml_quote(source)),
+        format!(
+            "          {MCP_BINDING_KEY_ENV}: {}",
+            yaml_quote(binding_key)
+        ),
+        DSH_PATCH_END.to_string(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+/// Byte range (`start..end`, marker lines included) of the managed block.
+/// A lone marker or a duplicated one is an error: refusing to guess beats
+/// corrupting a file the user may have edited by hand.
+fn dsh_block_range(raw: &str) -> Result<Option<(usize, usize)>> {
+    let mut begin: Option<usize> = None;
+    let mut end: Option<usize> = None;
+    let mut offset = 0usize;
+    for line in raw.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed == DSH_PATCH_BEGIN {
+            if begin.is_some() {
+                return Err(anyhow!("{DSH_PATCH_BEGIN} appears more than once"));
+            }
+            begin = Some(offset);
+        } else if trimmed == DSH_PATCH_END {
+            if end.is_some() {
+                return Err(anyhow!("{DSH_PATCH_END} appears more than once"));
+            }
+            if begin.is_none() {
+                return Err(anyhow!("{DSH_PATCH_END} appears before {DSH_PATCH_BEGIN}"));
+            }
+            end = Some(offset + line.len());
+        }
+        offset += line.len();
+    }
+    match (begin, end) {
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(anyhow!("{DSH_PATCH_BEGIN} has no matching {DSH_PATCH_END}")),
+        (None, Some(_)) => Err(anyhow!("{DSH_PATCH_END} appears before {DSH_PATCH_BEGIN}")),
+        (Some(start), Some(end)) => Ok(Some((start, end))),
+    }
+}
+
+/// DSH fails boot on an empty or comments-only patch file and uses `[]` to
+/// disable the layer. When the home patch is only that placeholder, drop it so
+/// the managed block can become the document's first list item.
+fn strip_dsh_empty_flow_sequence(raw: &str) -> String {
+    let meaningful: Vec<(usize, &str)> = raw
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let code = line.split('#').next().unwrap_or("").trim();
+            (!code.is_empty()).then_some((index, code))
+        })
+        .collect();
+    if meaningful.len() != 1 || meaningful[0].1 != "[]" {
+        return raw.to_string();
+    }
+    let target = meaningful[0].0;
+    let mut lines: Vec<&str> = raw.split_inclusive('\n').collect();
+    if let Some(index) = lines[target].find('#') {
+        lines[target] = &lines[target][index..];
+    } else {
+        lines.remove(target);
+    }
+    lines.concat()
+}
+
+fn dsh_prefix(raw: &str) -> String {
+    let mut prefix = strip_dsh_empty_flow_sequence(raw);
+    if !prefix.is_empty() && !prefix.ends_with('\n') {
+        prefix.push('\n');
+    }
+    prefix
+}
+
+fn read_dsh_patch(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => Ok(raw),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn configure_dsh(path: &Path, command: &str, source: &str, binding_key: &str) -> Result<()> {
+    let block = dsh_patch_block(command, source, binding_key);
+    let raw = read_dsh_patch(path)?;
+    let updated = match dsh_block_range(&raw)? {
+        Some((start, end)) => format!("{}{}{}", &raw[..start], block, &raw[end..]),
+        None => dsh_prefix(&raw) + &block,
+    };
+    write_config_atomic(path, updated.as_bytes())?;
+    Ok(())
+}
+
+fn configured_dsh(path: &Path) -> Result<ConfiguredEntry> {
+    if !path.exists() {
+        return Ok((false, None, None, None));
+    }
+    let raw = std::fs::read_to_string(path)?;
+    let Some((start, end)) = dsh_block_range(&raw)? else {
+        return Ok((false, None, None, None));
+    };
+    let mut command = None;
+    let mut source = None;
+    let mut binding_key = None;
+    for line in raw[start..end].lines() {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("command:") {
+            command = Some(yaml_unquote(value));
+        } else if let Some(value) = line.strip_prefix("AGENT2SSH_SOURCE:") {
+            source = Some(yaml_unquote(value));
+        } else if let Some(value) = line
+            .strip_prefix(MCP_BINDING_KEY_ENV)
+            .and_then(|rest| rest.strip_prefix(':'))
+        {
+            binding_key = Some(yaml_unquote(value));
+        }
+    }
+    Ok((command.is_some(), command, source, binding_key))
+}
+
+fn uninstall_dsh_patch(path: &Path) -> Result<bool> {
+    remove_dsh_block(path, None)
+}
+
+fn remove_dsh_block(path: &Path, original: Option<&str>) -> Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let raw = std::fs::read_to_string(path)?;
+    let Some((start, end)) = dsh_block_range(&raw)? else {
+        return Ok(false);
+    };
+    // Only restore the original byte-for-byte when no other rows changed.
+    // A backup may itself contain a previous CLI-managed entry.
+    if let Some(before) = original {
+        if end == raw.len()
+            && dsh_prefix(before) == raw[..start]
+            && before
+                .lines()
+                .any(|line| !line.split('#').next().unwrap_or("").trim().is_empty())
+        {
+            write_config_atomic(path, before.as_bytes())?;
+            return Ok(true);
+        }
+    }
+    let mut remaining = format!("{}{}", &raw[..start], &raw[end..]);
+    if remaining.trim().is_empty() {
+        std::fs::remove_file(path)?;
+        return Ok(true);
+    }
+    if remaining
+        .lines()
+        .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+    {
+        if !remaining.ends_with('\n') {
+            remaining.push('\n');
+        }
+        remaining.push_str("[]\n");
+    }
+    write_config_atomic(path, remaining.as_bytes())?;
+    Ok(true)
+}
+
 fn with_apps(mut paths: Vec<PathBuf>, app_names: &[&str]) -> Vec<PathBuf> {
     paths.extend(install_evidence(app_names));
     paths
@@ -423,6 +702,20 @@ fn client_specs() -> Vec<ClientSpec> {
             skill_dirs: vec![skill_install_dir(".codex")],
             detection_paths: vec![home_path(".codex"), home_path(".codex/config.toml")],
             cli_names: &["codex"],
+        },
+        ClientSpec {
+            id: "dsh",
+            name: "DeepSeek Harness",
+            source: "dsh",
+            // One `mcp-manager/server` row in the Harness-home patch layer
+            // registers the server for every profile (desktop, web, CLI)
+            // without restating — and clobbering — the manager's `servers`
+            // map that Settings and Connectors edit.
+            mcp_configs: vec![dsh_patch_config()],
+            mcp_format: McpConfigFormat::DshPatch,
+            skill_dirs: vec![dsh_skill_dir()],
+            detection_paths: dsh_detection_paths(),
+            cli_names: &["dsh"],
         },
         ClientSpec {
             id: "claude_desktop",
@@ -766,6 +1059,7 @@ fn mcp_configured(candidate: &McpClientCandidate) -> Result<ConfiguredEntry> {
     match candidate.format {
         McpConfigFormat::Json => configured_json(&candidate.config_path),
         McpConfigFormat::Toml => configured_toml(&candidate.config_path),
+        McpConfigFormat::DshPatch => configured_dsh(&candidate.config_path),
     }
 }
 
@@ -953,6 +1247,9 @@ pub fn list_mcp_client_configs() -> Result<Vec<McpAgentConfigStatus>> {
 
 pub fn configure_mcp_client(client_id: &str) -> Result<McpAgentConfigureResult> {
     let candidate = find_candidate(client_id)?;
+    if matches!(candidate.format, McpConfigFormat::DshPatch) {
+        dsh_block_range(&read_dsh_patch(&candidate.config_path)?)?;
+    }
     let command = resolve_mcp_binary_path()?.display().to_string();
     let binding_key = create_mcp_binding_key(candidate.source)?;
     let backup = backup_config(&candidate.config_path)?;
@@ -964,6 +1261,12 @@ pub fn configure_mcp_client(client_id: &str) -> Result<McpAgentConfigureResult> 
             &binding_key,
         )?,
         McpConfigFormat::Toml => configure_toml(
+            &candidate.config_path,
+            &command,
+            candidate.source,
+            &binding_key,
+        )?,
+        McpConfigFormat::DshPatch => configure_dsh(
             &candidate.config_path,
             &command,
             candidate.source,
@@ -989,6 +1292,7 @@ pub fn uninstall_mcp_client(client_id: &str) -> Result<McpAgentUninstallResult> 
     let removed = match candidate.format {
         McpConfigFormat::Json => uninstall_json(&candidate.config_path)?,
         McpConfigFormat::Toml => uninstall_toml(&candidate.config_path)?,
+        McpConfigFormat::DshPatch => uninstall_dsh_patch(&candidate.config_path)?,
     };
     let message = if removed {
         format!(
@@ -1179,6 +1483,10 @@ pub fn configure_mcp_integration(
     if !rebind && current.configured && !current.needs_rebind {
         return Ok(current);
     }
+    if matches!(candidate.format, McpConfigFormat::DshPatch) {
+        configured_dsh(&candidate.config_path)
+            .map_err(|error| IntegrationError::Invalid(error.to_string()))?;
+    }
     let backup_existed = existing_integration_backup(&candidate.config_path).is_some();
     let marker_existed = integration_origin_was_absent(&candidate.config_path);
     let binding_key = create_mcp_binding_key(candidate.source).map_err(|error| {
@@ -1198,6 +1506,12 @@ pub fn configure_mcp_integration(
             &binding_key,
         ),
         McpConfigFormat::Toml => configure_toml(
+            &candidate.config_path,
+            &command,
+            candidate.source,
+            &binding_key,
+        ),
+        McpConfigFormat::DshPatch => configure_dsh(
             &candidate.config_path,
             &command,
             candidate.source,
@@ -1237,7 +1551,14 @@ pub fn uninstall_mcp_integration(
                 backup.display()
             ))
         })?;
-        write_config_atomic(&candidate.config_path, &bytes).map_err(|error| {
+        let restore = match candidate.format {
+            McpConfigFormat::DshPatch => {
+                remove_dsh_block(&candidate.config_path, std::str::from_utf8(&bytes).ok())
+                    .map(|_| ())
+            }
+            _ => write_config_atomic(&candidate.config_path, &bytes),
+        };
+        restore.map_err(|error| {
             IntegrationError::Internal(format!(
                 "failed to restore {}: {error}",
                 candidate.config_path.display()
@@ -1253,6 +1574,7 @@ pub fn uninstall_mcp_integration(
         let removed = match candidate.format {
             McpConfigFormat::Json => uninstall_json(&candidate.config_path),
             McpConfigFormat::Toml => uninstall_toml(&candidate.config_path),
+            McpConfigFormat::DshPatch => uninstall_dsh_patch(&candidate.config_path),
         }
         .map_err(|error| {
             IntegrationError::Invalid(format!(
@@ -1903,6 +2225,136 @@ mod tests {
         assert_eq!(value["model"].as_str(), Some("gpt"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn configure_dsh_appends_a_managed_row_and_preserves_the_file() {
+        let base = temp_dir("dsh");
+        let path = base.join("cordis.patch.yml");
+        let original = "# my patch layer\n- id: ui-chat\n  config:\n    transcriptView: standard\n- insert:\n    - id: custom\n      config:\n        value: !!js process.env.FOO\n";
+        std::fs::write(&path, original).unwrap();
+
+        configure_dsh(
+            &path,
+            r"C:\Program Files\O'Brien\agent2ssh-mcp.exe",
+            "dsh",
+            "key-123",
+        )
+        .unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.starts_with(original),
+            "foreign content must stay untouched"
+        );
+        assert!(raw.contains("- insert:\n    - id: mcp-server-agent2ssh"));
+        assert!(raw.contains("name: '@deepseek-ai/dsh-mcp-manager/server'"));
+        assert!(raw.contains("serverName: agent2ssh"));
+        assert!(raw.contains("transport: stdio"));
+        assert!(raw.contains(r"command: 'C:\Program Files\O''Brien\agent2ssh-mcp.exe'"));
+        assert!(raw.contains("AGENT2SSH_SOURCE: 'dsh'"));
+        assert!(raw.contains("AGENT2SSH_BINDING_KEY: 'key-123'"));
+
+        let (has_command, command, source, key) = configured_dsh(&path).unwrap();
+        assert!(has_command);
+        assert_eq!(
+            command.as_deref(),
+            Some(r"C:\Program Files\O'Brien\agent2ssh-mcp.exe")
+        );
+        assert_eq!(source.as_deref(), Some("dsh"));
+        assert_eq!(key.as_deref(), Some("key-123"));
+
+        // A second configure replaces only the managed block.
+        configure_dsh(&path, "agent2ssh-mcp", "dsh", "key-456").unwrap();
+        let updated = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(updated.matches(DSH_PATCH_BEGIN).count(), 1);
+        assert_eq!(updated.matches(DSH_PATCH_END).count(), 1);
+        assert!(updated.starts_with(original));
+        assert!(updated.contains("command: 'agent2ssh-mcp'"));
+        assert!(updated.contains("AGENT2SSH_BINDING_KEY: 'key-456'"));
+
+        assert!(uninstall_dsh_patch(&path).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert!(!uninstall_dsh_patch(&path).unwrap());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn configure_dsh_replaces_an_empty_patch_placeholder() {
+        let base = temp_dir("dsh-empty");
+        let path = base.join("cordis.patch.yml");
+        // The fresh profile template: comments plus the `[]` placeholder DSH
+        // uses to disable the layer. Appending a block item after `[]` would
+        // produce invalid YAML.
+        std::fs::write(&path, "# Your patch layer\n[]\n").unwrap();
+        configure_dsh(&path, "agent2ssh-mcp", "dsh", "key").unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("[]\n- insert"), "placeholder must be removed");
+        assert!(raw.starts_with("# Your patch layer\n# >>> agent2ssh:mcp:begin\n"));
+        assert!(uninstall_dsh_patch(&path).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Your patch layer\n[]\n"
+        );
+
+        // An absent file is created, and uninstall deletes it rather than
+        // leaving the empty document DSH refuses to boot.
+        let missing = base.join("missing").join("cordis.patch.yml");
+        configure_dsh(&missing, "agent2ssh-mcp", "dsh", "key").unwrap();
+        assert!(missing.is_file());
+        assert!(uninstall_dsh_patch(&missing).unwrap());
+        assert!(!missing.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn configured_dsh_reports_a_malformed_managed_block_instead_of_guessing() {
+        let base = temp_dir("dsh-broken");
+        let path = base.join("cordis.patch.yml");
+        let broken = format!("{DSH_PATCH_BEGIN}\n- id: x\n");
+        std::fs::write(&path, &broken).unwrap();
+        assert!(configured_dsh(&path).is_err());
+        assert!(configure_dsh(&path, "agent2ssh-mcp", "dsh", "key").is_err());
+        assert!(uninstall_dsh_patch(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn dsh_home_prefers_the_env_override_and_expands_tilde() {
+        let home = Path::new("/home/example");
+        assert_eq!(dsh_home_from(None, home), home.join(".dsh"));
+        assert_eq!(dsh_home_from(Some("   "), home), home.join(".dsh"));
+        assert_eq!(
+            dsh_home_from(Some("/opt/dsh"), home),
+            PathBuf::from("/opt/dsh")
+        );
+        assert_eq!(
+            dsh_home_from(Some("~/custom-dsh"), home),
+            home.join("custom-dsh")
+        );
+        assert_eq!(dsh_home_from(Some("~"), home), home.to_path_buf());
+    }
+
+    #[test]
+    fn candidates_cover_dsh_with_its_home_patch_and_skill_dir() {
+        let candidates = mcp_client_candidates();
+        let dsh = candidates
+            .iter()
+            .find(|c| c.id == "dsh")
+            .expect("dsh candidate");
+        assert_eq!(dsh.name, "DeepSeek Harness");
+        assert_eq!(dsh.source, "dsh");
+        let config = dsh.config_path.to_string_lossy().replace('\\', "/");
+        assert!(config.ends_with("/cordis.patch.yml"), "{config}");
+        assert!(!config.contains("/profiles/"), "{config}");
+        assert!(dsh.cli_names.contains(&"dsh"));
+        let harnesses = list_skill_harnesses().unwrap();
+        let harness = harnesses
+            .iter()
+            .find(|h| h.id == "dsh")
+            .expect("dsh skill harness");
+        let dir = harness.dir.replace('\\', "/");
+        assert!(dir.ends_with("/skills/agent2ssh"), "{dir}");
     }
 
     fn component_is(path: &Path, name: &str) -> bool {

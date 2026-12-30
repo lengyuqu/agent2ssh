@@ -1208,14 +1208,19 @@ cwd = "relative"
             assert!(entry.get("terminal_problem").is_none());
         }
 
-        // The exec path matches by basename, but the terminal must honor an
-        // exact operator override even when a different /bin/sh is installed.
+        // Both launch paths honor an explicit path. A different installed
+        // /bin/sh is still selectable by name, never an implicit fallback.
         define_environments(&env, "[[environment]]\nid='mine'\n");
         std::env::set_var(LOCAL_EXEC_SHELL_ENV, env.marker("sh"));
         let entries = listing();
         for id in ["local", "local:mine"] {
             let entry = row(&entries, id);
-            assert_eq!(entry["available"], true);
+            assert_eq!(entry["available"], false, "{id}");
+            assert!(entry["program"].is_null(), "{id}");
+            assert_eq!(
+                entry["availability_problem"], "the default local shell is unavailable",
+                "{id}"
+            );
             assert_eq!(entry["terminal_available"], false);
             assert!(entry["terminal_problem"]
                 .as_str()
@@ -1223,6 +1228,7 @@ cwd = "relative"
                 .contains("unavailable"));
             assert!(resolve_interactive_plan(id).is_err());
         }
+        assert_eq!(row(&entries, "local:sh")["available"], true);
         assert!(resolve_interactive_plan("local:sh").is_ok());
     }
 

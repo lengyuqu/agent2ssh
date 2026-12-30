@@ -359,8 +359,9 @@ struct PM25PaletteTests {
         let loadTools = try #require(byTool["ssh_load_tools"])
         #expect(loadTools.isEnabled)
         #expect(loadTools.detail.contains("MCP 会话"))
-        #expect(loadTools.detail.contains("35"))
-        #expect(loadTools.detail.contains("61"))
+        #expect(loadTools.detail.contains("36"))
+        #expect(loadTools.detail.contains("62"))
+        #expect(loadTools.detail.contains("98"))
         #expect(McpPaletteDirectory.entry(named: "ssh_audit_export")?.destination == .page(.audit))
     }
 

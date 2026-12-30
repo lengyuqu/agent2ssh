@@ -48,6 +48,8 @@ struct M1600RegisteredSettingsTests {
             let other = try #require(RemotePaletteModel.mcpCommands(query: ">" + tool + " other", workspace: workspace).first)
             #expect(!other.availability.isEnabled)
         }
-        #expect(Set(RemotePaletteModel.excludedTools.keys) == ["ssh_load_tools", "ssh_events_subscribe"])
+        #expect(Set(RemotePaletteModel.excludedTools.keys) == [
+            "ssh_load_tools", "ssh_events_subscribe", "local_task", "local_environment_inspect",
+        ])
     }
 }
