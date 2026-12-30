@@ -4,12 +4,16 @@ use agent2ssh::approval::build_approval_context_with_effective_risk;
 use agent2ssh::approval::{
     approval_list, approval_respond, check_approval_required, list_approval_policies,
 };
+use agent2ssh::core::exec_local_core_with_startup_info;
 use agent2ssh::events::subscribe_events;
 use agent2ssh::execution_control::command_authorization_target;
 use agent2ssh::highlight::{
     delete_rule as delete_highlight_rule, insert_rule as insert_highlight_rule,
     list_rules as list_highlight_rules, regex_escape, reset_defaults as reset_highlight_rules,
     update_rule as update_highlight_rule,
+};
+use agent2ssh::local_exec::{
+    LocalLaunchContext, LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY,
 };
 use agent2ssh::notify::{load_webhook_config, save_webhook_config};
 use agent2ssh::redaction::{
@@ -25,8 +29,8 @@ use agent2ssh::ssh_algo::{reset_algo_prefs, save_algo_prefs, AlgoPrefsState, Ssh
 use agent2ssh::store::{audit_path, compute_metrics_trend, TrendPeriod};
 use agent2ssh::{
     add_host_core, append_diagnostic_log, collect_health_snapshot, compare_exec_results,
-    compare_ssh_configs, connect_host, disconnect_host, effective_command_risk, exec_local_core,
-    exec_multi_core, exec_multi_with_strategy, exec_ssh_core, export_audit_csv, export_audit_jsonl,
+    compare_ssh_configs, connect_host, disconnect_host, effective_command_risk, exec_multi_core,
+    exec_multi_with_strategy, exec_ssh_core, export_audit_csv, export_audit_jsonl,
     export_team_config, export_to_ssh_config, forward_add_core, forward_list_core,
     forward_remove_core, import_ssh_config_core, import_team_config, list_active_connections,
     list_audit_core, list_hosts_core, list_playbooks_core, load_snippets, ping_hosts_core,
@@ -774,19 +778,33 @@ async fn daemon_request_with_query<T: DeserializeOwned>(
 }
 
 async fn require_daemon_feature(capability: &str) -> std::result::Result<(), McpError> {
-    if let DaemonAttempt::Handled(health) =
-        daemon_request::<Value>(reqwest::Method::GET, &["health"], None, "/health").await?
-    {
-        if !health["capabilities"]
-            .as_array()
-            .is_some_and(|caps| caps.iter().any(|cap| cap == capability))
+    require_daemon_feature_if_reachable(capability)
+        .await
+        .map(|_| ())
+}
+
+/// A feature probe that distinguishes an unavailable daemon from one that
+/// explicitly advertises the required feature.
+async fn require_daemon_feature_if_reachable(
+    capability: &str,
+) -> std::result::Result<bool, McpError> {
+    match daemon_request::<Value>(reqwest::Method::GET, &["health"], None, "/health").await? {
+        DaemonAttempt::Fallback => Ok(false),
+        DaemonAttempt::Handled(health)
+            if health["capabilities"]
+                .as_array()
+                .is_some_and(|caps| caps.iter().any(|cap| cap == capability)) =>
         {
-            return Err(McpError::invalid_args(format!(
-                "daemon lacks {capability}; update it before sending this operation"
-            )));
+            Ok(true)
         }
+        DaemonAttempt::Handled(_) => Err(McpError::invalid_args(format!(
+            "daemon lacks {capability}; update it before sending this operation"
+        ))),
     }
-    Ok(())
+}
+
+fn local_launch_context(args: &Value) -> std::result::Result<LocalLaunchContext, McpError> {
+    serde_json::from_value(args.clone()).map_err(McpError::invalid_args)
 }
 
 async fn start_managed_transfer(mut body: Value) -> std::result::Result<Value, McpError> {
@@ -3753,9 +3771,12 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .as_str()
                 .ok_or_else(|| McpError::invalid_args("command required"))?
                 .to_string();
+            let launch = local_launch_context(&args)?;
             let body = json!({
                 "host": host,
                 "command": command,
+                "cwd": launch.cwd,
+                "wsl_cwd": launch.wsl_cwd,
                 "timeout_secs": args["timeout_secs"].as_u64(),
                 "force": args["force"].as_bool().unwrap_or(false),
                 "source": mcp_source(),
@@ -3763,16 +3784,32 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 "change_id": args["change_id"].as_str(),
                 "side_effect": args["side_effect"].as_str(),
             });
-            if let DaemonAttempt::Handled(result) = daemon_request::<Value>(
-                reqwest::Method::POST,
-                &["local-exec"],
-                Some(&body),
-                "local exec",
-            )
-            .await?
+            let attempt = if !launch.has_directory()
+                || require_daemon_feature_if_reachable(LOCAL_EXEC_CWD_CAPABILITY).await?
             {
+                daemon_request::<Value>(
+                    reqwest::Method::POST,
+                    &["local-exec"],
+                    Some(&body),
+                    "local exec",
+                )
+                .await?
+            } else {
+                DaemonAttempt::Fallback
+            };
+            if let DaemonAttempt::Handled(result) = attempt {
                 result
             } else {
+                if launch.has_directory()
+                    && !agent2ssh::remote::is_loopback_addr(
+                        &agent2ssh::remote::local_daemon_connect_addr(),
+                    )
+                {
+                    return Err(McpError::internal(
+                        "cannot execute a daemon's working directory on another machine",
+                    )
+                    .with_kind("daemon_unavailable"));
+                }
                 let mut request = ExecRequest {
                     host,
                     command,
@@ -3786,7 +3823,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     source: Some(mcp_source()),
                 };
                 let risk = authorize_local_mcp_exec_request(&mut request).await?;
-                let result = exec_local_core(request)
+                let result = exec_local_core_with_startup_info(request, &launch, None)
                     .await
                     .map_err(|error| exec_failure(error, risk))?;
                 serde_json::to_value(result)?
@@ -3797,8 +3834,19 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .as_str()
                 .ok_or_else(|| McpError::invalid_args("host required"))?
                 .to_string();
+            let launch = local_launch_context(&args)?;
+            if launch.has_directory()
+                && !require_daemon_feature_if_reachable(RESIDENT_CWD_CAPABILITY).await?
+            {
+                return Err(
+                    McpError::internal("resident session open requires a running daemon")
+                        .with_kind("daemon_unavailable"),
+                );
+            }
             let body = json!({
                 "host": host,
+                "cwd": launch.cwd,
+                "wsl_cwd": launch.wsl_cwd,
                 "force": args["force"].as_bool().unwrap_or(false),
                 "source": mcp_source(),
                 "reason": args["reason"].as_str(),

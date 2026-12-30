@@ -44,6 +44,9 @@ use agent2ssh::keys::{
 use agent2ssh::limits::{
     load_execution_limits, ExecutionClass, ExecutionLimitRejection, ExecutionLimiter,
 };
+use agent2ssh::local_exec::{
+    LocalLaunchContext, LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY,
+};
 use agent2ssh::netcatty_import::{import_netcatty_core, ImportOptions, ImportReport};
 use agent2ssh::notify::{
     fire_webhook, load_webhook_config, notify_approval_pending, save_webhook_config,
@@ -1884,7 +1887,7 @@ async fn health() -> Json<serde_json::Value> {
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "containers.capture-target", "integrations.mcp",
                          "integrations.skills", "cli.path", agent2ssh::resident_session::COMMAND_STATUS_CAPABILITY,
-                         "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
+                         "approval.mode", "local-environments.list", "local-environments.shells", LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY, "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file", remote_workflow::APPROVAL_REWRITE_CAPABILITY,
                          "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY, remote_workflow::management::CONNECTION_CONTROL_CAPABILITY, remote_workflow::activity::CAPABILITY, "remote.workflow.session_usage", remote_workflow::service_settings::EXTENDED],
         "instance_id": *APPROVAL_INSTANCE,
@@ -3611,6 +3614,8 @@ async fn task_stop(
 struct LocalExecBody {
     #[serde(flatten)]
     request: ExecRequest,
+    #[serde(flatten)]
+    launch: LocalLaunchContext,
     container_target: Option<agent2ssh::container_terminal::ContainerOpenRequest>,
 }
 
@@ -3660,9 +3665,10 @@ async fn local_exec(
     Extension(auth): Extension<AuthContext>,
     Json(LocalExecBody {
         request: mut req,
+        launch,
         container_target,
     }): Json<LocalExecBody>,
-) -> Result<Json<ExecResult>, (StatusCode, Json<ErrorBody>)> {
+) -> Result<Json<LocalExecOutcome>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
 
     // Checked before the gate chain, so the scope and approval checks below are
@@ -3682,6 +3688,12 @@ async fn local_exec(
     }
 
     if let Some(target) = &container_target {
+        if launch.has_directory() {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "cwd and wsl_cwd are not supported for container execution",
+            ));
+        }
         agent2ssh::container_terminal::validate_capture_host(target, &req.host)
             .map_err(|error| container_capture_error(&error))?;
     }
@@ -3714,12 +3726,19 @@ async fn local_exec(
         Some(target) => {
             agent2ssh::core::exec_local_core_with_container_target(req, s.shutdown.clone(), target)
                 .await
+                .map(|result| LocalExecOutcome {
+                    result,
+                    startup_directory: None,
+                })
         }
-        None => exec_local_core_with_shutdown(req, s.shutdown.clone()).await,
+        None => exec_local_core_with_startup_info(req, &launch, Some(s.shutdown.clone())).await,
     };
     EXEC_COUNT.fetch_add(1, Ordering::Relaxed);
     EXEC_TOTAL_DURATION_MS.fetch_add(exec_start.elapsed().as_millis() as u64, Ordering::Relaxed);
-    let exit_code = result.as_ref().ok().and_then(|r| r.exit_code);
+    let exit_code = result
+        .as_ref()
+        .ok()
+        .and_then(|outcome| outcome.result.exit_code);
     let evt = WebhookEvent {
         event: "exec_completed".into(),
         host: LOCAL_TARGET_ID.to_string(),
@@ -5224,6 +5243,8 @@ async fn session_list(
 struct ResidentOpenBody {
     /// The environment to live in: `local:<id>` (`local:vs`, `local:pwsh`, ...).
     host: String,
+    #[serde(flatten)]
+    launch: LocalLaunchContext,
     #[serde(default)]
     source: Option<String>,
     #[serde(default)]
@@ -5303,7 +5324,8 @@ async fn resident_session_open(
     .await?;
 
     let started = Instant::now();
-    match agent2ssh::resident_session::resident_open_core(&req.host).await {
+    match agent2ssh::resident_session::resident_open_core_with_context(&req.host, &req.launch).await
+    {
         Ok(info) => {
             append_operation_audit(
                 &source,

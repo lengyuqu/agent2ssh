@@ -2,6 +2,7 @@ use agent2ssh::approval::{
     check_approval_required, cleanup_expired_approvals, list_approval_policies,
     load_approval_policies, preview_expired_approvals, save_approval_policies, ApprovalPolicy,
 };
+use agent2ssh::core::exec_local_core_with_startup_info;
 use agent2ssh::daemon_control::{
     daemon_health_pid, daemon_pid_state, read_daemon_pid, remove_daemon_pid_file_if,
     start_daemon_background, DaemonPidState,
@@ -15,6 +16,9 @@ use agent2ssh::execution_control::{
     authorize_command_without_approval_handler, authorize_targets_without_approval_handler,
     command_authorization_target, CommandAuthorizationError,
 };
+use agent2ssh::local_exec::{
+    LocalLaunchContext, LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY,
+};
 use agent2ssh::remote::{
     check_daemon_scope, check_daemon_version, diagnose_daemon, get_daemon, get_daemon_with_scope,
     get_daemons_unified_view, tags_for_remote_scope_check, PROTOCOL_VERSION,
@@ -23,19 +27,18 @@ use agent2ssh::store::{audit_path, compute_metrics_trend, restrict_file_to_owner
 use agent2ssh::types::{HighlightRule, RedactRuleInfo};
 use agent2ssh::{
     add_host_core, add_snippet, collect_health_snapshot, compare_exec_results, dry_run_playbook,
-    effective_command_risk, exec_local_core, exec_multi_core, exec_multi_with_strategy,
-    exec_ssh_core, export_audit_csv, export_audit_jsonl, export_team_config, filter_hosts,
-    import_ssh_config_core, import_team_config, list_audit_core, list_daemons_core,
-    list_hosts_filtered_core, list_playbooks_core, load_snippets, ping_hosts_core, preview_exec,
-    preview_exec_multi, remove_host_core, remove_snippet,
-    run_playbook_core_with_source_and_approved_steps, sftp_download_core_with_source,
-    sftp_ls_core_with_source, sftp_mkdir_core_with_source, sftp_remove_dir_all_core_with_source,
-    sftp_remove_dir_core_with_source, sftp_remove_file_core_with_source,
-    sftp_rename_core_with_source, sftp_stat_core_with_source, sftp_upload_core_with_source,
-    source_from_transport, validate_policy_path, AuditFilter, BatchStrategy, ExecComparison,
-    ExecMultiBatchRequest, ExecMultiRequest, ExecRequest, ExecutionGateStatus, ForwardDirection,
-    ForwardRule, HostFilter, HostProfile, PolicyDecision, PolicyTestResult, RiskLevel,
-    SftpDownloadRequest, SftpUploadRequest, Snippet, TeamConfigExport,
+    effective_command_risk, exec_multi_core, exec_multi_with_strategy, exec_ssh_core,
+    export_audit_csv, export_audit_jsonl, export_team_config, filter_hosts, import_ssh_config_core,
+    import_team_config, list_audit_core, list_daemons_core, list_hosts_filtered_core,
+    list_playbooks_core, load_snippets, ping_hosts_core, preview_exec, preview_exec_multi,
+    remove_host_core, remove_snippet, run_playbook_core_with_source_and_approved_steps,
+    sftp_download_core_with_source, sftp_ls_core_with_source, sftp_mkdir_core_with_source,
+    sftp_remove_dir_all_core_with_source, sftp_remove_dir_core_with_source,
+    sftp_remove_file_core_with_source, sftp_rename_core_with_source, sftp_stat_core_with_source,
+    sftp_upload_core_with_source, source_from_transport, validate_policy_path, AuditFilter,
+    BatchStrategy, ExecComparison, ExecMultiBatchRequest, ExecMultiRequest, ExecRequest,
+    ExecutionGateStatus, ForwardDirection, ForwardRule, HostFilter, HostProfile, PolicyDecision,
+    PolicyTestResult, RiskLevel, SftpDownloadRequest, SftpUploadRequest, Snippet, TeamConfigExport,
 };
 use agent2ssh::{
     highlight::{
@@ -1574,6 +1577,12 @@ enum LocalCommands {
         /// `local:<runtime>:<container-id>` (`local:docker:abc123`)
         #[arg(short = 'H', long)]
         host: String,
+        /// Startup directory. Relative paths are expanded only for the local daemon.
+        #[arg(long, conflicts_with = "wsl_cwd")]
+        cwd: Option<String>,
+        /// Absolute startup directory inside the selected WSL distribution
+        #[arg(long)]
+        wsl_cwd: Option<String>,
         /// The command line to run
         command: String,
         /// Per-command timeout in seconds (default 60)
@@ -1604,6 +1613,12 @@ enum ResidentCommands {
         /// The `local:<id>` environment to live in
         #[arg(short = 'H', long)]
         host: String,
+        /// Startup directory. Relative paths are expanded only for the local daemon.
+        #[arg(long, conflicts_with = "wsl_cwd")]
+        cwd: Option<String>,
+        /// Absolute startup directory inside the selected WSL distribution
+        #[arg(long)]
+        wsl_cwd: Option<String>,
         /// Skip the approval prompt if policy asks for one
         #[arg(long)]
         force: bool,
@@ -2018,6 +2033,20 @@ async fn remote_config<R: serde::de::DeserializeOwned>(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<R> {
+    remote_config_response(alias, method, path, body)
+        .await?
+        .error_for_status()?
+        .json()
+        .await
+        .context("failed to decode the daemon's config response")
+}
+
+async fn remote_config_response(
+    alias: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Result<reqwest::Response> {
     let (url, token) = get_daemon(alias)?;
     let mut request =
         reqwest::Client::new().request(method, format!("{}{path}", url.trim_end_matches('/')));
@@ -2027,13 +2056,64 @@ async fn remote_config<R: serde::de::DeserializeOwned>(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    request
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
+    Ok(request.send().await?)
+}
+
+fn cli_local_daemon(alias: &str) -> bool {
+    alias == "localhost"
+        && agent2ssh::remote::is_loopback_addr(&agent2ssh::remote::local_daemon_connect_addr())
+}
+
+fn cli_local_launch_context(
+    alias: &str,
+    cwd: Option<String>,
+    wsl_cwd: Option<String>,
+) -> Result<LocalLaunchContext> {
+    let cwd = match cwd {
+        Some(path)
+            if cli_local_daemon(alias)
+                && !path.is_empty()
+                && !std::path::Path::new(&path).is_absolute() =>
+        {
+            Some(
+                std::path::absolute(path)?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("the resulting cwd is not valid UTF-8"))?,
+            )
+        }
+        cwd => cwd,
+    };
+    Ok(LocalLaunchContext { cwd, wsl_cwd })
+}
+
+async fn local_shell_daemon_request(
+    alias: &str,
+    route: &str,
+    body: serde_json::Value,
+    required_capability: Option<&str>,
+) -> Result<serde_json::Value> {
+    if let Some(capability) = required_capability {
+        let health: serde_json::Value =
+            remote_config(alias, reqwest::Method::GET, "/health", None).await?;
+        if !health["capabilities"]
+            .as_array()
+            .is_some_and(|caps| caps.iter().any(|cap| cap == capability))
+        {
+            anyhow::bail!("daemon lacks {capability}; update it before sending this operation");
+        }
+    }
+    let response = remote_config_response(alias, reqwest::Method::POST, route, Some(body)).await?;
+    let status = response.status();
+    let body = response
+        .json::<serde_json::Value>()
         .await
-        .context("failed to decode the daemon's config response")
+        .with_context(|| format!("failed to decode {route} response (HTTP {status})"))?;
+    if !status.is_success() {
+        let detail = body["error"].as_str().unwrap_or("request failed");
+        anyhow::bail!("daemon {route} failed (HTTP {status}): {detail}");
+    }
+    Ok(body)
 }
 
 /// True when the daemon was not reached at all, so nothing was sent.
@@ -5269,6 +5349,8 @@ async fn async_main() -> Result<()> {
         Commands::Local { command } => match command {
             LocalCommands::Exec {
                 host,
+                cwd,
+                wsl_cwd,
                 command,
                 timeout_secs,
                 force,
@@ -5277,9 +5359,13 @@ async fn async_main() -> Result<()> {
                 side_effect,
                 json,
             } => {
+                let alias = daemon_alias.as_deref().unwrap_or("localhost");
+                let launch = cli_local_launch_context(alias, cwd, wsl_cwd)?;
                 let payload = serde_json::json!({
                     "host": host,
                     "command": command,
+                    "cwd": launch.cwd,
+                    "wsl_cwd": launch.wsl_cwd,
                     "timeout_secs": timeout_secs,
                     "force": force,
                     "reason": reason,
@@ -5287,12 +5373,10 @@ async fn async_main() -> Result<()> {
                     "side_effect": side_effect,
                     "source": "cli",
                 });
-                let alias = daemon_alias.as_deref().unwrap_or("localhost");
-                match remote_config(alias, reqwest::Method::POST, "/local-exec", Some(payload))
-                    .await
-                {
+                let capability = launch.has_directory().then_some(LOCAL_EXEC_CWD_CAPABILITY);
+                match local_shell_daemon_request(alias, "/local-exec", payload, capability).await {
                     Ok(result) => print_daemon_exec_result(&result, json)?,
-                    Err(error) if alias == "localhost" && daemon_was_not_reached(&error) => {
+                    Err(error) if cli_local_daemon(alias) && daemon_was_not_reached(&error) => {
                         eprintln!(
                             "agent2ssh: daemon is not running, so this command runs in this process. A high-risk command cannot raise an approval card here; pass --force or start the daemon."
                         );
@@ -5309,10 +5393,11 @@ async fn async_main() -> Result<()> {
                             source: Some("cli".to_string()),
                         };
                         authorize_local_exec_request(&mut req).await?;
-                        let result = exec_local_core(req).await?;
+                        let outcome = exec_local_core_with_startup_info(req, &launch, None).await?;
                         if json {
-                            println!("{}", serde_json::to_string_pretty(&result)?);
+                            println!("{}", serde_json::to_string_pretty(&outcome)?);
                         } else {
+                            let result = outcome.result;
                             print!("{}", result.stdout);
                             eprint!("{}", result.stderr);
                             if result.exit_code.unwrap_or(1) != 0 {
@@ -5327,22 +5412,29 @@ async fn async_main() -> Result<()> {
         Commands::Resident { command } => match command {
             ResidentCommands::Open {
                 host,
+                cwd,
+                wsl_cwd,
                 force,
                 reason,
                 change_id,
                 json,
             } => {
-                let info: serde_json::Value = remote_config(
-                    daemon_alias.as_deref().unwrap_or("localhost"),
-                    reqwest::Method::POST,
+                let alias = daemon_alias.as_deref().unwrap_or("localhost");
+                let launch = cli_local_launch_context(alias, cwd, wsl_cwd)?;
+                let capability = launch.has_directory().then_some(RESIDENT_CWD_CAPABILITY);
+                let info = local_shell_daemon_request(
+                    alias,
                     "/resident-sessions",
-                    Some(serde_json::json!({
+                    serde_json::json!({
                         "host": host,
+                        "cwd": launch.cwd,
+                        "wsl_cwd": launch.wsl_cwd,
                         "force": force,
                         "reason": reason,
                         "change_id": change_id,
                         "source": "cli",
-                    })),
+                    }),
+                    capability,
                 )
                 .await?;
                 if json {

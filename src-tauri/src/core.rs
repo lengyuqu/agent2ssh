@@ -17,8 +17,9 @@ use crate::{
         ExecShutdown, ExecTimeout, ExecTransportFailure,
     },
     local_exec::{
-        check_exec_depth, resolve_plan_for_host, run_local_command_capture, LocalExecShutdown,
-        LocalExecTimeout,
+        check_exec_depth, resolve_plan_for_host, resolve_plan_for_host_with_context,
+        run_local_command_capture, LocalExecShutdown, LocalExecTimeout, LocalLaunchContext,
+        LocalStartupDirectory,
     },
     path_resolver::expand_tilde,
     sanitize::{analyze_command, split_commands, ShapeRisk},
@@ -1747,12 +1748,39 @@ pub async fn exec_local_core(request: ExecRequest) -> Result<ExecResult> {
     exec_local_core_with_risk_override(request, None).await
 }
 
+/// Local execution with the same startup context for daemon and in-process callers.
+pub async fn exec_local_core_with_context(
+    request: ExecRequest,
+    context: &LocalLaunchContext,
+    shutdown: Option<crate::ws_drain::ShutdownToken>,
+) -> Result<ExecResult> {
+    exec_local_core_with_startup_info(request, context, shutdown)
+        .await
+        .map(|outcome| outcome.result)
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct LocalExecOutcome {
+    #[serde(flatten)]
+    pub result: ExecResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_directory: Option<LocalStartupDirectory>,
+}
+
+pub async fn exec_local_core_with_startup_info(
+    request: ExecRequest,
+    context: &LocalLaunchContext,
+    shutdown: Option<crate::ws_drain::ShutdownToken>,
+) -> Result<LocalExecOutcome> {
+    exec_local_core_impl(request, None, shutdown, None, context).await
+}
+
 /// Daemon variant: cancel and reap the local process tree during shutdown.
 pub async fn exec_local_core_with_shutdown(
     request: ExecRequest,
     shutdown: crate::ws_drain::ShutdownToken,
 ) -> Result<ExecResult> {
-    exec_local_core_impl(request, None, Some(shutdown), None).await
+    exec_local_core_with_context(request, &LocalLaunchContext::default(), Some(shutdown)).await
 }
 
 /// Daemon variant for a target selected from a real discovery result.
@@ -1762,7 +1790,15 @@ pub async fn exec_local_core_with_container_target(
     target: crate::container_terminal::ContainerOpenRequest,
 ) -> Result<ExecResult> {
     crate::container_terminal::validate_capture_host(&target, &request.host)?;
-    exec_local_core_impl(request, None, Some(shutdown), Some(target)).await
+    exec_local_core_impl(
+        request,
+        None,
+        Some(shutdown),
+        Some(target),
+        &LocalLaunchContext::default(),
+    )
+    .await
+    .map(|outcome| outcome.result)
 }
 
 /// [`exec_local_core`] with a risk override for trusted callers (a playbook, or
@@ -1772,7 +1808,15 @@ pub(crate) async fn exec_local_core_with_risk_override(
     request: ExecRequest,
     request_risk_override: Option<RiskLevel>,
 ) -> Result<ExecResult> {
-    exec_local_core_impl(request, request_risk_override, None, None).await
+    exec_local_core_impl(
+        request,
+        request_risk_override,
+        None,
+        None,
+        &LocalLaunchContext::default(),
+    )
+    .await
+    .map(|outcome| outcome.result)
 }
 
 async fn exec_local_core_impl(
@@ -1780,7 +1824,8 @@ async fn exec_local_core_impl(
     request_risk_override: Option<RiskLevel>,
     shutdown: Option<crate::ws_drain::ShutdownToken>,
     target: Option<crate::container_terminal::ContainerOpenRequest>,
-) -> Result<ExecResult> {
+    context: &LocalLaunchContext,
+) -> Result<LocalExecOutcome> {
     validate_command_length(&request.command)?;
 
     // The reserved id is enforced, not assumed. A caller that passed a real host
@@ -1830,7 +1875,12 @@ async fn exec_local_core_impl(
     // environment that cannot be built — Git Bash not installed, no Visual
     // Studio found, a container runtime missing — is a refusal worth recording,
     // not an I/O error from mid-exec.
-    let plan = match resolve_plan_for_host(&request.host) {
+    let resolved = if context.has_directory() {
+        resolve_plan_for_host_with_context(&request.host, context)
+    } else {
+        resolve_plan_for_host(&request.host)
+    };
+    let plan = match resolved {
         Ok(plan) => plan,
         Err(error) => {
             append_rejected_exec_audit(&request, risk, &source, &error.to_string());
@@ -1859,6 +1909,7 @@ async fn exec_local_core_impl(
     // Read before `plan` is moved into the blocking task, and before the command
     // runs: the flag describes how the verdict was reached, not what happened.
     let risk_unclassified = !plan.risk_is_classifiable();
+    let startup_directory = plan.startup_directory(context);
 
     let local_command = request.command.clone();
     let local_stdin = request.stdin.clone();
@@ -1954,7 +2005,10 @@ async fn exec_local_core_impl(
         }),
     );
 
-    Ok(result)
+    Ok(LocalExecOutcome {
+        result,
+        startup_directory,
+    })
 }
 
 fn append_rejected_exec_audit(request: &ExecRequest, risk: RiskLevel, source: &str, message: &str) {

@@ -94,7 +94,8 @@ use crate::{
     events::{publish_event, EventType},
     local_exec::{
         apply_plan_context, check_exec_depth, configure_process_group, kill_process_tree,
-        resolve_plan_for_host, CommandStyle, EnvironmentPlan, DEPTH_ENV,
+        resolve_plan_for_host_with_context, wsl_startup_process, CommandStyle, EnvironmentPlan,
+        LocalLaunchContext, LocalStartupDirectory, DEPTH_ENV,
     },
     store::append_audit,
     types::{ExecResult, RiskLevel, LOCAL_ENV_PREFIX},
@@ -426,6 +427,8 @@ pub struct ResidentSessionInfo {
     pub host: String,
     pub label: String,
     pub warmup_ms: u128,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_directory: Option<LocalStartupDirectory>,
 }
 
 /// One session as listed.
@@ -485,11 +488,21 @@ fn reject_container_host(host: &str) -> Result<()> {
 /// environment-establishment cost. Performed on a blocking task: the VS
 /// bootstrap takes seconds.
 pub async fn resident_open_core(host: &str) -> Result<ResidentSessionInfo> {
+    resident_open_core_with_context(host, &LocalLaunchContext::default()).await
+}
+
+/// Open in the given startup directory. Subsequent commands use the shell's
+/// current directory, including any changes made by its prelude or commands.
+pub async fn resident_open_core_with_context(
+    host: &str,
+    context: &LocalLaunchContext,
+) -> Result<ResidentSessionInfo> {
     // Resolved on the async side like the one-shot path does: an environment
     // that cannot be built is a refusal the caller can audit, not an I/O
     // error from mid-spawn.
     reject_container_host(host)?;
-    let plan = resolve_plan_for_host(host)?;
+    let plan = resolve_plan_for_host_with_context(host, context)?;
+    let startup_directory = plan.startup_directory(context);
     let depth = check_exec_depth()?;
 
     let max = max_sessions();
@@ -546,6 +559,7 @@ pub async fn resident_open_core(host: &str) -> Result<ResidentSessionInfo> {
         host: host.to_string(),
         label,
         warmup_ms,
+        startup_directory,
     })
 }
 
@@ -559,9 +573,11 @@ fn spawn_and_warm(
     depth: u32,
 ) -> Result<(ResidentHandle, u128)> {
     let started = Instant::now();
-    let mut process = Command::new(&plan.program);
-    process.args(&plan.prefix);
-    process.args(resident_args(plan.style));
+    let mut process = wsl_startup_process(&plan, None).unwrap_or_else(|| {
+        let mut process = Command::new(&plan.program);
+        process.args(&plan.prefix).args(resident_args(plan.style));
+        process
+    });
     configure_process_group(&mut process);
     apply_plan_context(&mut process, &plan);
     // Merge at the child handles. With two reader threads, stderr can reach
@@ -619,20 +635,21 @@ fn spawn_and_warm(
         &nonce,
     )?;
     match wait_for_sentinel(&mut handle, &nonce, Duration::from_secs(OPEN_TIMEOUT_SECS))
-        .context("resident session failed to warm up")?
+        .map_err(|error| anyhow!("resident session failed to warm up: {error}"))?
     {
         WaitOutcome::Completed { .. } => {}
         WaitOutcome::ShellExited { code } => {
-            return Err(anyhow!(
-                "resident shell exited during warmup (code {code:?})"
-            ));
+            let buffer = handle.buffer.lock().unwrap_or_else(|p| p.into_inner());
+            let output = String::from_utf8_lossy(&buffer.data);
+            anyhow::bail!(
+                "resident shell exited during warmup ({code:?}): {}",
+                output.trim()
+            );
         }
         WaitOutcome::TimedOut { timeout_secs } => {
-            return Err(anyhow!(
-                "resident session warmup timed out after {timeout_secs}s"
-            ));
+            anyhow::bail!("resident session warmup timed out after {timeout_secs}s");
         }
-        WaitOutcome::Closed => return Err(anyhow!("resident session closed during warmup")),
+        WaitOutcome::Closed => anyhow::bail!("resident session closed during warmup"),
     }
 
     handle.last_active = started;
@@ -1170,6 +1187,7 @@ mod tests {
             label: "test".into(),
             env: Vec::new(),
             cwd: None,
+            wsl_cd: None,
         }
     }
 
