@@ -43,6 +43,14 @@ public sealed partial class MainWindow
         internal int AuditRequest;
         internal CancellationTokenSource? AuditRead;
         internal CancellationTokenSource? AuditExport;
+        internal IDesktopPrivilegeAdapter? PrivilegeAdapter;
+        internal DesktopPrivilegeSession? PrivilegeSession;
+        internal DesktopPrivilegeSnapshot? PrivilegeSnapshot;
+        internal readonly HashSet<Guid> PrivilegeApprovalIds = [];
+        internal readonly HashSet<(string Task, bool Authentication)> NotifiedPrivilegeTasks = [];
+        internal bool ReadingPrivilege, PrivilegeReadable;
+        internal DateTimeOffset NextPrivilegeRead;
+        internal string? PrivilegeFeedbackTask;
         internal AuditQuery? AppliedAuditQuery;
         internal AuditEntry[]? AuditEntries;
 
@@ -91,9 +99,17 @@ public sealed partial class MainWindow
     private void StartReview(DaemonClient source)
     {
         var connection = review = new ReviewConnection(source);
+        if (source.Endpoint.IsLoopback && source.DiscoveryInstanceId != null &&
+            desktopPrivilegeAdapter?.Invoke(source) is { } adapter)
+        {
+            connection.PrivilegeAdapter = adapter;
+            connection.PrivilegeSession = new(adapter, ct => source.VerifyDesktopPrivilege(adapter, DesktopPrivilege.Prompts, ct),
+                attempts: privilegeAttempts);
+        }
         BindAutoBackupClient(source);
         reviewClock.Start();
         _ = ReadReview(connection);
+        _ = ReadDesktopPrivilege(connection);
         _ = WatchEvents(connection);
         if (ActivityPage.Visibility == Visibility.Visible && ReviewTabs.SelectedIndex == AuditPaneIndex)
             _ = ReadAudit(connection);
@@ -113,6 +129,7 @@ public sealed partial class MainWindow
         configRefreshTimer?.Stop();
         review?.Dispose();
         review = null;
+        ResetDesktopPrivilege();
         activityScroll = null;
         activityNavigation++;
         ResetOverview();
@@ -356,6 +373,7 @@ public sealed partial class MainWindow
             return;
         }
         if (!connection.Reading && DateTimeOffset.UtcNow >= connection.NextRead) _ = ReadReview(connection);
+        TickDesktopPrivilege(connection);
         UpdateCardActions(connection);
         TickManagement(connection);
         TickSharedJobs();
@@ -394,7 +412,8 @@ public sealed partial class MainWindow
                     }
                     ResolveApprovalLocation(connection);
                     LocateSystemNotification(connection);
-                    NotifyApprovalArrived(connection, snapshot.Approvals);
+                    NotifyApprovalArrived(connection, snapshot.Approvals
+                        .Where(item => !connection.PrivilegeApprovalIds.Contains(item.Id)).ToArray());
                     UpdateService();
                 }
                 catch (Exception) when (ct.IsCancellationRequested) { return; }
@@ -483,8 +502,10 @@ public sealed partial class MainWindow
     private void UpdateCardActions(ReviewConnection? connection)
     {
         var now = DateTimeOffset.UtcNow;
-        int pending = connection?.Snapshot?.Approvals.Where(item => item.Status == "pending" && item.ExpiresAt > now)
+        int legacyPending = connection?.Snapshot?.Approvals
+            .Where(item => item.Status == "pending" && item.ExpiresAt > now && !connection.PrivilegeApprovalIds.Contains(item.Id))
             .Select(item => item.Id).Distinct().Count() ?? 0;
+        int pending = legacyPending + PendingDesktopPrivilegeCount(connection, now);
         bool decisionSending = connection?.Decisions.ContainsValue(WriteStage.Sending) == true;
         foreach (var card in cards.Values)
         {
@@ -538,7 +559,8 @@ public sealed partial class MainWindow
     private void RenderCards(Approval[] approvals)
     {
         var distinct = approvals.DistinctBy(item => item.Id).ToArray();
-        var allPending = distinct.Where(item => item.Status == "pending").OrderBy(item => item.ExpiresAt).ToArray();
+        var allPending = distinct.Where(item => item.Status == "pending" && review?.PrivilegeApprovalIds.Contains(item.Id) != true)
+            .OrderBy(item => item.ExpiresAt).ToArray();
         // PW08: the filter narrows the rendered list only. The heading and the batch action keep
         // working from the real pending set, so filtering can never hide an undecided request
         // from the count or make the batch reject touch something the user cannot see.
@@ -625,7 +647,8 @@ public sealed partial class MainWindow
     {
         if (!ApprovalActionsAvailable || review is not { SnapshotError: null, Snapshot: { } snapshot } connection) return;
         var targets = snapshot.Approvals
-            .Where(item => item.Status == "pending" && item.ExpiresAt > DateTimeOffset.UtcNow)
+            .Where(item => item.Status == "pending" && item.ExpiresAt > DateTimeOffset.UtcNow &&
+                !connection.PrivilegeApprovalIds.Contains(item.Id))
             .Where(item => !IsRewriteUncertain(connection, item.Id))
             .Where(item => !connection.UncertainDecisions.Contains(item.Id))
             .Where(MatchesApprovalFilter)
@@ -677,7 +700,8 @@ public sealed partial class MainWindow
                 continue;
             }
             if (!IsCurrentReview(connection)) return;
-            if (current is not { Status: "pending" } || current.ExpiresAt <= DateTimeOffset.UtcNow)
+            if (current is not { Status: "pending" } || current.ExpiresAt <= DateTimeOffset.UtcNow ||
+                connection.PrivilegeApprovalIds.Contains(target.Id))
             {
                 skipped++;
                 continue;
@@ -793,7 +817,7 @@ public sealed partial class MainWindow
 
     private async Task Decide(Approval item, bool approve)
     {
-        if (!ApprovalActionsAvailable || review is not { SnapshotError: null, Snapshot: { } snapshot } connection ||
+        if (review?.PrivilegeApprovalIds.Contains(item.Id) == true || !ApprovalActionsAvailable || review is not { SnapshotError: null, Snapshot: { } snapshot } connection ||
             item.ExpiresAt <= DateTimeOffset.UtcNow ||
             !snapshot.Approvals.Any(current => current.Id == item.Id && current.Status == "pending") ||
             IsRewriteUncertain(connection, item.Id) || connection.UncertainDecisions.Contains(item.Id) ||

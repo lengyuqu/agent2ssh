@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <TargetFramework Condition="'$(PortablePrivilegeTests)' != 'true'">net10.0</TargetFramework>
+    <TargetFramework Condition="'$(PortablePrivilegeTests)' == 'true'">net11.0</TargetFramework>
+    <RuntimeIdentifier Condition="'$(PortablePrivilegeTests)' != 'true'">win-x64</RuntimeIdentifier>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -62,6 +63,9 @@
     <Compile Include="../App/SettingsModel.cs" LinkBase="App" />
     <!-- U5 webhook wording/redaction and draft/result rules. -->
     <Compile Include="../App/WebhookModel.cs" LinkBase="App" />
+    <Content Remove="../.build/ghostty-vt-1.1.0-x86_64-windows-gnu/bin/ghostty-vt.dll" Condition="'$(PortablePrivilegeTests)' == 'true'" />
+    <Content Include="../../../src-tauri/tests/fixtures/privilege-v1.json" Link="Fixtures/privilege-v1.json"
+             CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../Fixtures/*.json" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -2,6 +2,11 @@ using Agent2SSHNative;
 
 try
 {
+    if (args is ["--privilege-contract"])
+    {
+        await DesktopPrivilegeTests.Verify();
+        return 0;
+    }
     var info = Ghostty.Inspect();
     Console.WriteLine($"Ghostty VT {info.Version} {info.Path}");
     if (args is ["--pty" or "--pty-view", var tools])
@@ -62,6 +67,7 @@ try
     RegisteredSettingsTests.Verify();
     ApprovalRewriteTests.Verify();
     ApprovalInteractionTests.Verify();
+    await DesktopPrivilegeTests.Verify();
     WuxCFileLayoutTests.Verify();
     IndependentFilesTests.Verify();
     IndependentDragTests.Verify();

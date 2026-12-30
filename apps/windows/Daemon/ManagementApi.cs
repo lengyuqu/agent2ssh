@@ -121,6 +121,50 @@ internal sealed partial class DaemonClient
         new { intent = original == null ? "create" : "update", originalName = original?.Name, expected = original,
             host = WithSecrets(profile, password, passphrase) }, ct);
 
+    internal async Task<DesktopHostCredentials?> ReadHostPrivilege(IDesktopPrivilegeAdapter? adapter, string? host,
+        CancellationToken ct)
+    {
+        if (adapter == null || !Supports(DesktopPrivilege.Hosts)) return null;
+        await VerifyDesktopPrivilege(adapter, DesktopPrivilege.Hosts, ct);
+        if (host == null)
+            return new(new("", "", CredentialStateV1.NotConfigured));
+
+        var state = await adapter.ReadHost(host, ct);
+        if (state.Privilege.Host != host || string.IsNullOrWhiteSpace(state.Privilege.Revision))
+            throw new InvalidDataException("无法核对当前主机的 su 密码状态。");
+        return state;
+    }
+
+    internal async Task<HostEntry> SaveHostPrivilege(IDesktopPrivilegeAdapter? adapter, HostPrivilegeStateV1 state,
+        HostEntry? original, HostEntry profile, string? password, string? passphrase, SuPasswordActionV1 action,
+        string? replacement, CancellationToken ct)
+    {
+        if (adapter == null || state.Host != (original?.Name ?? "") ||
+            (original == null
+                ? action switch
+                {
+                    SuPasswordActionV1.Keep => replacement != null,
+                    SuPasswordActionV1.Replace => string.IsNullOrEmpty(replacement),
+                    _ => true
+                }
+                : !new HostPrivilegeUpdateV1(state.Revision, action).ValidFor(state, replacement)))
+            throw new InvalidOperationException("主机凭据状态已变化，请重新打开编辑器。");
+        await VerifyDesktopPrivilege(adapter, DesktopPrivilege.Hosts, ct);
+        return await adapter.SaveHost(original, profile, password, passphrase, original == null ? null : state.Revision,
+            action, replacement, ct);
+    }
+
+    internal async Task VerifyDesktopPrivilege(IDesktopPrivilegeAdapter adapter, string capability, CancellationToken ct)
+    {
+        var health = await VerifyHealth(ct);
+        if (!Endpoint.IsLoopback || DiscoveryInstanceId is not { } instance || MonitorInstanceId(health) != instance ||
+            !Guid.TryParse(adapter.Instance, out var adapterInstance) || adapterInstance != instance)
+            throw new DaemonInstanceChangedException();
+        if (capability == DesktopPrivilege.Prompts ? !DesktopPrivilege.SupportsReview(Supports) : !Supports(capability))
+            throw new InvalidOperationException("当前 daemon 未声明所需的托管认证能力。");
+        ct.ThrowIfCancellationRequested();
+    }
+
     internal Task DeleteHost(string host, CancellationToken ct) =>
         Manage<JsonElement>(HttpMethod.Delete, $"hosts/{Segment(host)}", null, ct);
     internal Task<HostEntry[]> ImportHosts(string? path, CancellationToken ct) =>

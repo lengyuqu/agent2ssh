@@ -88,6 +88,100 @@ public sealed partial class MainWindow
         });
     }
 
+    private async Task ShowPrivilegePrompt(ReviewConnection connection, DesktopAuthentication prompt)
+    {
+        if (editDialogOpen || !CanUsePrivilege(connection) ||
+            connection.PrivilegeSnapshot?.Contains(prompt, DateTimeOffset.UtcNow) != true) return;
+        var session = connection.PrivilegeSession!;
+        if (!session.Attempts.CanAnswer(prompt.Prompt.Binding)) return;
+
+        var input = SecretField("PrivilegeAnswer", prompt.Prompt.Challenge == DesktopChallengeV1.OneTimeCode ? "验证码" : "密码");
+        input.PasswordRevealMode = PasswordRevealMode.Hidden;
+        var status = Label(PrivilegeDeadline(prompt));
+        var fields = Form(PrivilegeSummary(prompt.Prompt.Plan), status, input);
+        var save = new CheckBox { IsChecked = false };
+        if (prompt.SaveLabel is { } label)
+        {
+            save.Content = Label(label);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(save, "PrivilegeSaveAnswer");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(save, label);
+            fields.Children.Add(save);
+        }
+
+        using var live = CancellationTokenSource.CreateLinkedTokenSource(connection.Token);
+        void ClearInput() { input.Password = ""; save.IsChecked = false; }
+        void Refresh()
+        {
+            status.Text = PrivilegeDeadline(prompt);
+            if (!live.IsCancellationRequested && session.Attempts.CanAnswer(prompt.Prompt.Binding) &&
+                (!CanUsePrivilege(connection) || connection.PrivilegeSnapshot?.Contains(prompt, DateTimeOffset.UtcNow) != true))
+            {
+                ClearInput();
+                live.Cancel();
+                if (IsCurrentReview(connection)) ShowPrivilegeStatus("原验证已过期、已处理或绑定已变化。请核对原任务。");
+            }
+        }
+        refreshPrivilegeDialog = Refresh;
+        try
+        {
+            await EditDialog(PrivilegeChallengeTitle(prompt), "验证并继续", fields, async () =>
+            {
+                if (!CanUsePrivilege(connection)) throw new InvalidOperationException("无法核对原验证请求。");
+                string answer = ReadPassword(input);
+                var target = save.IsChecked == true ? prompt.AllowedSave : null;
+                ClearInput();
+                try
+                {
+                    var receipt = await session.Answer(prompt, answer, target, DaemonClient.DialogCancellation.Value);
+                    TrackPrivilegeFeedback(connection, prompt.Task.TaskId, receipt switch
+                        {
+                            DesktopPromptReceiptV1.Received => "应答已收到。验证和保存结果请查看原任务。",
+                            DesktopPromptReceiptV1.AlreadyHandled => "该应答已处理。请查看原任务。",
+                            DesktopPromptReceiptV1.Expired => "验证已过期。请查看原任务。",
+                            _ => "原验证绑定已变化。请查看原任务。"
+                        });
+                }
+                catch (Exception)
+                {
+                    TrackPrivilegeFeedback(connection, prompt.Task.TaskId, "应答回执待确认。正在查询原待办与任务。");
+                }
+                finally
+                {
+                    if (IsCurrentReview(connection)) _ = ReadDesktopPrivilege(connection);
+                }
+            }, live.Token, target: prompt.Task.TaskId, initialFocus: input, onInvalidated: ClearInput);
+        }
+        finally
+        {
+            refreshPrivilegeDialog = null;
+            ClearInput();
+        }
+    }
+
+    private async Task CancelPrivilegeTask(ReviewConnection connection, DesktopAuthentication prompt)
+    {
+        if (!CanUsePrivilege(connection)) return;
+        await ConfirmManagement("取消此托管任务？", "取消任务",
+            $"任务 {prompt.Task.TaskId} · {prompt.Prompt.Plan.IdentityLabel}", async () =>
+            {
+                if (!CanUsePrivilege(connection)) throw new InvalidOperationException("无法核对原验证请求。");
+                try
+                {
+                    bool submitted = await connection.PrivilegeSession!.Cancel(prompt, DaemonClient.DialogCancellation.Value);
+                    TrackPrivilegeFeedback(connection, prompt.Task.TaskId,
+                        submitted ? "已提交取消。正在查询原任务。" : "原验证已变化或已处理。请查看原任务。");
+                }
+                catch (Exception)
+                {
+                    TrackPrivilegeFeedback(connection, prompt.Task.TaskId, "取消回执待确认。正在查询原任务。");
+                }
+                finally
+                {
+                    if (IsCurrentReview(connection)) _ = ReadDesktopPrivilege(connection);
+                }
+            }, connection.Token, target: prompt.Task.TaskId);
+    }
+
     internal async void RememberPassphrase(object sender, RoutedEventArgs e)
     {
         if (PassphraseHost.SelectedItem is not string host) return;

@@ -139,6 +139,7 @@ public sealed partial class MainWindow
         var arrivals = connection.Arrivals.Observe(approvals, DateTimeOffset.UtcNow);
         if (arrivals.Length == 0 || !IsCurrentReview(connection) || (active && ReviewSidebar.Visibility == Visibility.Visible)) return;
         var latest = arrivals[^1];
+        privilegeAttention = null;
         attentionLocation = (connection, latest.Id);
         RaiseAttention(arrivals.Length == 1 ? "有新审批请求" : $"有 {arrivals.Length} 项新审批请求",
             "打开审批侧栏查看请求");
@@ -172,6 +173,17 @@ public sealed partial class MainWindow
 
     internal void HandleNotificationInvocation(AppNotificationActivatedEventArgs args)
     {
+        if (args.Arguments.TryGetValue("privilege_instance", out var privilegeInstance) &&
+            args.Arguments.TryGetValue("privilege_task", out var privilegeTask))
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (closed || !SystemApprovalNotifications.IsOn) return;
+                Activate();
+                RequestPrivilegeLocation(privilegeInstance, privilegeTask);
+            });
+            return;
+        }
         if (args.Arguments.TryGetValue("registered", out var registered))
         {
             DispatcherQueue.TryEnqueue(() => ActivateRegisteredNotification(registered));
@@ -250,6 +262,7 @@ public sealed partial class MainWindow
     private void ResetAttention()
     {
         attentionLocation = null;
+        privilegeAttention = null;
         if (AttentionBar == null) return;
         AttentionBar.Visibility = Visibility.Collapsed;
         FootStatus.Visibility = TerminalContentVisible ? Visibility.Visible : Visibility.Collapsed;
@@ -285,16 +298,20 @@ public sealed partial class MainWindow
     private void OpenAttention(object sender, RoutedEventArgs e)
     {
         var target = attentionLocation;
+        var privilege = privilegeAttention;
         ResetAttention();
-        if (target is { } route && IsCurrentReview(route.Connection)) RequestApprovalLocation(route.Id);
+        if (privilege is { } original) RequestPrivilegeLocation(original.Instance, original.Task);
+        else if (target is { } route && IsCurrentReview(route.Connection)) RequestApprovalLocation(route.Id);
         else ShowApprovals(sender, e);
     }
 
     private void OpenAttentionActivity(object sender, RoutedEventArgs e)
     {
         var target = attentionLocation;
+        var privilege = privilegeAttention;
         ResetAttention();
-        if (target is { } route && IsCurrentReview(route.Connection)) ShowApprovalEvents(route.Connection, route.Id);
+        if (privilege is { } original) RequestPrivilegeLocation(original.Instance, original.Task);
+        else if (target is { } route && IsCurrentReview(route.Connection)) ShowApprovalEvents(route.Connection, route.Id);
         else
         {
             ShowActivity(sender, e);

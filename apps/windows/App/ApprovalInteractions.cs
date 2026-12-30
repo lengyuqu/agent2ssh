@@ -172,7 +172,7 @@ public sealed partial class MainWindow
 
     private async Task ReviewApprovalFromKeyboard(Approval request, bool? approve)
     {
-        if (!ApprovalActionsAvailable ||
+        if (review?.PrivilegeApprovalIds.Contains(request.Id) == true || !ApprovalActionsAvailable ||
             review is not { SnapshotError: null, Snapshot: { } snapshot } connection ||
             !ApprovalInteraction.Matches(snapshot, request, snapshot.ApprovalInstance, DateTimeOffset.UtcNow)) return;
         Guid? instance = snapshot.ApprovalInstance;
@@ -215,7 +215,7 @@ public sealed partial class MainWindow
                 using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct, connection.Token);
                 budget.CancelAfter(TimeSpan.FromSeconds(10));
                 var fresh = await connection.Client.Review(budget.Token, instance);
-                if (Unavailable() || !IsCurrentReview(connection) ||
+                if (Unavailable() || !IsCurrentReview(connection) || connection.PrivilegeApprovalIds.Contains(request.Id) ||
                     !ApprovalInteraction.Matches(fresh, request, instance, DateTimeOffset.UtcNow))
                     throw new InvalidOperationException("审批内容、状态、实例或有效期已变化。");
                 if (decision && fresh.Gate.Paused) throw new InvalidOperationException("执行已暂停。");
