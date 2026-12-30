@@ -1,4 +1,4 @@
-//! Shared CLI/MCP transport for the daemon-owned managed SSH task.
+//! Shared CLI/MCP transport for daemon-owned SSH tasks and managed submission.
 use agent2ssh::privilege_contract::{
     require_method_support, OutputModeV1, PrivilegeErrorCodeV1 as Code, PrivilegeMethodV1,
     PrivilegeTaskViewV1, PrivilegedTaskRequestV1, TaskPhaseV1, TaskStatusV1, PRIVILEGED_TASK_PATH,
@@ -130,6 +130,28 @@ impl TaskError {
         error.details.extend(error_details(body));
         error
     }
+
+    fn from_task_http(status: StatusCode, body: &Value) -> Self {
+        // Task-ID operations also serve ordinary tasks. Preserve the daemon's
+        // lifecycle reason without treating it as proof of a remote outcome.
+        let (code, message) = match (status, body["code"].as_str()) {
+            (StatusCode::NOT_FOUND, Some("task_daemon_restarted")) => (
+                "task_daemon_restarted",
+                "The task belongs to another daemon instance.",
+            ),
+            (StatusCode::NOT_FOUND, Some("task_expired_or_unknown")) => (
+                "task_expired_or_unknown",
+                "The task is expired, unknown or unavailable to this token.",
+            ),
+            _ => return Self::from_http(status, body),
+        };
+        Self {
+            code,
+            message,
+            hint: "The remote outcome may be unknown. Inspect the target and audit before retrying. Do not resubmit automatically.",
+            ..Self::unknown()
+        }
+    }
 }
 
 pub(crate) fn valid_request_id(id: &str) -> bool {
@@ -248,7 +270,7 @@ impl TaskClient {
                 }
             });
         let value = match response {
-            Ok(response) => Self::read(response).await,
+            Ok(response) => Self::read(response, TaskError::from_http).await,
             Err(error) => Err(error),
         }
         .map_err(|error| error.with_id("request_id", &body.request_id))?;
@@ -262,7 +284,10 @@ impl TaskClient {
         }
     }
 
-    async fn read(response: reqwest::Response) -> Result<Value, TaskError> {
+    async fn read(
+        response: reqwest::Response,
+        decode_error: fn(StatusCode, &Value) -> TaskError,
+    ) -> Result<Value, TaskError> {
         let status = response.status();
         let body = response
             .json::<Value>()
@@ -271,7 +296,7 @@ impl TaskClient {
         if status.is_success() {
             Ok(body)
         } else {
-            Err(TaskError::from_http(status, &body))
+            Err(decode_error(status, &body))
         }
     }
 
@@ -280,7 +305,11 @@ impl TaskClient {
         let id = task.view.task_id.clone();
         let request_id = task.view.request_id.clone();
         loop {
-            let result = tokio::time::timeout_at(deadline, self.task(&id, TaskRead::Result)).await;
+            let result = tokio::time::timeout_at(
+                deadline,
+                self.task_response(&id, TaskRead::Result, TaskError::from_http),
+            )
+            .await;
             let value = match result {
                 Ok(value) => value.map_err(|error| error.with_id("request_id", &request_id))?,
                 Err(_) => return Ok(task),
@@ -304,6 +333,16 @@ impl TaskClient {
     }
 
     pub async fn task(&self, id: &str, read: TaskRead) -> Result<Value, TaskError> {
+        self.task_response(id, read, TaskError::from_task_http)
+            .await
+    }
+
+    async fn task_response(
+        &self,
+        id: &str,
+        read: TaskRead,
+        decode_error: fn(StatusCode, &Value) -> TaskError,
+    ) -> Result<Value, TaskError> {
         if id.is_empty() || matches!(id, "." | "..") || id.chars().any(char::is_control) {
             return Err(TaskError::invalid("A valid task ID is required."));
         }
@@ -324,7 +363,7 @@ impl TaskClient {
             }
             .with_id("task_id", id)
         })?;
-        let value = Self::read(response)
+        let value = Self::read(response, decode_error)
             .await
             .map_err(|error| error.with_id("task_id", id))?;
         if value["task_id"].as_str() != Some(id) {
@@ -342,7 +381,7 @@ impl TaskClient {
             .send()
             .await
             .map_err(|_| TaskError::from_code(Code::DaemonUnavailable))?;
-        Self::read(response).await
+        Self::read(response, TaskError::from_http).await
     }
 
     /// Read-only recovery after a lost acknowledgement. The server must

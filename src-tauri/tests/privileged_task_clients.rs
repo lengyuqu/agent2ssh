@@ -735,6 +735,57 @@ async fn lost_acknowledgement_is_recovered_read_only_or_stays_unknown() {
 }
 
 #[tokio::test]
+async fn ordinary_task_reads_preserve_daemon_lifecycle_errors_without_replay() {
+    for code in ["task_daemon_restarted", "task_expired_or_unknown"] {
+        let daemon = MockDaemon::start(move |request| {
+            match (request.method.as_str(), request.path.as_str()) {
+                ("GET", "/tasks/original-task")
+                | ("GET", "/tasks/original-task/result")
+                | ("GET", "/tasks?request_id=original-request") => Reply::Json(
+                    404,
+                    json!({"code":code,"error":PRIVATE_MARKER,"details":{"answer":PRIVATE_MARKER}}),
+                ),
+                _ => panic!(
+                    "unexpected task recovery request: {} {}",
+                    request.method, request.path
+                ),
+            }
+        })
+        .await;
+        let clients = Clients::new(&daemon.addr);
+        for (command, tool) in [("status", "ssh_task_status"), ("result", "ssh_task_result")] {
+            let cli = clients
+                .cli(&["task", command, "original-task", "--json"])
+                .await;
+            let details = cli_error(&cli, code);
+            assert_eq!(details["task_id"], "original-task");
+            assert_eq!(details["outcome_unknown"], true);
+            let mcp = clients.mcp(tool, json!({"task_id":"original-task"})).await;
+            let details = mcp_error(&mcp, code);
+            assert_eq!(details["task_id"], "original-task");
+            assert_eq!(details["outcome_unknown"], true);
+        }
+        let cli = clients
+            .cli(&["task", "lookup", "original-request", "--json"])
+            .await;
+        let details = cli_error(&cli, "remote_outcome_unknown");
+        assert_eq!(details["request_id"], "original-request");
+        assert_eq!(details["outcome_unknown"], true);
+        let mcp = clients
+            .mcp("ssh_task_list", json!({"request_id":"original-request"}))
+            .await;
+        let details = mcp_error(&mcp, "remote_outcome_unknown");
+        assert_eq!(details["request_id"], "original-request");
+        assert_eq!(details["outcome_unknown"], true);
+        assert_eq!(daemon.count("GET", "/tasks/original-task"), 2);
+        assert_eq!(daemon.count("GET", "/tasks/original-task/result"), 2);
+        assert_eq!(daemon.count("GET", "/tasks?request_id=original-request"), 2);
+        assert_eq!(daemon.requests.lock().unwrap().len(), 6);
+        clients.check_logs();
+    }
+}
+
+#[tokio::test]
 async fn ordinary_exec_keeps_the_configured_source_label() {
     let daemon = MockDaemon::start(|request| {
         assert_eq!(request.path, "/exec");
