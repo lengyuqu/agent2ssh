@@ -363,6 +363,9 @@ pub(super) fn instructions(profile: &Profile, hidden_tools: usize) -> String {
          - Confirm with the user before passing force=true for a high-risk command. When the \
          Agent2SSH daemon is running, a command covered by an approval policy waits for the user \
          to approve it in the app.\n\
+         - Managed SSH tasks require the local daemon to advertise the selected method. Use an \
+         original request ID, handle approval and verification in the desktop app, and query \
+         that task after a disconnect. Keep secrets and answers out of tool inputs.\n\
          - The daemon automatically reuses SSH connections for commands and SFTP. Use ssh_connect \
          to keep a connection open explicitly, and ssh_disconnect to release it.",
     );

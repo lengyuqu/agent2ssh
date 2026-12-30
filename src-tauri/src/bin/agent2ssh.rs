@@ -60,6 +60,10 @@ use zeroize::Zeroizing;
 
 #[path = "agent2ssh/completion.rs"]
 mod agent2ssh_completion;
+#[path = "agent2ssh/privileged_cli.rs"]
+mod privileged_cli;
+#[path = "agent2ssh/privileged_task_client.rs"]
+mod privileged_task_client;
 
 use agent2ssh_completion::{
     daemon_candidates, forward_candidates, host_candidates, playbook_candidates, session_candidates,
@@ -96,12 +100,15 @@ enum Commands {
     },
     /// Run one non-interactive command on an SSH host
     ///
-    /// Exit status: without --json it is the remote command's own exit status,
+    /// For ordinary exec, without --json the process uses the remote command's exit status,
     /// so 1 may mean either; with --json it is 0 whenever the command ran (read
     /// `exit_code` in the output). Agent2SSH's own failures — unknown host,
     /// blocked command, connection or timeout — exit 1, and under --json also
     /// print {"ok": false, "error": {"code", "message"}} on stdout. Usage errors
-    /// exit 2.
+    /// exit 2. Managed execution uses --privileged with --request-id. When
+    /// it is still active after the short wait, query the returned task ID.
+    /// Managed JSON places the business exit code in result.exit_code.
+    /// Approval and verification take place in the desktop app.
     Exec {
         #[arg(add = ArgValueCandidates::new(host_candidates))]
         host: String,
@@ -136,6 +143,13 @@ enum Commands {
         /// Optional change/ticket ID for this operation (audit trail)
         #[arg(long)]
         change_id: Option<String>,
+        #[command(flatten)]
+        managed: privileged_cli::ManagedExecArgs,
+    },
+    /// Inspect, recover or stop a managed SSH task on the local daemon
+    Task {
+        #[command(subcommand)]
+        command: privileged_cli::ManagedTaskCommands,
     },
     /// Run the same command on multiple hosts concurrently
     ExecMulti {
@@ -2197,7 +2211,18 @@ fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("Error: {error:?}");
+            if let Some(managed) = error.downcast_ref::<privileged_task_client::TaskError>() {
+                eprintln!("Error: {managed}");
+                for key in ["task_id", "request_id"] {
+                    if let Some(value) =
+                        managed.details.get(key).and_then(serde_json::Value::as_str)
+                    {
+                        eprintln!("{key}={value}");
+                    }
+                }
+            } else {
+                eprintln!("Error: {error:?}");
+            }
             if let Some(suggestions) = cli_host_suggestions(&error) {
                 let lookup = if error.is::<agent2ssh::host_suggestions::RemoteUnknownHost>() {
                     "agent2ssh --daemon <alias> host list"
@@ -2259,7 +2284,9 @@ fn cli_host_suggestions(
 fn failure_json(error: &anyhow::Error) -> String {
     let message = format!("{error:#}");
     let mut detail = serde_json::json!({"code":agent2ssh::error_codes::code_for_message(&message),"message":message});
-    if let Some(failure) = error.downcast_ref::<agent2ssh::ExecFailure>() {
+    if let Some(failure) = error.downcast_ref::<privileged_task_client::TaskError>() {
+        detail = serde_json::json!({"code":failure.code,"message":failure.message,"hint":failure.hint,"details":failure.details});
+    } else if let Some(failure) = error.downcast_ref::<agent2ssh::ExecFailure>() {
         detail["code"] = serde_json::json!(failure.code());
         detail["details"] = serde_json::to_value(failure).unwrap_or_default();
     } else if let Some(failure) = error.downcast_ref::<agent2ssh::SftpOperationError>() {
@@ -2529,6 +2556,35 @@ async fn async_main() -> Result<()> {
         return Ok(());
     }
 
+    // The managed task client only uses the configured daemon.
+    match &cli.command {
+        Commands::Exec {
+            host,
+            command,
+            json,
+            timeout_secs,
+            reason,
+            change_id,
+            managed,
+            ..
+        } if managed.privileged => {
+            let request = agent2ssh::privilege_contract::PrivilegedTaskRequestV1 {
+                host: host.clone(),
+                command: command.clone(),
+                request_id: String::new(),
+                method: Default::default(),
+                timeout_secs: *timeout_secs,
+                required_output_mode: None,
+                reason: reason.clone(),
+                change_id: change_id.clone(),
+                side_effect: None,
+            };
+            return managed.run(cli.daemon.as_deref(), request, *json).await;
+        }
+        Commands::Task { command } => return command.run(cli.daemon.as_deref()).await,
+        _ => {}
+    }
+
     // K1: best-effort one-shot migration of any legacy plaintext passwords into
     // the app-managed encrypted store. No-op once clean; never blocks startup
     // on failure.
@@ -2551,6 +2607,7 @@ async fn async_main() -> Result<()> {
     match cli.command {
         Commands::Completions { .. }
         | Commands::AuditMaintenance { .. }
+        | Commands::Task { .. }
         | Commands::LocalEnvironments { .. } => {
             unreachable!("handled before CLI startup")
         }
@@ -2881,6 +2938,7 @@ async fn async_main() -> Result<()> {
             plan,
             reason,
             change_id,
+            managed: _,
         } => {
             // --plan: show execution plan without running
             if plan {

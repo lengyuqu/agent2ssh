@@ -55,6 +55,10 @@ mod agent2ssh_mcp_catalog;
 mod agent2ssh_mcp_output;
 #[path = "agent2ssh_mcp/tools.rs"]
 mod agent2ssh_mcp_tools;
+#[path = "agent2ssh/privileged_task_client.rs"]
+mod privileged_task_client;
+
+use privileged_task_client::{ManagedTask, TaskClient, TaskError, TaskRead};
 
 use agent2ssh_mcp_auth::{
     authorize_local_mcp_exec_request, authorize_local_mcp_exec_targets,
@@ -125,6 +129,15 @@ impl McpError {
     /// server could not dispatch.
     fn is_tool_failure(&self) -> bool {
         self.code == TOOL_FAILURE
+    }
+}
+
+impl From<TaskError> for McpError {
+    fn from(error: TaskError) -> Self {
+        Self::internal(error.message)
+            .with_kind(error.code)
+            .with_hint(error.hint)
+            .with_details(error.details)
     }
 }
 
@@ -1597,6 +1610,44 @@ fn exec_failure(error: anyhow::Error, risk: RiskLevel) -> McpError {
     failure
 }
 
+async fn submit_managed_task(args: &Value, wait: bool) -> std::result::Result<Value, McpError> {
+    let mut body = args.clone();
+    let body = body
+        .as_object_mut()
+        .ok_or_else(|| McpError::invalid_args("arguments must be an object"))?;
+    body.remove("privileged");
+    body.remove("output_format");
+    if body
+        .remove("daemon_alias")
+        .is_some_and(|alias| alias.as_str() != Some("localhost"))
+    {
+        return Err(TaskError::unsupported_local_only().into());
+    }
+    let request: agent2ssh::privilege_contract::PrivilegedTaskRequestV1 =
+        serde_json::from_value(Value::Object(std::mem::take(body)))
+            .map_err(|_| McpError::invalid_args(
+                "Invalid managed task arguments. Supply host, command and request_id; method is sudo or su. Managed tasks accept no force, stdin, credentials or answers."
+            ))?;
+    let task = TaskClient::local()?.submit(&request, wait).await?;
+    if wait {
+        if let Some(error) = task.failure() {
+            return Err(error.into());
+        }
+    }
+    Ok(task.into_payload())
+}
+
+fn project_managed_task(value: Value) -> std::result::Result<Value, McpError> {
+    if ManagedTask::is_managed(&value) {
+        return ManagedTask::parse(&value)
+            .map(ManagedTask::into_payload)
+            .ok_or_else(|| {
+                TaskError::unknown_task(value["task_id"].as_str().unwrap_or_default()).into()
+            });
+    }
+    Ok(value)
+}
+
 async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
     let args = call.args;
     let tool = call.tool;
@@ -1721,57 +1772,91 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 "batch_source requires batch_request_id",
             ));
         }
-        McpTool::SshTaskStart
-        | McpTool::SshTaskPoll
-        | McpTool::SshTaskStatus
-        | McpTool::SshTaskStop
-        | McpTool::SshTaskList
-        | McpTool::SshTaskResult => {
-            if tool == McpTool::SshTaskStart {
-                let capability = tokio::time::timeout(
-                    std::time::Duration::from_secs(10),
-                    daemon_request::<Value>(reqwest::Method::GET, &["health"], None, "/health"),
+        McpTool::SshTaskStart if args["privileged"] == true => {
+            submit_managed_task(&args, false).await?
+        }
+        McpTool::SshTaskStart => {
+            let capability = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                daemon_request::<Value>(reqwest::Method::GET, &["health"], None, "/health"),
+            )
+            .await
+            .map_err(|_| {
+                McpError::internal(
+                    "daemon task capability discovery timed out; no command dispatched",
                 )
-                .await
-                .map_err(|_| {
-                    McpError::internal(
-                        "daemon task capability discovery timed out; no command dispatched",
-                    )
-                })??;
-                match capability {
-                    DaemonAttempt::Handled(health) if health["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap == "exec.tasks")) => {},
-                    _ => return Err(McpError::internal("start requires a running daemon with exec.tasks capability; upgrade/start the daemon").with_kind("daemon_unavailable")),
-                }
+            })??;
+            match capability {
+                DaemonAttempt::Handled(health) if health["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap == "exec.tasks")) => {},
+                _ => return Err(McpError::internal("start requires a running daemon with exec.tasks capability; upgrade/start the daemon").with_kind("daemon_unavailable")),
             }
             let mut body = args.clone();
-            let id = args["task_id"].as_str().unwrap_or_default();
-            let (method, segments, request) = match tool {
-                McpTool::SshTaskStart => {
-                    body["source"] = json!(mcp_source());
-                    (reqwest::Method::POST, vec!["tasks"], Some(&body))
-                }
-                McpTool::SshTaskList => (reqwest::Method::GET, vec!["tasks"], None),
-                McpTool::SshTaskStatus => (reqwest::Method::GET, vec!["tasks", id], None),
-                McpTool::SshTaskPoll => (
-                    reqwest::Method::POST,
-                    vec!["tasks", id, "output"],
-                    Some(&body),
-                ),
-                McpTool::SshTaskStop => (reqwest::Method::POST, vec!["tasks", id, "stop"], None),
-                McpTool::SshTaskResult => (reqwest::Method::GET, vec!["tasks", id, "result"], None),
-                _ => unreachable!(),
-            };
-            // No in-process fallback: task ownership, approval, cancellation,
-            // and output all belong to one daemon instance.
-            match daemon_request::<Value>(method, &segments, request, "/tasks").await? {
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("privileged");
+            }
+            body["source"] = json!(mcp_source());
+            match daemon_request::<Value>(reqwest::Method::POST, &["tasks"], Some(&body), "/tasks")
+                .await?
+            {
                 DaemonAttempt::Handled(value) => value,
                 DaemonAttempt::Fallback => {
                     return Err(McpError::internal(
                         "SSH tasks require a running daemon with exec.tasks capability",
                     )
-                    .with_kind("daemon_unavailable"))
+                    .with_kind("daemon_unavailable"));
                 }
             }
+        }
+        McpTool::SshTaskList if args.get("request_id").is_some() => {
+            let request_id = args["request_id"]
+                .as_str()
+                .ok_or_else(|| McpError::invalid_args("request_id must be a string"))?;
+            TaskClient::lookup(request_id, &mcp_source())
+                .await?
+                .into_payload()
+        }
+        McpTool::SshTaskList => {
+            let mut value = TaskClient::local()?.list(None).await?;
+            if let Some(tasks) = value["tasks"].as_array_mut() {
+                let projected = std::mem::take(tasks)
+                    .into_iter()
+                    .map(project_managed_task)
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                *tasks = projected;
+            }
+            value
+        }
+        McpTool::SshTaskPoll
+        | McpTool::SshTaskStatus
+        | McpTool::SshTaskStop
+        | McpTool::SshTaskResult => {
+            let id = args["task_id"]
+                .as_str()
+                .ok_or_else(|| McpError::invalid_args("task_id must be a string"))?;
+            let read = match tool {
+                McpTool::SshTaskStatus => TaskRead::Status,
+                McpTool::SshTaskResult => TaskRead::Result,
+                McpTool::SshTaskStop => TaskRead::Stop,
+                _ => {
+                    let read_number = |key: &str, default: u64| {
+                        args.get(key).map(|value| value.as_u64().ok_or_else(||
+                            McpError::invalid_args("Task output offsets and max_bytes must be non-negative integers.")))
+                            .unwrap_or(Ok(default))
+                    };
+                    let max_bytes = read_number("max_bytes", 16384)?;
+                    if !(1..=65536).contains(&max_bytes) {
+                        return Err(McpError::invalid_args(
+                            "max_bytes must be 1–65536 per stream",
+                        ));
+                    }
+                    TaskRead::Poll {
+                        stdout_offset: read_number("stdout_offset", 0)?,
+                        stderr_offset: read_number("stderr_offset", 0)?,
+                        max_bytes,
+                    }
+                }
+            };
+            project_managed_task(TaskClient::local()?.task(id, read).await?)?
         }
         McpTool::SshImportConfig => {
             let path = args["path"].as_str();
@@ -1839,6 +1924,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             let timeout_secs = args["timeout_secs"].as_u64();
             serde_json::to_value(ping_hosts_core(hosts, timeout_secs).await)?
         }
+        McpTool::SshExec if args["privileged"] == true => submit_managed_task(&args, true).await?,
         McpTool::SshExec => {
             let host = args["host"]
                 .as_str()
