@@ -2522,6 +2522,14 @@ paths:
                         path: { type: string }
         "400":
           description: Invalid inspection parameters or an unavailable shell or directory.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The selected executable is unavailable or does not match the expected program.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "401":
           description: Missing or invalid bearer token.
           content:
