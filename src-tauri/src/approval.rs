@@ -8,6 +8,8 @@ use uuid::Uuid;
 use crate::store::glob_match;
 use crate::types::RiskLevel;
 
+pub mod managed;
+
 /// Default TTL for approval requests in seconds (5 minutes).
 /// Can be overridden per-request by setting `ttl_secs` on the `ApprovalRequest`
 /// after creation, or by using `approval_request_with_ttl`.
@@ -986,7 +988,7 @@ fn risk_ordinal(level: RiskLevel) -> u8 {
 }
 
 /// An approval policy rule that determines when approval is required.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ApprovalPolicy {
     /// Human-readable name for this policy
     pub name: String,
@@ -1113,6 +1115,20 @@ pub fn load_approval_policies() -> Result<Vec<ApprovalPolicy>> {
     let raw = std::fs::read_to_string(&path)?;
     let file: ApprovalPolicyFile = toml::from_str(&raw)?;
     Ok(file.policies)
+}
+
+/// Managed reviews bind the selected posture and policies from a single
+/// configuration read. Ordinary approval APIs keep their fallback behavior.
+pub(crate) fn load_managed_approval_settings() -> Result<ApprovalPolicyFile> {
+    let mut settings = match std::fs::read_to_string(approval_policies_path()) {
+        Ok(raw) => toml::from_str::<ApprovalPolicyFile>(&raw)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => ApprovalPolicyFile::default(),
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(policies) = crate::policy::policy_approval_policies()? {
+        settings.policies = policies;
+    }
+    Ok(settings)
 }
 
 /// Save approval policies to `~/.agent2ssh/approval_policies.toml`.

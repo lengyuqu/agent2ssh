@@ -14,6 +14,8 @@ use crate::{
     types::{AuditDecision, ExecResult, RiskLevel},
 };
 
+pub mod managed;
+
 #[derive(Debug, Clone)]
 pub struct CommandAuthorizationInput<'a> {
     pub auth_scope: &'a Option<DaemonScope>,
