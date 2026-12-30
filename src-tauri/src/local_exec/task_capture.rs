@@ -231,12 +231,15 @@ impl Streams {
 fn finish(
     completion: std::result::Result<ExitStatus, LocalTaskStop>,
     streams: Streams,
-    process_stopped: bool,
+    group_stopped: bool,
     timeout_secs: u64,
 ) -> Result<CapturedExec> {
     let output_complete = streams.closed == 2 && streams.complete;
+    // A live descendant that escaped the group can still hold a pipe. Lack of
+    // EOF keeps the stop unconfirmed even when the original group is gone.
+    let process_stopped = group_stopped && output_complete;
     let reason = match completion {
-        Ok(status) if process_stopped && output_complete => {
+        Ok(status) if process_stopped => {
             return Ok(CapturedExec {
                 exit_code: status.code(),
                 truncated: streams.stdout.truncated() || streams.stderr.truncated(),
@@ -269,13 +272,20 @@ mod tests {
 
     #[test]
     fn cancellation_without_tree_confirmation_is_an_unknown_outcome() {
-        let error = finish(Err(LocalTaskStop::Cancelled), Streams::new(32), false, 60)
+        for group_stopped in [false, true] {
+            let error = finish(
+                Err(LocalTaskStop::Cancelled),
+                Streams::new(32),
+                group_stopped,
+                60,
+            )
             .err()
             .expect("unconfirmed stop cannot be reported as success");
-        let failure = error.downcast_ref::<LocalTaskInterruption>().unwrap();
-        assert_eq!(failure.reason, LocalTaskStop::Unknown);
-        assert!(failure.dispatched);
-        assert!(!failure.process_stopped);
-        assert!(!failure.output_complete);
+            let failure = error.downcast_ref::<LocalTaskInterruption>().unwrap();
+            assert_eq!(failure.reason, LocalTaskStop::Unknown);
+            assert!(failure.dispatched);
+            assert!(!failure.process_stopped);
+            assert!(!failure.output_complete);
+        }
     }
 }
