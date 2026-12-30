@@ -302,9 +302,12 @@ async fn powershell_reports_last_statement_separately_from_the_current_frame_nat
         exec_with_status(&session, &format!("Set-Location -LiteralPath '{literal}'")).await;
     assert_eq!(result.command_status, Succeeded);
     let result = exec_with_status(&session, "(Get-Location).Path").await;
+    let observed = result.exec.stdout.trim();
+    assert!(observed.contains("会话 目录["), "{observed:?}");
+    // PowerShell expands a Windows short TEMP path such as ADMINI~1.
     assert_eq!(
-        std::path::Path::new(result.exec.stdout.trim()),
-        directory.path()
+        std::path::Path::new(observed).canonicalize().unwrap(),
+        directory.path().canonicalize().unwrap()
     );
     assert_eq!(result.command_status, Succeeded);
     resident_close_core(session.id).await.expect("close");
