@@ -622,10 +622,19 @@ fn spawn_and_warm(
 
     // Warm the shell: the prelude runs inside the very shell that will serve
     // later commands, so `Launch-VsDevShell.ps1` pays its cost exactly once.
-    let warm_command = match &handle.plan.prelude {
-        Some(prelude) => prelude.clone(),
-        None => warmup_command(handle.plan.style).to_string(),
-    };
+    let mut warm_command = String::new();
+    if matches!(handle.plan.style, CommandStyle::PowerShellCommand) {
+        // The capture reader decodes UTF-8; Windows PowerShell can inherit a
+        // legacy console code page even when the submitted script is Unicode.
+        warm_command.push_str("[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n");
+    }
+    warm_command.push_str(
+        handle
+            .plan
+            .prelude
+            .as_deref()
+            .unwrap_or_else(|| warmup_command(handle.plan.style)),
+    );
     let nonce = new_nonce();
     write_frame(
         &handle.stdin,

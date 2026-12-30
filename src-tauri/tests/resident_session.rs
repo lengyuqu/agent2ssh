@@ -283,6 +283,30 @@ async fn powershell_reports_last_statement_separately_from_the_current_frame_nat
     assert_eq!(result.exec.stdout.trim(), expected);
     let result = exec_with_status(&session, "Get-ResidentState; Get-Variable __a2s_status_*").await;
     assert_eq!(result.exec.stdout.trim(), expected);
+
+    let output = exec_with_status(
+        &session,
+        "[Console]::OutputEncoding.WebName; [Console]::OutputEncoding.GetPreamble().Length; Write-Output '中文输出'",
+    )
+    .await;
+    assert_eq!(
+        output.exec.stdout.lines().collect::<Vec<_>>(),
+        ["utf-8", "0", "中文输出"]
+    );
+    let directory = tempfile::Builder::new()
+        .prefix("会话 目录[")
+        .tempdir()
+        .unwrap();
+    let literal = directory.path().to_string_lossy().replace('\'', "''");
+    let result =
+        exec_with_status(&session, &format!("Set-Location -LiteralPath '{literal}'")).await;
+    assert_eq!(result.command_status, Succeeded);
+    let result = exec_with_status(&session, "(Get-Location).Path").await;
+    assert_eq!(
+        std::path::Path::new(result.exec.stdout.trim()),
+        directory.path()
+    );
+    assert_eq!(result.command_status, Succeeded);
     resident_close_core(session.id).await.expect("close");
 }
 
