@@ -50,6 +50,7 @@ pub(crate) struct Coordinator<D> {
 pub(crate) trait Driver: Send + Sync + 'static {
     type Reviews: ReviewLease;
     type Session: Session;
+    type PreparedCredential: Send;
 
     fn resolve(&self, host: &str) -> impl Future<Output = Result<ManagedContext, Code>> + Send;
 
@@ -68,13 +69,20 @@ pub(crate) trait Driver: Send + Sync + 'static {
         method: PrivilegeMethodV1,
     ) -> impl Future<Output = Result<Self::Session, Code>> + Send;
 
-    /// AUTH-12B is owned by the trusted adapter. A request supplies the
-    /// already-authorized operation, the current binding and the verified
-    /// challenge for this channel. Only a protected receiver may consume it.
-    /// The synchronous consume and persist callbacks serialize with stop.
-    /// They must be bounded and must not acquire a lock on this task.
+    /// Build AUTH-12B's owned task context from the authorized operation and
+    /// verified challenge. This stage has no receiver, creates no use action
+    /// and does not access the credential value.
+    fn prepare_saved(
+        &self,
+        binding: &CredentialBinding<'_>,
+    ) -> impl Future<Output = Result<Self::PreparedCredential, Code>> + Send;
+
+    /// Spend the prepared context against the refreshed binding. Only a
+    /// protected receiver may consume it. This and persist serialize with stop
+    /// and must be bounded without reentering this task's lock.
     fn use_saved(
         &self,
+        prepared: Self::PreparedCredential,
         binding: CredentialBinding<'_>,
         receiver: TaskReceiver<'_, Self::Session>,
     ) -> SavedUse;
@@ -146,6 +154,7 @@ pub(crate) enum VerificationResult {
     Interrupted,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Delivery {
     Sent,
     NotSent,
@@ -154,13 +163,14 @@ pub(crate) enum Delivery {
 
 pub(crate) struct TaskReceiver<'a, S> {
     session: &'a mut S,
-    used: &'a mut bool,
+    receipt: &'a mut Option<Delivery>,
 }
 
 impl<S: Session> TaskReceiver<'_, S> {
     pub(crate) fn deliver(self, value: &str) -> Delivery {
-        *self.used = true;
-        self.session.receive(value)
+        let receipt = self.session.receive(value);
+        *self.receipt = Some(receipt);
+        receipt
     }
 }
 
@@ -458,37 +468,41 @@ async fn verify_challenge<D: Driver>(
     let manual = if challenge.kind == ChallengeKindV1::OneTimeCode {
         Some(ManualInput::ThisTimeOnly)
     } else {
-        let (result, used) = task.update(|_, _| {
+        let binding = CredentialBinding {
+            principal: &task.auth.principal,
+            authorization: operation,
+            current: &current,
+            channel_id,
+            challenge: &challenge,
+            expires_at: deadline,
+        };
+        check_deadline(deadline)?;
+        let prepared = tokio::time::timeout_at(deadline.into(), driver.prepare_saved(&binding))
+            .await
+            .map_err(|_| Code::AuthExpired)??;
+
+        let live = driver.resolve(&plan.host).await?;
+        operation.recheck(&live).await.map_err(failure)?;
+        let (result, receipt) = task.update(|_, _| {
             check_deadline(deadline)?;
-            let mut used = false;
+            if session.channel_id() != channel_id {
+                return Err(Code::PlanChanged);
+            }
+            let mut receipt = None;
             let result = driver.use_saved(
+                prepared,
                 CredentialBinding {
-                    principal: &task.auth.principal,
-                    authorization: operation,
-                    current: &current,
-                    channel_id,
-                    challenge: &challenge,
-                    expires_at: deadline,
+                    current: &live,
+                    ..binding
                 },
                 TaskReceiver {
                     session,
-                    used: &mut used,
+                    receipt: &mut receipt,
                 },
             );
-            Ok((result, used))
+            Ok((result, receipt))
         })?;
-        match (result, used) {
-            (SavedUse::Missing, false) => Some(ManualInput::WithOptionalSave),
-            (SavedUse::Unavailable, false) => Some(ManualInput::ThisTimeOnly),
-            (SavedUse::Delivery(Delivery::NotSent), _) => {
-                return Err(Code::AuthenticationFailed.into());
-            }
-            (SavedUse::Stale, false) => return Err(Code::PlanChanged.into()),
-            (SavedUse::Expired, false) => return Err(Code::AuthExpired.into()),
-            (SavedUse::Cancelled, false) => return Err(Code::OperationCancelled.into()),
-            (SavedUse::Delivery(Delivery::Sent), true) => None,
-            _ => return Err(WorkResult::AuthenticationInterrupted),
-        }
+        saved_outcome(result, receipt)?
     };
 
     let answer = if let Some(manual) = manual {
@@ -578,6 +592,24 @@ async fn verify_challenge<D: Driver>(
             }
             Err(WorkResult::AuthenticationInterrupted)
         }
+    }
+}
+
+fn saved_outcome(
+    result: SavedUse,
+    receipt: Option<Delivery>,
+) -> Result<Option<ManualInput>, WorkResult> {
+    match (result, receipt) {
+        (SavedUse::Missing, None) => Ok(Some(ManualInput::WithOptionalSave)),
+        (SavedUse::Unavailable, None) => Ok(Some(ManualInput::ThisTimeOnly)),
+        (SavedUse::Delivery(Delivery::NotSent), None | Some(Delivery::NotSent)) => {
+            Err(Code::AuthenticationFailed.into())
+        }
+        (SavedUse::Stale, None) => Err(Code::PlanChanged.into()),
+        (SavedUse::Expired, None) => Err(Code::AuthExpired.into()),
+        (SavedUse::Cancelled, None) => Err(Code::OperationCancelled.into()),
+        (SavedUse::Delivery(Delivery::Sent), Some(Delivery::Sent)) => Ok(None),
+        _ => Err(WorkResult::AuthenticationInterrupted),
     }
 }
 

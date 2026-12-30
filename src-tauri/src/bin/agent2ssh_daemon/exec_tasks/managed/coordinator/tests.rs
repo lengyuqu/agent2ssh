@@ -14,8 +14,14 @@ use agent2ssh::{
     types::RiskLevel,
 };
 use serde_json::json;
-use std::{future::pending, sync::Mutex};
-use tokio::sync::mpsc;
+use std::{
+    future::pending,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+};
+use tokio::sync::{mpsc, Notify};
 use zeroize::Zeroizing;
 
 #[path = "wire.rs"]
@@ -50,6 +56,7 @@ struct Scenario {
     misreports_missing: bool,
     change_before_release: bool,
     save_fails: bool,
+    delay_preparation: bool,
 }
 
 impl Default for Scenario {
@@ -67,6 +74,7 @@ impl Default for Scenario {
             misreports_missing: false,
             change_before_release: false,
             save_fails: false,
+            delay_preparation: false,
         }
     }
 }
@@ -78,6 +86,7 @@ struct Counts {
     opened: usize,
     channels_released: usize,
     auth_attempts: Vec<PrivilegeMethodV1>,
+    preparations: usize,
     stored_lookups: Vec<(PrivilegeMethodV1, String)>,
     sent: usize,
     saved: Vec<SaveTargetV1>,
@@ -91,6 +100,8 @@ struct Fixtures {
     context: Mutex<ManagedContext>,
     scenario: Scenario,
     review: mpsc::UnboundedSender<ReviewCard>,
+    finish_preparation: Notify,
+    replaced_channel: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -135,6 +146,7 @@ impl Drop for FakeSession {
 impl Driver for FakeDriver {
     type Reviews = FakeReview;
     type Session = FakeSession;
+    type PreparedCredential = Uuid;
 
     async fn resolve(&self, host: &str) -> Result<ManagedContext, Code> {
         assert_eq!(host, HOST);
@@ -178,8 +190,17 @@ impl Driver for FakeDriver {
         })
     }
 
+    async fn prepare_saved(&self, binding: &CredentialBinding<'_>) -> Result<Uuid, Code> {
+        self.0.seen.lock().unwrap().preparations += 1;
+        if self.0.scenario.delay_preparation {
+            self.0.finish_preparation.notified().await;
+        }
+        Ok(binding.channel_id)
+    }
+
     fn use_saved(
         &self,
+        prepared: Self::PreparedCredential,
         binding: CredentialBinding<'_>,
         receiver: TaskReceiver<'_, Self::Session>,
     ) -> SavedUse {
@@ -197,6 +218,7 @@ impl Driver for FakeDriver {
         assert_eq!(binding.current.host, operation.plan.host);
         assert_eq!(binding.current.login_account, SSH_LOGIN);
         assert_eq!(binding.current.credential_revision, "credential-a");
+        assert_eq!(prepared, binding.channel_id);
         assert_eq!(binding.channel_id, receiver.session.channel);
         assert_eq!(binding.challenge.kind, ChallengeKindV1::AccountPassword);
         assert!(binding.expires_at <= binding.challenge.expires_at);
@@ -262,7 +284,11 @@ impl Driver for FakeDriver {
 
 impl Session for FakeSession {
     fn channel_id(&self) -> Uuid {
-        self.channel
+        if self.fixtures.replaced_channel.load(Ordering::Relaxed) {
+            Uuid::nil()
+        } else {
+            self.channel
+        }
     }
 
     fn output_mode(&self) -> OutputModeV1 {
@@ -400,6 +426,8 @@ impl Rig {
             seen: Default::default(),
             scenario,
             review,
+            finish_preparation: Notify::new(),
+            replaced_channel: AtomicBool::new(false),
         });
         Self {
             state: AppState {
@@ -1148,10 +1176,78 @@ async fn isolated_coordinator_matrix() {
     denied_rewritten_and_revoked().await;
     prompt_failure_cancellation_and_plan_changes().await;
     unknown_and_no_repeat().await;
+    asynchronous_preparation().await;
     if let (Some(cli), Some(mcp)) = (
         std::env::var_os("AGENT2SSH_AUTH12A_CLI_BIN"),
         std::env::var_os("AGENT2SSH_AUTH12A_MCP_BIN"),
     ) {
         wire::actual_clients(std::path::Path::new(&cli), std::path::Path::new(&mcp)).await;
     }
+}
+
+async fn asynchronous_preparation() {
+    for (id, expected) in [
+        ("prepare-cancel", "operation_cancelled"),
+        ("prepare-route", "plan_changed"),
+        ("prepare-credential", "plan_changed"),
+        ("prepare-channel", "plan_changed"),
+        ("prepare-expired", "auth_expired"),
+    ] {
+        let rig = Rig::new(
+            ApprovalPosture::Full,
+            Scenario {
+                delay_preparation: true,
+                expires_in: if id == "prepare-expired" {
+                    Duration::from_secs(1)
+                } else {
+                    Duration::from_secs(10)
+                },
+                ..Default::default()
+            },
+        );
+        let (task, _) = rig.submit(id, PrivilegeMethodV1::Su).await;
+        until(|| (rig.counts().preparations == 1).then_some(())).await;
+        match id {
+            "prepare-cancel" => task.stop().await,
+            "prepare-route" => {
+                rig.change_context(|context| context.route_revision = "route-b".into())
+            }
+            "prepare-credential" => {
+                rig.change_context(|context| context.credential_revision = "credential-b".into());
+            }
+            "prepare-channel" => rig.fixtures.replaced_channel.store(true, Ordering::Relaxed),
+            _ => {}
+        }
+        if matches!(
+            id,
+            "prepare-route" | "prepare-credential" | "prepare-channel"
+        ) {
+            rig.fixtures.finish_preparation.notify_one();
+        }
+        assert_failed(&terminal(&task).await, expected, "no");
+        assert!(rig.desktop.pending_snapshot().is_empty());
+        let counts = rig.counts();
+        assert!(counts.stored_lookups.is_empty());
+        assert_eq!(counts.sent, 0);
+        assert!(counts.launches.is_empty());
+        assert_eq!(counts.channels_released, 1);
+    }
+}
+
+#[test]
+fn saved_outcome_keeps_ambiguous_delivery() {
+    assert!(matches!(
+        saved_outcome(
+            SavedUse::Delivery(Delivery::NotSent),
+            Some(Delivery::Unknown)
+        ),
+        Err(WorkResult::AuthenticationInterrupted)
+    ));
+    assert!(matches!(
+        saved_outcome(
+            SavedUse::Delivery(Delivery::NotSent),
+            Some(Delivery::NotSent)
+        ),
+        Err(WorkResult::Failed(Code::AuthenticationFailed))
+    ));
 }
