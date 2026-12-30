@@ -13028,7 +13028,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
     post:
       summary: Start a verified resumable managed transfer
-      description: Returns immediately after authorization and reservation. Durable receipts retain 24 hours of dispatch evidence. A matching sidecar allows explicit retry of an interrupted ID; completed IDs cannot republish. With sftp.managed_exchange, exchange stages a verified source file privately and publishes it to an authorized SSH destination. With sftp.managed_exchange_same_host the same alias may be used for two different paths. Progress reports phase downloading or uploading. Explicit resume is available while the daemon retains the exchange staging; an unavailable or ambiguous previous exchange is never replayed.
+      description: Returns immediately after authorization and reservation. Durable receipts retain 24 hours of dispatch evidence. A matching sidecar allows explicit retry of an interrupted ID; completed IDs cannot republish. With sftp.managed_exchange, exchange stages a verified source file privately and publishes it to an authorized SSH destination. With sftp.managed_exchange_same_host the same alias may be used for two different paths. Exchange progress reports phase downloading or uploading. Explicit resume is available while the daemon retains the exchange staging; an unavailable or ambiguous previous exchange is never replayed.
       requestBody:
         required: true
         content:
@@ -13064,7 +13064,10 @@ paths:
                         modified_unix: { type: number }
                 destination_path: { type: string, description: "Required for exchange; absolute destination file path." }
                 transfer_id: { type: string, format: uuid }
-                replace: { type: boolean }
+                replace:
+                  type: boolean
+                  default: false
+                  description: Plain uploads and downloads create a missing file exclusively. True also allows replacing an existing regular file. Reviewed directory copies and exchanges still require the expected destination.
                 source: { type: string }
       responses:
         "200":
@@ -13116,6 +13119,15 @@ paths:
   /transfers/{id}:
     get:
       summary: Read transfer progress and result
+      description: |
+        Managed uploads and downloads report phase, phase_bytes and phase_total.
+        Phases include preparing, reconnecting, checking_destination, uploading,
+        downloading, closing, verifying (full SFTP readback), verifying_local and
+        publishing. The phase counters restart with each check. phase_total can
+        be null. bytes includes the resume offset and tracks the copy only.
+        Wait for status succeeded before using the destination, even at bytes == total.
+        With intact metadata and an unchanged source and destination, a full
+        staged file can resume verification without copying the content again.
       parameters:
         - name: id
           in: path

@@ -374,12 +374,12 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     }}
                 },
                 {
-                    "name": "ssh_transfer","description":"Start a daemon-managed verified resumable SFTP file upload/download, observe the same task IDs as terminal transfers, pause, resume or list recent results.",
+                    "name": "ssh_transfer","description":"Start, list, pause, resume or inspect verified daemon transfers. Poll status until succeeded. After copying, phase=verifying reports SFTP readback in phase_bytes/phase_total. Resume with the same transfer_id, even after all bytes were staged.",
                     "inputSchema":{"type":"object","required":["action"],"properties":{
                         "action":{"type":"string","enum":["start","list","status","pause","resume"]},
                         "host":{"type":"string"},"operation":{"type":"string","enum":["upload","download"]},
                         "path":{"type":"string","description":"Absolute remote file path"},"local_path":{"type":"string","description":"Absolute local path on daemon machine"},
-                        "transfer_id":{"type":"string","format":"uuid"},"replace":{"type":"boolean"}
+                        "transfer_id":{"type":"string","format":"uuid"},"replace":{"type":"boolean","description":"Create if missing. Set true to also allow replacing an existing regular file."}
                     }}
                 },
                 {
@@ -691,14 +691,14 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_sftp_upload",
-                    "description": "Upload a local file to a remote host via embedded SFTP. With managed=true, omit timeout_secs and poll ssh_transfer with the returned transfer_id.",
+                    "description": "Upload a local file to a remote host via embedded SFTP. For large files or slow links use managed=true, omit timeout_secs and poll ssh_transfer with the returned transfer_id until succeeded.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host", "local_path", "remote_path"],
                         "not": { "required": ["managed", "timeout_secs"], "properties": { "managed": { "const": true } } },
                         "properties": {
                             "managed":{"type":"boolean","description":"Start a verified resumable daemon transfer. Mutually exclusive with timeout_secs when true. Returns transfer_id, not final completion."},
-                            "replace":{"type":"boolean","description":"Managed mode only: replace an existing regular destination explicitly."},
+                            "replace":{"type":"boolean","description":"Managed mode only. Create if missing. Set true to also allow replacing an existing regular file."},
                             "host":        { "type": "string", "description": "Host profile alias." },
                             "local_path":  { "type": "string", "description": "Local file path to upload." },
                             "remote_path": { "type": "string", "description": "Destination path on the remote host." },
@@ -708,14 +708,14 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_sftp_download",
-                    "description": "Download a file from a remote host via embedded SFTP. With managed=true, omit timeout_secs and poll ssh_transfer with the returned transfer_id.",
+                    "description": "Download a file from a remote host via embedded SFTP. For large files or slow links use managed=true, omit timeout_secs and poll ssh_transfer with the returned transfer_id until succeeded.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host", "remote_path", "local_path"],
                         "not": { "required": ["managed", "timeout_secs"], "properties": { "managed": { "const": true } } },
                         "properties": {
                             "managed":{"type":"boolean","description":"Start a verified resumable daemon transfer. Mutually exclusive with timeout_secs when true. Returns transfer_id, not final completion."},
-                            "replace":{"type":"boolean","description":"Managed mode only: replace an existing regular destination explicitly."},
+                            "replace":{"type":"boolean","description":"Managed mode only. Create if missing. Set true to also allow replacing an existing regular file."},
                             "host":        { "type": "string", "description": "Host profile alias." },
                             "remote_path": { "type": "string", "description": "Remote file path to download." },
                             "local_path":  { "type": "string", "description": "Local destination path." },

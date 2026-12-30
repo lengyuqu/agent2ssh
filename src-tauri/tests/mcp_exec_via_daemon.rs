@@ -2625,6 +2625,158 @@ fn batch3_snippet_and_playbook_runtime_output_workflow() {
     assert_eq!(rig.proxy.accepted(), before);
 }
 
+fn wait_managed(rig: &mut Rig, id: &Value, until: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let status = batch3_value(rig.call(
+            2,
+            "ssh_transfer",
+            json!({"action":"status","transfer_id":id}),
+        ));
+        if status["status"] != "running" || until(&status) {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[test]
+fn managed_replace_creates_missing_and_only_overwrites_regular_files() {
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("managed-replace") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("source");
+    std::fs::write(&src, b"new").unwrap();
+    for op in ["upload", "download"] {
+        let dest = dir.path().join(op);
+        let (remote, local) = if op == "upload" {
+            (&dest, &src)
+        } else {
+            (&src, &dest)
+        };
+        let mut run = |replace| {
+            let start = batch3_value(rig.call(
+                1,
+                "ssh_transfer",
+                json!({
+                    "action":"start","operation":op,"host":"fixture","path":remote,
+                    "local_path":local,"replace":replace
+                }),
+            ));
+            wait_managed(&mut rig, &start["transfer_id"], |_| false)
+        };
+        let created = run(true);
+        assert_eq!(created["status"], "succeeded", "{created}");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+        std::fs::write(&dest, b"old").unwrap();
+        assert_eq!(run(false)["status"], "failed");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old");
+        let replaced = run(true);
+        assert_eq!(replaced["status"], "succeeded", "{replaced}");
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+        std::fs::remove_file(&dest).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        assert_eq!(run(true)["status"], "failed");
+        assert!(dest.is_dir());
+    }
+}
+
+#[test]
+fn managed_complete_partial_can_resume_verification_but_cannot_bypass_it() {
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("managed-full-part") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("source");
+    let data = vec![b'a'; 4 * 1024 * 1024 + 37];
+    std::fs::write(&src, &data).unwrap();
+    for scenario in ["resume", "disconnect", "download", "corrupt", "appeared"] {
+        let dest = dir.path().join(scenario);
+        rig.proxy.set_delay_ms(2);
+        let (tool, local, remote) = if scenario == "download" {
+            ("ssh_sftp_download", &dest, &src)
+        } else {
+            ("ssh_sftp_upload", &src, &dest)
+        };
+        let start = batch3_value(rig.call(
+            1,
+            tool,
+            json!({
+                "host":"fixture","local_path":local,"remote_path":remote,"managed":true,"replace":true
+            }),
+        ));
+        let id = &start["transfer_id"];
+        let part = dir
+            .path()
+            .join(format!(".agent2ssh-{}.resume.part", id.as_str().unwrap()));
+        let checking = wait_managed(&mut rig, id, |v| {
+            v["phase"] == "verifying" && v["phase_bytes"].as_u64().unwrap_or(0) > 0
+        });
+        assert_eq!(checking["status"], "running", "{checking}");
+        assert_eq!(checking["bytes"], data.len());
+        assert_eq!(checking["phase_total"], data.len());
+        assert!(checking["sha256"].is_null() && checking["eta_secs"].is_null());
+        assert!(!dest.exists());
+        if scenario == "disconnect" {
+            let count = rig.proxy.accepted();
+            rig.proxy.sever_all();
+            rig.proxy.set_delay_ms(0);
+            let done = wait_managed(&mut rig, id, |_| false);
+            assert_eq!(done["status"], "succeeded", "{done}");
+            assert_eq!(rig.proxy.accepted(), count + 1);
+            assert_eq!(done["resumed_from"], data.len());
+            assert_eq!(done["result"]["bytes"], 0);
+            assert_eq!(std::fs::read(&dest).unwrap(), data);
+            continue;
+        }
+        batch3_value(rig.call(
+            3,
+            "ssh_transfer",
+            json!({"action":"pause","transfer_id":id}),
+        ));
+        let paused = wait_managed(&mut rig, id, |_| false);
+        assert_eq!(paused["status"], "paused", "{paused}");
+        assert_eq!(std::fs::metadata(&part).unwrap().len(), data.len() as u64);
+        match scenario {
+            "corrupt" => std::fs::write(&part, vec![b'x'; data.len()]).unwrap(),
+            "appeared" => std::fs::write(&dest, b"other").unwrap(),
+            _ => {}
+        }
+        rig.proxy.set_delay_ms(0);
+        batch3_value(rig.call(
+            4,
+            "ssh_transfer",
+            json!({"action":"resume","transfer_id":id}),
+        ));
+        let done = wait_managed(&mut rig, id, |_| false);
+        if matches!(scenario, "resume" | "download") {
+            assert_eq!(done["status"], "succeeded", "{done}");
+            assert_eq!(done["resumed_from"], data.len());
+            assert_eq!(done["result"]["bytes"], 0);
+            assert_eq!(std::fs::read(&dest).unwrap(), data);
+            assert!(!part.exists());
+        } else {
+            assert_eq!(done["status"], "failed", "{done}");
+            let error = done["error"].as_str().unwrap();
+            if scenario == "corrupt" {
+                assert!(error.contains("verification failed"), "{error}");
+                assert!(!dest.exists());
+            } else {
+                assert!(error.contains("destination changed"), "{error}");
+                assert_eq!(std::fs::read(&dest).unwrap(), b"other");
+            }
+        }
+    }
+}
+
 #[test]
 fn uploads_resume_after_one_real_channel_loss_without_sending_a_second_tool_call() {
     if !batch3_loopback() {
@@ -2663,7 +2815,8 @@ fn uploads_resume_after_one_real_channel_loss_without_sending_a_second_tool_call
         }
         let count = rig.proxy.accepted();
         rig.proxy.sever_all();
-        rig.proxy.set_delay_ms(0);
+        rig.proxy.set_delay_ms(if managed { 2 } else { 0 });
+        let mut verified = 0;
         let result = if managed {
             loop {
                 let v = batch3_value(rig.call(
@@ -2675,7 +2828,17 @@ fn uploads_resume_after_one_real_channel_loss_without_sending_a_second_tool_call
                     assert_eq!(v["status"], "succeeded", "{v}");
                     assert!(v["resumed_from"].as_u64().unwrap() > 0);
                     assert!(v["sha256"].is_string());
+                    assert!(
+                        verified > 0,
+                        "no verification progress before publication: {v}"
+                    );
                     break v;
+                }
+                if v["phase"] == "verifying" {
+                    assert_eq!(v["bytes"], data.len());
+                    let progress = v["phase_bytes"].as_u64().unwrap();
+                    assert!(progress >= verified && progress <= data.len() as u64);
+                    verified = progress;
                 }
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(50));

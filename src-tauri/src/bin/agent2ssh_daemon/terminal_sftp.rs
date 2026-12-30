@@ -534,6 +534,10 @@ fn validate_entry(path: &str) -> Result<()> {
 #[derive(Default)]
 pub(super) struct Transfer {
     id: Uuid,
+    // Plain daemon-managed files have their own progress and resume contract.
+    // Terminal attachments and two-leg exchanges retain their existing semantics.
+    managed_file: bool,
+    phase: Mutex<FilePhase>,
     pub(super) bytes: AtomicU64,
     pub(super) total: Mutex<Option<u64>>,
     pub(super) cancelled: AtomicBool,
@@ -546,6 +550,38 @@ pub(super) struct Transfer {
     directory_copy: std::sync::OnceLock<directory_copy::DirectoryCopy>,
     published: AtomicBool,
     sha256: Mutex<Option<String>>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FilePhase {
+    name: &'static str,
+    bytes: u64,
+    total: Option<u64>,
+}
+
+impl Transfer {
+    fn set_phase(&self, name: &'static str, total: Option<u64>) {
+        if self.managed_file {
+            *self.phase.lock().unwrap() = FilePhase {
+                name,
+                bytes: 0,
+                total,
+            };
+        }
+    }
+
+    fn can_create(&self, replace: bool) -> bool {
+        !replace || (self.managed_file && self.directory_copy.get().is_none())
+    }
+
+    fn was_cancelled(&self, error: &anyhow::Error) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+            && error.chain().any(|cause| {
+                cause
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|error| error.kind() == io::ErrorKind::Interrupted)
+            })
+    }
 }
 
 pub(super) struct Reservation {
@@ -650,23 +686,37 @@ impl TransferRecord {
         } else {
             0.0
         };
-        let eta = if state.status == TransferStatus::Running && rate > 0.0 {
+        let file_phase = self
+            .transfer
+            .managed_file
+            .then(|| *self.transfer.phase.lock().unwrap());
+        let copying = file_phase.is_none_or(|p| matches!(p.name, "uploading" | "downloading"));
+        let eta = if copying && state.status == TransferStatus::Running && rate > 0.0 {
             total.map(|total| total.saturating_sub(bytes) as f64 / rate)
         } else {
             None
         };
-        let phase = self.exchange_stage.as_ref().map(|stage| {
-            if stage.digest.lock().unwrap().is_some() {
-                "uploading"
-            } else {
-                "downloading"
-            }
-        });
-        json!({"transfer_id":self.transfer.id,"host":self.host,"source":self.source,"phase":phase,
+        let phase = self
+            .exchange_stage
+            .as_ref()
+            .map(|stage| {
+                if stage.digest.lock().unwrap().is_some() {
+                    "uploading"
+                } else {
+                    "downloading"
+                }
+            })
+            .or_else(|| file_phase.map(|p| p.name));
+        let mut snapshot = json!({"transfer_id":self.transfer.id,"host":self.host,"source":self.source,"phase":phase,
             "operation":self.operation,"terminal_id":self.terminal_id,"attempt":self.attempt,
             "status":state.status,"recovered_after_restart":self.restored,"pause_requested":state.status == TransferStatus::Running && self.transfer.cancelled.load(Ordering::Relaxed),
             "bytes":bytes,"total":total,"resumed_from":resumed_from,"bytes_per_second":rate,"eta_secs":eta,
-            "sha256":self.transfer.sha256.lock().unwrap().clone(),"result":state.result,"error":state.error})
+            "sha256":self.transfer.sha256.lock().unwrap().clone(),"result":state.result,"error":state.error});
+        if let Some(progress) = file_phase {
+            snapshot["phase_bytes"] = json!(if copying { bytes } else { progress.bytes });
+            snapshot["phase_total"] = json!(if copying { total } else { progress.total });
+        }
+        snapshot
     }
 
     pub(super) fn finish(&self, result: &Result<Value>) {
@@ -702,16 +752,7 @@ impl TransferRecord {
             {
                 TransferStatus::Unknown
             }
-            Err(error)
-                if self.transfer.cancelled.load(Ordering::Relaxed)
-                    && error.chain().any(|cause| {
-                        cause
-                            .downcast_ref::<io::Error>()
-                            .is_some_and(|error| error.kind() == io::ErrorKind::Interrupted)
-                    }) =>
-            {
-                TransferStatus::Paused
-            }
+            Err(error) if self.transfer.was_cancelled(error) => TransferStatus::Paused,
             Err(_) => TransferStatus::Failed,
         };
         let receipt_state = match state.status {
@@ -1161,8 +1202,10 @@ async fn start_managed_on_route(
         .expect("managed operation is transfer");
     let transfer = Arc::new(Transfer {
         id,
+        managed_file: !operation.is_exchange(),
         ..Default::default()
     });
+    transfer.set_phase("preparing", None);
     if let Some(preview) = body.directory_copy {
         let _ = transfer.directory_copy.set(preview);
     }
@@ -1232,9 +1275,14 @@ async fn start_managed_on_route(
                     // partial and pinned source/destination are revalidated
                     // below, and the entire staged file is verified before rename.
                     let bytes = transfer.bytes.load(Ordering::Relaxed);
-                    attempt().await.with_context(|| format!(
-                        "SFTP channel disconnected at {bytes} reported bytes ({error:#}); managed upload recovery failed"
-                    ))
+                    transfer.set_phase("reconnecting", None);
+                    *transfer.sha256.lock().unwrap() = None;
+                    match attempt().await {
+                        Err(retry) if transfer.was_cancelled(&retry) => Err(retry),
+                        retry => retry.with_context(|| format!(
+                            "SFTP channel disconnected at {bytes} reported bytes ({error:#}); managed upload recovery failed"
+                        )),
+                    }
                 }
                 result => result,
             }
@@ -1563,6 +1611,7 @@ impl<W: Write> Write for ProgressWriter<'_, W> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.transfer.set_phase("closing", None);
         self.writer.flush()
     }
 }
@@ -1854,10 +1903,11 @@ fn remote_destination_version(
     transfer: &Transfer,
 ) -> Result<DestinationVersion> {
     let stat = match sftp.lstat_optional(path)? {
-        None if !replace => return Ok(DestinationVersion::Missing),
+        None if transfer.can_create(replace) => return Ok(DestinationVersion::Missing),
         Some(stat) if replace && kind(&stat) == EntryKind::Regular => stat,
         _ => return Err(Conflict.into()),
     };
+    transfer.set_phase("checking_destination", stat.size);
     let mut file = sftp.open(path)?;
     let digest = digest_reader(&mut file, transfer)?;
     file.close()?;
@@ -1888,13 +1938,14 @@ fn local_destination_version(
     transfer: &Transfer,
 ) -> Result<DestinationVersion> {
     let stat = match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !replace => {
+        Err(error) if error.kind() == io::ErrorKind::NotFound && transfer.can_create(replace) => {
             return Ok(DestinationVersion::Missing)
         }
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         Ok(stat) if replace && stat.is_file() => stat,
         _ => return Err(Conflict.into()),
     };
+    transfer.set_phase("checking_destination", Some(stat.len()));
     let digest = digest_reader(File::open(path)?, transfer)?;
     let current = fs::symlink_metadata(path)?;
     ensure!(
@@ -2073,6 +2124,7 @@ fn validate_resume_meta(
     current_size: u64,
     current_mtime: (u64, u32),
     existing_len: u64,
+    allow_complete: bool,
 ) -> Result<u64> {
     if meta.version != RESUME_META_VERSION {
         return Err(resume_rejected(format!(
@@ -2105,7 +2157,12 @@ fn validate_resume_meta(
             "the source modification time changed since the partial transfer started",
         ));
     }
-    if existing_len >= current_size {
+    // A managed pause or channel loss can land after the last WRITE but
+    // before publication. Only a pinned pair can resume directly into
+    // verification. Legacy terminal sidecars still require a shorter prefix.
+    let complete =
+        allow_complete && meta.destination_version.is_some() && existing_len == current_size;
+    if existing_len >= current_size && !complete {
         return Err(resume_rejected(format!(
             "the partial file is {existing_len} bytes, not smaller than the {current_size}-byte source"
         )));
@@ -2241,15 +2298,24 @@ fn digest_reader(mut reader: impl Read, transfer: &Transfer) -> Result<String> {
             break;
         }
         hash.update(&buffer[..size]);
+        if transfer.managed_file {
+            transfer.phase.lock().unwrap().bytes += size as u64;
+        }
     }
     Ok(hex::encode(hash.finalize()))
 }
 
 fn verify_transfer(sftp: &Sftp, remote: &Path, local: &Path, transfer: &Transfer) -> Result<()> {
-    let mut file = sftp.open(remote)?;
-    let remote_hash = digest_reader(&mut file, transfer)?;
-    file.close()?;
-    let local_hash = digest_reader(File::open(local)?, transfer)?;
+    let total = *transfer.total.lock().unwrap();
+    transfer.set_phase("verifying", total);
+    let mut file = sftp
+        .open(remote)
+        .context("opening remote file for verification")?;
+    let remote_hash =
+        digest_reader(&mut file, transfer).context("verifying remote file over SFTP")?;
+    file.close().context("closing remote verification handle")?;
+    transfer.set_phase("verifying_local", total);
+    let local_hash = digest_reader(File::open(local)?, transfer).context("verifying local file")?;
     if remote_hash != local_hash {
         return Err(resume_rejected(
             "staged content verification failed; formal destination was not published",
@@ -2294,6 +2360,9 @@ fn upload(
             )?;
         }
     }
+    // Permission to replace is not a reason to overwrite a file that
+    // appears later. A missing destination always uses exclusive rename.
+    let replace = matches!(destination_version, DestinationVersion::Existing { .. });
     let destination_metadata = remote_destination_mode(sftp, remote, replace)?;
     let source_meta = fs::symlink_metadata(local)?;
     ensure!(
@@ -2404,7 +2473,13 @@ fn upload(
                 size,
                 source_mtime,
                 existing_len,
+                transfer.managed_file,
             )?;
+            // If this channel drops (including during verification of a
+            // complete partial), recovery must find the same pinned pair.
+            transfer
+                .require_existing_partial
+                .store(true, Ordering::SeqCst);
             ResumeState::Existing { offset }
         }
         (Some(_), None) => {
@@ -2421,75 +2496,79 @@ fn upload(
     let offset = resume_state.offset();
     transfer.resumed_from.store(offset, Ordering::Relaxed);
     transfer.bytes.store(offset, Ordering::Relaxed);
-    input.seek(SeekFrom::Start(offset))?;
+    transfer.set_phase("uploading", Some(size));
+    // A full partial needs no WRITE handle, seek or flush.
+    let copied = if matches!(resume_state, ResumeState::Existing { offset } if offset == size) {
+        0
+    } else {
+        input.seek(SeekFrom::Start(offset))?;
 
-    let mut output = match resume_state {
-        ResumeState::Fresh => {
-            let file = sftp.open_mode(
-                part,
-                OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
-                if replace { 0o600 } else { 0o644 },
-                OpenType::File,
-            )?;
-            let meta = ResumeMeta {
-                version: RESUME_META_VERSION,
-                transfer_id,
-                operation: "upload".into(),
-                host: attachment.profile.name.clone(),
-                source_path,
-                destination_path: remote_path.to_string(),
-                source_size: size,
-                source_mtime_secs: source_mtime.0,
-                source_mtime_nanos: source_mtime.1,
-                destination_version: Some(destination_version.clone()),
-            };
-            if let Err(error) = write_remote_resume_meta(sftp, &meta_name, &meta) {
-                let _ = sftp.unlink(part);
-                return Err(error);
+        let mut output = match resume_state {
+            ResumeState::Fresh => {
+                let file = sftp.open_mode(
+                    part,
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
+                    if replace { 0o600 } else { 0o644 },
+                    OpenType::File,
+                )?;
+                let meta = ResumeMeta {
+                    version: RESUME_META_VERSION,
+                    transfer_id,
+                    operation: "upload".into(),
+                    host: attachment.profile.name.clone(),
+                    source_path,
+                    destination_path: remote_path.to_string(),
+                    source_size: size,
+                    source_mtime_secs: source_mtime.0,
+                    source_mtime_nanos: source_mtime.1,
+                    destination_version: Some(destination_version.clone()),
+                };
+                if let Err(error) = write_remote_resume_meta(sftp, &meta_name, &meta) {
+                    let _ = sftp.unlink(part);
+                    return Err(error);
+                }
+                transfer
+                    .require_existing_partial
+                    .store(true, Ordering::SeqCst);
+                file
             }
-            file
+            ResumeState::Existing { offset } => {
+                let mut file = sftp.open_mode(part, OpenFlags::WRITE, 0o600, OpenType::File)?;
+                file.seek(SeekFrom::Start(offset))?;
+                file
+            }
+        };
+
+        let mut reader = (&mut input).take(size - offset);
+        let copied = copy_cancellable_with_chunk(
+            &mut reader,
+            &mut ProgressWriter {
+                writer: &mut output,
+                transfer,
+            },
+            &transfer.cancelled,
+            chunk,
+        );
+        // A cancelled write may still have data in the SFTP pipeline. Close
+        // before publishing the pause offset, then use the actual staged length.
+        if let Err(error) = copied {
+            let _ = output.close();
+            if let Ok(Some(stat)) = sftp.lstat_optional(part) {
+                if let Some(size) = stat.size {
+                    transfer.bytes.store(size, Ordering::Relaxed);
+                }
+            }
+            return Err(error.into());
         }
-        ResumeState::Existing { offset } => {
-            let mut file = sftp.open_mode(part, OpenFlags::WRITE, 0o600, OpenType::File)?;
-            file.seek(SeekFrom::Start(offset))?;
-            file
-        }
+        output.close().context("closing staged upload")?;
+        copied?
     };
-
-    // A reconnect after staging must find this exact pair. Never restart
-    // from scratch if someone removed the partial or its metadata.
-    transfer
-        .require_existing_partial
-        .store(true, Ordering::SeqCst);
-    let mut reader = (&mut input).take(size - offset);
-    let copied = copy_cancellable_with_chunk(
-        &mut reader,
-        &mut ProgressWriter {
-            writer: &mut output,
-            transfer,
-        },
-        &transfer.cancelled,
-        chunk,
-    );
-    // A cancelled write may still have data in the SFTP pipeline. Close
-    // before publishing the pause offset, then use the actual staged length.
-    if let Err(error) = copied {
-        let _ = output.close();
-        if let Ok(Some(stat)) = sftp.lstat_optional(part) {
-            if let Some(size) = stat.size {
-                transfer.bytes.store(size, Ordering::Relaxed);
-            }
-        }
-        return Err(error.into());
-    }
-    let copied = copied?;
     let after = fs::symlink_metadata(local)?;
     if after.len() != size || local_mtime(&after) != Some(source_mtime) || copied != size - offset {
         return Err(resume_rejected(
             "the upload source changed during the transfer",
         ));
     }
-    output.close()?;
     verify_transfer(sftp, part, local, transfer)?;
     let after_verify = fs::symlink_metadata(local)?;
     if after_verify.len() != size || local_mtime(&after_verify) != Some(source_mtime) {
@@ -2501,6 +2580,7 @@ fn upload(
         &destination_version,
         remote_destination_version(sftp, remote, replace, transfer)?,
     )?;
+    transfer.set_phase("publishing", None);
     if let Some(metadata) = destination_metadata {
         let mut staged = sftp.open_mode(part, OpenFlags::WRITE, 0, OpenType::File)?;
         metadata
@@ -2549,6 +2629,7 @@ fn download(
         condition.remote_source(sftp, remote)?;
     }
     let destination_version = local_destination_version(local, replace, transfer)?;
+    let replace = matches!(destination_version, DestinationVersion::Existing { .. });
     if let Some(condition) = condition.filter(|_| !exchange) {
         condition.destination(&destination_version)?;
     }
@@ -2657,6 +2738,7 @@ fn download(
                 size,
                 source_mtime,
                 stat.len(),
+                transfer.managed_file,
             )?;
             ResumeState::Existing { offset }
         }
@@ -2675,6 +2757,7 @@ fn download(
     transfer.resumed_from.store(offset, Ordering::Relaxed);
     transfer.bytes.store(offset, Ordering::Relaxed);
 
+    transfer.set_phase("downloading", Some(size));
     let mut stage = match resume_state {
         ResumeState::Fresh => {
             let file = create_local_resume_file(&part).map_err(|error| {
@@ -2739,6 +2822,7 @@ fn download(
         &destination_version,
         local_destination_version(local, replace, transfer)?,
     )?;
+    transfer.set_phase("publishing", None);
     let permissions = local_destination_permissions(local, replace)?;
     check_cancelled(transfer)?;
     if let Some(permissions) = permissions {
@@ -2793,6 +2877,32 @@ mod tests {
     }
 
     #[test]
+    fn full_partial_requires_managed_mode_and_pinned_destination() {
+        let mut meta = sample_meta();
+        let validate = |m: &ResumeMeta, length, managed| {
+            validate_resume_meta(
+                m,
+                m.transfer_id,
+                &m.operation,
+                &m.host,
+                &m.source_path,
+                &m.destination_path,
+                m.source_size,
+                (m.source_mtime_secs, m.source_mtime_nanos),
+                length,
+                managed,
+            )
+        };
+        assert!(validate(&meta, 1000, true).is_err());
+        meta.destination_version = Some(DestinationVersion::Missing);
+        assert!(validate(&meta, 1000, false).is_err());
+        assert!(validate(&meta, 1001, true).is_err());
+        assert_eq!(validate(&meta, 1000, true).unwrap(), 1000);
+        meta.source_size = 0;
+        assert_eq!(validate(&meta, 0, true).unwrap(), 0);
+    }
+
+    #[test]
     fn resume_meta_accepts_matching_source_and_partial() {
         let meta = sample_meta();
         let offset = validate_resume_meta(
@@ -2805,6 +2915,7 @@ mod tests {
             1000,
             (1_700_000_000, 123),
             400,
+            false,
         )
         .expect("matching resume state must be accepted");
         assert_eq!(offset, 400);
@@ -2830,6 +2941,7 @@ mod tests {
                     1000,
                     (1_700_000_000, 123),
                     400,
+                    false,
                 ),
             ),
             (
@@ -2844,6 +2956,7 @@ mod tests {
                     1000,
                     (1_700_000_000, 123),
                     400,
+                    false,
                 ),
             ),
             (
@@ -2858,6 +2971,7 @@ mod tests {
                     1000,
                     (1_700_000_000, 123),
                     400,
+                    false,
                 ),
             ),
             (
@@ -2872,6 +2986,7 @@ mod tests {
                     1000,
                     (1_700_000_000, 123),
                     400,
+                    false,
                 ),
             ),
             (
@@ -2886,6 +3001,7 @@ mod tests {
                     1000,
                     (1_700_000_000, 123),
                     400,
+                    false,
                 ),
             ),
             (
@@ -2900,6 +3016,7 @@ mod tests {
                     1000,
                     (1_700_000_000, 123),
                     400,
+                    false,
                 ),
             ),
             (
@@ -2914,6 +3031,7 @@ mod tests {
                     1001,
                     (1_700_000_000, 123),
                     400,
+                    false,
                 ),
             ),
             (
@@ -2928,6 +3046,7 @@ mod tests {
                     1000,
                     (1_700_000_001, 123),
                     400,
+                    false,
                 ),
             ),
             (
@@ -2942,6 +3061,7 @@ mod tests {
                     1000,
                     (1_700_000_000, 123),
                     1000,
+                    false,
                 ),
             ),
             (
@@ -2956,6 +3076,7 @@ mod tests {
                     1000,
                     (1_700_000_000, 123),
                     1200,
+                    false,
                 ),
             ),
         ];
