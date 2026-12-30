@@ -197,6 +197,27 @@ def verify_helpers(helpers):
                 action="clear", expected_revision=state["revision"]))
             assert profile.state("renamed")["su_password"] == "not_configured"
             print("PASS restart, stale instance, rename, clear")
+            su_only = dict(name="su-only", host="other.invalid", user="testuser", group="default")
+            new_host = dict(intent="create", host=su_only)
+            profile.api("PUT", HOST_API, dict(write=new_host, action="replace", replacement=su))
+            saved = profile.state("su-only")
+            assert saved["su_password"] == "configured"
+
+        profile.env["AGENT2SSH_AUTO_UNLOCK"] = "0"
+        with profile.daemon():
+            refused = profile.api("DELETE", "/hosts/su-only", expected=409)
+            assert refused["code"] == "host_credentials_locked"
+            assert "su-only" in {row["name"] for row in profile.api("GET", "/hosts")}
+        profile.env["AGENT2SSH_AUTO_UNLOCK"] = "1"
+        with profile.daemon():
+            assert profile.state("su-only") == saved
+            profile.api("DELETE", "/hosts/su-only")
+            profile.api("PUT", HOST_API, dict(write=new_host, action="keep"))
+            fresh = profile.state("su-only")
+            assert fresh["su_password"] == "not_configured"
+            assert fresh["revision"] != saved["revision"]
+            print("PASS locked delete refused, unlocked deletion and alias reuse without inheritance")
+
         for path in profile.root.rglob("*"):
             if path.is_file() and not path.is_symlink():
                 profile.check_bytes(path.read_bytes())
