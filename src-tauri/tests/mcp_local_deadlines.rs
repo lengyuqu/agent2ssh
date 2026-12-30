@@ -76,7 +76,15 @@ async fn delayed_tool_result(tool: &str, path: &str, args: Value, response: Valu
         reply.get("error").is_none(),
         "{tool} ended before the daemon: {reply}"
     );
-    assert_eq!(reply["result"]["structuredContent"], response);
+    let mut expected = response;
+    if tool == "resident_session_exec" && expected.get("command_status").is_none() {
+        expected["command_status"] = json!("unknown");
+        expected["command_status_source"] = json!("unavailable");
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("command_status: unknown"), "{reply}");
+        assert!(text.contains("exit_code: 7"), "{reply}");
+    }
+    assert_eq!(reply["result"]["structuredContent"], expected);
 }
 
 #[tokio::test]
@@ -91,7 +99,7 @@ async fn local_exec_waits_past_thirty_seconds_for_the_daemon_result() {
 }
 
 #[tokio::test]
-async fn resident_exec_preserves_nonzero_results_after_thirty_seconds() {
+async fn resident_exec_preserves_legacy_nonzero_results_after_thirty_seconds() {
     // A daemon may return a normal structured result with a nonzero exit code;
     // the MCP transport must preserve it instead of substituting an HTTP timeout.
     delayed_tool_result(

@@ -14,38 +14,33 @@
 //!
 //! A pipe-connected shell never signals "this command is done". The session
 //! does it explicitly: every command is written to the shell's stdin followed
-//! by a sentinel line the *session* appends, carrying a nonce the caller could
-//! not have predicted and the command's exit code:
+//! by a sentinel line the *session* appends, carrying a fresh nonce and the
+//! shell's status:
 //!
 //! ```text
 //! <command>\n
-//! __A2S_DONE_<nonce>:<exit-code>\n
+//! <RS>__A2S_DONE_<nonce>:<status-fields>\n
 //! ```
 //!
 //! `exec` then reads the session buffer until that exact marker appears, and
-//! everything before it is the command's output. Because the nonce is
-//! generated per command and written *after* the command text, a command
-//! cannot print its own sentinel — the worst a colliding output line can do
-//! is be skipped by the exit-code parse, not end a command early.
+//! everything before it is the command's output. The record separator (RS,
+//! ASCII 30) lets the frame follow output that did not end with a newline.
+//! The newline ending the frame must arrive before any status is accepted.
 //!
-//! Framing per shell family (verified against the real binaries on Windows —
-//! `pwsh -Command -` executes statements incrementally while stdin stays open;
-//! `cmd` echoes each command line before running it, which the exit-code parse
-//! skips because `%ERRORLEVEL%` is not a number until cmd expands it):
+//! Framing per shell family:
 //!
-//! * PowerShell — `Write-Output "__A2S_DONE_<nonce>:$LASTEXITCODE"`. The
-//!   command is deliberately *not* wrapped in a scriptblock: `& { $x = 1 }`
-//!   scopes the assignment away, which would quietly break the state
-//!   persistence this feature exists for. `$LASTEXITCODE` is reset before each
-//!   command, so a cmdlet-only command reports "no exit code" rather than a
-//!   stale one left by an earlier native command.
-//! * cmd — `ver >nul` then `echo __A2S_DONE_<nonce>:%ERRORLEVEL%`. The reset
+//! * PowerShell — the user script runs in the session scope via dot-sourcing.
+//!   Its last statement is followed immediately by a snapshot of `$?` and
+//!   `$LASTEXITCODE`. The next input line removes that snapshot and emits it
+//!   after PowerShell has formatted the script's output. `$LASTEXITCODE` is
+//!   reset before each script so a cmdlet-only frame has no native code.
+//! * cmd — `ver >nul` before the command, then `@echo` for the sentinel. The reset
 //!   is the same idea as PowerShell's: cmd's `%ERRORLEVEL%` is sticky and
 //!   `echo`, `set` and `cd` never touch it, so without it one failed command
 //!   would make every later one report that code. `ver >nul` is the way to
 //!   clear it — a bare `call`, the other commonly suggested trick, sets it to
 //!   1 (measured on Windows 11).
-//! * POSIX / WSL — `printf '__A2S_DONE_<nonce>:%s\n' "$?"`.
+//! * POSIX / WSL — `command printf '\036__A2S_DONE_<nonce>:%s\n' "$?"`.
 //!
 //! ## Semantics that differ from a one-shot exec
 //!
@@ -59,9 +54,8 @@
 //!   exec, which reaps its own process tree and returns.
 //! * **A command that exits the shell kills the session.** `exit` is a
 //!   perfectly authorized command and it does what it says.
-//! * **Streams are merged.** A long-lived shell's stdout and stderr interleave
-//!   in one pipe-side buffer; separating them after the fact would reorder
-//!   reality.
+//! * **Streams are merged.** Both child streams write to one OS pipe so a
+//!   second reader cannot deliver diagnostics after the sentinel was consumed.
 //!
 //! ## Authorization
 //!
@@ -83,6 +77,8 @@
 //! reclaim it.
 
 use anyhow::{anyhow, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use serde::Serialize;
 use std::{
     collections::HashMap,
     io::{ErrorKind, Read, Write},
@@ -124,13 +120,11 @@ const SESSION_MAX_OUTPUT: usize = 4 * 1024 * 1024;
 /// How often the sentinel wait loop re-checks the buffer and the child.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// After the shell has exited, how long buffered output may still be flushed
-/// (and a sentinel with it) before the session is declared dead.
-const EXIT_GRACE: Duration = Duration::from_secs(2);
-
-/// Marker every command's sentinel line starts with. The nonce following it
-/// is what makes one command's sentinel unforgeable by its own output.
+/// Marker that follows the record separator in each sentinel.
 pub const SENTINEL_PREFIX: &str = "__A2S_DONE_";
+const RECORD_SEPARATOR: u8 = 0x1e;
+
+pub const COMMAND_STATUS_CAPABILITY: &str = "resident.command_status";
 
 pub const MAX_SESSIONS_ENV: &str = "AGENT2SSH_MAX_RESIDENT_SESSIONS";
 pub const IDLE_TTL_ENV: &str = "AGENT2SSH_RESIDENT_IDLE_TTL_SECS";
@@ -187,17 +181,32 @@ fn warmup_command(style: CommandStyle) -> &'static str {
     }
 }
 
-/// Build what is written to the shell's stdin to run one command and mark its
-/// end. `command` may span multiple lines; the frame only appends to it.
+/// Build what is written to the shell's stdin to run one command and mark its end.
 fn command_frame(plan: &EnvironmentPlan, command: &str, nonce: &str) -> String {
     let marker = format!("{SENTINEL_PREFIX}{nonce}:");
     match plan.style {
-        // Double quotes are load-bearing: `$LASTEXITCODE` must interpolate.
-        // The reset keeps a cmdlet-only command from inheriting the previous
-        // command's exit code.
-        CommandStyle::PowerShellCommand => format!(
-            "$global:LASTEXITCODE = $null\n{command}\nWrite-Output \"{marker}$LASTEXITCODE\"\n"
-        ),
+        CommandStyle::PowerShellCommand => {
+            // ScriptBlock::Create parses one whole submission, including
+            // multiline constructs. Dot-sourcing preserves variables, functions
+            // and location. Running it as one stdin line also makes a parse
+            // failure observable through the invocation's $? on the next line.
+            let snapshot = format!("__a2s_status_{nonce}");
+            let script = STANDARD.encode(format!(
+                "{command}\n${snapshot} = 'last_statement:{{0}}:{{1}}' -f $?, $LASTEXITCODE"
+            ));
+            // A dot-sourced script can complete successfully even when its
+            // last statement failed. Capture inside the script, then use the
+            // invocation status only if it stopped before taking the snapshot.
+            format!(
+                "$global:LASTEXITCODE = $null\n\
+                 . ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{script}'))))\n\
+                 & {{ param($outerOk, $native) \
+                 $snapshot = Microsoft.PowerShell.Utility\\Get-Variable -Name {snapshot} -Scope 1 -ValueOnly -ErrorAction Ignore; \
+                 Microsoft.PowerShell.Utility\\Remove-Variable -Name {snapshot} -Scope 1 -ErrorAction Ignore; \
+                 if ($null -eq $snapshot) {{ $snapshot = 'invocation:{{0}}:{{1}}' -f $outerOk, $native }}; \
+                 [Console]::WriteLine('{{0}}{marker}{{1}}', [char]{RECORD_SEPARATOR}, $snapshot) }} $? $LASTEXITCODE\n"
+            )
+        }
         // `\r\n`: cmd treats a lone `\n` as line end too, but staying with the
         // family's own terminator costs nothing.
         //
@@ -210,50 +219,112 @@ fn command_frame(plan: &EnvironmentPlan, command: &str, nonce: &str) -> String {
         // other commonly suggested trick, sets it to 1 instead (measured), and
         // `cmd /c exit /b 0` pays a child process for what `ver` does in-place.
         CommandStyle::CmdSlashC => {
-            format!("ver >nul\r\n{command}\r\necho {marker}%ERRORLEVEL%\r\n")
+            // @ also suppresses echo if the user has enabled it in this session.
+            let separator = char::from(RECORD_SEPARATOR);
+            format!("ver >nul\r\n{command}\r\n@echo {separator}{marker}%ERRORLEVEL%\r\n")
         }
         CommandStyle::PosixDashC | CommandStyle::WslLoginShell => {
-            format!("{command}\nprintf '{marker}%s\\n' \"$?\"\n")
+            format!("{command}\ncommand printf '\\036{marker}%s\\n' \"$?\"\n")
         }
     }
 }
 
-/// Locate the *last* parseable sentinel for `nonce` in accumulated output.
-///
-/// Returns `(marker_start, end_past_line, exit_code)`. An empty exit code
-/// parses as `None` (a cmdlet-only PowerShell command has none). An
-/// unparseable value — cmd echoing `echo __A2S_DONE_..:%ERRORLEVEL%` back
-/// before running it, or user output that happens to contain the marker — is
-/// skipped in favour of a later occurrence rather than trusted.
-fn find_sentinel(data: &[u8], nonce: &str) -> Option<(usize, usize, Option<i32>)> {
-    let marker = format!("{SENTINEL_PREFIX}{nonce}:");
-    let marker = marker.as_bytes();
-    let mut best: Option<(usize, usize, Option<i32>)> = None;
-    let mut from = 0usize;
-    while let Some(rel) = data[from..]
-        .windows(marker.len())
-        .position(|window| window == marker)
-    {
-        let start = from + rel;
-        let after = start + marker.len();
-        let line_end = data[after..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(data.len(), |p| after + p);
-        let value = std::str::from_utf8(&data[after..line_end])
-            .unwrap_or("")
-            .trim_end_matches('\r');
-        let parsed = if value.is_empty() {
-            Some(None)
-        } else {
-            value.parse::<i32>().ok().map(Some)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandStatus {
+    Succeeded,
+    Failed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandStatusSource {
+    PowershellLastStatement,
+    PowershellInvocation,
+    ShellExitCode,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrameStatus {
+    command_status: CommandStatus,
+    source: CommandStatusSource,
+    exit_code: Option<i32>,
+}
+
+fn parse_frame_status(value: &str, style: CommandStyle) -> Option<FrameStatus> {
+    if matches!(style, CommandStyle::PowerShellCommand) {
+        let (origin, payload) = value.split_once(':')?;
+        let (success, code) = payload.split_once(':')?;
+        let (command_status, source) = match (origin, success) {
+            ("last_statement", "True") => (
+                CommandStatus::Succeeded,
+                CommandStatusSource::PowershellLastStatement,
+            ),
+            ("last_statement", "False") => (
+                CommandStatus::Failed,
+                CommandStatusSource::PowershellLastStatement,
+            ),
+            ("invocation", "False") => (
+                CommandStatus::Failed,
+                CommandStatusSource::PowershellInvocation,
+            ),
+            // An early return can skip the snapshot without failing the invocation.
+            ("invocation", "True") => (
+                CommandStatus::Unknown,
+                CommandStatusSource::PowershellInvocation,
+            ),
+            _ => return None,
         };
-        if let Some(code) = parsed {
-            best = Some((start, (line_end + 1).min(data.len()), code));
-        }
-        from = after.max(start + 1);
+        return Some(FrameStatus {
+            command_status,
+            source,
+            exit_code: if code.is_empty() {
+                None
+            } else {
+                Some(code.parse().ok()?)
+            },
+        });
     }
-    best
+
+    let code = value.parse().ok()?;
+    Some(FrameStatus {
+        command_status: if code == 0 {
+            CommandStatus::Succeeded
+        } else {
+            CommandStatus::Failed
+        },
+        source: CommandStatusSource::ShellExitCode,
+        exit_code: Some(code),
+    })
+}
+
+/// Only accept a complete frame with the current nonce and this shell's syntax.
+/// A matching but invalid frame means the stream has lost synchronization.
+fn find_sentinel(
+    data: &[u8],
+    nonce: &str,
+    style: CommandStyle,
+) -> Result<Option<(usize, usize, FrameStatus)>> {
+    let marker = format!("{}{SENTINEL_PREFIX}{nonce}:", char::from(RECORD_SEPARATOR));
+    let marker = marker.as_bytes();
+    let Some(start) = data.windows(marker.len()).position(|bytes| bytes == marker) else {
+        return Ok(None);
+    };
+    let payload = &data[start + marker.len()..];
+    let Some(line_end) = payload.iter().position(|&byte| byte == b'\n') else {
+        return Ok(None);
+    };
+    let payload = &payload[..line_end];
+    let payload = payload.strip_suffix(b"\r").unwrap_or(payload);
+    let status = std::str::from_utf8(payload)
+        .ok()
+        .and_then(|value| parse_frame_status(value, style))
+        .ok_or_else(|| {
+            anyhow!("invalid resident command completion frame; the session was killed")
+        })?;
+    Ok(Some((start, start + marker.len() + line_end + 1, status)))
 }
 
 // ── Session buffer ──────────────────────────────────────────────────────────
@@ -267,7 +338,7 @@ fn find_sentinel(data: &[u8], nonce: &str) -> Option<(usize, usize, Option<i32>)
 pub(crate) struct SessionBuffer {
     data: Vec<u8>,
     max_bytes: usize,
-    total: usize,
+    dropped_bytes: usize,
 }
 
 impl SessionBuffer {
@@ -275,30 +346,31 @@ impl SessionBuffer {
         Self {
             data: Vec::new(),
             max_bytes,
-            total: 0,
+            dropped_bytes: 0,
         }
     }
 
     fn push(&mut self, chunk: &[u8]) {
-        self.total = self.total.saturating_add(chunk.len());
         self.data.extend_from_slice(chunk);
         if self.data.len() > self.max_bytes {
             let overflow = self.data.len() - self.max_bytes;
             self.data.drain(..overflow);
+            self.dropped_bytes = self.dropped_bytes.saturating_add(overflow);
         }
     }
 
     fn truncated(&self) -> bool {
-        self.total > self.max_bytes
+        self.dropped_bytes != 0
     }
 
     fn dropped_bytes(&self) -> usize {
-        self.total.saturating_sub(self.max_bytes)
+        self.dropped_bytes
     }
 
     fn consume(&mut self, through: usize) {
         let end = through.min(self.data.len());
         self.data.drain(..end);
+        self.dropped_bytes = 0;
     }
 }
 
@@ -492,20 +564,28 @@ fn spawn_and_warm(
     process.args(resident_args(plan.style));
     configure_process_group(&mut process);
     apply_plan_context(&mut process, &plan);
+    // Merge at the child handles. With two reader threads, stderr can reach
+    // the session buffer after the matching stdout sentinel was consumed.
+    let (reader, writer) = std::io::pipe().context("create resident shell output pipe")?;
     process
         .env(DEPTH_ENV, depth.to_string())
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(
+            writer
+                .try_clone()
+                .context("clone resident shell output pipe")?,
+        )
+        .stderr(writer);
     let mut child = process.spawn().map_err(|error| {
         anyhow!(
             "failed to start resident shell for '{host}' ({}): {error}",
             plan.program.display()
         )
     })?;
+    drop(process);
 
     let buffer = Arc::new(StdMutex::new(SessionBuffer::new(SESSION_MAX_OUTPUT)));
-    spawn_readers(&mut child, Arc::clone(&buffer));
+    spawn_output_reader(reader, Arc::clone(&buffer));
     let stdin = child.stdin.take();
 
     let mut handle = ResidentHandle {
@@ -538,29 +618,30 @@ fn spawn_and_warm(
         &warm_command,
         &nonce,
     )?;
-    wait_for_sentinel(&mut handle, &nonce, Duration::from_secs(OPEN_TIMEOUT_SECS))
-        .map_err(|error| anyhow!("resident session failed to warm up: {error}"))?;
+    match wait_for_sentinel(&mut handle, &nonce, Duration::from_secs(OPEN_TIMEOUT_SECS))
+        .context("resident session failed to warm up")?
+    {
+        WaitOutcome::Completed { .. } => {}
+        WaitOutcome::ShellExited { code } => {
+            return Err(anyhow!(
+                "resident shell exited during warmup (code {code:?})"
+            ));
+        }
+        WaitOutcome::TimedOut { timeout_secs } => {
+            return Err(anyhow!(
+                "resident session warmup timed out after {timeout_secs}s"
+            ));
+        }
+        WaitOutcome::Closed => return Err(anyhow!("resident session closed during warmup")),
+    }
 
     handle.last_active = started;
     let warmup_ms = started.elapsed().as_millis();
     Ok((handle, warmup_ms))
 }
 
-fn spawn_readers(child: &mut Child, buffer: Arc<StdMutex<SessionBuffer>>) {
-    // One thread per stream, merged into the buffer on arrival. Detached on
-    // purpose: they end when the pipes close, which the process-group kill on
-    // drop guarantees.
-    if let Some(stream) = child.stdout.take() {
-        spawn_one_reader(stream, Arc::clone(&buffer));
-    }
-    if let Some(stream) = child.stderr.take() {
-        spawn_one_reader(stream, buffer);
-    }
-}
-
-fn spawn_one_reader<R: Read + Send + 'static>(source: R, buffer: Arc<StdMutex<SessionBuffer>>) {
+fn spawn_output_reader(mut source: std::io::PipeReader, buffer: Arc<StdMutex<SessionBuffer>>) {
     std::thread::spawn(move || {
-        let mut source = source;
         let mut chunk = [0u8; 8192];
         loop {
             match source.read(&mut chunk) {
@@ -597,12 +678,12 @@ fn write_frame(
 }
 
 /// What waiting for a sentinel can end in.
-pub(crate) enum WaitOutcome {
+enum WaitOutcome {
     /// Command output (bytes before the sentinel), its exit code, whether the
     /// session's window truncated anything, and how many bytes were dropped.
     Completed {
         output: Vec<u8>,
-        exit_code: Option<i32>,
+        status: FrameStatus,
         truncated: bool,
         dropped_bytes: usize,
     },
@@ -626,10 +707,9 @@ fn wait_for_sentinel(
     timeout: Duration,
 ) -> Result<WaitOutcome> {
     let deadline = Instant::now() + timeout;
-    let mut exited_at: Option<Instant> = None;
 
     loop {
-        if let Some(outcome) = poll_sentinel(handle, nonce, &mut exited_at, deadline, timeout)? {
+        if let Some(outcome) = poll_sentinel(handle, nonce, deadline, timeout)? {
             return Ok(outcome);
         }
         std::thread::sleep(POLL_INTERVAL);
@@ -641,40 +721,17 @@ fn wait_for_sentinel(
 fn poll_sentinel(
     handle: &mut ResidentHandle,
     nonce: &str,
-    exited_at: &mut Option<Instant>,
     deadline: Instant,
     timeout: Duration,
 ) -> Result<Option<WaitOutcome>> {
     if handle.closed {
         return Ok(Some(WaitOutcome::Closed));
     }
-    {
-        let mut buffer = handle.buffer.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((start, end, exit_code)) = find_sentinel(&buffer.data, nonce) {
-            let output = buffer.data[..start].to_vec();
-            let truncated = buffer.truncated();
-            let dropped_bytes = buffer.dropped_bytes();
-            buffer.consume(end);
-            handle.last_active = Instant::now();
-            return Ok(Some(WaitOutcome::Completed {
-                output,
-                exit_code,
-                truncated,
-                dropped_bytes,
-            }));
-        }
-    }
-
     if let Some(status) = handle.child.try_wait()? {
-        // Buffered output may still be in flight; give it a moment before
-        // declaring the session dead.
-        let since = *exited_at.get_or_insert(Instant::now());
-        if since.elapsed() > EXIT_GRACE {
-            handle.dead = true;
-            return Ok(Some(WaitOutcome::ShellExited {
-                code: status.code(),
-            }));
-        }
+        handle.dead = true;
+        return Ok(Some(WaitOutcome::ShellExited {
+            code: status.code(),
+        }));
     }
 
     if Instant::now() >= deadline {
@@ -683,7 +740,21 @@ fn poll_sentinel(
             timeout_secs: timeout.as_secs(),
         }));
     }
-    Ok(None)
+    let mut buffer = handle.buffer.lock().unwrap_or_else(|p| p.into_inner());
+    let Some((start, end, status)) = find_sentinel(&buffer.data, nonce, handle.plan.style)? else {
+        return Ok(None);
+    };
+    let output = buffer.data[..start].to_vec();
+    let truncated = buffer.truncated();
+    let dropped_bytes = buffer.dropped_bytes();
+    buffer.consume(end);
+    handle.last_active = Instant::now();
+    Ok(Some(WaitOutcome::Completed {
+        output,
+        status,
+        truncated,
+        dropped_bytes,
+    }))
 }
 
 // ── Exec / close / list / reap ──────────────────────────────────────────────
@@ -702,6 +773,33 @@ pub(crate) enum ResidentExecError {
     /// The session was already dead when the command arrived.
     Dead,
     Failed(anyhow::Error),
+}
+
+/// A resident result keeps the existing exec fields and reports shell status
+/// independently of PowerShell's last native exit code.
+#[derive(Debug, Clone, Serialize)]
+pub struct ResidentExecResult {
+    #[serde(flatten)]
+    pub exec: ExecResult,
+    pub command_status: CommandStatus,
+    pub command_status_source: CommandStatusSource,
+}
+
+/// Older daemons return only the exec fields. Keep them available to clients
+/// and fill the status fields without inferring shell status from exit_code.
+pub fn fill_legacy_command_status(result: &mut serde_json::Value) {
+    if let Some(result) = result.as_object_mut() {
+        if !result.contains_key("command_status") || !result.contains_key("command_status_source") {
+            result.insert(
+                "command_status".into(),
+                serde_json::json!(CommandStatus::Unknown),
+            );
+            result.insert(
+                "command_status_source".into(),
+                serde_json::json!(CommandStatusSource::Unavailable),
+            );
+        }
+    }
 }
 
 /// Run one command in a resident session and capture its output.
@@ -723,6 +821,31 @@ pub async fn resident_exec_core(
     change_id: Option<String>,
     side_effect: Option<String>,
 ) -> Result<ExecResult> {
+    Ok(resident_exec_with_status_core(
+        session_id,
+        command,
+        timeout_secs,
+        risk,
+        source,
+        reason,
+        change_id,
+        side_effect,
+    )
+    .await?
+    .exec)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn resident_exec_with_status_core(
+    session_id: Uuid,
+    command: String,
+    timeout_secs: Option<u64>,
+    risk: RiskLevel,
+    source: &str,
+    reason: Option<String>,
+    change_id: Option<String>,
+    side_effect: Option<String>,
+) -> Result<ResidentExecResult> {
     let handle = {
         let store = registry().lock().await;
         store.get(&session_id).cloned()
@@ -781,7 +904,7 @@ pub async fn resident_exec_core(
     let result = ExecResult {
         host,
         command,
-        exit_code: captured.exit_code,
+        exit_code: captured.status.exit_code,
         stdout: String::from_utf8_lossy(&captured.output).into_owned(),
         stderr: String::new(),
         duration_ms: started.elapsed().as_millis(),
@@ -805,18 +928,24 @@ pub async fn resident_exec_core(
             "host": result.host,
             "command": result.command,
             "exit_code": result.exit_code,
+            "command_status": captured.status.command_status,
+            "command_status_source": captured.status.source,
             "risk_level": format!("{}", result.risk_level),
             "duration_ms": result.duration_ms,
             "reason": reason,
         }),
     );
-    Ok(result)
+    Ok(ResidentExecResult {
+        exec: result,
+        command_status: captured.status.command_status,
+        command_status_source: captured.status.source,
+    })
 }
 
 /// What one completed command produced, ready for result construction.
-pub(crate) struct CommandCapture {
+struct CommandCapture {
     output: Vec<u8>,
-    exit_code: Option<i32>,
+    status: FrameStatus,
     truncated: bool,
     dropped_bytes: usize,
 }
@@ -855,11 +984,10 @@ fn exec_in_session(
         // close can kill the shell and release a writer waiting on stdin.
         write_frame(&stdin, &plan, &host, command, &nonce)?;
         let deadline = Instant::now() + timeout;
-        let mut exited_at = None;
         loop {
             let outcome = {
                 let mut handle = handle.lock().unwrap_or_else(|p| p.into_inner());
-                poll_sentinel(&mut handle, &nonce, &mut exited_at, deadline, timeout)?
+                poll_sentinel(&mut handle, &nonce, deadline, timeout)?
             };
             if let Some(outcome) = outcome {
                 return Ok(outcome);
@@ -876,17 +1004,22 @@ fn exec_in_session(
         if handle.closed {
             return Err(ResidentExecError::Closed);
         }
+        if outcome.is_err() {
+            // An invalid frame, lost pipe write, or failed process observation
+            // leaves no way to safely send another command on this stream.
+            handle.kill_tree();
+        }
     }
     let outcome = outcome.map_err(ResidentExecError::Failed)?;
     let capture = match outcome {
         WaitOutcome::Completed {
             output,
-            exit_code,
+            status,
             truncated,
             dropped_bytes,
         } => CommandCapture {
             output,
-            exit_code,
+            status,
             truncated,
             dropped_bytes,
         },
@@ -1041,12 +1174,22 @@ mod tests {
     }
 
     #[test]
-    fn power_shell_frame_resets_exit_code_and_interpolates_it() {
+    fn power_shell_frame_captures_status_in_the_session_scope() {
         let frame = command_frame(&plan(CommandStyle::PowerShellCommand), "Get-Date", "abc123");
-        assert!(frame.starts_with("$global:LASTEXITCODE = $null\nGet-Date\n"));
-        // Double quotes so $LASTEXITCODE interpolates; single quotes would
-        // echo the literal variable name and the parse would never complete.
-        assert!(frame.ends_with("Write-Output \"__A2S_DONE_abc123:$LASTEXITCODE\"\n"));
+        assert!(frame.starts_with("$global:LASTEXITCODE = $null\n. ([scriptblock]::Create("));
+        let encoded = frame
+            .split_once("FromBase64String('")
+            .unwrap()
+            .1
+            .split_once('\'')
+            .unwrap()
+            .0;
+        let script = String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap();
+        assert_eq!(
+            script,
+            "Get-Date\n$__a2s_status_abc123 = 'last_statement:{0}:{1}' -f $?, $LASTEXITCODE"
+        );
+        assert!(frame.contains("Remove-Variable -Name __a2s_status_abc123 -Scope 1"));
     }
 
     #[test]
@@ -1057,7 +1200,7 @@ mod tests {
         // measured, it sets ERRORLEVEL to 1.
         assert_eq!(
             frame,
-            "ver >nul\r\ndir\r\necho __A2S_DONE_abc123:%ERRORLEVEL%\r\n"
+            "ver >nul\r\ndir\r\n@echo \x1e__A2S_DONE_abc123:%ERRORLEVEL%\r\n"
         );
         assert!(!frame.contains("\n\n"), "cmd frames stay CRLF-terminated");
     }
@@ -1068,79 +1211,122 @@ mod tests {
         let frame = command_frame(&plan(CommandStyle::CmdSlashC), command, "n1");
         assert!(frame.starts_with("ver >nul\r\n"));
         assert!(frame.contains("if exist . (\r\n  echo here\r\n)"));
-        assert!(frame.ends_with("echo __A2S_DONE_n1:%ERRORLEVEL%\r\n"));
+        assert!(frame.ends_with("@echo \x1e__A2S_DONE_n1:%ERRORLEVEL%\r\n"));
     }
 
     #[test]
     fn posix_frame_passes_status_through_printf() {
         let frame = command_frame(&plan(CommandStyle::PosixDashC), "ls", "abc123");
-        assert_eq!(frame, "ls\nprintf '__A2S_DONE_abc123:%s\\n' \"$?\"\n");
+        assert_eq!(
+            frame,
+            "ls\ncommand printf '\\036__A2S_DONE_abc123:%s\\n' \"$?\"\n"
+        );
     }
 
     #[test]
-    fn multi_line_command_is_sent_verbatim_before_the_sentinel() {
-        let command = "if ($true) {\n  Write-Output hi\n}";
-        let frame = command_frame(&plan(CommandStyle::PowerShellCommand), command, "n1");
-        assert!(frame.contains("if ($true) {\n  Write-Output hi\n}\n"));
-    }
-
-    #[test]
-    fn sentinel_parse_reads_exit_code() {
-        let data = b"hello\n__A2S_DONE_n1:3\nafter\n";
-        let (start, end, code) = find_sentinel(data, "n1").expect("sentinel present");
+    fn sentinel_parse_reads_signed_exit_code() {
+        let data = b"hello\n\x1e__A2S_DONE_n1:-123\nafter\n";
+        let (start, end, status) = find_sentinel(data, "n1", CommandStyle::PosixDashC)
+            .unwrap()
+            .expect("sentinel present");
         assert_eq!(&data[..start], b"hello\n");
         assert_eq!(end, data.len() - b"after\n".len());
-        assert_eq!(code, Some(3));
+        assert_eq!(status.exit_code, Some(-123));
+        assert_eq!(status.command_status, CommandStatus::Failed);
+        assert_eq!(status.source, CommandStatusSource::ShellExitCode);
     }
 
     #[test]
     fn sentinel_parse_accepts_empty_exit_code() {
         // A cmdlet-only PowerShell command has no $LASTEXITCODE.
-        let data = b"out\n__A2S_DONE_n1:\n";
-        let (_, _, code) = find_sentinel(data, "n1").expect("sentinel present");
-        assert_eq!(code, None);
+        let data = b"out\n\x1e__A2S_DONE_n1:last_statement:True:\n";
+        let (_, _, status) = find_sentinel(data, "n1", CommandStyle::PowerShellCommand)
+            .unwrap()
+            .expect("sentinel present");
+        assert_eq!(status.exit_code, None);
+        assert_eq!(status.command_status, CommandStatus::Succeeded);
     }
 
     #[test]
-    fn sentinel_parse_skips_cmd_echo_and_takes_the_last_parseable() {
-        // cmd echoes the frame back before executing it: the echoed line
-        // carries the literal `%ERRORLEVEL%`, which must not satisfy the
-        // wait.
-        let data = b"D:\\>echo __A2S_DONE_n1:%ERRORLEVEL%\r\nout\r\n__A2S_DONE_n1:0\r\n";
-        let (start, _, code) = find_sentinel(data, "n1").expect("sentinel present");
-        assert_eq!(code, Some(0));
+    fn sentinel_parse_ignores_unframed_echo_and_wrong_nonce() {
+        let data = b"D:\\>echo __A2S_DONE_n1:%ERRORLEVEL%\r\n\x1e__A2S_DONE_wrong:7\nout\r\n\x1e__A2S_DONE_n1:0\r\n";
+        let (start, _, status) = find_sentinel(data, "n1", CommandStyle::CmdSlashC)
+            .unwrap()
+            .expect("sentinel present");
+        assert_eq!(status.exit_code, Some(0));
         assert!(&data[..start].ends_with(b"out\r\n"));
     }
 
     #[test]
-    fn sentinel_parse_ignores_unrelated_and_wrong_nonce_markers() {
-        assert!(find_sentinel(b"__A2S_DONE_other:0\n", "n1").is_none());
-        assert!(find_sentinel(b"__A2S_DONE_n1:notanumber\n", "n1").is_none());
+    fn a_complete_frame_with_invalid_syntax_is_a_protocol_error() {
+        for payload in ["", "7\r\r", "notanumber", "2147483648", "\u{fffd}"] {
+            let data = format!("\x1e__A2S_DONE_n1:{payload}\n\x1e__A2S_DONE_n1:0\n");
+            let error = find_sentinel(data.as_bytes(), "n1", CommandStyle::CmdSlashC).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("invalid resident command completion frame"));
+        }
+        assert!(find_sentinel(
+            b"\x1e__A2S_DONE_n1:\xff\n",
+            "n1",
+            CommandStyle::PowerShellCommand
+        )
+        .is_err());
     }
 
     #[test]
-    fn sentinel_found_across_chunk_boundaries() {
-        let mut buffer = SessionBuffer::new(1024);
-        buffer.push(b"out __A2S_DO");
-        assert!(find_sentinel(&buffer.data, "n1").is_none());
-        buffer.push(b"NE_n1:7\n");
-        let (start, _, code) = find_sentinel(&buffer.data, "n1").expect("sentinel present");
-        assert_eq!(code, Some(7));
-        assert_eq!(start, 4);
+    fn every_byte_boundary_is_pending_until_the_complete_frame_arrives() {
+        let cases: [(&[u8], CommandStyle, Option<i32>); 3] = [
+            (
+                b"\x1e__A2S_DONE_n1:-123\r\n",
+                CommandStyle::CmdSlashC,
+                Some(-123),
+            ),
+            (
+                b"\x1e__A2S_DONE_n1:last_statement:True:\r\n",
+                CommandStyle::PowerShellCommand,
+                None,
+            ),
+            (
+                b"\x1e__A2S_DONE_n1:last_statement:False:42\n",
+                CommandStyle::PowerShellCommand,
+                Some(42),
+            ),
+        ];
+        for (frame, style, exit_code) in cases {
+            let mut buffer = SessionBuffer::new(128);
+            buffer.push(b"output adjacent to frame");
+            for byte in &frame[..frame.len() - 1] {
+                buffer.push(&[*byte]);
+                assert!(find_sentinel(&buffer.data, "n1", style).unwrap().is_none());
+            }
+            buffer.push(b"\n");
+            let (start, end, status) = find_sentinel(&buffer.data, "n1", style).unwrap().unwrap();
+            assert_eq!(status.exit_code, exit_code);
+            assert_eq!(&buffer.data[..start], b"output adjacent to frame");
+            assert_eq!(end, buffer.data.len());
+        }
     }
 
     #[test]
     fn buffer_rolls_oldest_bytes_out_and_counts_them() {
-        let mut buffer = SessionBuffer::new(16);
-        buffer.push(&[b'a'; 20]);
-        buffer.push(b"__A2S_DONE_n1:0\n");
+        let mut buffer = SessionBuffer::new(32);
+        buffer.push(&[b'a'; 40]);
+        let frame = b"\x1e__A2S_DONE_n1:0\n";
+        buffer.push(&frame[..frame.len() - 1]);
+        assert!(find_sentinel(&buffer.data, "n1", CommandStyle::PosixDashC)
+            .unwrap()
+            .is_none());
+        buffer.push(b"\n");
         assert!(buffer.truncated());
-        assert_eq!(buffer.dropped_bytes(), 20 + 16 - 16);
-        assert_eq!(buffer.data.len(), 16);
-        // The sentinel (newest) survives the roll.
-        assert!(find_sentinel(&buffer.data, "n1").is_some());
-        buffer.consume(16);
-        assert!(buffer.data.is_empty());
+        assert_eq!(buffer.dropped_bytes(), 40 + frame.len() - 32);
+        let (_, end, _) = find_sentinel(&buffer.data, "n1", CommandStyle::PosixDashC)
+            .unwrap()
+            .unwrap();
+        buffer.consume(end);
+        buffer.push(b"next command");
+        assert_eq!(buffer.data, b"next command");
+        assert!(!buffer.truncated());
     }
 
     #[test]

@@ -3824,12 +3824,14 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 "change_id": args["change_id"].as_str(),
                 "side_effect": args["side_effect"].as_str(),
             });
-            daemon_only_request(
+            let mut result = daemon_only_request(
                 &format!("/resident-sessions/{session_id}/exec"),
                 &body,
                 "resident session exec",
             )
-            .await?
+            .await?;
+            agent2ssh::resident_session::fill_legacy_command_status(&mut result);
+            result
         }
         McpTool::ResidentSessionClose => {
             let session_id = args["session_id"]

@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 
 use agent2ssh::store::CONFIG_DIR_ENV;
 
+#[cfg(windows)]
+mod common;
+
 /// How long the daemon is given to answer `/health` before the test gives up.
 const STARTUP_BUDGET: Duration = Duration::from_secs(30);
 
@@ -277,6 +280,11 @@ fn resident_session_lifecycle_runs_exec_list_and_close() {
     assert_eq!(status, 200, "exec: {result}");
     assert_eq!(result["host"], "local", "exec: {result}");
     assert_eq!(result["exit_code"], 0, "exec: {result}");
+    assert_eq!(result["command_status"], "succeeded", "exec: {result}");
+    assert_eq!(
+        result["command_status_source"], "shell_exit_code",
+        "exec: {result}"
+    );
     assert!(
         result["stdout"]
             .as_str()
@@ -310,6 +318,113 @@ fn resident_session_lifecycle_runs_exec_list_and_close() {
     assert!(
         body.contains("unknown resident session"),
         "expected the unknown-session refusal, got {body}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn resident_powershell_status_crosses_real_daemon_cli_and_mcp() {
+    use common::daemon::{McpSession, TestDaemon};
+    use serde_json::{json, Value};
+
+    let daemon = TestDaemon::start("resident command status");
+    let health: Value = daemon
+        .client()
+        .get(daemon.url("/health"))
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert!(health["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|cap| cap == "resident.command_status"));
+
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
+            .env(CONFIG_DIR_ENV, &daemon.dir)
+            .env("AGENT2SSH_DAEMON_ADDR", &daemon.addr)
+            .env("AGENT2SSH_QUIET", "1")
+            .arg("resident")
+            .args(args)
+            .output()
+            .expect("run the real CLI")
+    };
+    let opened = cli(&["open", "--host", "local:pwsh", "--force", "--json"]);
+    assert!(
+        opened.status.success(),
+        "{}",
+        String::from_utf8_lossy(&opened.stderr)
+    );
+    let opened: Value = serde_json::from_slice(&opened.stdout).unwrap();
+    let id = opened["id"].as_str().unwrap();
+
+    let result = cli(&["exec", id, "Write-Error cli-failed", "--force", "--json"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(result["exit_code"], Value::Null);
+    assert_eq!(result["command_status"], "failed");
+    assert_eq!(result["command_status_source"], "powershell_last_statement");
+    assert!(result["stdout"].as_str().unwrap().contains("cli-failed"));
+    assert_eq!(result["stderr"], "");
+
+    let mixed = cli(&["exec", id, "cmd /c exit 7; Write-Output cli-ok", "--force"]);
+    assert_eq!(mixed.status.code(), Some(1), "preserve CLI exit convention");
+    assert_eq!(String::from_utf8_lossy(&mixed.stdout).trim(), "cli-ok");
+    let text = String::from_utf8_lossy(&mixed.stderr);
+    assert!(text.contains("command_status: succeeded"), "{text}");
+    assert!(text.contains("exit_code: 7"), "{text}");
+
+    let mut mcp = McpSession::start(&daemon);
+    mcp.call(
+        1,
+        "resident_session_exec",
+        json!({"session_id": id, "command": "Write-Error mcp-failed", "force": true}),
+    );
+    let reply = mcp.next_response();
+    assert!(
+        reply.get("error").is_none() && reply["result"].get("isError").is_none(),
+        "{reply}"
+    );
+    let result = &reply["result"]["structuredContent"];
+    assert_eq!(result["command_status"], "failed", "{reply}");
+    assert_eq!(
+        result["command_status_source"], "powershell_last_statement",
+        "{reply}"
+    );
+    assert_eq!(result["exit_code"], Value::Null, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("command_status: failed")
+            && text.contains("[merged output]")
+            && text.contains("mcp-failed"),
+        "{text}"
+    );
+
+    mcp.call(
+        2,
+        "resident_session_exec",
+        json!({"session_id": id, "command": "exit 3", "force": true}),
+    );
+    let reply = mcp.next_response();
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(
+        reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("shell exited with code 3"),
+        "{reply}"
+    );
+    let closed = cli(&["close", id]);
+    assert!(
+        closed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&closed.stderr)
     );
 }
 
