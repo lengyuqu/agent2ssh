@@ -12,6 +12,11 @@ try
         await DesktopPrivilegeTests.Verify();
         return 0;
     }
+    if (args is ["--host-privilege-live"])
+    {
+        await HostPrivilegeLiveTests.Verify();
+        return 0;
+    }
     var info = Ghostty.Inspect();
     Console.WriteLine($"Ghostty VT {info.Version} {info.Path}");
     if (args is ["--pty" or "--pty-view", var tools])

@@ -217,6 +217,46 @@ internal static class DesktopPrivilegeTests
         await Health([]);
         await Throws<InvalidOperationException>(() => downgraded);
         Check(adapter.HostWrites == 3, "capability loss cannot send a privileged host update");
+
+        refreshing = client.Verify(ct);
+        await Health([DesktopPrivilege.Hosts]);
+        await refreshing;
+        var local = client.CreateHostPrivilegeAdapter();
+        Check(local != null, "capable local service selects the production host adapter");
+        var lost = client.SaveHostPrivilege(local, state, existing, existing, Answer, null, SuPasswordActionV1.Replace, Answer, ct);
+        await Health([DesktopPrivilege.Hosts]);
+        await Health([DesktopPrivilege.Hosts]);
+        var attempted = await listener.GetContextAsync().WaitAsync(ct);
+        Check(attempted.Request.RawUrl == "/desktop/host-privileges" && attempted.Request.HttpMethod == "PUT" &&
+            attempted.Request.Headers["X-Agent2SSH-Workflow-Instance"] == instance.ToString("D"), "managed write is instance bound");
+        using (var request = await JsonDocument.ParseAsync(attempted.Request.InputStream, cancellationToken: ct))
+        {
+            var data = request.RootElement;
+            Check(data.GetProperty("action").GetString() == "replace" && data.GetProperty("expected_revision").GetString() == state.Revision &&
+                data.GetProperty("replacement").GetString() == Answer &&
+                !data.GetProperty("write").GetProperty("host").TryGetProperty("su_password", out _), "managed write uses the frozen envelope");
+        }
+        attempted.Response.Abort();
+        await Throws<ManagementResultUnknownException>(() => lost);
+
+        reading = client.ReadHostPrivilege(local, existing.Name, ct);
+        await Health([DesktopPrivilege.Hosts]);
+        await Health([DesktopPrivilege.Hosts]);
+        var reconcile = await listener.GetContextAsync().WaitAsync(ct);
+        Check(reconcile.Request.RawUrl == "/desktop/host-privileges/state" && reconcile.Request.HttpMethod == "POST" &&
+            reconcile.Request.Headers["X-Agent2SSH-Workflow-Instance"] == instance.ToString("D"), "lost receipt is followed by a bound read only");
+        reconcile.Response.ContentType = "application/json";
+        reconcile.Response.Close(JsonSerializer.SerializeToUtf8Bytes(state, DesktopPrivilege.Json), false);
+        Check((await reading)!.Privilege == state, "read-only reconciliation succeeds");
+
+        reading = client.ReadHostPrivilege(local, existing.Name, ct);
+        await Health([DesktopPrivilege.Hosts]);
+        await Health([DesktopPrivilege.Hosts]);
+        var changed = await listener.GetContextAsync().WaitAsync(ct);
+        changed.Response.StatusCode = (int)HttpStatusCode.Conflict;
+        changed.Response.ContentType = "application/json";
+        changed.Response.Close(JsonSerializer.SerializeToUtf8Bytes(new { code = "remote_instance_changed", error = Answer }), false);
+        await Throws<DaemonInstanceChangedException>(() => reading);
     }
 
     private static T Read<T>(JsonElement value) => value.Deserialize<T>(DesktopPrivilege.Json)!;

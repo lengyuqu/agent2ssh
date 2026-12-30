@@ -43,7 +43,7 @@ public sealed partial class MainWindow
         internal int AuditRequest;
         internal CancellationTokenSource? AuditRead;
         internal CancellationTokenSource? AuditExport;
-        internal IDesktopPrivilegeAdapter? PrivilegeAdapter;
+        internal IDesktopHostPrivilegeAdapter? HostPrivilegeAdapter;
         internal DesktopPrivilegeSession? PrivilegeSession;
         internal DesktopPrivilegeSnapshot? PrivilegeSnapshot;
         internal readonly HashSet<Guid> PrivilegeApprovalIds = [];
@@ -99,10 +99,11 @@ public sealed partial class MainWindow
     private void StartReview(DaemonClient source)
     {
         var connection = review = new ReviewConnection(source);
+        connection.HostPrivilegeAdapter = source.CreateHostPrivilegeAdapter();
         if (source.Endpoint.IsLoopback && source.DiscoveryInstanceId != null &&
             desktopPrivilegeAdapter?.Invoke(source) is { } adapter)
         {
-            connection.PrivilegeAdapter = adapter;
+            connection.HostPrivilegeAdapter = adapter;
             connection.PrivilegeSession = new(adapter, ct => source.VerifyDesktopPrivilege(adapter, DesktopPrivilege.Prompts, ct),
                 attempts: privilegeAttempts);
         }

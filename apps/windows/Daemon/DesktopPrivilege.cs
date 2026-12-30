@@ -30,7 +30,8 @@ internal enum DesktopChallengeV1 { AccountPassword, OneTimeCode }
 internal enum DesktopSaveTargetV1 { LoginPassword, SuPassword }
 internal enum DesktopPromptReceiptV1 { Received, AlreadyHandled, Expired, Stale }
 
-internal sealed record HostPrivilegeStateV1(string Host, string Revision, CredentialStateV1 SuPassword);
+internal sealed record HostPrivilegeStateV1([property: JsonRequired] string Host, [property: JsonRequired] string Revision,
+    [property: JsonRequired] CredentialStateV1 SuPassword);
 internal sealed record DesktopHostCredentials(HostPrivilegeStateV1 Privilege, CredentialStateV1? LoginPassword = null,
     CredentialStateV1? Passphrase = null);
 internal sealed record HostPrivilegeUpdateV1(string ExpectedRevision, SuPasswordActionV1? SuPassword)
@@ -154,10 +155,8 @@ internal sealed class DesktopPrivilegeAttempts
     internal bool BeginDecision(DesktopApprovalViewV1 approval) => decided.Add(DecisionBinding(approval));
 }
 
-// Desktop-only adapter seam for AUTH-13. No wire routes or authentication
-// payload shape are assumed here. Implementations must verify instance and scope
-// at the write boundary and must not replay writes after loss of a receipt.
-internal interface IDesktopPrivilegeAdapter
+// Host management and a trusted task receiver have independent capabilities.
+internal interface IDesktopHostPrivilegeAdapter
 {
     string Instance { get; }
     Task<DesktopHostCredentials> ReadHost(string host, CancellationToken ct);
@@ -165,6 +164,10 @@ internal interface IDesktopPrivilegeAdapter
     // used for a new host; the adapter creates it atomically with its credentials.
     Task<HostEntry> SaveHost(HostEntry? original, HostEntry profile, string? password, string? passphrase,
         string? expectedRevision, SuPasswordActionV1 action, string? replacement, CancellationToken ct);
+}
+
+internal interface IDesktopPrivilegeAdapter : IDesktopHostPrivilegeAdapter
+{
     Task<DesktopPrivilegeSnapshot> ReadReview(CancellationToken ct);
     Task Decide(DesktopApprovalViewV1 approval, bool approve, DesktopApprovalRewriteV1? rewrite, CancellationToken ct);
     Task<DesktopPromptReceiptV1> Answer(DesktopPromptBindingV1 binding, string answer,
