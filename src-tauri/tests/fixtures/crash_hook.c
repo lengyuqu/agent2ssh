@@ -4,7 +4,7 @@
  * `tests/store_crash_injection.rs` (and by the evidence script for issue #28).
  * No production code is modified.
  *
- * The library interposes two libc entry points. At a selected point of the
+ * The library interposes libc entry points. At a selected point of the
  * commit it writes `A2S_HOOK_DIR/<stage>.fired` and pauses; the driver sends
  * SIGKILL from outside the process. SIGKILL is uncatchable, so the pause never
  * returns - the process dies with the exact on-disk state of that point.
@@ -20,16 +20,22 @@
  *   before-restore-secrets  immediately before rename(tmp, secrets.enc) during
  *                           an explicit paired restore, i.e. hosts.json has
  *                           already been rolled back (CNB #26, C7)
+ *   fail-host-permissions   preserve an existing hosts.json modification time
+ *                           across its rename, then fail chmod once
  *
  * The replacement functions call the equivalent *at() entry points rather
  * than resolving the interposed symbols with dlsym: RTLD_NEXT is NULL for an
  * inserted image on macOS, which produced a SIGSEGV in the smoke check.
  */
 #include <fcntl.h>
+#include <errno.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static const char *base_of(const char *path) {
@@ -59,12 +65,33 @@ int a2s_rename(const char *from, const char *to) {
         fire_if_selected("before-pair-index");
     else if (strcmp(base, "secrets.enc") == 0)
         fire_if_selected("before-restore-secrets");
-    return renameat(AT_FDCWD, from, AT_FDCWD, to);
+    const char *stage = getenv("A2S_HOOK_STAGE");
+    struct stat previous;
+    int preserve_time = stage && strcmp(stage, "fail-host-permissions") == 0
+        && strcmp(base, "hosts.json") == 0 && stat(to, &previous) == 0;
+    int result = renameat(AT_FDCWD, from, AT_FDCWD, to);
+    if (result == 0 && preserve_time) {
+        struct timespec times[2] = {previous.st_atimespec, previous.st_mtimespec};
+        (void)utimensat(AT_FDCWD, to, times, 0);
+    }
+    return result;
 }
 
 int a2s_unlink(const char *path) {
     if (strcmp(base_of(path), ".commit.json") == 0) fire_if_selected("before-finish");
     return unlinkat(AT_FDCWD, path, 0);
+}
+
+int a2s_chmod(const char *path, mode_t mode) {
+    static atomic_bool failed = 0;
+    const char *stage = getenv("A2S_HOOK_STAGE");
+    if (stage && strcmp(stage, "fail-host-permissions") == 0
+        && strcmp(base_of(path), "hosts.json") == 0
+        && !atomic_exchange(&failed, 1)) {
+        errno = EIO;
+        return -1;
+    }
+    return fchmodat(AT_FDCWD, path, mode, 0);
 }
 
 __attribute__((used)) static struct {
@@ -73,4 +100,5 @@ __attribute__((used)) static struct {
 } a2s_interpose[] __attribute__((section("__DATA,__interpose"))) = {
     {(const void *)(uintptr_t)a2s_rename, (const void *)(uintptr_t)rename},
     {(const void *)(uintptr_t)a2s_unlink, (const void *)(uintptr_t)unlink},
+    {(const void *)(uintptr_t)a2s_chmod, (const void *)(uintptr_t)chmod},
 };

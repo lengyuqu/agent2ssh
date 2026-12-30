@@ -94,6 +94,7 @@ internal sealed partial class DaemonClient : IDisposable
     private readonly string config;
     private readonly string version;
     private IReadOnlySet<string> capabilities = new HashSet<string>();
+    private IReadOnlySet<string> privilegeMethods = new HashSet<string>();
 
     private DaemonClient(Uri endpoint, JsonElement status, string version)
     {
@@ -120,6 +121,7 @@ internal sealed partial class DaemonClient : IDisposable
     }
 
     internal bool Supports(string capability) => capabilities.Contains(capability);
+    internal bool SupportsPrivilegeReview => DesktopPrivilege.SupportsReview(Supports, privilegeMethods.Contains);
 
     internal bool SameSession(DaemonClient other) => Pid == other.Pid && Endpoint == other.Endpoint && DiscoveryInstanceId == other.DiscoveryInstanceId &&
         StringComparer.OrdinalIgnoreCase.Equals(Normalize(config), Normalize(other.config)) &&
@@ -199,20 +201,7 @@ internal sealed partial class DaemonClient : IDisposable
                 var status = JsonSerializer.Deserialize<JsonElement>(await Cli(cli, ct, "daemon", "status", "--json"));
                 string? verdict = status.GetProperty("verdict").GetString();
                 if (verdict == "healthy")
-                {
-                    var client = new DaemonClient(endpoint, status, version);
-                    try
-                    {
-                        var health = await client.VerifyHealth(ct);
-                        client.DiscoveryInstanceId = MonitorInstanceId(health);
-                        string token = (await File.ReadAllTextAsync(status.GetProperty("token_path").GetString()!, ct)).Trim();
-                        client.http.DefaultRequestHeaders.Authorization =
-                            client.managementHttp.DefaultRequestHeaders.Authorization =
-                            client.filesHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                        return client;
-                    }
-                    catch { client.Dispose(); throw; }
-                }
+                    return await ConnectDiscoveredLocal(endpoint, status, version, ct);
 
                 string pidLock = status.GetProperty("pid_lock").GetString() ?? "";
                 string healthState = status.GetProperty("health").GetProperty("state").GetString() ?? "";
@@ -247,6 +236,25 @@ internal sealed partial class DaemonClient : IDisposable
             }
         }
         finally { gate.Release(); }
+    }
+
+    internal static async Task<DaemonClient> ConnectDiscoveredLocal(Uri endpoint, JsonElement status, string version,
+        CancellationToken ct)
+    {
+        if (!endpoint.IsLoopback) throw new InvalidDataException("仅支持本机 daemon");
+        var client = new DaemonClient(endpoint, status, version);
+        try
+        {
+            var health = await client.VerifyHealth(ct).ConfigureAwait(false);
+            client.DiscoveryInstanceId = MonitorInstanceId(health);
+            string token = (await File.ReadAllTextAsync(status.GetProperty("token_path").GetString()!, ct)
+                .ConfigureAwait(false)).Trim();
+            client.http.DefaultRequestHeaders.Authorization =
+                client.managementHttp.DefaultRequestHeaders.Authorization =
+                client.filesHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return client;
+        }
+        catch { client.Dispose(); throw; }
     }
 
     private static bool TryBuildClearStaleArgs(JsonElement status, out string[] args)
@@ -318,12 +326,16 @@ internal sealed partial class DaemonClient : IDisposable
         DaemonVersion = daemonVersion;
         LocalTerminalProblem = health.TryGetProperty("local_terminal_problem", out var issue) &&
             issue.ValueKind == JsonValueKind.String ? issue.GetString() : null;
-        capabilities = health.TryGetProperty("capabilities", out var supported) && supported.ValueKind == JsonValueKind.Array
+        capabilities = HealthStringSet(health, "capabilities");
+        privilegeMethods = HealthStringSet(health, "privilege_methods");
+        return health;
+    }
+
+    private static IReadOnlySet<string> HealthStringSet(JsonElement health, string name) =>
+        health.TryGetProperty(name, out var supported) && supported.ValueKind == JsonValueKind.Array
             ? supported.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.String)
                 .Select(item => item.GetString()!).ToHashSet(StringComparer.Ordinal)
             : new HashSet<string>();
-        return health;
-    }
 
     internal async Task<T> Get<T>(string path, CancellationToken ct) =>
         await http.GetFromJsonAsync<T>(path, ct) ?? throw new InvalidDataException($"空响应 {path}");

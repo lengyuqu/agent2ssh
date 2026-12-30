@@ -1,7 +1,7 @@
 ---
 name: agent2ssh
 description: Use Agent2SSH CLI or MCP for SSH hosts, tunnels, SFTP, PTYs, playbooks, multi-host commands, approvals, risk checks, audit, redaction, highlighting and SSH algorithm preferences. Run commands on the daemon machine with `local_exec`, keep shell state in a resident session, inspect local environments or manage background jobs with `local_task`.
-version: 0.4.10
+version: 0.4.11
 ---
 
 # Agent2SSH Skill
@@ -41,7 +41,9 @@ This file holds what always applies. The detail for each area is in
 9. **In scripts, pass `--json`.** Without it the CLI's exit status is the remote
    command's own, so 1 or 2 could be either side's. With `--json` a failure is
    `{"ok": false, "error": {"code", "message"}}`.
-10. **Not every MCP tool is listed.** `tools/list` offers the core set; the rest
+10. **Managed SSH uses desktop approval and verification.** Keep credentials
+    and answers out of tool calls and commands.
+11. **Not every MCP tool is listed.** `tools/list` offers the core set; the rest
     still work when called by name, and `initialize` says how many are unlisted.
     A user lists them all with `AGENT2SSH_MCP_TOOLS=all` for the MCP server.
 
@@ -50,6 +52,7 @@ This file holds what always applies. The detail for each area is in
 | Task | Capability | Read |
 |------|-----------|------|
 | Run a command / script on a host | `ssh_exec` / `agent2ssh exec` | `references/exec.md` |
+| Managed SSH task | `privileged: true` / `exec --privileged` | `references/exec.md` |
 | Same command across many hosts | `ssh_exec_multi` / `agent2ssh exec-multi` | `references/exec.md` |
 | Pipe input, bound output, read errors and exit status | `--stdin-file`, `--max-output-bytes`, `--json` | `references/exec.md` |
 | Add / remove / import hosts, check reachability | `ssh_add_host`, `ssh_ping`, `host import-config` | `references/hosts-and-credentials.md` |

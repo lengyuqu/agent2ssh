@@ -1,0 +1,13 @@
+AddressFamily inet
+ListenAddress 127.0.0.1
+Port 21404
+HostKey /run/auth04/keys/host
+PidFile /run/auth04/sshd.pid
+UsePAM yes
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+AllowUsers auth04_login
+DisableForwarding yes
+AuthorizedKeysFile /run/auth04/authorized_keys

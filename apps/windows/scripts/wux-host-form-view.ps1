@@ -78,9 +78,6 @@ function Test-WuxNewHostForm {
     }
 
     Field HostPortInput '22'
-    Select-Index HostAuthenticationMethod 1
-    Invoke-Button PrimaryButton
-    Assert-WuxFieldError HostKeyPathInput '请选择私钥文件'
     Assert-View (Wux-Visible HostKeyPathInputBrowse) 'Browse is visible before typing a key path'
     $browseBefore = (Get-Control HostKeyPathInputBrowse).Current.BoundingRectangle
     $separator = [IO.Path]::DirectorySeparatorChar
@@ -89,10 +86,7 @@ function Test-WuxNewHostForm {
     $browseAfter = (Get-Control HostKeyPathInputBrowse).Current.BoundingRectangle
     Assert-View ((Read-WuxHostField HostKeyPathInput) -eq $longPath) 'Long key path is retained in a single field'
     Assert-View ((Wux-Visible HostKeyPathInputBrowse) -and [Math]::Abs($browseBefore.Right - $browseAfter.Right) -lt 2) 'Long key path leaves Browse visible in the same column'
-    Select-Index HostAuthenticationMethod 2
-    Invoke-Button PrimaryButton
-    Assert-WuxFieldError HostPassword '请输入SSH 密码'
-    Select-Index HostAuthenticationMethod 0
+    Assert-View ($null -eq (Get-Control HostSuPassword)) 'Legacy service does not show a su credential field'
     Field HostAliasInput '.'
     Invoke-Button PrimaryButton
     Wait-Review {
@@ -138,7 +132,7 @@ function Test-WuxEditHostForm([string]$alias) {
 }
 
 
-function Test-WuxPasswordHost([int]$port) {
+function Test-WuxPasswordHost([int]$port, [string]$key) {
     Invoke-Button TerminalTab
     Wait-Control TerminalOfflineTab
     $tab = Get-Control TerminalOfflineTab
@@ -149,10 +143,12 @@ function Test-WuxPasswordHost([int]$port) {
     Field HostUserInput 'fixture-password'
     Field HostPortInput "$port"
     Field HostAliasInput 'wux-password'
-    Select-Index HostAuthenticationMethod 2
-    Assert-View (Wux-Visible HostPassword) 'Password field is visible on the first screen'
+    Field HostKeyPathInput $key
+    Wait-Control HostPassword
+    Assert-View ((Get-Control HostPassword).Current.IsPassword) 'Login password editor is masked'
     Password HostPassword 'fixture-saved-pass'
-    Management-Submit 'Save the password profile'
+    Management-Submit 'Save the combined key and password profile'
+    Assert-View ((@(Read-ManagementFixture 'hosts') | Where-Object name -eq 'wux-password').key_path -eq $key) 'Create retained the key alongside the login password'
     Wait-Review { (Get-Label WorkspaceHostAlias) -eq 'wux-password' } 'Saved password profile selected'
     Assert-View (!(Wux-Visible Input)) 'Saving a password profile did not focus terminal input'
     Invoke-Button WorkspaceConnectHost
@@ -162,7 +158,19 @@ function Test-WuxPasswordHost([int]$port) {
     Invoke-Button Disconnect
     Invoke-Button PrimaryButton
     Wait-Review { (Get-Label Bytes) -like '已关闭*' } 'Password terminal did not disconnect'
-    Write-Host 'PASS explicit password connection using the saved first-screen credentials'
+    Show-FixtureHosts
+    Select-Row HostList 'wux-password *'
+    Invoke-HostAction HostEdit
+    Assert-View ((Read-WuxHostField HostKeyPathInput) -eq $key) 'Edit opens with the saved key intact'
+    Select-Index HostPasswordAction 1
+    Wait-Control HostPassword
+    Assert-View ((Get-Control HostPassword).Current.IsPassword) 'Edit replacement is masked'
+    Password HostPassword 'fixture-saved-pass'
+    Select-Index HostPasswordAction 0
+    Select-Index HostPasswordAction 1
+    Management-Submit 'Save the retained password draft after switching keep and replace'
+    Assert-View ((@(Read-ManagementFixture 'hosts') | Where-Object name -eq 'wux-password').key_path -eq $key) 'Edit did not remove the private key'
+    Write-Host 'PASS create with a key and login password, authenticated PTY, and edit draft preservation'
 }
 
 function Test-WuxLongHostAliases([int]$port, [string]$user) {

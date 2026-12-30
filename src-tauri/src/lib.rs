@@ -49,6 +49,7 @@ pub mod osc_ipc;
 pub mod path_resolver;
 pub mod playbook;
 pub mod policy;
+pub mod privilege_contract;
 pub mod prompt_waiter;
 pub mod recording;
 pub mod redaction;

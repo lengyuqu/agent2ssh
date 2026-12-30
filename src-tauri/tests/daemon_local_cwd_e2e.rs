@@ -479,7 +479,14 @@ async fn cli_and_mcp_refuse_legacy_daemons_and_do_not_retry_after_sending() {
                     let posts = posts.clone();
                     let root = root.clone();
                     move |Json(body): Json<Value>| async move {
-                        assert_eq!(body["cwd"], root.to_str().unwrap());
+                        // CLI submits "." first. MCP then passes the original
+                        // absolute path, including any temp-directory symlink.
+                        let expected = if posts.load(Ordering::SeqCst) == 0 {
+                            cli_dot_directory(&root)
+                        } else {
+                            root
+                        };
+                        assert_eq!(body["cwd"], expected.to_str().unwrap());
                         posts.fetch_add(1, Ordering::SeqCst);
                         Body::from_stream(futures_util::stream::once(async {
                             Err::<String, _>(std::io::Error::other("response disconnected"))

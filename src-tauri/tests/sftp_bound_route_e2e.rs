@@ -37,14 +37,15 @@ fn target_env() -> Option<TargetEnv> {
         );
         return None;
     }
-    let user = if unsafe { libc::geteuid() } == 0 {
-        "root".to_owned()
-    } else {
-        std::env::var("AGENT2SSH_TEST_SSH_USER")
-            .ok()
-            .or_else(|| std::env::var("USER").ok())
-            .unwrap_or_else(|| "root".into())
-    };
+    // The port flag only opts into this suite. Its sshds run as the local
+    // test process, while AGENT2SSH_TEST_SSH_USER names the container account.
+    let identity = Command::new("id").arg("-un").output().expect("run id -un");
+    assert!(identity.status.success(), "resolve local sshd fixture user");
+    let user = String::from_utf8(identity.stdout)
+        .expect("UTF-8 fixture username")
+        .trim()
+        .to_owned();
+    assert!(!user.is_empty(), "missing local sshd fixture user");
     Some(TargetEnv { user })
 }
 

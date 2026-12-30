@@ -86,8 +86,9 @@ internal sealed record TrustImport(int Imported, int Skipped, int Conflicts);
 internal sealed record SystemTrust(string HostName, int Port, string Path, string BackupPath, string Revision,
     int Matching, int Removed);
 
-internal sealed class ManagementResultUnknownException(Exception inner)
-    : IOException("结果待确认。请刷新并核对 daemon 中的实际状态，再决定是否提交。", inner);
+internal sealed class ManagementResultUnknownException(Exception inner, string? observation = null)
+    : IOException(observation == null ? "结果待确认。请刷新并核对 daemon 中的实际状态，再决定是否提交。"
+        : $"这次写入的结果仍待确认。\n{observation}", inner);
 
 /// <summary>Structured refusal from the daemon: status, stable machine code and details travel
 /// together so callers can separate e.g. import_plan_changed from a locked credential store.</summary>
@@ -117,9 +118,62 @@ internal sealed partial class DaemonClient
     internal Task<AuthPrompts> Prompts(CancellationToken ct) => ReadReview<AuthPrompts>("prompts/pending", ct);
 
     internal Task<HostEntry> SaveHost(HostEntry? original, HostEntry profile, string? password, string? passphrase,
-        CancellationToken ct) => Manage<HostEntry>(HttpMethod.Put, "hosts",
-        new { intent = original == null ? "create" : "update", originalName = original?.Name, expected = original,
-            host = WithSecrets(profile, password, passphrase) }, ct);
+        CancellationToken ct) => Manage<HostEntry>(HttpMethod.Put, "hosts", HostWrite(original, profile, password, passphrase), ct);
+
+    private static object HostWrite(HostEntry? original, HostEntry profile, string? password, string? passphrase) => new
+    {
+        intent = original == null ? "create" : "update",
+        originalName = original?.Name,
+        expected = original is { Tags: null } ? original with { Tags = [] } : original,
+        host = WithSecrets(profile.Tags == null ? profile with { Tags = [] } : profile, password, passphrase)
+    };
+
+    internal async Task<DesktopHostCredentials?> ReadHostPrivilege(IDesktopHostPrivilegeAdapter? adapter, string? host,
+        CancellationToken ct)
+    {
+        if (adapter == null || !Supports(DesktopPrivilege.Hosts)) return null;
+        await VerifyDesktopPrivilege(adapter, DesktopPrivilege.Hosts, ct);
+        if (host == null)
+            return new(new("", "", CredentialStateV1.NotConfigured));
+
+        var state = await adapter.ReadHost(host, ct);
+        if (state.Privilege.Host != host || string.IsNullOrWhiteSpace(state.Privilege.Revision))
+            throw new InvalidDataException("无法核对当前主机的 su 密码状态。");
+        return state;
+    }
+
+    internal async Task<HostEntry> SaveHostPrivilege(IDesktopHostPrivilegeAdapter? adapter, HostPrivilegeStateV1 state,
+        HostEntry? original, HostEntry profile, string? password, string? passphrase, SuPasswordActionV1 action,
+        string? replacement, CancellationToken ct)
+    {
+        if (adapter == null || state.Host != (original?.Name ?? "") ||
+            (original == null
+                ? action switch
+                {
+                    SuPasswordActionV1.Keep => replacement != null,
+                    SuPasswordActionV1.Replace => string.IsNullOrEmpty(replacement),
+                    _ => true
+                }
+                : !new HostPrivilegeUpdateV1(state.Revision, action).ValidFor(state, replacement)))
+            throw new InvalidOperationException("主机凭据状态已变化，请重新打开编辑器。");
+        await VerifyDesktopPrivilege(adapter, DesktopPrivilege.Hosts, ct);
+        return await adapter.SaveHost(original, profile, password, passphrase, original == null ? null : state.Revision,
+            action, replacement, ct);
+    }
+
+    internal async Task VerifyDesktopPrivilege(IDesktopHostPrivilegeAdapter adapter, string capability, CancellationToken ct)
+    {
+        var health = await VerifyHealth(ct);
+        if (!Endpoint.IsLoopback || DiscoveryInstanceId is not { } instance || MonitorInstanceId(health) != instance ||
+            !Guid.TryParse(adapter.Instance, out var adapterInstance) || adapterInstance != instance)
+            throw new DaemonInstanceChangedException();
+        var current = HealthStringSet(health, "capabilities");
+        if (capability == DesktopPrivilege.Prompts
+            ? !DesktopPrivilege.SupportsReview(current.Contains, HealthStringSet(health, "privilege_methods").Contains)
+            : !current.Contains(capability))
+            throw new InvalidOperationException("当前 daemon 未声明所需的托管认证能力。");
+        ct.ThrowIfCancellationRequested();
+    }
 
     internal Task DeleteHost(string host, CancellationToken ct) =>
         Manage<JsonElement>(HttpMethod.Delete, $"hosts/{Segment(host)}", null, ct);
@@ -194,16 +248,18 @@ internal sealed partial class DaemonClient
 
     private async Task<T> Manage<T>(HttpMethod method, string path, object? body, CancellationToken ct,
         bool readOnly = false, HttpClient? transport = null, bool sftpBackoff = false, Guid? approvalInstance = null,
-        Guid? workflowInstance = null, Action? sending = null)
+        Guid? workflowInstance = null, Action? sending = null, JsonSerializerOptions? serializer = null,
+        bool redactDiagnostics = false, Func<CancellationToken, Task>? verify = null)
     {
         if (ct == CancellationToken.None && DialogCancellation.Value is { CanBeCanceled: true } dialogToken)
             ct = dialogToken;
-        await Verify(ct).ConfigureAwait(false);
+        await (verify ?? Verify)(ct).ConfigureAwait(false);
+        serializer ??= ReviewJson;
         // A body object and disabled Expect: 100-continue keep an empty write
         // from being replayed by the HTTP/1.1 handler on a lost response.
         using var request = new HttpRequestMessage(method, path)
         {
-            Content = body == null ? new ByteArrayContent([]) : JsonContent.Create(body, options: ReviewJson)
+            Content = body == null ? new ByteArrayContent([]) : JsonContent.Create(body, options: serializer)
         };
         request.Headers.ExpectContinue = false;
         if (approvalInstance is { } instance)
@@ -220,6 +276,21 @@ internal sealed partial class DaemonClient
                 if (serverFailure && (path != "local-exec" || response.StatusCode != HttpStatusCode.ServiceUnavailable))
                     throw new ManagementResultUnknownException(new HttpRequestException(null, null, response.StatusCode));
                 string message = $"daemon 返回 {(int)response.StatusCode}";
+                if (redactDiagnostics)
+                {
+                    if (response.StatusCode == HttpStatusCode.Conflict)
+                    {
+                        try
+                        {
+                            var refusal = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken: ct).ConfigureAwait(false);
+                            if (refusal.ValueKind == JsonValueKind.Object && refusal.TryGetProperty("code", out var kind) &&
+                                kind.ValueKind == JsonValueKind.String && kind.GetString() == "remote_instance_changed")
+                                throw new DaemonInstanceChangedException();
+                        }
+                        catch (JsonException) { }
+                    }
+                    throw new DaemonApiException(message, response.StatusCode);
+                }
                 string? code = null;
                 JsonElement? details = null;
                 var diagnostic = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -249,15 +320,20 @@ internal sealed partial class DaemonClient
             var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
             var result = bytes.Length == 0 && typeof(T) == typeof(JsonElement)
                 ? (T)(object)default(JsonElement)
-                : JsonSerializer.Deserialize<T>(bytes, ReviewJson) ?? throw new InvalidDataException("daemon 返回空结果");
+                : JsonSerializer.Deserialize<T>(bytes, serializer) ?? throw new InvalidDataException("daemon 返回空结果");
             if (Endpoint.IsLoopback && !readOnly && BackupMutationKind(method, path, body, result) is { } reason)
                 BackupConfigurationChanged?.Invoke(this, reason);
             return result;
         }
         catch (Exception ex) when (!readOnly && !ct.IsCancellationRequested &&
-            (ex is HttpRequestException { StatusCode: null } or OperationCanceledException or JsonException or InvalidDataException))
+            (ex is HttpRequestException { StatusCode: null } or OperationCanceledException or JsonException or InvalidDataException ||
+                redactDiagnostics && ex is HttpIOException))
         {
-            throw new ManagementResultUnknownException(ex);
+            throw new ManagementResultUnknownException(redactDiagnostics ? new IOException("主机凭据写入回执无法确认。") : ex);
+        }
+        catch (JsonException) when (redactDiagnostics)
+        {
+            throw new InvalidDataException("无法核对主机凭据状态。");
         }
     }
 

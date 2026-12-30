@@ -539,7 +539,7 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-fn shell_quote(word: &str) -> String {
+pub(crate) fn shell_quote(word: &str) -> String {
     if !word.is_empty()
         && word
             .chars()

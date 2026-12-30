@@ -77,6 +77,17 @@ private struct TerminalSplitPane: View {
             firstResponder: session.view.holdsFirstResponder)
     }
 
+    private func openCredentialHost() {
+        session.view.credentialActions.editMissing { binding in
+            guard let onHostAction, workspace.remoteServiceName == nil, workspace.isPresentedService,
+                  workspace.daemonHealth?.instanceId.flatMap(UUID.init(uuidString:)) == binding.daemonInstance,
+                  let route = workspace.sharedHostRoute(binding.host), session.matches(route.host),
+                  workspace.tabs.containing(session) != nil else { return false }
+            onHostAction(.edit(route.host))
+            return true
+        }
+    }
+
     private var selectionColor: Color {
         selection == .receivingInput ? NativeAppColors.accent : .secondary
     }
@@ -164,6 +175,28 @@ private struct TerminalSplitPane: View {
                 TerminalSlotMenu(tab: tab, slot: slot, workspace: workspace)
                     .background(.regularMaterial, in: Capsule())
                     .padding(.leading, 3).padding(.top, 3)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let notice = session.credentialNotice {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(notice).accessibilityIdentifier("terminal-credential-notice")
+                    if session.credentialMissing {
+                        TerminalCredentialFallback(
+                            canEnter: session.view.credentialActions.canEnterOnce,
+                            canEdit: onHostAction != nil,
+                            submit: session.view.credentialActions.submitMissing,
+                            cancel: session.view.credentialActions.cancelMissing,
+                            edit: openCredentialHost
+                        )
+                    }
+                }
+                .font(.callout)
+                .padding(.vertical, 5)
+                .padding(.horizontal, 8)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                .padding(6)
+                .allowsHitTesting(session.credentialMissing)
             }
         }
         .overlay(alignment: .bottomLeading) {
@@ -435,5 +468,49 @@ private struct TerminalDivider: View {
                 @unknown default: break
                 }
             }
+    }
+}
+
+
+
+/// The value lives only in the secure control and its one-time dispatch.
+private struct TerminalCredentialFallback: View {
+    let canEnter: Bool
+    let canEdit: Bool
+    let submit: (String) -> Void
+    let cancel: () -> Void
+    let edit: () -> Void
+    @State private var entering = false
+    @State private var value = ""
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if entering {
+                SecureField(L("仅本次输入，不保存"), text: $value)
+                    .focused($fieldFocused)
+                    .accessibilityIdentifier("terminal-credential-secure-entry")
+            }
+            HStack {
+                if canEnter {
+                    if entering {
+                        Button(L("发送密码")) {
+                            let entry = value
+                            value = ""
+                            submit(entry)
+                        }
+                        .disabled(value.isEmpty)
+                    } else {
+                        Button(L("仅本次输入…")) {
+                            entering = true
+                            fieldFocused = true
+                        }
+                    }
+                }
+                if canEdit { Button(L("前往主机编辑"), action: edit) }
+                Button(L("取消"), action: cancel)
+            }
+        }
+        .onDisappear { value = "" }
     }
 }

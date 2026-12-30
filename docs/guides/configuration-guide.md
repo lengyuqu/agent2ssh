@@ -179,6 +179,8 @@ daemon 重启也会清空。现有会话继续运行，`secrets.enc` 保存的�
 |------|------|------|------|
 | `name` | string | 是 | 主机别名，用于 CLI/MCP/API 中引用 |
 | `host` | string | 是 | 主机地址（IP 或域名） |
+| `password` | string/null | 否 | 登录账户的加密凭据引用。密钥未完成登录且服务器允许时用于密码认证 |
+| `su_password` | object | 否 | 仅限磁盘的 su 凭据修订与可选引用，绑定主机及登录身份。通过本机原生主机编辑器管理，不能在常规主机 API 中传入 |
 | `passphrase` | string/null | 否 | 私钥口令引用；由凭据库管理，不应手工写入明文 |
 | `user` | string | 否 | SSH 用户名 |
 | `port` | integer | 否 | SSH 端口，默认 22 |
@@ -190,6 +192,34 @@ daemon 重启也会清空。现有会话继续运行，`secrets.enc` 保存的�
 | `env` | string | 否 | 环境标签，用于按生产、预发、开发等环境过滤 |
 | `role` | string | 否 | 角色标签，用于按 web、db、worker 等职责过滤 |
 | `owner` | string | 否 | 负责人或团队标签，用于按归属过滤 |
+
+### 原生主机编辑器中的 su 密码
+
+连接本机回环 daemon 且支持 `hosts.privilege.v1` 时，主机编辑器可以在一次保存中提交登录设置、私钥口令和独立的 su 密码。编辑时会比较打开主机时的资料和凭据修订号。出现冲突后重新打开主机核对。连接中断且无法确认保存结果时，先刷新原服务再决定是否重试。
+
+主机列表只返回公开资料。凭据状态可显示未设置、已设置或暂不可用。更换地址、端口或登录账户后，请核对绑定，原值可能暂不可用。清除 su 密码不会删除登录密码。旧客户端通过新服务省略 su 字段时保留此项。旧版本直接重写整份 `hosts.json` 可能丢失引用，切换版本前请保留主机文件与凭据库的配对备份。
+
+### 托管 sudo 自动填密
+
+凭据管理与执行能力分开声明。本机回环 daemon 的 `privilege_methods` 为 `["sudo","su"]`。仅显式托管请求可以使用已保存的对应密码。省略方式默认 sudo，普通 exec 和交互终端不自动填密。非回环监听不提供此能力。
+
+远端 Linux 主机需要 `/bin/sh` 与 `/usr/bin/sudo`，无需 Python、临时脚本或常驻服务。sudoers 检查实际业务程序和参数。Agent2SSH 只接受一条受支持的命令，stdout 和 stderr 独立返回，业务 stdin 连接到 `/dev/null`。
+
+1. 本机先按原规则检查门禁、限额、作用域、命令风险和审批。`ask` 和 `auto` 在 macOS 弹出单次系统确认框，其他平台没有此确认入口时拒绝执行。`full` 只跳过人工审批。
+2. 通过审批后，在独占的非 PTY 通道用 [sudo 的列表模式](https://manpages.debian.org/trixie/sudo/sudo.8.en.html) 检查已批准的程序与参数，`-l` 不执行业务命令。只有 `-S -p` 的本次提示与登录账号匹配，才从本机凭据库取用一次密码。缺少凭据、账号不匹配或追加挑战时停止。
+3. daemon 再次确认计划和主机绑定。只有确认成功后才允许同一个普通用户 shell 执行 `sudo -n`，沿用相同的程序和参数，不再读取密码。禁止重放业务命令或自动切换为 su。
+
+**适用范围**　列表模式的密码规则和执行时的密码规则可以不同。需要同一父进程内可复用的 [sudoers 认证时间戳](https://manpages.debian.org/trixie/sudo/sudoers.5.en.html)，或命令本身免密。要求 TTY、禁用时间戳、混用免密和需密码规则等环境可能无法自动提权。遇到 `remote_outcome_unknown` 时仅查询原任务，不能据此重试。静默程序返回前，`command_started` 可能为 `unknown`。
+
+开发时可在本机用 `python3 scripts/smoke-managed-sudo.py src-tauri/target/debug <已信任主机地址>` 复测。先构建启用 daemon 功能的三个工具。脚本交互读取两组专用测试账号，分别要求有密码 sudo 权限和无 sudo 权限。在临时配置内启动独立 daemon，验证 CLI、MCP 的授权结果、重复请求、业务输入输出和凭据使用次数。
+
+### 托管 su 自动填密
+
+在主机编辑器中保存独立的 su 密码，目标固定为 root。CLI 使用 `--privileged --method su --request-id <唯一编号>`，MCP 传入 `privileged=true`、`method="su"` 和唯一的 `request_id`。命令只填写单项业务操作。不要传递密码或自行拼接 su。省略方式或 sudo 失败都不会触发 su。
+
+托管 su 使用同一套门禁、限额、作用域和审批，确认框标明本次选择的方式。远端需要受信任的 Linux 主机、支持非 PTY 密码认证的 [util-linux su](https://manpages.debian.org/trixie/util-linux/su.1.en.html)、`/bin/sh` 和 `/usr/bin/id`，无需 Python、临时文件或常驻服务。daemon 只在本次独占通道的认证阶段识别 C 语言环境下的标准 PAM 密码提示，按需提交一次 su 密码。已是目标身份且无需密码时跳过填密。没有独立密码、提示不匹配、出现额外挑战或认证失败时停止。不会用 SSH 登录密码或私钥口令代替。
+
+目标 shell 确认 UID 为 0 后等待 daemon 再次核对授权计划和主机绑定。放行后按原参数执行一次业务程序，业务 stdin 为空，stdout 和 stderr 分开返回。依赖交互终端、定制提示或多因素验证的 PAM 配置不在当前支持范围。使用专用测试账号时，在本机执行 `python3 scripts/smoke-managed-sudo.py src-tauri/target/debug <已信任主机地址> --su`，按提示输入无 sudo 权限的测试账号和独立 su 凭据。脚本仅在临时配置中保存、验证和清除测试凭据。
 
 ### 注意事项
 

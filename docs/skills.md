@@ -336,6 +336,25 @@ Review notes for ordinary file operations: conditional writes canonicalize the r
 
 `ssh_task_start` requires the daemon (`exec.tasks` capability). It returns a task ID immediately, even if preflight approval is pending; `request_id` deduplicates an identical start from the same source and bearer while the task is retained and for 24 hours from reservation, across daemon restarts. A retained receipt with no available task returns a conflict instead of dispatching again. `ssh_task_poll` takes stdout_offset/stderr_offset, returns Base64 pages, text when valid UTF-8, next_offset, retained_from, gap and total_bytes. Offsets are independent per stream. Polling and listing consume nothing. `ssh_task_stop` requests TERM on that SSH channel. Only confirmed remote exit or cancellation before dispatch is reported as cancelled; otherwise the state can be unknown. Results expire after one hour or bounded retention eviction. An ID from a previous daemon is rejected as task_daemon_restarted. Do not replay unknown outcomes.
 
+For a managed SSH task, use `privileged: true` and a unique `request_id` on
+`ssh_exec` or `ssh_task_start`. The request accepts the plain business command
+and an optional `method` (`sudo` by default, `su` when explicit) and
+`required_output_mode` (`separate` or `combined`). A local daemon must advertise
+`exec.privilege.v1` and the selected method. The loopback daemon supports separate output for sudo and su on Linux hosts.
+Sudo uses the login password. Explicit su uses only the separate root credential.
+A rejected operation never switches methods. Required approval uses a macOS dialog. Keep
+credentials and verification responses out of tool inputs and command text.
+
+An in-progress result includes the original `task_id`. Resume inspection with
+`ssh_task_status`, `ssh_task_poll`, or `ssh_task_result`. Managed terminal
+results carry the business exit code in `result.exit_code`, including nonzero
+values. After acknowledgement loss, `ssh_task_list` with the original
+`request_id` only looks up a retained task scoped to the authenticated principal
+and source. Treat an unavailable lookup or an uncertain cancellation as an
+unknown outcome. Refer to the original task or audit rather than resubmitting.
+See the [MCP guide](guides/mcp-quickstart.md#托管-ssh-任务).
+
+
 `ssh_load_tools` accepts optional `groups` (core, ops, admin, rules, diagnostics, all). It reports groups and counts; a successful addition sends notifications/tools/list_changed. A static client can restart with AGENT2SSH_MCP_TOOLS=all or group names.
 
 Exec output_format supports text (default), json, compact, summary. StructuredContent remains the same; if core capture lost bytes, spill references explicitly describe captured partial output. SFTP list/stat retain their default text output and optionally accept output_format for rich metadata (sftp.metadata capability). List supports offset/limit pagination (default 100, max 1000); stat uses lstat, and symlink target data and dangling state are separate from entry type.

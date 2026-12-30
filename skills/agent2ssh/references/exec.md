@@ -3,6 +3,38 @@
 Part of the agent2ssh skill. `SKILL.md` has the overview and the rules that always
 apply; this file is the detail for one area.
 
+## Managed SSH tasks
+
+Use managed mode when the user explicitly requests one operation under a
+different identity and the local daemon advertises both the protocol
+`exec.privilege.v1` and the requested method. The loopback daemon supports separate output for both methods. Use sudo on Linux hosts
+with /bin/sh and /usr/bin/sudo. It answers a matching login-account challenge
+once during the sudo policy check, then runs the approved command with
+non-interactive sudo. This requires a reusable sudo timestamp or a passwordless
+command. Explicit su uses util-linux su, /bin/sh and /usr/bin/id. It can answer
+a standard non-PTY PAM password prompt once using the separate root credential.
+Never fall back from sudo to su. An unsupported method refuses submission.
+
+- MCP submits with `ssh_exec` or `ssh_task_start` and
+  `{"host":"web1","command":"id","privileged":true,"request_id":"review-42"}`.
+  Select `"method":"su"` explicitly when requested. Omission selects sudo.
+- The equivalent CLI is
+  `agent2ssh exec web1 "id" --privileged --request-id review-42 --json`.
+  Add `--background` for the initial receipt or `--method su` to select su.
+- Put only the business command in `command`. A macOS user confirms the plan when
+  approval is required. Keep credentials, answers and credential
+  references out of every command and tool call. The operation accepts one SSH
+  host and excludes force, business stdin and remote daemon aliases.
+- Read `in_progress`, `phase` and `waiting_user_until`. Continue with
+  `ssh_task_status`, `ssh_task_poll` and `ssh_task_result`, or the CLI
+  `task status`, `task poll` and `task result`, using the original `task_id`.
+  A nonzero `result.exit_code` is a business result.
+- Use `ssh_task_stop` or `task stop` for cancellation and check
+  `command_started` and `outcome_unknown`. If the initial reply was lost, use
+  `ssh_task_list` with the original `request_id` or CLI `task lookup` under
+  the original caller and source. A missing receipt or task leaves the outcome
+  unknown. Avoid a second submission, including with a changed method.
+
 ## Command Execution
 
 ### Basic exec

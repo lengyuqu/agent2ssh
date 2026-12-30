@@ -189,6 +189,9 @@ impl PublicKey {
                     .await
             }
         }
+        // The agent protocol can report a generic signing failure when the
+        // user denies a confirmation. End this login instead of submitting a
+        // stored password after a possible cancellation.
         .map_err(|error| other(format!("the SSH agent could not sign: {error}")))
     }
 }
@@ -220,9 +223,7 @@ impl Agent {
     pub fn connect(&mut self) -> Result<(), Error> {
         let client = self
             .session
-            .inner
-            .settings
-            .run_independent("agent connection", connect_stream())?;
+            .run_auth("agent connection", false, connect_stream())?;
         *self.client.try_lock().expect("no other caller holds this") = Some(client);
         Ok(())
     }
@@ -230,19 +231,17 @@ impl Agent {
     /// Fetch the agent's identity list. Separate from [`Self::identities`]
     /// because the facade mirrors libssh2's two-step shape.
     pub fn list_identities(&mut self) -> Result<(), Error> {
-        let fetched =
-            self.session
-                .inner
-                .settings
-                .run_independent("agent identity listing", async {
-                    let mut guard = self.client.lock().await;
-                    let client = guard
-                        .as_mut()
-                        .ok_or_else(|| other("the SSH agent is not connected"))?;
-                    client.request_identities().await.map_err(|error| {
-                        other(format!("the SSH agent refused to list identities: {error}"))
-                    })
-                });
+        let fetched = self
+            .session
+            .run_auth("agent identity listing", false, async {
+                let mut guard = self.client.lock().await;
+                let client = guard
+                    .as_mut()
+                    .ok_or_else(|| other("the SSH agent is not connected"))?;
+                client.request_identities().await.map_err(|error| {
+                    other(format!("the SSH agent refused to list identities: {error}"))
+                })
+            });
         if fetched.is_err() {
             // An interrupted agent packet cannot be resumed on this stream.
             // Dropping the client is why one agent timeout is the last one for
@@ -275,7 +274,7 @@ impl Agent {
         self.session.ensure_connected()?;
         let session = self.session.clone();
 
-        let result = session.run("agent authentication", async {
+        let result = session.run_auth("agent authentication", true, async {
             let mut client_guard = self.client.lock().await;
             if client_guard.is_none() {
                 return Err(other("the SSH agent is not connected"));
@@ -295,7 +294,9 @@ impl Agent {
                 .await
         })?;
 
-        Session::auth_result(result, &session.inner.authenticated)
+        session.auth_result(result, || {
+            "the server rejected this SSH agent identity".into()
+        })
     }
 }
 

@@ -22,11 +22,12 @@ use crate::{
         LocalStartupDirectory,
     },
     path_resolver::expand_tilde,
+    privilege_contract::{HostPrivilegeStateV1, HostPrivilegeUpdateV1, SuPasswordActionV1},
     sanitize::{analyze_command, split_commands, ShapeRisk},
     session::resolve_host,
     store::{
-        append_audit, list_audit_raw, load_config, save_config_unlocked, store_write_lock,
-        write_private_text,
+        append_audit, host_privilege, list_audit_raw, load_config, save_config_unlocked,
+        save_config_with_su_unlocked, store_write_lock, write_private_text,
     },
     types::{
         default_host_group, is_local_host, source_from_env, AuditEntry, AuditFilter, BatchStrategy,
@@ -174,12 +175,13 @@ fn add_host_core_impl(host: HostProfile) -> Result<HostProfile> {
     validate_host(&host)?;
     let _guard = store_write_lock()?;
     let config = load_config()?;
-    save_added_host_locked(config, host)
+    save_added_host_locked(config, host, host_privilege::SuChange::Keep)
 }
 
 fn save_added_host_locked(
     mut config: crate::types::AppConfig,
     host: HostProfile,
+    su_change: host_privilege::SuChange<'_>,
 ) -> Result<HostProfile> {
     ensure_host_group_exists(&mut config, &host.group);
     if let Some(existing) = config.hosts.iter_mut().find(|item| item.name == host.name) {
@@ -188,7 +190,14 @@ fn save_added_host_locked(
         config.hosts.push(host.clone());
     }
     config.hosts.sort_by(|a, b| a.name.cmp(&b.name));
-    save_config_unlocked(&config)?;
+    save_config_with_su_unlocked(
+        &config,
+        host_privilege::SuEdit {
+            original_name: None,
+            name: &host.name,
+            change: su_change,
+        },
+    )?;
     Ok(host)
 }
 
@@ -199,13 +208,19 @@ pub fn update_host_core(original_name: &str, host: HostProfile) -> Result<HostPr
         return Err(anyhow!("original host name is required"));
     }
     let _guard = store_write_lock()?;
-    update_host_locked(load_config()?, original_name, host)
+    update_host_locked(
+        load_config()?,
+        original_name,
+        host,
+        host_privilege::SuChange::Keep,
+    )
 }
 
 fn update_host_locked(
     mut config: crate::types::AppConfig,
     original_name: &str,
     mut host: HostProfile,
+    su_change: host_privilege::SuChange<'_>,
 ) -> Result<HostProfile> {
     ensure_host_group_exists(&mut config, &host.group);
     let original_idx = config
@@ -261,7 +276,14 @@ fn update_host_locked(
         }
     }
     config.hosts.sort_by(|a, b| a.name.cmp(&b.name));
-    save_config_unlocked(&config)?;
+    save_config_with_su_unlocked(
+        &config,
+        host_privilege::SuEdit {
+            original_name: Some(original_name),
+            name: &host.name,
+            change: su_change,
+        },
+    )?;
     // K1: the encrypted secret account is keyed by host name. On a rename,
     // `save_config` has already re-stored the secret under the new name (the
     // edit form resends the password), so the old `host:<original_name>` entry
@@ -325,9 +347,15 @@ fn update_host_locked(
 #[derive(Debug, thiserror::Error)]
 pub enum HostWriteError {
     #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
     Conflict(String),
     #[error("host not found: {0}")]
     Missing(String),
+}
+
+fn invalid_host_write(error: anyhow::Error) -> HostWriteError {
+    HostWriteError::Invalid(error.to_string())
 }
 
 fn check_jump_references(config: &crate::types::AppConfig, name: &str) -> Result<()> {
@@ -354,6 +382,17 @@ pub fn write_host_core(
     expected: Option<&HostProfile>,
     host: HostProfile,
 ) -> Result<HostProfile> {
+    validate_host_write(&host)?;
+    let _guard = store_write_lock()?;
+    write_host_locked(
+        original_name,
+        expected,
+        host,
+        host_privilege::SuChange::Keep,
+    )
+}
+
+fn validate_host_write(host: &HostProfile) -> Result<()> {
     if host.name.trim() != host.name || host.name == "." || host.name == ".." {
         anyhow::bail!("host alias must not have surrounding whitespace or be '.' or '..'");
     }
@@ -369,11 +408,19 @@ pub fn write_host_core(
     {
         anyhow::bail!("a credential replacement must be a value, not a stored secret reference");
     }
-    let _guard = store_write_lock()?;
+    Ok(())
+}
+
+fn write_host_locked(
+    original_name: Option<&str>,
+    expected: Option<&HostProfile>,
+    host: HostProfile,
+    su_change: host_privilege::SuChange<'_>,
+) -> Result<HostProfile> {
     validate_host(&host)?;
     let config = load_config()?;
     if !config.groups.iter().any(|group| group.id == host.group) {
-        anyhow::bail!("unknown host group: {}", host.group);
+        return Err(HostWriteError::Invalid(format!("unknown host group: {}", host.group)).into());
     }
     if Some(host.name.as_str()) != original_name
         && config.hosts.iter().any(|item| item.name == host.name)
@@ -396,10 +443,152 @@ pub fn write_host_core(
             check_jump_references(&config, name)?;
         }
         require_host_credentials_unlocked(&host, (name != host.name).then_some(old))?;
-        update_host_locked(config, name, host)
+        update_host_locked(config, name, host, su_change)
     } else {
         require_host_credentials_unlocked(&host, None)?;
-        save_added_host_locked(config, host)
+        save_added_host_locked(config, host, su_change)
+    }
+}
+
+/// Native host-management metadata. The daemon must authenticate its own
+/// caller before exposing this or the write operations below.
+pub fn host_privilege_state_core(name: &str) -> Result<HostPrivilegeStateV1> {
+    let _guard = store_write_lock()?;
+    host_privilege_state_locked(name)
+}
+
+fn host_privilege_state_locked(name: &str) -> Result<HostPrivilegeStateV1> {
+    Ok(host_privilege::state(name)?.ok_or_else(|| HostWriteError::Missing(name.to_owned()))?)
+}
+
+/// Create a host and its optional su credential as one management operation.
+pub fn create_host_with_privilege_core(
+    host: HostProfile,
+    replacement: Option<zeroize::Zeroizing<String>>,
+) -> Result<HostPrivilegeStateV1> {
+    let action = if replacement.is_some() {
+        SuPasswordActionV1::Replace
+    } else {
+        SuPasswordActionV1::Keep
+    };
+    let _guard = store_write_lock()?;
+    let saved = write_host_privilege_locked(None, host, action, replacement)?;
+    host_privilege_state_locked(&saved.name)
+}
+
+/// Edit a host and its su credential under the same host lock. The public
+/// snapshot protects existing edit semantics and the revision includes the
+/// persisted credential versions. A caller saves after confirmed auth only
+/// through its own trusted desktop flow.
+pub fn update_host_with_privilege_core(
+    original_name: &str,
+    expected: &HostProfile,
+    host: HostProfile,
+    update: &HostPrivilegeUpdateV1,
+    replacement: Option<zeroize::Zeroizing<String>>,
+) -> Result<HostPrivilegeStateV1> {
+    let _guard = store_write_lock()?;
+    let saved = write_host_privilege_locked(
+        Some((original_name, expected, &update.expected_revision)),
+        host,
+        update.action(),
+        replacement,
+    )?;
+    host_privilege_state_locked(&saved.name)
+}
+
+/// Return the public profile from the same store transaction that compared
+/// and wrote its metadata and su credential.
+pub fn write_host_with_privilege_core(
+    original: Option<(&str, &HostProfile, &str)>,
+    mut host: HostProfile,
+    action: SuPasswordActionV1,
+    replacement: Option<zeroize::Zeroizing<String>>,
+) -> Result<HostProfile> {
+    // The writer already requires a stored, normalized group id.
+    crate::store::normalize_host_proxy(&mut host);
+    let _guard = store_write_lock()?;
+    write_host_privilege_locked(original, host, action, replacement)
+        .map(HostProfile::redacted_for_transport)
+}
+
+fn write_host_privilege_locked(
+    original: Option<(&str, &HostProfile, &str)>,
+    host: HostProfile,
+    action: SuPasswordActionV1,
+    replacement: Option<zeroize::Zeroizing<String>>,
+) -> Result<HostProfile> {
+    validate_host_write(&host).map_err(invalid_host_write)?;
+    let change = su_change(action, replacement.as_deref().map(String::as_str))
+        .map_err(invalid_host_write)?;
+    if let Some((name, expected, revision)) = original {
+        check_privilege_revision_locked(name, revision)?;
+        write_host_locked(Some(name), Some(expected), host, change)
+    } else {
+        if matches!(change, host_privilege::SuChange::Clear) {
+            return Err(HostWriteError::Invalid("create accepts keep or replace".into()).into());
+        }
+        write_host_locked(None, None, host, change)
+    }
+}
+
+/// Update just the su credential for the given revision. This also suits a
+/// future trusted caller saving after an independently verified auth result.
+pub fn update_host_su_password_core(
+    name: &str,
+    update: &HostPrivilegeUpdateV1,
+    replacement: Option<zeroize::Zeroizing<String>>,
+) -> Result<HostPrivilegeStateV1> {
+    let change = su_change(update.action(), replacement.as_deref().map(String::as_str))?;
+    let _guard = store_write_lock()?;
+    let current = check_privilege_revision_locked(name, &update.expected_revision)?;
+    if matches!(change, host_privilege::SuChange::Keep) {
+        return Ok(current);
+    }
+    save_config_with_su_unlocked(
+        &host_privilege::unresolved_config()?,
+        host_privilege::SuEdit {
+            original_name: Some(name),
+            name,
+            change,
+        },
+    )?;
+    host_privilege_state_locked(name)
+}
+
+fn check_privilege_revision_locked(
+    name: &str,
+    expected_revision: &str,
+) -> Result<HostPrivilegeStateV1> {
+    let state = host_privilege_state_locked(name)?;
+    if state.revision != expected_revision {
+        return Err(HostWriteError::Conflict(format!(
+            "host '{name}' changed since the credential editor was opened"
+        ))
+        .into());
+    }
+    Ok(state)
+}
+
+fn su_change(
+    action: SuPasswordActionV1,
+    replacement: Option<&str>,
+) -> Result<host_privilege::SuChange<'_>> {
+    use host_privilege::SuChange;
+    match (action, replacement) {
+        (SuPasswordActionV1::Keep, None) => Ok(SuChange::Keep),
+        (SuPasswordActionV1::Clear, None) => Ok(SuChange::Clear),
+        (SuPasswordActionV1::Replace, Some(value))
+            if !value.is_empty() && !crate::secrets::is_secret_ref(value) =>
+        {
+            Ok(SuChange::Replace(value))
+        }
+        (SuPasswordActionV1::Replace, _) => {
+            anyhow::bail!("su password replacement requires a nonempty credential value")
+        }
+        (_, Some(_)) => {
+            anyhow::bail!("su password material is accepted only with an explicit replace action")
+        }
     }
 }
 
@@ -472,6 +661,8 @@ fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result
         return Err(HostWriteError::Missing(name.to_string()).into());
     };
     debug_assert!(config.hosts.len() < before);
+    host_privilege::require_removable_su(name)
+        .map_err(|error| HostWriteError::Conflict(error.to_string()))?;
 
     // Order matters. The credential cleanup used to run after the configuration
     // was already saved, so any failure there left the host removed and the
@@ -2717,13 +2908,19 @@ fn longest_common_prefix(strings: &[&str]) -> String {
 }
 
 fn validate_host(host: &HostProfile) -> Result<()> {
+    if host.su_password.is_some() {
+        return Err(HostWriteError::Invalid(
+            "su_password is unavailable on this host profile interface".into(),
+        )
+        .into());
+    }
     if host.name.trim().is_empty() {
-        return Err(anyhow!("host alias is required"));
+        return Err(HostWriteError::Invalid("host alias is required".into()).into());
     }
     // Finding 1: Validate host name for OSC safety at save time.
-    crate::osc_ipc::validate_osc_name(host.name.trim())?;
+    crate::osc_ipc::validate_osc_name(host.name.trim()).map_err(invalid_host_write)?;
     if host.host.trim().is_empty() {
-        return Err(anyhow!("host address is required"));
+        return Err(HostWriteError::Invalid("host address is required".into()).into());
     }
     if let Some(proxy_id) = host
         .proxy_id
@@ -2736,7 +2933,9 @@ fn validate_host(host: &HostProfile) -> Result<()> {
             .iter()
             .any(|proxy| proxy.id == proxy_id)
         {
-            return Err(anyhow!("unknown proxy profile: {proxy_id}"));
+            return Err(
+                HostWriteError::Invalid(format!("unknown proxy profile: {proxy_id}")).into(),
+            );
         }
     }
     Ok(())
@@ -5220,6 +5419,7 @@ pub fn import_ssh_config_core(path: Option<&str>) -> Result<Vec<HostProfile>> {
             user: u.clone(),
             port: p,
             key_path: id.clone(),
+            su_password: None,
             password: None,
             jump_host,
             proxy_id: None,
@@ -5552,6 +5752,7 @@ fn parse_ssh_config_file(path: &std::path::Path) -> Result<Vec<HostProfile>> {
             user: u.clone(),
             port: p,
             key_path: id.clone(),
+            su_password: None,
             password: None,
             jump_host,
             proxy_id: None,
@@ -6244,6 +6445,7 @@ mod tests {
                 user: None,
                 port: None,
                 key_path: None,
+                su_password: None,
                 password: None,
                 jump_host: None,
                 proxy_id: None,
@@ -6263,6 +6465,7 @@ mod tests {
                 user: None,
                 port: None,
                 key_path: None,
+                su_password: None,
                 password: None,
                 jump_host: None,
                 proxy_id: None,
@@ -6549,6 +6752,7 @@ mod tests {
             user: Some("ubuntu".to_string()),
             port: Some(22),
             key_path: None,
+            su_password: None,
             password: None,
             jump_host: None,
             proxy_id: None,
@@ -6672,6 +6876,7 @@ mod tests {
                 user: Some("ubuntu".into()),
                 port: Some(22),
                 key_path: Some("~/.ssh/id_ed25519".into()),
+                su_password: None,
                 password: Some("secret".into()),
                 jump_host: None,
                 proxy_id: None,
@@ -6719,6 +6924,7 @@ mod tests {
             user: None,
             port: Some(22),
             key_path: None,
+            su_password: None,
             password: None,
             jump_host: None,
             proxy_id: Some("corp".into()),
@@ -6785,6 +6991,7 @@ mod tests {
                 user: Some("ubuntu".into()),
                 port: Some(22),
                 key_path: None,
+                su_password: None,
                 password: None,
                 jump_host: None,
                 proxy_id: None,
@@ -6810,6 +7017,7 @@ mod tests {
                     user: None,
                     port: None,
                     key_path: None,
+                    su_password: None,
                     password: None,
                     jump_host: None,
                     proxy_id: None,
@@ -6830,6 +7038,7 @@ mod tests {
                     user: Some("ubuntu".into()),
                     port: Some(22),
                     key_path: None,
+                    su_password: None,
                     password: None,
                     jump_host: None,
                     proxy_id: None,
@@ -6880,6 +7089,7 @@ mod tests {
                 user: Some("ubuntu".into()),
                 port: Some(22),
                 key_path: Some("~/.ssh/id_ed25519".into()),
+                su_password: None,
                 password: Some("local-secret".into()),
                 jump_host: None,
                 proxy_id: None,
@@ -6903,6 +7113,7 @@ mod tests {
                 user: Some("admin".into()),
                 port: Some(2222),
                 key_path: None,
+                su_password: None,
                 password: None,
                 jump_host: None,
                 proxy_id: None,
@@ -7439,6 +7650,7 @@ mod tests {
                 user: Some("ubuntu".into()),
                 port: Some(22),
                 key_path: Some("~/.ssh/id_rsa".into()),
+                su_password: None,
                 password: None,
                 jump_host: None,
                 proxy_id: None,
@@ -7458,6 +7670,7 @@ mod tests {
                 user: None,
                 port: Some(2222),
                 key_path: None,
+                su_password: None,
                 password: None,
                 jump_host: Some("bastion".into()),
                 proxy_id: None,
@@ -7494,6 +7707,7 @@ mod tests {
             user: None,
             port: Some(22),
             key_path: None,
+            su_password: None,
             password: None,
             jump_host: None,
             proxy_id: None,

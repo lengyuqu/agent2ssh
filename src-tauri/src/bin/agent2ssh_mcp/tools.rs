@@ -153,6 +153,7 @@ pub(super) fn resolve_tool_call(name: &str, mut args: Value) -> Result<ToolCall,
         .ok_or_else(|| McpError::unknown_tool(name))?;
     validate_required_args(definition, &args)?;
     let tool = tool_kind(name).ok_or_else(|| McpError::unknown_tool(name))?;
+    validate_execution_args(tool, definition, &args)?;
     if tool == McpTool::SshSftpChmod {
         // The dedicated tool uses familiar octal notation. The shared file
         // operation and daemon use the numeric permission bits.
@@ -277,6 +278,80 @@ fn tool_kind(name: &str) -> Option<McpTool> {
     }
 }
 
+fn validate_execution_args(
+    tool: McpTool,
+    definition: &Value,
+    args: &Value,
+) -> Result<(), McpError> {
+    let managed_entry = matches!(tool, McpTool::SshExec | McpTool::SshTaskStart);
+    let execution_tool = managed_entry
+        || matches!(
+            tool,
+            McpTool::SshTaskStartMulti
+                | McpTool::SshExecMulti
+                | McpTool::SshExecCompare
+                | McpTool::SshPlaybookRun
+                | McpTool::SshSnippetRun
+                | McpTool::SshPreviewExec
+                | McpTool::LocalExec
+                | McpTool::ResidentSessionExec
+                | McpTool::SshTaskList
+                | McpTool::SshTaskStatus
+                | McpTool::SshTaskPoll
+                | McpTool::SshTaskResult
+                | McpTool::SshTaskStop
+        );
+    if !execution_tool {
+        return Ok(());
+    }
+    let fields = args
+        .as_object()
+        .ok_or_else(|| McpError::invalid_args("arguments must be an object"))?;
+    if managed_entry
+        && fields
+            .get("privileged")
+            .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(McpError::invalid_args("privileged must be a boolean"));
+    }
+    let managed = managed_entry && args["privileged"] == true;
+    if managed {
+        // Frozen v1 request rejects unknown fields, including null or false
+        // values of prohibited fields. Only the client selector and presentation
+        // options are stripped before that validation.
+        return Ok(());
+    }
+    if managed_entry
+        && (fields.contains_key("method")
+            || fields.contains_key("required_output_mode")
+            || (tool == McpTool::SshExec && fields.contains_key("request_id")))
+    {
+        return Err(McpError::invalid_args(
+            "Managed task fields require privileged=true",
+        ));
+    }
+    if tool == McpTool::SshTaskList
+        && fields.contains_key("request_id")
+        && (fields.contains_key("batch_request_id") || fields.contains_key("batch_source"))
+    {
+        return Err(McpError::invalid_args(
+            "request_id is separate from batch lookup arguments",
+        ));
+    }
+    let properties = &definition["inputSchema"]["properties"];
+    if fields.keys().any(|field| {
+        properties.get(field).is_none()
+            && field != "output_format"
+            && !(tool == McpTool::SshTaskStart
+                && matches!(field.as_str(), "expected_route" | "max_output_bytes"))
+    }) {
+        return Err(McpError::invalid_args(
+            "Unsupported argument for this execution tool",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_required_args(definition: &Value, args: &Value) -> Result<(), McpError> {
     let Some(required) = definition
         .get("inputSchema")
@@ -383,11 +458,15 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     }}
                 },
                 {
-                    "name": "ssh_task_start", "description": "Start a daemon-owned SSH task; returns task_id immediately, including while awaiting approval. Optional request_id prevents duplicate dispatch while the task is retained and for 24 hours across daemon restarts.",
+                    "name": "ssh_task_start", "description": "Start a daemon-owned SSH task; returns task_id immediately, including while awaiting approval. Optional request_id prevents duplicate dispatch while the task is retained and for 24 hours across daemon restarts. Set privileged=true with request_id for a managed SSH task when the local daemon supports the method. Verification stays in the desktop app.",
                     "inputSchema": {"type":"object","required":["host","command"],"properties":{
                         "host":{"type":"string"},"command":{"type":"string"},"force":{"type":"boolean"},"stdin":{"type":"string"},
+                        "output_format":{"type":"string","enum":["text","json","compact","summary"],"description":"Optional result presentation; structuredContent is preserved"},
                         "timeout_secs":{"type":"integer"},"reason":{"type":"string"},"change_id":{"type":"string"},"side_effect":{"type":"string"},
-                        "request_id":{"type":"string","description":"Optional client idempotency key (live task or 24 hours from reservation)"}}}
+                        "request_id":{"type":"string","description":"Stable request ID. Required for managed tasks."},
+                        "privileged":{"type":"boolean","description":"Explicitly request a managed task over the local daemon."},
+                        "method":{"type":"string","enum":["sudo","su"],"description":"Managed method. Omit for sudo."},
+                        "required_output_mode":{"type":["string","null"],"enum":["separate","combined",null],"description":"Optional required format of managed business output."}}}
                 },
                 {
                     "name": "ssh_task_poll", "description": "Read byte-addressed stdout/stderr pages from a task. Pass prior next_offset; a gap means discarded older bytes.",
@@ -402,8 +481,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "inputSchema": {"type":"object","required":["task_id"],"properties":{"task_id":{"type":"string"}}}
                 },
                 {
-                    "name": "ssh_task_list", "description": "List retained tasks, or use batch_request_id for read-only batch recovery. Unavailable or expired results do not mean the command did not run; do not replay.",
-                    "inputSchema": {"type":"object","properties":{"batch_request_id":{"type":"string","description":"Original batch request ID for read-only lookup"},"batch_source":{"type":"string","description":"Original source, default current MCP source"}}}
+                    "name": "ssh_task_list", "description": "List retained tasks. Use request_id for read-only recovery of an original managed task, or batch_request_id for batch recovery. If a result is unavailable, the outcome remains unknown; query or inspect audit and avoid replay.",
+                    "inputSchema": {"type":"object","properties":{"request_id":{"type":"string","description":"Original managed task request ID for read-only lookup"},"batch_request_id":{"type":"string","description":"Original batch request ID for read-only lookup"},"batch_source":{"type":"string","description":"Original source, default current MCP source"}}}
                 },
                 {
                     "name": "ssh_task_result", "description": "Read bounded final command result or error for a completed task; inspect status before retrieving results.",
@@ -411,12 +490,16 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_exec",
-                    "description": "Run a non-interactive command over SSH. The result is a header line (exit_code, duration_ms, risk_level, host) followed by stdout and stderr as printed; a non-zero exit code is a normal result, not an error. Output beyond max_output_bytes per stream is cut to its head and tail and the full text is saved to a local file named in the result. High-risk commands require force=true; blocked commands always fail. A failure is returned as an error result with a code in brackets (host_not_found, force_required, exec_timeout, ...) and a hint. Runs through the local Agent2SSH daemon when it is running: a command an approval policy covers then waits for a person to approve it in the desktop app, and fails with approval_rejected or approval_timed_out if they do not. Optionally forward to a remote daemon via daemon_alias.",
+                    "description": "Run a non-interactive command over SSH. The result is a header line (exit_code, duration_ms, risk_level, host) followed by stdout and stderr as printed; a non-zero exit code is a normal result, not an error. Output beyond max_output_bytes per stream is cut to its head and tail and the full text is saved to a local file named in the result. High-risk commands require force=true; blocked commands always fail. A failure is returned as an error result with a code in brackets (host_not_found, force_required, exec_timeout, ...) and a hint. Runs through the local Agent2SSH daemon when it is running: a command an approval policy covers then waits for a person to approve it in the desktop app, and fails with approval_rejected or approval_timed_out if they do not. Optionally forward ordinary exec to a remote daemon via daemon_alias. Set privileged=true with request_id for a managed task on the local daemon. It briefly waits and can return a task_id with in_progress=true. Use the original ID to check status or results. Complete approval or verification in the desktop app.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host", "command"],
                         "properties": {
                             "output_format": {"type":"string","enum":["text","json","compact","summary"],"description":"Optional result presentation; structuredContent is preserved"},
+                            "privileged":   { "type": "boolean", "description": "Explicitly request a local daemon managed task. Requires request_id and excludes force, stdin and max_output_bytes." },
+                            "request_id":   { "type": "string", "description": "Stable request ID required for a managed task." },
+                            "method":       { "type": "string", "enum":["sudo","su"], "description": "Managed method. Omit for sudo." },
+                            "required_output_mode": { "type":["string","null"], "enum":["separate","combined",null], "description": "Optional required format of managed business output." },
                             "host":         { "type": "string", "description": "Host profile alias, as listed by ssh_list_hosts." },
                             "command":      { "type": "string", "description": "The command line, run by the remote user's shell." },
                             "force":        { "type": "boolean", "description": "Set true to run high-risk commands." },

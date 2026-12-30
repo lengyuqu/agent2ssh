@@ -86,8 +86,8 @@ pub fn scan() -> Result<RetagScan> {
         fs::read_to_string(dir.join("hosts.json")).context("cannot read hosts config for retag")?;
     // Match the configuration loader's schema validation before presenting a
     // preview; malformed data is not evidence that no references exist.
-    let _: crate::types::AppConfig =
-        serde_json::from_str(&raw).context("cannot parse hosts config for retag")?;
+    store::host_privilege::parse_disk_config(raw.as_bytes())
+        .context("cannot parse hosts config for retag")?;
     let config: Value =
         serde_json::from_str(&raw).context("cannot parse hosts config for retag")?;
 

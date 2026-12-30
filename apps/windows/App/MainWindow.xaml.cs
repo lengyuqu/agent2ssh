@@ -42,8 +42,11 @@ public sealed partial class MainWindow : Window
         "在下方输入，查看编码后的字节。所有内容仅在本地回显。\r\n" +
         "\u001b[90m向上滚动查看历史记录  ·  F6 切换焦点  ·  F11 全屏\u001b[0m\r\n\r\n" + Prompt;
 
-    public MainWindow()
+    public MainWindow() : this(null) { }
+
+    internal MainWindow(Func<DaemonClient, IDesktopPrivilegeAdapter?>? desktopPrivilegeAdapter)
     {
+        this.desktopPrivilegeAdapter = desktopPrivilegeAdapter;
         InitializeComponent();
         WorkspaceHostNotice.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
             WorkspaceHostNotice.Visibility = string.IsNullOrWhiteSpace(WorkspaceHostNotice.Text) ? Visibility.Collapsed : Visibility.Visible);

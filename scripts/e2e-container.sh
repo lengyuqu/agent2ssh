@@ -111,7 +111,7 @@ REQUIRED_PASS=0
 # mandatory section is added — the assertion at the end exists to catch a whole
 # section silently not running (a missing daemon, an unbuilt binary), which
 # would otherwise leave every remaining check green and the script exiting 0.
-EXPECTED_REQUIRED=11
+EXPECTED_REQUIRED=12
 note()  { printf '\n\033[1;36m== %s ==\033[0m\n' "$*"; }
 ok()    { PASS=$((PASS+1)); REQUIRED_PASS=$((REQUIRED_PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$*"; }
 ok_optional() { PASS=$((PASS+1)); printf '  \033[32mPASS\033[0m %s\n' "$*"; }
@@ -349,6 +349,24 @@ if ( cd "$REPO_ROOT/src-tauri" && \
   ok "retained-connection exec suite"
 else
   bad "retained-connection exec suite"
+fi
+
+# Reuse the same real SSH server for the login-order regression and the
+# dedicated terminal, SFTP and reconnect paths.
+note "SSH login order and shared transport regression suite"
+if [[ "$(uname -s)" =~ ^(MINGW|MSYS|CYGWIN) ]]; then
+  # The fixture's default-key and agent isolation uses a Unix home and socket.
+  EXPECTED_REQUIRED=$((EXPECTED_REQUIRED-1))
+  skip "SSH login order fixture requires Unix"
+elif ( cd "$REPO_ROOT/src-tauri" && \
+     AGENT2SSH_TEST_REQUIRE_SSH=1 \
+     AGENT2SSH_TEST_SSH_PORT="$SSH_PORT" \
+     AGENT2SSH_TEST_SSH_USER=tester \
+     AGENT2SSH_TEST_SSH_KEY="$KEY_PATH" \
+     cargo test --no-default-features --test auth02_login -- --test-threads=1 ); then
+  ok "SSH login order and shared transport regression suite"
+else
+  bad "SSH login order and shared transport regression suite"
 fi
 
 # src-tauri/tests/mcp_exec_via_daemon.rs drives the real MCP server against the

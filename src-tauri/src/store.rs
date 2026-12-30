@@ -11,8 +11,10 @@ use std::{
 use crate::app_state::app_state;
 use crate::types::{
     default_host_group, default_host_groups, AppConfig, AuditDecision, AuditEntry, AuditFilter,
-    ExecResult, RiskLevel,
+    ExecResult, HostProfile, RiskLevel,
 };
+
+pub(crate) mod host_privilege;
 
 // Process-local config file write lock, delegated to AppState (P2 #5).
 pub fn hosts_lock() -> &'static Mutex<()> {
@@ -620,9 +622,7 @@ pub fn validate_hosts_config_file(path: &Path) -> Result<()> {
 }
 
 fn load_config_without_resolving(path: &Path) -> Result<AppConfig> {
-    let raw = fs::read_to_string(path).context("failed to read hosts config")?;
-    let config: AppConfig = serde_json::from_str(&raw).context("failed to parse hosts config")?;
-    Ok(normalize_config(migrate_config(config)))
+    Ok(host_privilege::read_disk_config(path)?.config)
 }
 
 /// Resolve encrypted-secret references back into real passwords after loading
@@ -776,7 +776,10 @@ fn internalize_secrets(config: &mut AppConfig, preserve_unresolved: bool) {
 ///
 /// All credentials fail closed if they cannot be encrypted. Existing plaintext
 /// must be migrated by unlocking the vault before the configuration can be saved.
-fn externalize_secrets(config: &mut AppConfig) -> Result<()> {
+fn externalize_secrets(
+    config: &mut AppConfig,
+    mut prepared: Option<&mut crate::secrets::HostSuStore>,
+) -> Result<()> {
     use crate::secrets::SecretRef::{Bare, Keyring, Malformed, Tagged};
     use crate::secrets::{
         host_account, host_passphrase_account, parse_secret_ref, proxy_account, store_secret,
@@ -801,7 +804,12 @@ fn externalize_secrets(config: &mut AppConfig) -> Result<()> {
         crate::secrets::entry_tag(account).map(|tag| tagged_secret_ref(&tag))
     }
 
-    fn handle(field: &mut Option<String>, account: &str, what: &str) -> Result<()> {
+    fn handle(
+        field: &mut Option<String>,
+        account: &str,
+        what: &str,
+        prepared: Option<&mut crate::secrets::HostSuStore>,
+    ) -> Result<()> {
         let Some(value) = field.take() else {
             return Ok(());
         };
@@ -809,7 +817,14 @@ fn externalize_secrets(config: &mut AppConfig) -> Result<()> {
             Some(Bare) => *field = Some(upgraded_bare(account).unwrap_or(value)),
             Some(Tagged(_)) | Some(Keyring) | Some(Malformed) => *field = Some(value),
             None if value.is_empty() => *field = Some(value),
-            None => *field = Some(seal(account, &value, what)?),
+            None => {
+                *field = Some(match prepared {
+                    Some(store) => store
+                        .seal_host_or_proxy(account, &value)
+                        .with_context(|| format!("refusing to persist an unencrypted {what}"))?,
+                    None => seal(account, &value, what)?,
+                });
+            }
         }
         Ok(())
     }
@@ -820,11 +835,13 @@ fn externalize_secrets(config: &mut AppConfig) -> Result<()> {
             &mut host.password,
             &host_account(&name),
             &format!("password for host '{name}'"),
+            prepared.as_deref_mut(),
         )?;
         handle(
             &mut host.passphrase,
             &host_passphrase_account(&name),
             &format!("key passphrase for host '{name}'"),
+            prepared.as_deref_mut(),
         )?;
     }
     for proxy in &mut config.proxies {
@@ -836,6 +853,7 @@ fn externalize_secrets(config: &mut AppConfig) -> Result<()> {
             &mut proxy.password,
             &proxy_account(&id),
             &format!("password for proxy '{id}'"),
+            prepared.as_deref_mut(),
         )?;
     }
     Ok(())
@@ -852,8 +870,7 @@ pub fn migrate_plaintext_secrets() -> Result<usize> {
         return Ok(0);
     }
     // Count plaintext secrets present on disk *before* migration.
-    let raw = fs::read_to_string(&path).context("failed to read hosts config")?;
-    let on_disk: AppConfig = serde_json::from_str(&raw).context("failed to parse hosts config")?;
+    let on_disk = load_config_without_resolving(&path)?;
     let plaintext_count = on_disk
         .hosts
         .iter()
@@ -898,7 +915,14 @@ pub fn save_config(config: &AppConfig) -> Result<()> {
 }
 
 pub(crate) fn save_config_unlocked(config: &AppConfig) -> Result<()> {
-    save_config_inner(config)
+    save_config_inner(config, None)
+}
+
+pub(crate) fn save_config_with_su_unlocked(
+    config: &AppConfig,
+    edit: host_privilege::SuEdit<'_>,
+) -> Result<()> {
+    save_config_inner(config, Some(edit))
 }
 
 /// Removes the prepared temp file on every ordinary exit path except a
@@ -929,7 +953,7 @@ impl Drop for TempConfigGuard {
     }
 }
 
-fn save_config_inner(config: &AppConfig) -> Result<()> {
+fn save_config_inner(config: &AppConfig, edit: Option<host_privilege::SuEdit<'_>>) -> Result<()> {
     ensure_config_dir()?;
     let path = config_path()?;
     let tmp_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
@@ -950,7 +974,9 @@ fn save_config_inner(config: &AppConfig) -> Result<()> {
     }
 
     let mut normalized = normalize_config(config.clone());
+    let mut previous = host_privilege::read_for_save(&path)?;
     let mut log_started = false;
+    let mut su_published = false;
     let write_result = (|| -> Result<()> {
         let mut file = OpenOptions::new()
             .create_new(true)
@@ -960,15 +986,22 @@ fn save_config_inner(config: &AppConfig) -> Result<()> {
         temp.created = true;
         // Reserve the configuration output before mutating the credential
         // store. If opening it fails, the previous credentials are untouched.
-        externalize_secrets(&mut normalized)?;
+        let mut su_store = previous.prepare_su(&normalized, edit)?;
+        externalize_secrets(&mut normalized, su_store.as_mut())?;
+        let su_store = su_store
+            .map(crate::secrets::HostSuStore::prepare)
+            .transpose()?;
 
         // Stamp the generation the references in this file were written
         // against. `externalize_secrets` bumps it once per sealed secret.
-        let generation_after = crate::secrets::store_generation().unwrap_or(0);
+        let generation_after = su_store.as_ref().map_or_else(
+            || crate::secrets::store_generation().unwrap_or(0),
+            |store| store.generation,
+        );
         normalized.secrets_generation = generation_after;
         let secrets_changed = generation_after != generation_before.unwrap_or(0);
 
-        let raw = serde_json::to_string_pretty(&normalized)?;
+        let raw = previous.encode(&normalized)?;
         file.write_all(raw.as_bytes())
             .with_context(|| format!("failed to write temp config {}", tmp_path.display()))?;
         file.sync_all()
@@ -980,14 +1013,13 @@ fn save_config_inner(config: &AppConfig) -> Result<()> {
         // two-file commit record. A hosts-only save is already covered by the
         // single atomic rename below.
         if secrets_changed {
-            let secrets_path = crate::store_commit::secrets_file_path()?;
-            let secrets_hash =
-                crate::store_commit::sha256_file(&secrets_path)?.ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "credential store changed but {} is missing",
-                        secrets_path.display()
-                    )
-                })?;
+            let secrets_hash = if let Some(store) = &su_store {
+                crate::store_commit::sha256_bytes(&store.bytes)
+            } else {
+                let secrets_path = crate::store_commit::secrets_file_path()?;
+                crate::store_commit::sha256_file(&secrets_path)?
+                    .context("credential store changed but is missing")?
+            };
             crate::store_commit::begin(&crate::store_commit::CommitLog {
                 version: 1,
                 hosts_sha256: crate::store_commit::sha256_bytes(raw.as_bytes()),
@@ -999,6 +1031,13 @@ fn save_config_inner(config: &AppConfig) -> Result<()> {
                     .ok_or_else(|| anyhow::anyhow!("config temp file has no name"))?,
             })?;
             log_started = true;
+        }
+        if let Some(store) = &su_store {
+            store.publish()?;
+            su_published = true;
+            // If the hosts rename fails, recover() still has the matching
+            // prepared hosts file and the exact ciphertext hash.
+            temp.keep = true;
         }
 
         // Write-before backup: snapshot the last-good file so a bad write (or a
@@ -1019,6 +1058,10 @@ fn save_config_inner(config: &AppConfig) -> Result<()> {
         }
         replace_file_atomic(&tmp_path, &path)?;
         temp.keep = true;
+        // The new config is visible now, even if final file permissions
+        // cannot be confirmed. A subsequent read must observe the rename
+        // independently of filesystem mtime granularity.
+        HOSTS_CACHE.invalidate();
         // Phase 2 C (CNB #26): record a paired snapshot of the state just
         // committed. Only two-file commits produce a new pair — a hosts-only
         // save leaves secrets.enc untouched. This is best-effort by design:
@@ -1030,20 +1073,15 @@ fn save_config_inner(config: &AppConfig) -> Result<()> {
         Ok(())
     })();
 
-    if write_result.is_err() && log_started {
+    if write_result.is_err() && log_started && !su_published {
         // Drop is about to remove the prepared temp file; the log must not
         // outlive it or recovery would refuse every later write.
         let _ = crate::store_commit::finish();
     }
-    if write_result.is_ok() {
-        // Drop the cached value so this process reads the new hosts immediately,
-        // independent of filesystem mtime granularity. (I5)
-        HOSTS_CACHE.invalidate();
-        if log_started {
-            // Best-effort: hosts.json is already committed. A leftover log
-            // whose target hash matches is cleared by the next lock holder.
-            let _ = crate::store_commit::finish();
-        }
+    if write_result.is_ok() && log_started {
+        // Best-effort: hosts.json is already committed. A leftover log
+        // whose target hash matches is cleared by the next lock holder.
+        let _ = crate::store_commit::finish();
     }
     write_result
 }
@@ -1100,15 +1138,19 @@ fn normalize_config(mut config: AppConfig) -> AppConfig {
         if host.group.is_empty() || !valid_groups.contains(&host.group) {
             host.group = default_group.clone();
         }
-        host.proxy_id = host
-            .proxy_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned);
+        normalize_host_proxy(host);
     }
 
     config
+}
+
+pub(crate) fn normalize_host_proxy(host: &mut HostProfile) {
+    host.proxy_id = host
+        .proxy_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToOwned::to_owned);
 }
 
 /// Human approvals granted but not yet matched to the audit entry of the
@@ -2485,6 +2527,7 @@ mod tests {
                 user: None,
                 port: None,
                 key_path: None,
+                su_password: None,
                 password: None,
                 jump_host: None,
                 proxy_id: None,
@@ -2536,6 +2579,7 @@ mod tests {
             user: Some("root".into()),
             port: Some(22),
             key_path: None,
+            su_password: None,
             password: Some("super-secret".into()),
             jump_host: None,
             proxy_id: None,

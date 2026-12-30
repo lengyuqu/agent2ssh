@@ -531,6 +531,7 @@ fn test_host_profile_tags_serialization() {
         user: Some("ubuntu".to_string()),
         port: Some(22),
         key_path: None,
+        su_password: None,
         password: None,
         jump_host: None,
         proxy_id: None,
@@ -2759,6 +2760,16 @@ fn handler_item<'a>(daemon: &'a str, handler: &str) -> Option<&'a str> {
             include_str!("../src/bin/agent2ssh_daemon/doctor.rs"),
             format!("\npub(super) async fn {name}("),
         )
+    } else if let Some(name) = handler.strip_prefix("host_privileges::") {
+        (
+            include_str!("../src/bin/agent2ssh_daemon/host_privileges.rs"),
+            format!("\npub(super) async fn {name}("),
+        )
+    } else if let Some(name) = handler.strip_prefix("exec_tasks::managed::") {
+        (
+            include_str!("../src/bin/agent2ssh_daemon/exec_tasks/managed.rs"),
+            format!("\npub(crate) async fn {name}("),
+        )
     } else if let Some(name) = handler.strip_prefix("remote_workflow::file_link::") {
         (
             include_str!("../src/bin/agent2ssh_daemon/remote_workflow/file_link.rs"),
@@ -4516,6 +4527,8 @@ fn api_yaml_documents_how_each_handler_reads_its_body() {
     enum BodyReader {
         /// `Json<T>`: 415 / 422 / 400 all come from the extractor.
         Required,
+        /// A JSON rejection is rendered without request data as an Error.
+        RedactedJson,
         /// `Option<Json<T>>`: every extraction error becomes "no body".
         Swallowed,
         /// `Bytes`: the handler parses the body itself.
@@ -4544,6 +4557,9 @@ fn api_yaml_documents_how_each_handler_reads_its_body() {
             swallowed += 1;
             swallowed_paths.push(path.clone());
             BodyReader::Swallowed
+        } else if strip_rust_literals(handler_body_of(daemon, &handler)).contains("redacted_json(")
+        {
+            BodyReader::RedactedJson
         } else if params.contains(": Json<") {
             required += 1;
             BodyReader::Required
@@ -4595,6 +4611,19 @@ fn api_yaml_documents_how_each_handler_reads_its_body() {
                             "{label} reads `Option<Json<T>>`, whose rejection is `Infallible`: \
                              it cannot answer {code}, so documenting it tells a client that a \
                              malformed body is refused when it is silently ignored"
+                        ));
+                    }
+                }
+                BodyReader::RedactedJson => {
+                    let media: Vec<&str> = operation
+                        .media
+                        .iter()
+                        .filter(|(known, _)| known == code)
+                        .map(|(_, media)| media.as_str())
+                        .collect();
+                    if !claimed || media != ["application/json"] {
+                        violations.push(format!(
+                            "{label} uses redacted_json, which answers {code} with application/json"
                         ));
                     }
                 }
@@ -4650,11 +4679,27 @@ fn api_yaml_documents_how_each_handler_reads_its_body() {
             }
         }
 
+        if matches!(reader, BodyReader::RedactedJson) {
+            for code in ["400", "413"] {
+                if !operation
+                    .media
+                    .iter()
+                    .any(|(status, media)| status == code && media == "application/json")
+                {
+                    violations.push(format!(
+                        "{label} uses redacted_json, which answers {code} with application/json"
+                    ));
+                }
+            }
+        }
+
         match reader {
-            BodyReader::Required if !operation.has_request_body => violations.push(format!(
-                "{label} requires a JSON body but the operation declares no requestBody, so \
+            BodyReader::Required | BodyReader::RedactedJson if !operation.has_request_body => {
+                violations.push(format!(
+                    "{label} requires a JSON body but the operation declares no requestBody, so \
                  a client has no schema to send against"
-            )),
+                ))
+            }
             // A swallowed body still needs saying: the operation's own 400 does
             // not cover it, because a body that does not parse never reaches it.
             BodyReader::Swallowed if !operation.text.contains("does not parse") => {

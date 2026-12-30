@@ -20,6 +20,8 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+pub mod privilege;
+
 /// T2-16: The response to a pending prompt.
 #[derive(Debug, Clone)]
 pub struct PromptAnswer {

@@ -10,10 +10,11 @@
 //!    `.secrets.lock`),
 //! 2. write and fsync `hosts.json.tmp.<pid>`,
 //! 3. atomically write `.commit.json` naming the target hosts hash, the
-//!    secrets hash observed after step 1, the content generation, and the
-//!    temp file,
-//! 4. rename the temp file over `hosts.json`,
-//! 5. remove `.commit.json`.
+//!    secrets hash, the content generation, and the temp file,
+//! 4. publish the prepared credential file if the writer staged it (a su
+//!    edit stages its credential changes instead of sealing them in step 1),
+//! 5. rename the temp file over `hosts.json`,
+//! 6. remove `.commit.json`.
 //!
 //! [`recover`] runs under `.hosts.lock` before any later writer proceeds. It is
 //! idempotent: a log whose target hosts hash is already on disk is just

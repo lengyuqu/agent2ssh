@@ -1,0 +1,641 @@
+{
+  "version": 1,
+  "capabilities": {
+    "current": [
+      "exec.tasks",
+      "hosts.write"
+    ],
+    "candidate": [
+      "exec.tasks",
+      "exec.privilege.v1",
+      "prompts.privilege.v1",
+      "hosts.privilege.v1"
+    ],
+    "incompatible": [
+      "exec.privilege.v2"
+    ]
+  },
+  "legacy_host": {
+    "name": "contract-host",
+    "host": "contract-host.invalid",
+    "user": "example-user"
+  },
+  "host_state": {
+    "host": "contract-host",
+    "revision": "revision-7",
+    "su_password": "configured"
+  },
+  "host_updates": [
+    {
+      "name": "omitted",
+      "input": {
+        "expected_revision": "revision-7"
+      },
+      "action": "keep"
+    },
+    {
+      "name": "null",
+      "input": {
+        "expected_revision": "revision-7",
+        "su_password": null
+      },
+      "action": "keep"
+    },
+    {
+      "name": "explicit_keep",
+      "input": {
+        "expected_revision": "revision-7",
+        "su_password": "keep"
+      },
+      "action": "keep"
+    },
+    {
+      "name": "clear",
+      "input": {
+        "expected_revision": "revision-7",
+        "su_password": "clear"
+      },
+      "action": "clear"
+    },
+    {
+      "name": "replace",
+      "input": {
+        "expected_revision": "revision-7",
+        "su_password": "replace"
+      },
+      "action": "replace"
+    }
+  ],
+  "requests": {
+    "sudo_default": {
+      "request_id": "request-sudo-ok",
+      "host": "contract-host",
+      "command": "id"
+    },
+    "su_explicit": {
+      "request_id": "request-su-wait",
+      "host": "contract-host",
+      "command": "id",
+      "method": "su",
+      "required_output_mode": "combined"
+    }
+  },
+  "refused_request_overrides": [
+    {
+      "password": "AUTH01-SYNTHETIC-MARKER"
+    },
+    {
+      "passphrase": "AUTH01-SYNTHETIC-MARKER"
+    },
+    {
+      "su_password": "AUTH01-SYNTHETIC-MARKER"
+    },
+    {
+      "credential_ref": "synthetic-reference"
+    },
+    {
+      "answer": "AUTH01-SYNTHETIC-MARKER"
+    },
+    {
+      "stdin": "AUTH01-SYNTHETIC-MARKER"
+    },
+    {
+      "prompt_id": "synthetic-prompt"
+    },
+    {
+      "approved": true
+    },
+    {
+      "user_confirmed": true
+    },
+    {
+      "force": true
+    },
+    {
+      "source": "desktop"
+    },
+    {
+      "target_account": "other-account"
+    },
+    {
+      "host_update": {}
+    }
+  ],
+  "previews": {
+    "login": {
+      "plan": {
+        "host": "contract-host",
+        "login_account": "example-user",
+        "identity": {
+          "mode": "login"
+        },
+        "command": "id",
+        "source": "mcp"
+      },
+      "effective_risk": "low",
+      "decision": "allowed",
+      "may_require_user_input": false
+    },
+    "sudo": {
+      "plan": {
+        "host": "contract-host",
+        "login_account": "example-user",
+        "identity": {
+          "mode": "privileged",
+          "method": "sudo",
+          "target_account": "root"
+        },
+        "command": "id",
+        "source": "mcp",
+        "reason": "Check effective identity",
+        "change_id": "EXAMPLE-1",
+        "side_effect": "Read-only identity check"
+      },
+      "effective_risk": "high",
+      "decision": "approval_required",
+      "may_require_user_input": true
+    },
+    "su": {
+      "plan": {
+        "host": "contract-host",
+        "login_account": "example-user",
+        "identity": {
+          "mode": "privileged",
+          "method": "su",
+          "target_account": "root"
+        },
+        "command": "id",
+        "source": "mcp"
+      },
+      "effective_risk": "high",
+      "decision": "approval_required",
+      "may_require_user_input": true
+    }
+  },
+  "approval_rewrite": {
+    "before": {
+      "host": "contract-host",
+      "login_account": "example-user",
+      "identity": {
+        "mode": "privileged",
+        "method": "sudo",
+        "target_account": "root"
+      },
+      "command": "id",
+      "source": "mcp",
+      "reason": "Check effective identity",
+      "change_id": "EXAMPLE-1",
+      "side_effect": "Read-only identity check"
+    },
+    "after": {
+      "host": "contract-host",
+      "login_account": "example-user",
+      "identity": {
+        "mode": "privileged",
+        "method": "sudo",
+        "target_account": "root"
+      },
+      "command": "id -u",
+      "source": "mcp",
+      "reason": "Check effective identity",
+      "change_id": "EXAMPLE-1",
+      "side_effect": "Read-only identity check"
+    },
+    "input": {
+      "command": "id -u"
+    }
+  },
+  "tasks": {
+    "login_ok": {
+      "task_id": "task-login-ok",
+      "request_id": "request-login-ok",
+      "status": "succeeded",
+      "phase": null,
+      "approval": null,
+      "dispatched": true,
+      "command_started": "yes",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": "separate",
+      "result": {
+        "exit_code": 0
+      },
+      "error_code": null
+    },
+    "sudo_ok": {
+      "task_id": "task-sudo-ok",
+      "request_id": "request-sudo-ok",
+      "status": "succeeded",
+      "phase": null,
+      "approval": "user_approved",
+      "dispatched": true,
+      "command_started": "yes",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": "separate",
+      "result": {
+        "exit_code": 0
+      },
+      "error_code": null
+    },
+    "su_business_nonzero": {
+      "task_id": "task-su-business",
+      "request_id": "request-su-business",
+      "status": "failed",
+      "phase": null,
+      "approval": "user_approved",
+      "dispatched": true,
+      "command_started": "yes",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": "combined",
+      "result": {
+        "exit_code": 1
+      },
+      "error_code": null
+    },
+    "awaiting_approval": {
+      "task_id": "task-sudo-approval",
+      "request_id": "request-sudo-approval",
+      "status": "waiting_approval",
+      "phase": null,
+      "approval": null,
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": null
+    },
+    "awaiting_su_password": {
+      "task_id": "task-su-wait",
+      "request_id": "request-su-wait",
+      "status": "running",
+      "phase": "waiting_user",
+      "approval": "mode_skipped",
+      "dispatched": true,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": "2026-12-30T00:02:00Z",
+      "output_mode": "combined",
+      "result": null,
+      "error_code": null
+    },
+    "approval_rejected": {
+      "task_id": "task-rejected",
+      "request_id": "request-rejected",
+      "status": "rejected",
+      "phase": null,
+      "approval": null,
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "approval_rejected"
+    },
+    "approval_expired": {
+      "task_id": "task-approval-expired",
+      "request_id": "request-approval-expired",
+      "status": "rejected",
+      "phase": null,
+      "approval": null,
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "approval_expired"
+    },
+    "cancelled_before_business": {
+      "task_id": "task-cancelled",
+      "request_id": "request-cancelled",
+      "status": "cancelled",
+      "phase": null,
+      "approval": "user_approved",
+      "dispatched": true,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "operation_cancelled"
+    },
+    "user_input_expired": {
+      "task_id": "task-expired",
+      "request_id": "request-expired",
+      "status": "timed_out",
+      "phase": null,
+      "approval": "mode_skipped",
+      "dispatched": true,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "auth_expired"
+    },
+    "authentication_failed": {
+      "task_id": "task-auth-failed",
+      "request_id": "request-auth-failed",
+      "status": "failed",
+      "phase": null,
+      "approval": "user_approved",
+      "dispatched": true,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "authentication_failed"
+    },
+    "login_failed": {
+      "task_id": "task-login-failed",
+      "request_id": "request-login-failed",
+      "status": "failed",
+      "phase": null,
+      "approval": null,
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "ssh_auth_failed"
+    },
+    "unsupported": {
+      "task_id": "task-unsupported",
+      "request_id": "request-unsupported",
+      "status": "failed",
+      "phase": null,
+      "approval": null,
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "unsupported_operation"
+    },
+    "plan_changed": {
+      "task_id": "task-changed",
+      "request_id": "request-changed",
+      "status": "rejected",
+      "phase": null,
+      "approval": "user_approved",
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "plan_changed"
+    },
+    "unknown_outcome": {
+      "task_id": "task-unknown",
+      "request_id": "request-unknown",
+      "status": "unknown",
+      "phase": null,
+      "approval": "user_approved",
+      "dispatched": true,
+      "command_started": "unknown",
+      "outcome_unknown": true,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "remote_outcome_unknown"
+    },
+    "su_ok": {
+      "task_id": "task-su-ok",
+      "request_id": "request-su-ok",
+      "status": "succeeded",
+      "phase": null,
+      "approval": "user_approved",
+      "dispatched": true,
+      "command_started": "yes",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": "combined",
+      "result": {
+        "exit_code": 0
+      },
+      "error_code": null
+    },
+    "policy_denied": {
+      "task_id": "task-policy_denied",
+      "request_id": "request-policy_denied",
+      "status": "rejected",
+      "phase": null,
+      "approval": null,
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "policy_denied"
+    },
+    "gate_paused": {
+      "task_id": "task-gate_paused",
+      "request_id": "request-gate_paused",
+      "status": "rejected",
+      "phase": null,
+      "approval": null,
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "gate_paused"
+    },
+    "rate_limited": {
+      "task_id": "task-rate_limited",
+      "request_id": "request-rate_limited",
+      "status": "rejected",
+      "phase": null,
+      "approval": null,
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "rate_limited"
+    },
+    "command_blocked": {
+      "task_id": "task-command_blocked",
+      "request_id": "request-command_blocked",
+      "status": "rejected",
+      "phase": null,
+      "approval": null,
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": "command_blocked"
+    },
+    "connecting": {
+      "task_id": "task-connecting",
+      "request_id": "request-connecting",
+      "status": "running",
+      "phase": "connecting",
+      "approval": "mode_skipped",
+      "dispatched": false,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": null
+    },
+    "authenticating": {
+      "task_id": "task-authenticating",
+      "request_id": "request-authenticating",
+      "status": "running",
+      "phase": "authenticating",
+      "approval": "mode_skipped",
+      "dispatched": true,
+      "command_started": "no",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": null,
+      "result": null,
+      "error_code": null
+    },
+    "executing": {
+      "task_id": "task-executing",
+      "request_id": "request-executing",
+      "status": "running",
+      "phase": "executing",
+      "approval": "mode_skipped",
+      "dispatched": true,
+      "command_started": "yes",
+      "outcome_unknown": false,
+      "waiting_user_until": null,
+      "output_mode": "combined",
+      "result": null,
+      "error_code": null
+    }
+  },
+  "desktop_prompts": {
+    "su_password": {
+      "binding": {
+        "daemon_instance_id": "daemon-fixture",
+        "task_id": "task-su-wait",
+        "prompt_id": "prompt-task-su-wait",
+        "plan_id": "plan-task-su-wait"
+      },
+      "plan": {
+        "host": "contract-host",
+        "login_account": "example-user",
+        "identity": {
+          "mode": "privileged",
+          "method": "su",
+          "target_account": "root"
+        },
+        "command": "id",
+        "source": "mcp"
+      },
+      "challenge": "account_password",
+      "expires_at": "2026-12-30T00:02:00Z",
+      "save_target": "su_password"
+    },
+    "sudo_password": {
+      "binding": {
+        "daemon_instance_id": "daemon-fixture",
+        "task_id": "task-sudo-wait",
+        "prompt_id": "prompt-task-sudo-wait",
+        "plan_id": "plan-task-sudo-wait"
+      },
+      "plan": {
+        "host": "contract-host",
+        "login_account": "example-user",
+        "identity": {
+          "mode": "privileged",
+          "method": "sudo",
+          "target_account": "root"
+        },
+        "command": "id",
+        "source": "mcp"
+      },
+      "challenge": "account_password",
+      "expires_at": "2026-12-30T00:02:00Z",
+      "save_target": "login_password"
+    },
+    "one_time_code": {
+      "binding": {
+        "daemon_instance_id": "daemon-fixture",
+        "task_id": "task-sudo-otp",
+        "prompt_id": "prompt-task-sudo-otp",
+        "plan_id": "plan-task-sudo-otp"
+      },
+      "plan": {
+        "host": "contract-host",
+        "login_account": "example-user",
+        "identity": {
+          "mode": "privileged",
+          "method": "sudo",
+          "target_account": "root"
+        },
+        "command": "id",
+        "source": "mcp"
+      },
+      "challenge": "one_time_code",
+      "expires_at": "2026-12-30T00:02:00Z",
+      "save_target": null
+    }
+  },
+  "desktop_receipts": [
+    "received",
+    "already_handled",
+    "expired",
+    "stale"
+  ],
+  "pre_submission_errors": [
+    "privilege_version_unsupported",
+    "daemon_unavailable"
+  ],
+  "method_support": {
+    "current": [],
+    "protocol_only": [],
+    "sudo_only": [
+      "sudo"
+    ],
+    "candidate_both": [
+      "sudo",
+      "su"
+    ]
+  },
+  "desktop_approval": {
+    "daemon_instance_id": "daemon-fixture",
+    "task_id": "task-sudo-approval",
+    "plan_id": "plan-task-sudo-approval",
+    "approval_id": "approval-fixture",
+    "preview": {
+      "plan": {
+        "host": "contract-host",
+        "login_account": "example-user",
+        "identity": {
+          "mode": "privileged",
+          "method": "sudo",
+          "target_account": "root"
+        },
+        "command": "id",
+        "source": "mcp",
+        "reason": "Check effective identity",
+        "change_id": "EXAMPLE-1",
+        "side_effect": "Read-only identity check"
+      },
+      "effective_risk": "high",
+      "decision": "approval_required",
+      "may_require_user_input": true
+    },
+    "expires_at": "2026-12-30T00:03:00Z"
+  }
+}

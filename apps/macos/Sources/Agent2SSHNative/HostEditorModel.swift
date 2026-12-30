@@ -48,8 +48,10 @@ struct HostDraft {
     var port: String
     var passwordChange = CredentialChange.keep
     var passphraseChange = CredentialChange.keep
+    var suPasswordChange = CredentialChange.keep
     var password = ""
     var passphrase = ""
+    var suPassword = ""
 
     init(_ original: Host?) {
         self.original = original
@@ -59,7 +61,38 @@ struct HostDraft {
 
     var portValue: PortFieldValue { PortFieldValue(port, range: 1...65_535) }
 
-    var credentialsChanged: Bool { passwordChange != .keep || passphraseChange != .keep }
+    var credentialsChanged: Bool {
+        passwordChange != .keep || passphraseChange != .keep || suPasswordChange != .keep
+    }
+
+    mutating func clearSecretInputs() {
+        password = ""
+        passphrase = ""
+        suPassword = ""
+    }
+
+    func acceptsPrivilegeState(_ state: HostPrivilegeState) -> Bool {
+        original?.name == state.host && !state.revision.isEmpty
+    }
+
+    func privilegeWrite(for state: HostPrivilegeState?) -> (HostPrivilegeWritePlan, HostPrivilegeReplacement?)? {
+        let action: HostPrivilegeUpdate.Action
+        var replacement: HostPrivilegeReplacement?
+        switch suPasswordChange {
+        case .keep: action = .keep
+        case .clear: action = .clear
+        case .replace:
+            guard !suPassword.isEmpty else { return nil }
+            action = .replace
+            replacement = HostPrivilegeReplacement(value: suPassword)
+        }
+        guard original != nil else {
+            return action == .clear ? nil : (.create(action), replacement)
+        }
+        guard let state, acceptsPrivilegeState(state) else { return nil }
+        let update = HostPrivilegeUpdate(expectedRevision: state.revision, suPassword: action)
+        return (.update(update), replacement)
+    }
 
     var hasUnsavedChanges: Bool {
         let baseline = HostDraft(original)
@@ -94,6 +127,7 @@ struct HostDraft {
             && (portValue == .empty || portValue.number != nil)
             && (passwordChange != .replace || !password.isEmpty)
             && (passphraseChange != .replace || !passphrase.isEmpty)
+            && (suPasswordChange != .replace || !suPassword.isEmpty)
     }
 
     var write: HostWrite {

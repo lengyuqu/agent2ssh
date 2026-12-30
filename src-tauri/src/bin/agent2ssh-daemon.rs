@@ -87,7 +87,7 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse,
     },
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use chrono::Utc;
@@ -112,6 +112,8 @@ mod agent2ssh_daemon_auth;
 mod agent2ssh_daemon_trace;
 #[path = "agent2ssh_daemon/exec_tasks.rs"]
 mod exec_tasks;
+#[path = "agent2ssh_daemon/host_privileges.rs"]
+mod host_privileges;
 #[path = "agent2ssh_daemon/local_pty.rs"]
 mod local_pty;
 #[path = "agent2ssh_daemon/local_tasks.rs"]
@@ -569,6 +571,14 @@ fn err(status: StatusCode, msg: impl ToString) -> (StatusCode, Json<ErrorBody>) 
             ..ErrorBody::default()
         }),
     )
+}
+
+fn redacted_json<T>(
+    body: Result<Json<T>, axum::extract::rejection::JsonRejection>,
+    message: &'static str,
+) -> Result<Json<T>, (StatusCode, Json<ErrorBody>)> {
+    // Serde's invalid-field diagnostics can quote untrusted input.
+    body.map_err(|rejection| err(rejection.status(), message))
 }
 
 /// [`err`] for the exec routes: a timeout keeps the output captured before the
@@ -1876,7 +1886,9 @@ struct OutputBody {
 static APPROVAL_INSTANCE: std::sync::LazyLock<Uuid> = std::sync::LazyLock::new(Uuid::new_v4);
 const EXPECTED_APPROVAL_INSTANCE: &str = "x-agent2ssh-approval-instance";
 
-async fn health() -> Json<serde_json::Value> {
+async fn health(
+    Extension(local): Extension<host_privileges::LocalManagement>,
+) -> Json<serde_json::Value> {
     let config_ok = config_dir().map(|d| d.exists()).unwrap_or(false);
     let mut response = serde_json::json!({
         "ok": true,
@@ -1905,7 +1917,8 @@ async fn health() -> Json<serde_json::Value> {
         // stop path can compare before it asks for a shutdown (K14).
         "config_dir": serving_config_dir(),
     });
-    response["capabilities"].as_array_mut().unwrap().extend(
+    let capabilities = response["capabilities"].as_array_mut().unwrap();
+    capabilities.extend(
         [
             LOCAL_EXEC_CWD_CAPABILITY,
             RESIDENT_CWD_CAPABILITY,
@@ -1916,6 +1929,12 @@ async fn health() -> Json<serde_json::Value> {
         ]
         .map(serde_json::Value::from),
     );
+    capabilities.push(agent2ssh::privilege_contract::EXEC_CAPABILITY.into());
+    if local.0 {
+        capabilities.push(agent2ssh::privilege_contract::HOSTS_CAPABILITY.into());
+    }
+    response["privilege_methods"] =
+        serde_json::json!(exec_tasks::managed::standard_ssh_methods(local.0));
     if let Err(problem) = local_pty::availability() {
         response["local_terminal_problem"] = problem.into();
     } else {
@@ -2103,7 +2122,7 @@ async fn put_host(
             let status = match error.downcast_ref::<HostWriteError>() {
                 Some(HostWriteError::Conflict(_)) => StatusCode::CONFLICT,
                 Some(HostWriteError::Missing(_)) => StatusCode::NOT_FOUND,
-                None => StatusCode::BAD_REQUEST,
+                Some(HostWriteError::Invalid(_)) | None => StatusCode::BAD_REQUEST,
             };
             err(status, error)
         })
@@ -2279,7 +2298,7 @@ fn host_removal_error(error: anyhow::Error) -> (StatusCode, Json<ErrorBody>) {
             };
             (StatusCode::CONFLICT, Json(ErrorBody::coded(code, error)))
         }
-        None => (
+        Some(HostWriteError::Invalid(_)) | None => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorBody::coded("host_removal_failed", error)),
         ),
@@ -3595,8 +3614,20 @@ async fn task_start_multi(
 async fn task_list(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-) -> Json<serde_json::Value> {
-    exec_tasks::list_tasks(State(s), Extension(auth)).await
+    transport: Option<Extension<exec_tasks::managed::VerifiedTransport>>,
+    local: Option<Extension<host_privileges::LocalManagement>>,
+    Query(query): Query<exec_tasks::managed::RequestLookup>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    if let Some(id) = query.request_id {
+        // Ordinary HTTP authentication identifies the bearer principal but
+        // cannot prove which CLI or MCP transport submitted the request.
+        let source = transport
+            .as_ref()
+            .map(|adapter| adapter.source())
+            .or_else(|| local.filter(|Extension(local)| local.0).map(|_| "daemon"));
+        return exec_tasks::managed::lookup_request(&s.tasks, &auth, source, &id);
+    }
+    Ok(exec_tasks::list_tasks(State(s), Extension(auth)).await)
 }
 async fn task_status(
     State(s): State<AppState>,
@@ -10400,6 +10431,8 @@ async fn main() -> anyhow::Result<()> {
     // Claim the listening address before publishing a PID. A competing daemon
     // must not overwrite the running instance's PID file when bind fails.
     let listener = TcpListener::bind(addr).await?;
+    let local_management =
+        host_privileges::LocalManagement(listener.local_addr()?.ip().is_loopback());
 
     // PID
     #[cfg(target_os = "macos")]
@@ -10575,6 +10608,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/gate/pause", post(gate_pause))
         .route("/gate/resume", post(gate_resume))
         .route("/hosts", get(list_hosts).post(add_host).put(put_host))
+        .route(
+            "/desktop/host-privileges/state",
+            post(host_privileges::state),
+        )
+        .route("/desktop/host-privileges", put(host_privileges::write))
         .route("/host-groups", get(list_host_groups).post(save_host_group))
         .route("/host-groups/{id}", delete(delete_host_group))
         .route("/keys", get(list_managed_keys))
@@ -10645,6 +10683,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/exec/compare", post(exec_compare))
         .route("/exec/stream", get(exec_stream))
         .route("/tasks", post(task_start).get(task_list))
+        .route("/tasks/privileged", post(exec_tasks::managed::submit_http))
         .route("/tasks/multi", post(task_start_multi))
         .route("/tasks/batches/{id}", get(task_batch_lookup))
         .route("/tasks/{id}", get(task_status))
@@ -10895,6 +10934,7 @@ async fn main() -> anyhow::Result<()> {
         // T2-16: Prompt waiter endpoints for 2FA/OTP responses
         .route("/prompts/pending", get(get_pending_prompts))
         .route("/prompts/respond", post(post_respond_prompt))
+        .layer(Extension(local_management))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             remote_workflow::require_binding,
@@ -11444,7 +11484,10 @@ mod tests {
     #[test]
     fn health_reports_the_config_directory_it_serves() {
         with_temp_config(|| {
-            let body = tokio::runtime::Runtime::new().unwrap().block_on(health()).0;
+            let body = tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(health(Extension(host_privileges::LocalManagement(true))))
+                .0;
             let reported = body["config_dir"]
                 .as_str()
                 .expect("health names the config directory");
@@ -12193,7 +12236,10 @@ denied_commands = ["rm *"]
     #[test]
     fn health_declares_the_p1_contract_capabilities() {
         with_temp_config(|| {
-            let body = tokio::runtime::Runtime::new().unwrap().block_on(health()).0;
+            let body = tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(health(Extension(host_privileges::LocalManagement(true))))
+                .0;
             let capabilities = body["capabilities"]
                 .as_array()
                 .expect("health has a capabilities array");
