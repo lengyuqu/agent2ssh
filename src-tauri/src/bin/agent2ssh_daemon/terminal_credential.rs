@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const GESTURE_TTL: Duration = Duration::from_secs(20);
+const GESTURE_TTL_MS: u64 = 20_000;
 const MAX_SECRET_BYTES: usize = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,15 +120,83 @@ pub(crate) trait ProtectedTerminal {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Gesture {
-    /// Created at the native input source. Repeated delivery keeps both fields.
+    /// Created at the native input source. Repeated delivery keeps every field.
     pub(crate) id: Uuid,
     pub(crate) sequence: u64,
+    pub(crate) opened_boot_ms: u64,
+    pub(crate) expires_boot_ms: u64,
+}
+
+/// An authenticated local desktop and its daemon sample the same platform
+/// clock in boot-relative milliseconds. Instance binding rejects clock domains
+/// from other daemon boots. The process-local Instant is only for AUTH-12B.
+#[derive(Clone, Copy)]
+pub(crate) struct ClockSample {
+    boot_ms: u64,
+    instant: Instant,
+}
+
+impl ClockSample {
+    pub(crate) fn local() -> Option<Self> {
+        let instant = Instant::now();
+        Some(Self {
+            boot_ms: local_boot_millis()?,
+            instant,
+        })
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn local_boot_millis() -> Option<u64> {
+    let mut ts = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // CLOCK_MONOTONIC_RAW is the same Darwin clock sampled in Swift.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, ts.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let ts = unsafe { ts.assume_init() };
+    let seconds = u64::try_from(ts.tv_sec).ok()?;
+    let nanos = u64::try_from(ts.tv_nsec).ok()?;
+    seconds.checked_mul(1000)?.checked_add(nanos / 1_000_000)
+}
+
+#[cfg(windows)]
+fn local_boot_millis() -> Option<u64> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount64() -> u64;
+    }
+    // The WinUI bridge calls the same API, whose output is already milliseconds.
+    Some(unsafe { GetTickCount64() })
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn local_boot_millis() -> Option<u64> {
+    None
+}
+
+impl Gesture {
+    fn remaining(self, clock: Option<ClockSample>) -> Result<(Instant, Duration), Outcome> {
+        let Some(clock) = clock else {
+            return Err(Outcome::Unavailable);
+        };
+        if self.opened_boot_ms.checked_add(GESTURE_TTL_MS) != Some(self.expires_boot_ms)
+            || clock.boot_ms < self.opened_boot_ms
+        {
+            return Err(Outcome::Stale);
+        }
+        if clock.boot_ms >= self.expires_boot_ms {
+            return Err(Outcome::Expired);
+        }
+        Ok((
+            clock.instant,
+            Duration::from_millis(self.expires_boot_ms - clock.boot_ms),
+        ))
+    }
 }
 
 struct Armed {
     gesture: Gesture,
     binding: Binding,
-    deadline: Instant,
 }
 
 /// Owned per terminal generation. Mutating the gate, rechecking conditions,
@@ -148,7 +216,7 @@ impl Gate {
         gesture: Gesture,
         original: &Binding,
         live: LiveTerminal<'_>,
-        now: Instant,
+        now: Option<ClockSample>,
     ) -> Result<(), Outcome> {
         if gesture.id.is_nil() || gesture.sequence <= self.last_sequence {
             return Err(Outcome::Stale);
@@ -159,11 +227,11 @@ impl Gate {
         if original != live.binding {
             return Err(Outcome::Stale);
         }
+        gesture.remaining(now)?;
         live.check()?;
         self.armed = Some(Armed {
             gesture,
             binding: original.clone(),
-            deadline: now + GESTURE_TTL,
         });
         Ok(())
     }
@@ -181,15 +249,16 @@ impl Gate {
         gesture: Gesture,
         credential: Credential,
         terminal: &mut impl ProtectedTerminal,
-        now: Instant,
+        clock: impl Fn() -> Option<ClockSample>,
         use_credential: impl FnOnce(Uuid, Instant, Credential, UseOnce<'_>) -> Outcome,
     ) -> Outcome {
         let Some(armed) = self.take(gesture) else {
             return Outcome::Stale;
         };
-        if now >= armed.deadline {
-            return Outcome::Expired;
-        }
+        let (instant, remaining) = match gesture.remaining(clock()) {
+            Ok(window) => window,
+            Err(reason) => return reason,
+        };
         let live = terminal.state();
         if &armed.binding != live.binding {
             return Outcome::Stale;
@@ -197,25 +266,42 @@ impl Gate {
         if let Err(outcome) = live.check() {
             return outcome;
         }
-        let mut attempted = false;
+        let mut observation = None;
         let outcome = use_credential(
             gesture.id,
-            armed.deadline,
+            instant + remaining,
             credential,
-            Box::new(|value| {
-                attempted = true;
-                write_password(terminal, credential, value)
+            Box::new(|value| match gesture.remaining(clock()) {
+                Ok(_) => {
+                    let receipt = write_password(terminal, credential, value);
+                    observation = Some(Ok(receipt));
+                    receipt
+                }
+                Err(reason) => {
+                    observation = Some(Err(reason));
+                    Delivery::NotSent
+                }
             }),
         );
-        if outcome != Outcome::Missing {
-            return outcome;
+        match observation {
+            Some(Err(reason)) => reason,
+            Some(Ok(Delivery::NotSent)) => Outcome::NotSent(Block::RejectedByReceiver),
+            Some(Ok(Delivery::Sent)) if outcome == Outcome::Sent => Outcome::Sent,
+            // A possible write cannot be reported as unsent, and a positive
+            // writer receipt requires a consistent service receipt.
+            Some(Ok(Delivery::Sent | Delivery::Unknown)) => Outcome::Unknown,
+            None if outcome == Outcome::Missing => {
+                if let Err(reason) = gesture.remaining(clock()) {
+                    return reason;
+                }
+                self.missing = Some((armed, credential));
+                Outcome::Missing
+            }
+            None if matches!(outcome, Outcome::Sent | Outcome::Unknown) => {
+                Outcome::NotSent(Block::RejectedByReceiver)
+            }
+            None => outcome,
         }
-        if attempted {
-            // An inconsistent adapter must never permit an additional send.
-            return Outcome::Unknown;
-        }
-        self.missing = Some((armed, credential));
-        Outcome::Missing
     }
 
     /// AUTH-13 may call this only from the original native secure-entry
@@ -226,13 +312,13 @@ impl Gate {
         gesture: Gesture,
         value: Zeroizing<String>,
         terminal: &mut impl ProtectedTerminal,
-        now: Instant,
+        clock: impl Fn() -> Option<ClockSample>,
     ) -> Outcome {
         let Some((armed, credential)) = self.take_missing(gesture) else {
             return Outcome::Stale;
         };
-        if now >= armed.deadline {
-            return Outcome::Expired;
+        if let Err(reason) = gesture.remaining(clock()) {
+            return reason;
         }
         let live = terminal.state();
         if &armed.binding != live.binding {
@@ -240,6 +326,9 @@ impl Gate {
         }
         if let Err(outcome) = live.check() {
             return outcome;
+        }
+        if let Err(reason) = gesture.remaining(clock()) {
+            return reason;
         }
         match write_password(terminal, credential, &value) {
             Delivery::NotSent => Outcome::NotSent(Block::RejectedByReceiver),

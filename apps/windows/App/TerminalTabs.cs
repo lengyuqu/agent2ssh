@@ -46,7 +46,7 @@ public sealed partial class MainWindow
             $"{registered.Binding.Alias} / {Session.Target}" : Session.Target;
         internal TerminalFileWorkspace Files { get; } = new();
         internal Guid CredentialPaneId { get; } = Guid.NewGuid();
-        internal TerminalCredentialActions CredentialActions { get; } = new();
+        internal TerminalCredentialActions CredentialActions { get; } = new(GetTickCount64);
         internal TerminalCredentialAdapter? CredentialAdapter { get; set; }
         internal string SourceLabel => RegisteredTarget is { } registered ? $"登记「{registered.Binding.Alias}」" : "本机";
         internal string ScopedTargetLabel => IsLocal && !IsShell ? $"{SourceLabel} · {TargetLabel}" : TargetLabel;

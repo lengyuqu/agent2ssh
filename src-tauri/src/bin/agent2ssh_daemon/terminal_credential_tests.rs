@@ -81,10 +81,21 @@ impl ProtectedTerminal for Receiver {
     }
 }
 
+const OPENED_MS: u64 = 42_000;
+
+fn sample(boot_ms: u64) -> ClockSample {
+    ClockSample {
+        boot_ms,
+        instant: Instant::now(),
+    }
+}
+
 fn gesture(sequence: u64) -> Gesture {
     Gesture {
         id: Uuid::new_v4(),
         sequence,
+        opened_boot_ms: OPENED_MS,
+        expires_boot_ms: OPENED_MS + GESTURE_TTL_MS,
     }
 }
 
@@ -107,8 +118,8 @@ fn never(_: Uuid, _: Instant, _: Credential, _: UseOnce<'_>) -> Outcome {
     panic!("credential consulted for a refused action")
 }
 
-fn arm(gate: &mut Gate, step: Gesture, receiver: &Receiver, now: Instant) {
-    gate.arm(step, &receiver.binding, receiver.state(), now)
+fn arm(gate: &mut Gate, step: Gesture, receiver: &Receiver, now: ClockSample) {
+    gate.arm(step, &receiver.binding, receiver.state(), Some(now))
         .unwrap();
 }
 
@@ -118,11 +129,17 @@ fn each_explicit_pick_submits_its_own_value_and_one_cr() {
     let mut unrelated = Receiver::default();
     unrelated.binding.host.clone_from(&receiver.binding.host);
     let mut gate = Gate::default();
-    let now = Instant::now();
+    let now = sample(OPENED_MS);
     let login = gesture(1);
     arm(&mut gate, login, &receiver, now);
     assert_eq!(
-        gate.submit(login, Credential::LoginPassword, &mut unrelated, now, never),
+        gate.submit(
+            login,
+            Credential::LoginPassword,
+            &mut unrelated,
+            || Some(now),
+            never
+        ),
         Outcome::Stale
     );
     assert!(unrelated.received.is_empty());
@@ -133,14 +150,14 @@ fn each_explicit_pick_submits_its_own_value_and_one_cr() {
         (su, Credential::SuPassword),
     ] {
         arm(&mut gate, step, &receiver, now);
-        let receipt = gate.submit(step, kind, &mut receiver, now, saved);
+        let receipt = gate.submit(step, kind, &mut receiver, || Some(now), saved);
         assert_eq!(receipt, Outcome::Sent);
         assert_eq!(
-            gate.submit(step, kind, &mut receiver, now, never),
+            gate.submit(step, kind, &mut receiver, || Some(now), never),
             Outcome::Stale
         );
         assert_eq!(
-            gate.arm(step, &receiver.binding, receiver.state(), now),
+            gate.arm(step, &receiver.binding, receiver.state(), Some(now)),
             Err(Outcome::Stale)
         );
     }
@@ -160,7 +177,7 @@ fn each_explicit_pick_submits_its_own_value_and_one_cr() {
 
 #[test]
 fn every_frozen_binding_field_and_deadline_are_checked_at_consumption() {
-    let now = Instant::now();
+    let now = sample(OPENED_MS);
     let mutations: [fn(&mut Binding); 11] = [
         |b| b.daemon_instance = Uuid::new_v4(),
         |b| b.native_session = Uuid::new_v4(),
@@ -181,7 +198,13 @@ fn every_frozen_binding_field_and_deadline_are_checked_at_consumption() {
         arm(&mut gate, step, &receiver, now);
         mutate(&mut receiver.binding);
         assert_eq!(
-            gate.submit(step, Credential::SuPassword, &mut receiver, now, never),
+            gate.submit(
+                step,
+                Credential::SuPassword,
+                &mut receiver,
+                || Some(now),
+                never
+            ),
             Outcome::Stale
         );
         assert!(receiver.received.is_empty());
@@ -195,7 +218,7 @@ fn every_frozen_binding_field_and_deadline_are_checked_at_consumption() {
             step,
             Credential::SuPassword,
             &mut receiver,
-            now + GESTURE_TTL,
+            || Some(sample(OPENED_MS + GESTURE_TTL_MS)),
             never
         ),
         Outcome::Expired
@@ -205,7 +228,7 @@ fn every_frozen_binding_field_and_deadline_are_checked_at_consumption() {
 
 #[test]
 fn no_receiver_access_on_busy_or_unprotected_combinations() {
-    let now = Instant::now();
+    let now = sample(OPENED_MS);
     for restriction in [
         Block::Disconnected,
         Block::UnsupportedTarget,
@@ -222,12 +245,18 @@ fn no_receiver_access_on_busy_or_unprotected_combinations() {
         arm(&mut gate, step, &receiver, now);
         receiver.blocked = Some(restriction);
         assert_eq!(
-            gate.submit(step, Credential::LoginPassword, &mut receiver, now, never),
+            gate.submit(
+                step,
+                Credential::LoginPassword,
+                &mut receiver,
+                || Some(now),
+                never
+            ),
             Outcome::NotSent(restriction)
         );
         let second = gesture(2);
         assert_eq!(
-            gate.arm(second, &receiver.binding, receiver.state(), now),
+            gate.arm(second, &receiver.binding, receiver.state(), Some(now)),
             Err(Outcome::NotSent(restriction))
         );
         assert!(receiver.received.is_empty());
@@ -238,7 +267,13 @@ fn no_receiver_access_on_busy_or_unprotected_combinations() {
     arm(&mut gate, step, &receiver, now);
     receiver.input.line.extend_from_slice(b"unfinished command");
     assert_eq!(
-        gate.submit(step, Credential::LoginPassword, &mut receiver, now, never),
+        gate.submit(
+            step,
+            Credential::LoginPassword,
+            &mut receiver,
+            || Some(now),
+            never
+        ),
         Outcome::NotSent(Block::InputBusy)
     );
     assert!(receiver.received.is_empty());
@@ -248,13 +283,19 @@ fn no_receiver_access_on_busy_or_unprotected_combinations() {
 fn business_prompt_and_output_fragmentation_do_not_publish_the_markers() {
     let mut receiver = Receiver::default();
     let mut gate = Gate::default();
-    let now = Instant::now();
+    let now = sample(OPENED_MS);
     receiver.publish(b"Password:");
     assert!(receiver.received.is_empty());
     let step = gesture(1);
     arm(&mut gate, step, &receiver, now);
     assert_eq!(
-        gate.submit(step, Credential::LoginPassword, &mut receiver, now, saved),
+        gate.submit(
+            step,
+            Credential::LoginPassword,
+            &mut receiver,
+            || Some(now),
+            saved
+        ),
         Outcome::Sent
     );
     receiver.publish(b"fixture open-boundary complete");
@@ -272,7 +313,7 @@ fn business_prompt_and_output_fragmentation_do_not_publish_the_markers() {
 fn pending_missing_unavailable_and_cancelled_send_zero_and_cannot_retry() {
     let mut receiver = Receiver::default();
     let mut gate = Gate::default();
-    let now = Instant::now();
+    let now = sample(OPENED_MS);
     for (index, result) in [Outcome::Pending, Outcome::Missing, Outcome::Unavailable]
         .into_iter()
         .enumerate()
@@ -284,13 +325,19 @@ fn pending_missing_unavailable_and_cancelled_send_zero_and_cannot_retry() {
                 step,
                 Credential::SuPassword,
                 &mut receiver,
-                now,
+                || Some(now),
                 |_, _, _, _| result
             ),
             result
         );
         assert_eq!(
-            gate.submit(step, Credential::SuPassword, &mut receiver, now, never),
+            gate.submit(
+                step,
+                Credential::SuPassword,
+                &mut receiver,
+                || Some(now),
+                never
+            ),
             Outcome::Stale
         );
     }
@@ -298,7 +345,13 @@ fn pending_missing_unavailable_and_cancelled_send_zero_and_cannot_retry() {
     arm(&mut gate, cancelled, &receiver, now);
     assert_eq!(gate.cancel(cancelled), Outcome::Cancelled);
     assert_eq!(
-        gate.submit(cancelled, Credential::SuPassword, &mut receiver, now, never),
+        gate.submit(
+            cancelled,
+            Credential::SuPassword,
+            &mut receiver,
+            || Some(now),
+            never
+        ),
         Outcome::Stale
     );
     assert!(receiver.received.is_empty());
@@ -309,17 +362,29 @@ fn uncertain_write_is_not_replayed_and_an_old_click_does_not_consume_a_new_one()
     let mut receiver = Receiver::default();
     receiver.ack = Delivery::Unknown;
     let mut gate = Gate::default();
-    let now = Instant::now();
+    let now = sample(OPENED_MS);
     let step = gesture(1);
     arm(&mut gate, step, &receiver, now);
     assert_eq!(
-        gate.submit(step, Credential::SuPassword, &mut receiver, now, saved),
+        gate.submit(
+            step,
+            Credential::SuPassword,
+            &mut receiver,
+            || Some(now),
+            saved
+        ),
         Outcome::Unknown
     );
     let next = gesture(2);
     arm(&mut gate, next, &receiver, now);
     assert_eq!(
-        gate.submit(step, Credential::SuPassword, &mut receiver, now, never),
+        gate.submit(
+            step,
+            Credential::SuPassword,
+            &mut receiver,
+            || Some(now),
+            never
+        ),
         Outcome::Stale
     );
     assert_eq!(receiver.received.len(), 1);
@@ -330,7 +395,7 @@ fn uncertain_write_is_not_replayed_and_an_old_click_does_not_consume_a_new_one()
 fn injected_line_breaks_controls_and_size_do_not_reach_the_sink() {
     let mut receiver = Receiver::default();
     let mut gate = Gate::default();
-    let now = Instant::now();
+    let now = sample(OPENED_MS);
     let oversized = "x".repeat(MAX_SECRET_BYTES + 1);
     for (i, invalid) in [
         "",
@@ -350,7 +415,7 @@ fn injected_line_breaks_controls_and_size_do_not_reach_the_sink() {
                 step,
                 Credential::LoginPassword,
                 &mut receiver,
-                now,
+                || Some(now),
                 |_, _, _, use_once| from_delivery(use_once(invalid))
             ),
             Outcome::NotSent(Block::RejectedByReceiver)
@@ -361,14 +426,14 @@ fn injected_line_breaks_controls_and_size_do_not_reach_the_sink() {
 
 #[test]
 fn trusted_one_time_manual_fallback_requires_missing_and_same_live_target() {
-    let now = Instant::now();
+    let now = sample(OPENED_MS);
     let mut receiver = Receiver::default();
     let mut gate = Gate::default();
     let answer = || Zeroizing::new("fixture-manual-84".to_owned());
     let first = gesture(1);
     arm(&mut gate, first, &receiver, now);
     assert_eq!(
-        gate.submit_missing(first, answer(), &mut receiver, now),
+        gate.submit_missing(first, answer(), &mut receiver, || Some(now)),
         Outcome::Stale
     );
     assert_eq!(
@@ -376,17 +441,17 @@ fn trusted_one_time_manual_fallback_requires_missing_and_same_live_target() {
             first,
             Credential::LoginPassword,
             &mut receiver,
-            now,
+            || Some(now),
             |_, _, _, _| Outcome::Missing
         ),
         Outcome::Missing
     );
     assert_eq!(
-        gate.submit_missing(first, answer(), &mut receiver, now),
+        gate.submit_missing(first, answer(), &mut receiver, || Some(now)),
         Outcome::Sent
     );
     assert_eq!(
-        gate.submit_missing(first, answer(), &mut receiver, now),
+        gate.submit_missing(first, answer(), &mut receiver, || Some(now)),
         Outcome::Stale
     );
     assert_eq!(receiver.received, [b"fixture-manual-84\r".to_vec()]);
@@ -398,14 +463,14 @@ fn trusted_one_time_manual_fallback_requires_missing_and_same_live_target() {
             second,
             Credential::SuPassword,
             &mut receiver,
-            now,
+            || Some(now),
             |_, _, _, _| Outcome::Missing
         ),
         Outcome::Missing
     );
     assert_eq!(gate.cancel(second), Outcome::Cancelled);
     assert_eq!(
-        gate.submit_missing(second, answer(), &mut receiver, now),
+        gate.submit_missing(second, answer(), &mut receiver, || Some(now)),
         Outcome::Stale
     );
 
@@ -416,14 +481,14 @@ fn trusted_one_time_manual_fallback_requires_missing_and_same_live_target() {
             third,
             Credential::SuPassword,
             &mut receiver,
-            now,
+            || Some(now),
             |_, _, _, _| Outcome::Missing
         ),
         Outcome::Missing
     );
     receiver.binding.connection_generation += 1;
     assert_eq!(
-        gate.submit_missing(third, answer(), &mut receiver, now),
+        gate.submit_missing(third, answer(), &mut receiver, || Some(now)),
         Outcome::Stale
     );
     assert_eq!(receiver.received.len(), 1);
@@ -431,7 +496,7 @@ fn trusted_one_time_manual_fallback_requires_missing_and_same_live_target() {
 
 #[test]
 fn concurrent_dispatches_to_the_original_owner_share_one_consumption() {
-    let now = Instant::now();
+    let now = sample(OPENED_MS);
     let receiver = Receiver::default();
     let mut gate = Gate::default();
     let step = gesture(1);
@@ -441,7 +506,13 @@ fn concurrent_dispatches_to_the_original_owner_share_one_consumption() {
         let submit = || {
             let mut owner = owner.lock().unwrap();
             let (gate, receiver) = &mut *owner;
-            gate.submit(step, Credential::LoginPassword, receiver, now, saved)
+            gate.submit(
+                step,
+                Credential::LoginPassword,
+                receiver,
+                || Some(now),
+                saved,
+            )
         };
         let first = scope.spawn(submit);
         let second = scope.spawn(submit);
@@ -450,4 +521,166 @@ fn concurrent_dispatches_to_the_original_owner_share_one_consumption() {
     assert_eq!(receipts.iter().filter(|&&r| r == Outcome::Sent).count(), 1);
     assert_eq!(receipts.iter().filter(|&&r| r == Outcome::Stale).count(), 1);
     assert_eq!(owner.into_inner().unwrap().1.received.len(), 1);
+}
+
+#[test]
+fn local_clock_uses_the_native_platform_or_refuses_an_unknown_domain() {
+    let first = ClockSample::local();
+    #[cfg(any(target_os = "macos", windows))]
+    assert!(ClockSample::local().unwrap().boot_ms >= first.unwrap().boot_ms);
+    #[cfg(not(any(target_os = "macos", windows)))]
+    assert!(first.is_none());
+}
+
+#[test]
+fn original_expiry_is_enforced_when_dispatched_late_or_on_a_missing_continuation() {
+    let mut receiver = Receiver::default();
+    let mut gate = Gate::default();
+    let waiting = gesture(1);
+    let expired = sample(waiting.expires_boot_ms);
+    assert_eq!(
+        gate.arm(waiting, &receiver.binding, receiver.state(), Some(expired)),
+        Err(Outcome::Expired)
+    );
+    let new_window = gesture(2);
+    assert_eq!(
+        gate.arm(
+            new_window,
+            &receiver.binding,
+            receiver.state(),
+            Some(sample(OPENED_MS - 1))
+        ),
+        Err(Outcome::Stale)
+    );
+    let wrong_span = Gesture {
+        expires_boot_ms: OPENED_MS + GESTURE_TTL_MS + 1,
+        ..gesture(3)
+    };
+    assert_eq!(
+        gate.arm(
+            wrong_span,
+            &receiver.binding,
+            receiver.state(),
+            Some(sample(OPENED_MS))
+        ),
+        Err(Outcome::Stale)
+    );
+
+    let arriving = gesture(4);
+    let almost_expired = sample(arriving.expires_boot_ms - 1);
+    let clock = std::cell::Cell::new(almost_expired);
+    arm(&mut gate, arriving, &receiver, almost_expired);
+    assert_eq!(
+        gate.submit(
+            arriving,
+            Credential::LoginPassword,
+            &mut receiver,
+            || Some(clock.get()),
+            |_, deadline, _, use_once| {
+                assert_eq!(deadline, almost_expired.instant + Duration::from_millis(1));
+                clock.set(expired);
+                assert_eq!(use_once(SYNTHETIC_LOGIN), Delivery::NotSent);
+                Outcome::Sent
+            }
+        ),
+        Outcome::Expired
+    );
+    let missing = gesture(5);
+    arm(&mut gate, missing, &receiver, almost_expired);
+    assert_eq!(
+        gate.submit(
+            missing,
+            Credential::SuPassword,
+            &mut receiver,
+            || Some(almost_expired),
+            |_, _, _, _| Outcome::Missing
+        ),
+        Outcome::Missing
+    );
+    assert_eq!(
+        gate.submit_missing(
+            missing,
+            Zeroizing::new(SYNTHETIC_SU.into()),
+            &mut receiver,
+            || Some(expired)
+        ),
+        Outcome::Expired
+    );
+    assert_eq!(
+        gate.submit_missing(
+            missing,
+            Zeroizing::new(SYNTHETIC_SU.into()),
+            &mut receiver,
+            || Some(almost_expired)
+        ),
+        Outcome::Stale
+    );
+    assert!(receiver.received.is_empty());
+}
+
+#[test]
+fn conflicting_adapter_status_cannot_override_the_actual_writer() {
+    use Outcome::{
+        Cancelled, Expired, Missing, NotSent, Pending, Sent, Stale, Unavailable, Unknown,
+    };
+    let mut receiver = Receiver::default();
+    let mut gate = Gate::default();
+    let sample = sample(OPENED_MS);
+    let not_sent = NotSent(Block::RejectedByReceiver);
+    let cases = [
+        (Some(Delivery::Unknown), Pending, Unknown),
+        (Some(Delivery::Unknown), Missing, Unknown),
+        (Some(Delivery::Unknown), Unavailable, Unknown),
+        (Some(Delivery::Unknown), Stale, Unknown),
+        (Some(Delivery::Unknown), Expired, Unknown),
+        (Some(Delivery::Unknown), Cancelled, Unknown),
+        (Some(Delivery::Unknown), not_sent, Unknown),
+        (Some(Delivery::Unknown), Sent, Unknown),
+        (Some(Delivery::Unknown), Unknown, Unknown),
+        (Some(Delivery::Sent), not_sent, Unknown),
+        (Some(Delivery::Sent), Sent, Sent),
+        (Some(Delivery::NotSent), Sent, not_sent),
+        (None, Sent, not_sent),
+        (None, Unknown, not_sent),
+    ];
+    let mut writes = 0;
+    for (index, (actual, reported, expected)) in cases.into_iter().enumerate() {
+        let step = gesture(index as u64 + 1);
+        arm(&mut gate, step, &receiver, sample);
+        receiver.ack = actual.unwrap_or(Delivery::NotSent);
+        let result = gate.submit(
+            step,
+            Credential::LoginPassword,
+            &mut receiver,
+            || Some(sample),
+            |_, _, _, use_once| {
+                if let Some(actual) = actual {
+                    assert_eq!(use_once(SYNTHETIC_LOGIN), actual);
+                }
+                reported
+            },
+        );
+        assert_eq!(result, expected, "receiver {actual:?} adapter {reported:?}");
+        writes += usize::from(matches!(actual, Some(Delivery::Sent | Delivery::Unknown)));
+        assert_eq!(receiver.received.len(), writes);
+        assert_eq!(
+            gate.submit(
+                step,
+                Credential::LoginPassword,
+                &mut receiver,
+                || Some(sample),
+                never
+            ),
+            Stale
+        );
+        assert_eq!(
+            gate.submit_missing(
+                step,
+                Zeroizing::new(SYNTHETIC_LOGIN.into()),
+                &mut receiver,
+                || Some(sample)
+            ),
+            Stale
+        );
+    }
 }

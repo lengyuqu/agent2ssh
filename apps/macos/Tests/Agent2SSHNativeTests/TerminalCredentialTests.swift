@@ -25,7 +25,7 @@ struct TerminalCredentialTests {
 
     @Test
     func intentSnapshotsRejectStaleExpiredAndDuplicateActions() async throws {
-        var time = ContinuousClock.now
+        var time: UInt64 = 42_000
         let actions = TerminalCredentialActions(now: { time })
         let original = binding()
         var state = TerminalCredentialAvailability.ready(original)
@@ -43,18 +43,22 @@ struct TerminalCredentialTests {
         #expect(sends.isEmpty)
 
         let expired = try #require(actions.prepare())
-        time += .seconds(20)
+        time += 20_000
         actions.submit(expired, kind: .suPassword)
         #expect(feedback.last == TerminalCredentialReceipt.expired.message)
         #expect(sends.isEmpty)
 
         let selected = try #require(actions.prepare())
+        let selectedOpened = time
+        time += 5_000
         actions.submit(selected, kind: .suPassword)
         actions.submit(selected, kind: .suPassword)
         #expect(actions.prepare() == nil)
         await drain { feedback.last == TerminalCredentialReceipt.unknown.message }
         #expect(sends.count == 1)
         #expect(sends.first?.kind == .suPassword)
+        #expect(sends.first?.openedBootMillis == selectedOpened)
+        #expect(sends.first?.expiresBootMillis == selectedOpened + 20_000)
         #expect(feedback.last == TerminalCredentialReceipt.unknown.message)
     }
 

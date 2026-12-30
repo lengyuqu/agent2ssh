@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 enum TerminalCredentialKind: Equatable {
     case loginPassword, suPassword
@@ -85,6 +86,8 @@ struct TerminalCredentialIntent: Equatable {
     let binding: TerminalCredentialBinding
     let gesture: UUID
     let sequence: UInt64
+    let openedBootMillis: UInt64
+    let expiresBootMillis: UInt64
     let kind: TerminalCredentialKind
 }
 
@@ -94,7 +97,8 @@ final class TerminalCredentialActions {
         fileprivate let binding: TerminalCredentialBinding
         fileprivate let gesture: UUID
         fileprivate let sequence: UInt64
-        fileprivate let deadline: ContinuousClock.Instant
+        fileprivate let openedBootMillis: UInt64
+        fileprivate let expiresBootMillis: UInt64
     }
 
     var current: () -> TerminalCredentialAvailability = { .unsupportedService }
@@ -108,12 +112,16 @@ final class TerminalCredentialActions {
     private var nextSequence: UInt64 = 0
     private var armed: UUID?
     private var inFlight: UUID?
-    private var missing: (intent: TerminalCredentialIntent, deadline: ContinuousClock.Instant)?
+    private var missing: TerminalCredentialIntent?
 
     var canEnterOnce: Bool { sendManual != nil }
-    private let now: () -> ContinuousClock.Instant
+    private let now: () -> UInt64
 
-    init(now: @escaping () -> ContinuousClock.Instant = { .now }) { self.now = now }
+    /// Match the daemon's Darwin clock. Boot-relative time is comparable
+    /// across this device's processes without depending on the wall clock.
+    init(now: @escaping () -> UInt64 = { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000 }) {
+        self.now = now
+    }
 
     var availability: TerminalCredentialAvailability {
         guard inFlight == nil, missing == nil else { return .inputBusy }
@@ -122,10 +130,14 @@ final class TerminalCredentialActions {
 
     func prepare() -> Choice? {
         guard allowsGesture(), case .ready(let binding) = availability else { return nil }
+        let opened = now()
+        let (expires, overflow) = opened.addingReportingOverflow(20_000)
+        guard !overflow else { return nil }
         nextSequence += 1
         let gesture = UUID()
         armed = gesture
-        return Choice(binding: binding, gesture: gesture, sequence: nextSequence, deadline: now() + .seconds(20))
+        return Choice(binding: binding, gesture: gesture, sequence: nextSequence,
+                      openedBootMillis: opened, expiresBootMillis: expires)
     }
 
     func invalidate() {
@@ -134,14 +146,15 @@ final class TerminalCredentialActions {
 
     func cancelMissing() {
         guard let original = consumeMissing() else { return }
-        cancelManual?(original.intent)
+        cancelManual?(original)
         show(TerminalCredentialReceipt.cancelled.message)
     }
 
     func editMissing(_ edit: (TerminalCredentialBinding) -> Bool) {
         guard let original = consumeMissing() else { return }
-        cancelManual?(original.intent)
-        guard valid(original.intent, deadline: original.deadline), edit(original.intent.binding) else {
+        cancelManual?(original)
+        guard valid(original) else { return }
+        guard edit(original.binding) else {
             show(TerminalCredentialReceipt.stale.message)
             return
         }
@@ -150,35 +163,36 @@ final class TerminalCredentialActions {
 
     func submitMissing(_ value: String) {
         guard !value.isEmpty, let sendManual, let original = consumeMissing() else { return }
-        guard valid(original.intent, deadline: original.deadline) else {
-            cancelManual?(original.intent)
+        guard valid(original) else {
+            cancelManual?(original)
             return
         }
-        inFlight = original.intent.gesture
+        inFlight = original.gesture
         show(TerminalCredentialReceipt.pending.message)
         Task { [weak self] in
             guard let self else { return }
-            guard valid(original.intent, deadline: original.deadline) else {
+            guard valid(original) else {
                 inFlight = nil
-                cancelManual?(original.intent)
+                cancelManual?(original)
                 return
             }
-            let result = await sendManual(original.intent, value)
+            let result = await sendManual(original, value)
             inFlight = nil
             show((result == .pending || result == .missing ? TerminalCredentialReceipt.unknown : result).message)
         }
     }
 
-    private func consumeMissing() -> (intent: TerminalCredentialIntent, deadline: ContinuousClock.Instant)? {
+    private func consumeMissing() -> TerminalCredentialIntent? {
         guard let original = missing else { return nil }
         missing = nil
         showMissing(false)
         return original
     }
 
-    private func valid(_ intent: TerminalCredentialIntent, deadline: ContinuousClock.Instant) -> Bool {
-        guard now() < deadline else { show(TerminalCredentialReceipt.expired.message); return false }
-        guard allowsGesture(), current() == .ready(intent.binding) else {
+    private func valid(_ intent: TerminalCredentialIntent) -> Bool {
+        let tick = now()
+        guard tick < intent.expiresBootMillis else { show(TerminalCredentialReceipt.expired.message); return false }
+        guard tick >= intent.openedBootMillis, allowsGesture(), current() == .ready(intent.binding) else {
             show(TerminalCredentialReceipt.stale.message)
             return false
         }
@@ -188,8 +202,9 @@ final class TerminalCredentialActions {
     func submit(_ choice: Choice, kind: TerminalCredentialKind) {
         guard armed == choice.gesture else { return }
         invalidate()
-        guard now() < choice.deadline else { show(TerminalCredentialReceipt.expired.message); return }
-        guard allowsGesture() else { show(TerminalCredentialReceipt.stale.message); return }
+        let tick = now()
+        guard tick < choice.expiresBootMillis else { show(TerminalCredentialReceipt.expired.message); return }
+        guard tick >= choice.openedBootMillis, allowsGesture() else { show(TerminalCredentialReceipt.stale.message); return }
         let live = availability
         guard case .ready(let binding) = live else {
             if let message = live.message { show(message) }
@@ -197,7 +212,8 @@ final class TerminalCredentialActions {
         }
         guard choice.binding == binding else { show(TerminalCredentialReceipt.stale.message); return }
         let request = TerminalCredentialIntent(binding: choice.binding, gesture: choice.gesture,
-                                               sequence: choice.sequence, kind: kind)
+                                               sequence: choice.sequence, openedBootMillis: choice.openedBootMillis,
+                                               expiresBootMillis: choice.expiresBootMillis, kind: kind)
         inFlight = choice.gesture
         let exchange = send
         show(TerminalCredentialReceipt.pending.message)
@@ -205,20 +221,19 @@ final class TerminalCredentialActions {
             guard let self else { return }
             // Recheck after entering the asynchronous exchange. The adapter must
             // also validate the original identity at its own receive boundary.
-            guard allowsGesture(), current() == .ready(choice.binding), now() < choice.deadline else {
+            guard valid(request) else {
                 inFlight = nil
-                show(TerminalCredentialReceipt.stale.message)
                 return
             }
             let result = await exchange(request)
             inFlight = nil
             let final = result == .pending ? TerminalCredentialReceipt.unknown : result
             if final == .missing {
-                guard valid(request, deadline: choice.deadline) else {
+                guard valid(request) else {
                     cancelManual?(request)
                     return
                 }
-                missing = (request, choice.deadline)
+                missing = request
                 showMissing(true)
             }
             show(final.message)

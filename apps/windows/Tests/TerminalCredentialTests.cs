@@ -2,18 +2,11 @@ namespace Agent2SSHNative;
 
 internal static class TerminalCredentialTests
 {
-    private sealed class Clock : TimeProvider
-    {
-        public override long TimestampFrequency => 1000;
-        internal long Time;
-        public override long GetTimestamp() => Time;
-    }
-
     internal static async Task Verify()
     {
-        var clock = new Clock();
-        var left = new TerminalCredentialActions(clock);
-        var right = new TerminalCredentialActions(clock);
+        ulong tick = 42_000;
+        var left = new TerminalCredentialActions(() => tick);
+        var right = new TerminalCredentialActions(() => tick);
         var login = TerminalCredentialKind.LoginPassword;
         var su = TerminalCredentialKind.SuPassword;
         var live = TerminalCredentialAvailability.Ready(new(
@@ -32,6 +25,7 @@ internal static class TerminalCredentialTests
 
         var leftChoice = left.Prepare(() => live)!;
         var rightChoice = right.Prepare(() => other)!;
+        tick += 5000;
         var wait = right.Submit(rightChoice, login, () => other, Send, shown.Add);
         Check(right.Prepare(() => other) == null, "second right gesture is disabled while waiting");
         await right.Submit(rightChoice, login, () => other, Send, shown.Add);
@@ -39,6 +33,8 @@ internal static class TerminalCredentialTests
         live = TerminalCredentialAvailability.Ready(original with { ConnectionGeneration = 38 });
         await left.Submit(leftChoice, su, () => live, Send, shown.Add);
         Check(submitted.Count == 1 && submitted[0].Binding.Pane == other.Binding!.Pane && submitted[0].Kind == login, "clicked pane and credential fixed");
+        Check(submitted[0].OpenedBootMillis == 42_000 && submitted[0].ExpiresBootMillis == 62_000,
+            "dispatch keeps the original boot-relative window");
         Check(shown.Contains(TerminalCredentialActions.Message(TerminalCredentialReceipt.Stale)), "stale generation feedback");
         pending.SetResult(TerminalCredentialReceipt.Unknown);
         await wait;
@@ -47,7 +43,7 @@ internal static class TerminalCredentialTests
             "unknown result remains visible and no retry");
 
         var expired = left.Prepare(() => live)!;
-        clock.Time = 20000;
+        tick += 20000;
         await left.Submit(expired, su, () => live, Send, shown.Add);
         Check(submitted.Count == 1 && shown.Last() == TerminalCredentialActions.Message(TerminalCredentialReceipt.Expired), "expiry");
         var cancelled = left.Prepare(() => live)!;

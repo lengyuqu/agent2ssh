@@ -11,7 +11,7 @@ internal sealed record TerminalCredentialBinding(Guid NativeSession, Guid Daemon
     string Login, string Route, string CredentialRevision);
 
 internal sealed record TerminalCredentialIntent(TerminalCredentialBinding Binding, Guid Gesture,
-    ulong Sequence, TerminalCredentialKind Kind);
+    ulong Sequence, ulong OpenedBootMillis, ulong ExpiresBootMillis, TerminalCredentialKind Kind);
 
 internal sealed record TerminalCredentialAvailability(TerminalCredentialBinding? Binding, string? Reason)
 {
@@ -25,16 +25,17 @@ internal sealed record TerminalCredentialAdapter(Func<TerminalCredentialAvailabi
     Func<TerminalCredentialIntent, string, Task<TerminalCredentialReceipt>>? SendManual = null,
     Action<TerminalCredentialIntent>? CancelManual = null);
 
-internal sealed class TerminalCredentialActions(TimeProvider? clock = null)
+internal sealed class TerminalCredentialActions(Func<ulong> readBootMillis)
 {
-    internal sealed record Choice(TerminalCredentialBinding Binding, Guid Gesture, ulong Sequence, long Timestamp);
+    internal sealed record Choice(TerminalCredentialBinding Binding, Guid Gesture, ulong Sequence,
+        ulong OpenedBootMillis, ulong ExpiresBootMillis);
 
-    private readonly TimeProvider time = clock ?? TimeProvider.System;
+    private const ulong GestureLifetimeMillis = 20_000;
     private ulong sequence;
     private Guid? armed;
     private bool inFlight;
-    private (TerminalCredentialIntent Intent, long Timestamp)? missing;
-    internal bool OffersFallback(Choice choice) => missing?.Intent.Gesture == choice.Gesture;
+    private TerminalCredentialIntent? missing;
+    internal bool OffersFallback(Choice choice) => missing?.Gesture == choice.Gesture;
 
     internal TerminalCredentialAvailability Availability(Func<TerminalCredentialAvailability> read) =>
         inFlight || missing != null ? TerminalCredentialAvailability.Blocked("终端输入或验证仍在处理，密码未发送。") : read();
@@ -42,9 +43,11 @@ internal sealed class TerminalCredentialActions(TimeProvider? clock = null)
     internal Choice? Prepare(Func<TerminalCredentialAvailability> read)
     {
         if (Availability(read).Binding is not { } binding) return null;
+        var opened = readBootMillis();
+        if (opened > ulong.MaxValue - GestureLifetimeMillis) return null;
         var id = Guid.NewGuid();
         armed = id;
-        return new Choice(binding, id, ++sequence, time.GetTimestamp());
+        return new Choice(binding, id, ++sequence, opened, opened + GestureLifetimeMillis);
     }
 
     internal void Invalidate() => armed = null;
@@ -55,21 +58,11 @@ internal sealed class TerminalCredentialActions(TimeProvider? clock = null)
     {
         if (armed != choice.Gesture) return;
         Invalidate();
-        if (time.GetElapsedTime(choice.Timestamp) >= TimeSpan.FromSeconds(20))
-        {
-            show(Message(TerminalCredentialReceipt.Expired));
-            return;
-        }
-        var live = Availability(current);
-        if (live.Binding != choice.Binding)
-        {
-            show(live.Reason ?? Message(TerminalCredentialReceipt.Stale));
-            return;
-        }
-
+        var request = new TerminalCredentialIntent(choice.Binding, choice.Gesture, choice.Sequence,
+            choice.OpenedBootMillis, choice.ExpiresBootMillis, kind);
+        if (!ValidateContinuation(request, () => Availability(current), show)) return;
         inFlight = true;
         show(Message(TerminalCredentialReceipt.Pending));
-        var request = new TerminalCredentialIntent(choice.Binding, choice.Gesture, choice.Sequence, kind);
         TerminalCredentialReceipt result;
         try { result = await send(request); }
         catch (Exception) { result = TerminalCredentialReceipt.Unknown; }
@@ -77,8 +70,8 @@ internal sealed class TerminalCredentialActions(TimeProvider? clock = null)
 
         if (result == TerminalCredentialReceipt.Missing)
         {
-            if (ValidateContinuation(request, choice.Timestamp, current, show))
-                missing = (request, choice.Timestamp);
+            if (ValidateContinuation(request, current, show))
+                missing = request;
             else
                 return;
         }
@@ -90,15 +83,15 @@ internal sealed class TerminalCredentialActions(TimeProvider? clock = null)
         Action<TerminalCredentialIntent>? cancel, Action<string> show)
     {
         if (ConsumeMissing(choice) is not { } original) return;
-        if (string.IsNullOrEmpty(value) || !ValidateContinuation(original.Intent, original.Timestamp, current, show))
+        if (string.IsNullOrEmpty(value) || !ValidateContinuation(original, current, show))
         {
-            cancel?.Invoke(original.Intent);
+            cancel?.Invoke(original);
             return;
         }
         inFlight = true;
         show(Message(TerminalCredentialReceipt.Pending));
         TerminalCredentialReceipt result;
-        try { result = await send(original.Intent, value); }
+        try { result = await send(original, value); }
         catch (Exception) { result = TerminalCredentialReceipt.Unknown; }
         finally { inFlight = false; }
         show(Message(result is TerminalCredentialReceipt.Pending or TerminalCredentialReceipt.Missing ?
@@ -109,13 +102,13 @@ internal sealed class TerminalCredentialActions(TimeProvider? clock = null)
         Action<TerminalCredentialIntent>? cancel, Action<string> show, Func<TerminalCredentialBinding, bool>? edit = null)
     {
         if (ConsumeMissing(choice) is not { } original) return;
-        cancel?.Invoke(original.Intent);
+        cancel?.Invoke(original);
         if (edit == null) show(Message(TerminalCredentialReceipt.Cancelled));
-        else if (ValidateContinuation(original.Intent, original.Timestamp, current, show))
-            show(Message(edit(original.Intent.Binding) ? TerminalCredentialReceipt.NotSent : TerminalCredentialReceipt.Stale));
+        else if (ValidateContinuation(original, current, show))
+            show(Message(edit(original.Binding) ? TerminalCredentialReceipt.NotSent : TerminalCredentialReceipt.Stale));
     }
 
-    private (TerminalCredentialIntent Intent, long Timestamp)? ConsumeMissing(Choice choice)
+    private TerminalCredentialIntent? ConsumeMissing(Choice choice)
     {
         if (!OffersFallback(choice)) return null;
         var original = missing;
@@ -123,16 +116,17 @@ internal sealed class TerminalCredentialActions(TimeProvider? clock = null)
         return original;
     }
 
-    private bool ValidateContinuation(TerminalCredentialIntent intent, long timestamp,
+    private bool ValidateContinuation(TerminalCredentialIntent intent,
         Func<TerminalCredentialAvailability> current, Action<string> show)
     {
-        if (time.GetElapsedTime(timestamp) >= TimeSpan.FromSeconds(20))
+        var tick = readBootMillis();
+        if (tick >= intent.ExpiresBootMillis)
         {
             show(Message(TerminalCredentialReceipt.Expired));
             return false;
         }
         var live = current();
-        if (live.Binding == intent.Binding) return true;
+        if (tick >= intent.OpenedBootMillis && live.Binding == intent.Binding) return true;
         show(live.Reason ?? Message(TerminalCredentialReceipt.Stale));
         return false;
     }

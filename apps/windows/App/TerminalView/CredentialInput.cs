@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -12,6 +13,11 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
+    // Same Win32 boot clock as the local daemon. Stopwatch timestamps need not
+    // share this epoch, and a wall-clock adjustment cannot extend a gesture.
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern ulong GetTickCount64();
+
     private readonly Guid terminalCredentialWindow = Guid.NewGuid();
     private readonly HashSet<VirtualKey> credentialKeys = [];
     private ulong terminalCredentialPresentation;
@@ -116,7 +122,7 @@ public sealed partial class MainWindow
             result = await dialog.ShowAsync();
             if (result == ContentDialogResult.Primary) value = password.Password;
         }
-        catch (Exception error) when (error is InvalidOperationException or System.Runtime.InteropServices.COMException)
+        catch (Exception error) when (error is InvalidOperationException or COMException)
         {
             actions.CloseMissing(choice, Current, adapter.CancelManual, Show);
             return;
