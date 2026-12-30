@@ -7,6 +7,8 @@ struct PrivilegeTaskCard: View {
     let adapter: any PrivilegeTaskAdapter
     let stillCurrent: @MainActor () -> Bool
 
+    private var savedAdapter: (any SavedPrivilegeTaskAdapter)? { adapter as? any SavedPrivilegeTaskAdapter }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             if let approval = row.pendingApproval(in: scope) {
@@ -35,10 +37,17 @@ struct PrivilegeTaskCard: View {
                     PrivilegePromptControls(prompt: prompt, credentialState: row.savedCredential,
                                             deadline: row.deadline(for: prompt), now: context.date,
                                             feedback: model.feedback(for: prompt),
-                                            isCurrent: model.isCurrent && stillCurrent()) { value, save, overwrite in
+                                            isCurrent: model.isCurrent && stillCurrent(),
+                                            savedChoice: savedAdapter == nil ? nil : row.offerSavedPassword(for: prompt)) { value, save, overwrite in
                         Task {
                             await model.answer(value, save: save, confirmedReplacement: overwrite,
                                                for: prompt, in: scope, adapter: adapter, stillCurrent: stillCurrent)
+                        }
+                    } useSaved: {
+                        guard let savedAdapter else { return }
+                        Task {
+                            await model.useSavedPassword(for: prompt, in: scope, adapter: savedAdapter,
+                                                         stillCurrent: stillCurrent)
                         }
                     } cancel: {
                         Task {
@@ -142,7 +151,9 @@ private struct PrivilegePromptControls: View {
     let now: Date
     let feedback: PrivilegeDesktopModel.Feedback?
     let isCurrent: Bool
+    let savedChoice: DesktopPrivilegePrompt.SaveTarget?
     let submit: (String, Bool, Bool) -> Void
+    let useSaved: () -> Void
     let cancel: () -> Void
     @State private var value = ""
     @State private var save = false
@@ -162,6 +173,13 @@ private struct PrivilegePromptControls: View {
                     .accessibilityIdentifier("privilege-answer-state")
             }
             if canAnswer {
+                if let savedChoice {
+                    Button(savedChoice.useLabel) {
+                        clear()
+                        useSaved()
+                    }
+                    .accessibilityIdentifier("privilege-use-saved-password")
+                }
                 SecureField(prompt.inputTitle, text: $value)
                     .accessibilityIdentifier("privilege-answer")
                 if let saveTarget {

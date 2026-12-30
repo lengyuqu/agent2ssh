@@ -1912,6 +1912,28 @@ impl HostSuStore {
         self.seal_new_version(account, password)
     }
 
+    pub(crate) fn check_login_before_write(
+        &self,
+        host: &str,
+        expected: Option<&str>,
+        generation: u64,
+    ) -> Result<()> {
+        let account = host_account(host);
+        match expected {
+            Some(reference) => {
+                let entry = bound_password_entry(&self.store, &account, reference, generation)?;
+                if decrypt_v2_secret(&self.key, &account, entry)?.is_empty() {
+                    anyhow::bail!("unusable login credential");
+                }
+            }
+            None if self.store.entries.contains_key(&account) => {
+                anyhow::bail!("unexpected login credential");
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     pub(crate) fn seal_host_or_proxy(&mut self, account: &str, password: &str) -> Result<String> {
         if let Some(entry) = self.store.entries.get(account) {
             if decrypt_v2_secret(&self.key, account, entry)?.as_str() == password {
@@ -2033,6 +2055,112 @@ pub(crate) fn host_su_available(host: &str, reference: &str, generation: u64) ->
             && !read_su_entry(&store, &key, host, reference)?.is_empty())
     }
     check(host, reference, generation).unwrap_or(false)
+}
+
+/// Deliberately separate from the legacy SSH getter. A new managed action
+/// must prove the exact content tag in one encrypted-store snapshot, and it
+/// never unlocks the store as a side effect.
+pub(crate) fn with_bound_host_password<T>(
+    host: &str,
+    purpose: crate::privilege_contract::SaveTargetV1,
+    reference: &str,
+    generation: u64,
+    use_password: impl FnOnce(&str) -> T,
+) -> Result<T> {
+    let _guard = crate::store::lock_config_file_shared(".secrets.lock")?;
+    let key = cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
+    let raw = std::fs::read(secrets_path()?)?;
+    let store = read_unlocked_v2(&raw, &key)?;
+    let account = bound_password_account(host, purpose);
+    let entry = bound_password_entry(&store, &account, reference, generation)?;
+    let value = decrypt_v2_secret(&key, &account, entry)?;
+    if value.is_empty() || is_secret_ref(&value) {
+        anyhow::bail!("unusable host credential");
+    }
+    Ok(use_password(&value))
+}
+
+fn bound_password_account(host: &str, purpose: crate::privilege_contract::SaveTargetV1) -> String {
+    use crate::privilege_contract::SaveTargetV1;
+    match purpose {
+        SaveTargetV1::LoginPassword => host_account(host),
+        SaveTargetV1::SuPassword => host_su_account(host),
+    }
+}
+
+fn bound_password_entry<'a>(
+    store: &'a EncryptedStoreV2,
+    account: &str,
+    reference: &str,
+    generation: u64,
+) -> Result<&'a EncryptedEntry> {
+    let Some(SecretRef::Tagged(tag)) = parse_secret_ref(reference) else {
+        anyhow::bail!("unsupported host credential reference");
+    };
+    if store.generation < generation {
+        anyhow::bail!("credential store generation is behind the host revision");
+    }
+    store
+        .entries
+        .get(account)
+        .filter(|entry| entry.tag == tag)
+        .context("host credential reference does not match the saved entry")
+}
+
+/// This availability check does not decrypt the password. The ciphertext is
+/// authenticated and validated separately when the original action spends it.
+pub(crate) fn bound_host_password_available(
+    host: &str,
+    purpose: crate::privilege_contract::SaveTargetV1,
+    reference: &str,
+    generation: u64,
+) -> bool {
+    let check = || -> Result<()> {
+        let _guard = crate::store::lock_config_file_shared(".secrets.lock")?;
+        let key = cached_store_key().ok_or(UnlockConflict("the credential store is locked"))?;
+        let raw = std::fs::read(secrets_path()?)?;
+        let store = read_unlocked_v2(&raw, &key)?;
+        bound_password_entry(
+            &store,
+            &bound_password_account(host, purpose),
+            reference,
+            generation,
+        )?;
+        Ok(())
+    };
+    check().is_ok()
+}
+
+#[cfg(test)]
+pub(crate) fn set_up_bound_password_test_store() {
+    activate_thread_local_key();
+    set_test_backend(false);
+    let key = random_bytes().unwrap();
+    let salt = random_bytes::<16>().unwrap();
+    let (check_account, check_entry) = key_check_entry(&key).unwrap();
+    let store = EncryptedStoreV2 {
+        version: 2,
+        kdf: "argon2id".into(),
+        salt: b64().encode(salt),
+        generation: 0,
+        entries: HashMap::from([(check_account, check_entry)]),
+    };
+    atomic_write_file(
+        &secrets_path().unwrap(),
+        &serde_json::to_vec(&store).unwrap(),
+    )
+    .unwrap();
+    set_cached_key(Some(StoreKey {
+        key,
+        salt: salt.to_vec(),
+        automatic: false,
+    }));
+}
+
+#[cfg(test)]
+pub(crate) fn clear_bound_password_test_store() {
+    clear_test_backend();
+    set_cached_key(None);
 }
 
 /// Store `secret` for `account`, initializing the encrypted store on demand.

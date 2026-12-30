@@ -162,6 +162,13 @@ struct DesktopPrivilegePrompt: Decodable, Equatable, Sendable {
         case loginPassword = "login_password"
         case suPassword = "su_password"
 
+        var useLabel: String {
+            switch self {
+            case .loginPassword: L("使用已保存的登录账户密码")
+            case .suPassword: L("使用已保存的 su 密码")
+            }
+        }
+
         var writeLabel: String {
             switch self {
             case .loginPassword: L("验证成功后保存为登录账户密码，用于 SSH 密码兜底和 sudo。")
@@ -255,6 +262,17 @@ struct PrivilegeDesktopTask: Equatable, Identifiable, Sendable {
     var approval: DesktopPrivilegeApproval? = nil
     var prompt: DesktopPrivilegePrompt? = nil
     var savedCredential: PrivilegeCredentialState? = nil
+    var savedChoice: DesktopPrivilegePrompt.SaveTarget? = nil
+
+    func offerSavedPassword(for prompt: DesktopPrivilegePrompt) -> DesktopPrivilegePrompt.SaveTarget? {
+        guard prompt == self.prompt, prompt.challenge == .accountPassword,
+              prompt.plan.identity.mode == .privileged, prompt.plan.identity.targetAccount == "root",
+              task.approval != nil, savedCredential == .configured else { return nil }
+        switch (prompt.plan.identity.method, savedChoice) {
+        case (.sudo, .loginPassword), (.su, .suPassword): return savedChoice
+        default: return nil
+        }
+    }
 
     var id: String { task.taskID }
 }
@@ -267,4 +285,13 @@ protocol PrivilegeTaskAdapter: AnyObject {
     func answer(_ answer: DesktopPrivilegeAnswer, for binding: DesktopPrivilegePrompt.Binding,
                 in scope: PrivilegeDesktopScope) async throws -> DesktopPrivilegeReceipt
     func cancel(_ binding: DesktopPrivilegePrompt.Binding, in scope: PrivilegeDesktopScope) async throws
+}
+
+
+// Only a trusted adapter with the dedicated local management action may
+// opt in. Receipt confirmation remains the same as for a manual answer.
+@MainActor
+protocol SavedPrivilegeTaskAdapter: PrivilegeTaskAdapter {
+    func useSavedPassword(for binding: DesktopPrivilegePrompt.Binding,
+                          in scope: PrivilegeDesktopScope) async throws -> DesktopPrivilegeReceipt
 }

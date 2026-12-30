@@ -3,8 +3,8 @@
 //! authority to submit answers on a daemon route.
 
 use crate::privilege_contract::{
-    ChallengeKindV1, DesktopPrivilegePromptV1, DesktopPromptBindingV1, DesktopPromptReceiptV1,
-    OperationIdentityV1, OperationPlanV1, PrivilegeMethodV1, SaveTargetV1,
+    ChallengeKindV1, CredentialStateV1, DesktopPrivilegePromptV1, DesktopPromptBindingV1,
+    DesktopPromptReceiptV1, OperationIdentityV1, OperationPlanV1, PrivilegeMethodV1, SaveTargetV1,
 };
 use chrono::{DateTime, Utc};
 use std::{
@@ -15,6 +15,13 @@ use std::{
 use tokio::{runtime::Handle, sync::watch, time::Instant};
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+pub mod credential_use;
+
+use credential_use::{
+    CredentialUseService, CredentialUseStatus, HostCredentialError, ProtectedCredentialReceiver,
+    TaskCredentialContext,
+};
 
 const INPUT_WINDOW: Duration = Duration::from_secs(120);
 const RECENT_RECEIPTS: usize = 256;
@@ -43,6 +50,7 @@ struct Prompt {
     input_deadline: Instant,
     auth_deadline: Instant,
     save_revision: Option<String>,
+    bound_options: Option<BoundOptions>,
     state: Mutex<State>,
     // The value is whether the card is still waiting. Snapshots can read
     // this without waiting behind a verifier or revision-guarded write.
@@ -51,15 +59,35 @@ struct Prompt {
 
 enum State {
     Waiting,
-    Received(Submission),
-    Claimed(Option<Submission>),
+    Received(AnswerIntent),
+    Claimed(Option<AnswerIntent>),
     Verifying(Option<Submission>),
     Closed(PromptEnd),
+}
+
+enum AnswerIntent {
+    Manual(Submission),
+    UseSaved,
 }
 
 struct Submission {
     value: Zeroizing<String>,
     save: bool,
+    allow_replacement: bool,
+}
+
+struct BoundOptions {
+    task: TaskCredentialContext,
+    credential_state: CredentialStateV1,
+    offer_saved: bool,
+}
+
+/// Trusted native management projection of an existing AUTH-07 prompt.
+/// This stays separate from the public v1 fixture and AI status.
+pub struct DesktopCredentialPrompt {
+    pub prompt: DesktopPrivilegePromptV1,
+    pub credential_state: CredentialStateV1,
+    pub saved_choice: Option<SaveTargetV1>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -72,6 +100,8 @@ pub enum RegisterError {
     AlreadyActive,
     #[error("managed prompt requires an active Tokio runtime")]
     RuntimeUnavailable,
+    #[error("challenge no longer matches the authorized task")]
+    BindingMismatch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -92,6 +122,10 @@ pub enum PromptEnd {
 pub enum SubmissionError {
     #[error("this challenge does not allow saving an answer")]
     SaveNotAllowed,
+    #[error("saved password is not offered for this challenge")]
+    SavedNotAllowed,
+    #[error("replacing the existing password requires an explicit choice")]
+    ReplacementNotAllowed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +152,7 @@ pub struct CredentialWriteback<'a> {
     pub target: SaveTargetV1,
     pub expected_revision: &'a str,
     pub value: &'a str,
+    allow_replacement: bool,
 }
 
 impl PrivilegePromptWaiter {
@@ -141,6 +176,64 @@ impl PrivilegePromptWaiter {
         challenge: ChallengeKindV1,
         auth_deadline: Instant,
         save_revision: Option<String>,
+    ) -> Result<PendingPrompt, RegisterError> {
+        self.register_impl(
+            task_id,
+            plan_id,
+            display_plan,
+            challenge,
+            auth_deadline,
+            save_revision,
+            None,
+        )
+    }
+
+    /// This card is bound to a positively identified, still active account
+    /// challenge. Set offer_saved only if no saved answer has already been
+    /// used for this task. An OTP uses the ordinary AUTH-07 registration.
+    pub fn register_bound_password(
+        &self,
+        task_id: String,
+        plan_id: String,
+        display_plan: OperationPlanV1,
+        task: TaskCredentialContext,
+        offer_saved: bool,
+    ) -> Result<PendingPrompt, RegisterError> {
+        if !task.matches_prompt(&self.0.instance_id, &task_id, &plan_id, &display_plan) {
+            return Err(RegisterError::BindingMismatch);
+        }
+        let credential_state = task
+            .host()
+            .state(task.purpose())
+            .map_err(|_| RegisterError::BindingMismatch)?;
+        let save_revision = (credential_state != CredentialStateV1::Unavailable)
+            .then(|| task.host().editor_revision().to_owned());
+        let deadline = task.deadline();
+        self.register_impl(
+            task_id,
+            plan_id,
+            display_plan,
+            ChallengeKindV1::AccountPassword,
+            deadline,
+            save_revision,
+            Some(BoundOptions {
+                task,
+                credential_state,
+                offer_saved,
+            }),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_impl(
+        &self,
+        task_id: String,
+        plan_id: String,
+        display_plan: OperationPlanV1,
+        challenge: ChallengeKindV1,
+        auth_deadline: Instant,
+        save_revision: Option<String>,
+        bound_options: Option<BoundOptions>,
     ) -> Result<PendingPrompt, RegisterError> {
         let OperationIdentityV1::Privileged { method, .. } = display_plan.identity else {
             return Err(RegisterError::LoginPlan);
@@ -175,6 +268,7 @@ impl PrivilegePromptWaiter {
             input_deadline,
             auth_deadline,
             save_revision,
+            bound_options,
             state: Mutex::new(State::Waiting),
             waiting,
         });
@@ -258,6 +352,56 @@ impl DesktopPromptAdapter {
             .collect()
     }
 
+    pub fn credential_snapshot(&self) -> Vec<DesktopCredentialPrompt> {
+        let prompts: Vec<_> = self
+            .0
+            .registry
+            .lock()
+            .unwrap()
+            .active
+            .values()
+            .cloned()
+            .collect();
+        prompts
+            .into_iter()
+            .filter_map(|prompt| {
+                let options = prompt.bound_options.as_ref()?;
+                prompt.is_waiting().then(|| DesktopCredentialPrompt {
+                    prompt: prompt.view.clone(),
+                    credential_state: options.credential_state,
+                    saved_choice: (options.offer_saved
+                        && options.credential_state == CredentialStateV1::Configured)
+                        .then(|| options.task.purpose()),
+                })
+            })
+            .collect()
+    }
+
+    /// Record only the intent. No credential lookup or transmission happens
+    /// on the desktop management path.
+    pub fn use_saved(
+        &self,
+        binding: &DesktopPromptBindingV1,
+    ) -> Result<DesktopPromptReceiptV1, SubmissionError> {
+        let prompt = match self.0.find(binding) {
+            Ok(prompt) => prompt,
+            Err(receipt) => return Ok(receipt),
+        };
+        self.0.update(&prompt, |state| {
+            if let Some(receipt) = state.receipt() {
+                return Ok(receipt);
+            }
+            if !prompt.bound_options.as_ref().is_some_and(|options| {
+                options.offer_saved && options.credential_state == CredentialStateV1::Configured
+            }) {
+                return Err(SubmissionError::SavedNotAllowed);
+            }
+            *state = State::Received(AnswerIntent::UseSaved);
+            prompt.waiting.send_replace(false);
+            Ok(DesktopPromptReceiptV1::Received)
+        })
+    }
+
     /// Wrap the native input on ingress and never reuse it after an uncertain
     /// acknowledgement. Refresh the task and pending snapshot instead.
     pub fn respond(
@@ -265,6 +409,16 @@ impl DesktopPromptAdapter {
         binding: &DesktopPromptBindingV1,
         value: Zeroizing<String>,
         save: bool,
+    ) -> Result<DesktopPromptReceiptV1, SubmissionError> {
+        self.respond_with_replacement(binding, value, save, false)
+    }
+
+    pub fn respond_with_replacement(
+        &self,
+        binding: &DesktopPromptBindingV1,
+        value: Zeroizing<String>,
+        save: bool,
+        allow_replacement: bool,
     ) -> Result<DesktopPromptReceiptV1, SubmissionError> {
         let prompt = match self.0.find(binding) {
             Ok(prompt) => prompt,
@@ -277,7 +431,19 @@ impl DesktopPromptAdapter {
             if save && prompt.view.save_target.is_none() {
                 return Err(SubmissionError::SaveNotAllowed);
             }
-            *state = State::Received(Submission { value, save });
+            if save
+                && !allow_replacement
+                && prompt.bound_options.as_ref().is_some_and(|options| {
+                    options.credential_state == CredentialStateV1::Configured
+                })
+            {
+                return Err(SubmissionError::ReplacementNotAllowed);
+            }
+            *state = State::Received(AnswerIntent::Manual(Submission {
+                value,
+                save,
+                allow_replacement,
+            }));
             prompt.waiting.send_replace(false);
             Ok(DesktopPromptReceiptV1::Received)
         })
@@ -452,7 +618,12 @@ impl PrivilegeAnswer {
     pub fn use_once<T>(&mut self, receive: impl FnOnce(&str) -> T) -> Result<T, PromptEnd> {
         self.0.shared.update(&self.0.prompt, |state| {
             let response = match state {
-                State::Claimed(response) => response.take().ok_or(PromptEnd::Completed)?,
+                State::Claimed(response @ Some(AnswerIntent::Manual(_))) => {
+                    let Some(AnswerIntent::Manual(value)) = response.take() else {
+                        unreachable!()
+                    };
+                    value
+                }
                 State::Closed(end) => return Err(*end),
                 _ => return Err(PromptEnd::Completed),
             };
@@ -460,6 +631,68 @@ impl PrivilegeAnswer {
             let result = receive(response.value.as_str());
             *state = State::Verifying(response.save.then_some(response));
             Ok(result)
+        })
+    }
+
+    /// The worker uses this after confirming the same task is still in that
+    /// account verification phase and is about to send the answer.
+    pub fn use_saved_once(
+        &mut self,
+        service: &CredentialUseService,
+        current: &TaskCredentialContext,
+        receiver: ProtectedCredentialReceiver<'_>,
+    ) -> Result<CredentialUseStatus, PromptEnd> {
+        let prompt = &self.0.prompt;
+        self.0.shared.update(prompt, |state| {
+            match state {
+                State::Claimed(Some(AnswerIntent::UseSaved)) => {}
+                State::Closed(end) => return Err(*end),
+                _ => return Err(PromptEnd::Completed),
+            }
+            *state = State::Verifying(None);
+            if !prompt
+                .bound_options
+                .as_ref()
+                .is_some_and(|options| &options.task == current)
+            {
+                return Ok(CredentialUseStatus::Stale);
+            }
+            Ok(match service.issue_task(current) {
+                Ok(action) => service.use_task(&action, current, receiver),
+                Err(status) => status,
+            })
+        })
+    }
+
+    pub fn requested_saved(&self) -> bool {
+        self.0.shared.update(&self.0.prompt, |state| {
+            matches!(state, State::Claimed(Some(AnswerIntent::UseSaved)))
+        })
+    }
+
+    /// AUTH-13 must recheck the final authorization before calling this
+    /// after confirmed authentication. Saving never retries the command.
+    pub fn finish_bound(
+        self,
+        outcome: AuthenticationOutcome,
+        current: &TaskCredentialContext,
+    ) -> Result<SaveResult<HostCredentialError>, PromptEnd> {
+        if !self
+            .0
+            .prompt
+            .bound_options
+            .as_ref()
+            .is_some_and(|options| &options.task == current)
+        {
+            return Err(PromptEnd::PlanChanged);
+        }
+        self.finish(outcome, |writeback| {
+            current.host().write_confirmed(
+                writeback.target,
+                writeback.value,
+                writeback.allow_replacement,
+                current.deadline(),
+            )
         })
     }
 
@@ -497,6 +730,7 @@ impl PrivilegeAnswer {
                     target,
                     expected_revision: revision,
                     value: submission.value.as_str(),
+                    allow_replacement: submission.allow_replacement,
                 }) {
                     Ok(()) => SaveResult::Saved,
                     Err(err) => SaveResult::Failed(err),

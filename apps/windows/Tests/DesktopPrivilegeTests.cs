@@ -76,6 +76,20 @@ internal static class DesktopPrivilegeTests
             !(advanced with { Tasks = [full.Task with { Status = "cancelled" }] }).Contains(full, Now),
             "expiry, daemon restart and task cancellation invalidate the prompt");
 
+        var saved = afterApproval with { SavedChoice = DesktopSaveTargetV1.LoginPassword };
+        Check(saved.AllowedSavedChoice == DesktopSaveTargetV1.LoginPassword &&
+            (saved with { SavedChoice = DesktopSaveTargetV1.SuPassword }).AllowedSavedChoice == null &&
+            (code with { SavedCredential = CredentialStateV1.Configured, SavedChoice = DesktopSaveTargetV1.LoginPassword })
+                .AllowedSavedChoice == null,
+            "only the explicit saved choice for the exact account challenge is shown");
+        var savedAdapter = new FixtureAdapter(advanced with { Prompts = [saved, full] }) { DropReceipt = true };
+        var savedSession = new DesktopPrivilegeSession(savedAdapter, _ => Task.CompletedTask, () => Now);
+        await Throws<IOException>(() => savedSession.UseSavedPassword(saved, default));
+        Check(await savedSession.UseSavedPassword(saved, default) == DesktopPromptReceiptV1.AlreadyHandled &&
+            await savedSession.Answer(saved, Answer, null, default) == DesktopPromptReceiptV1.AlreadyHandled &&
+            savedAdapter.SavedUses == 1 && savedAdapter.Answers == 0 && savedAdapter.LastBinding == saved.Prompt.Binding,
+            "saved choice sends one bound intent, and uncertainty never replays it as either input action");
+
         var transport = new FixtureAdapter(snapshot);
         var session = new DesktopPrivilegeSession(transport, _ => Task.CompletedTask, () => Now);
         Check(await session.Decide(approval, true, new("printf test"), default) &&
@@ -219,7 +233,7 @@ internal static class DesktopPrivilegeTests
         throw new InvalidOperationException($"Expected {typeof(T).Name}");
     }
 
-    private sealed class FixtureAdapter(DesktopPrivilegeSnapshot snapshot) : IDesktopPrivilegeAdapter
+    private sealed class FixtureAdapter(DesktopPrivilegeSnapshot snapshot) : ISavedDesktopPrivilegeAdapter
     {
         public string Instance { get; } = snapshot.Instance;
         internal DesktopPrivilegeSnapshot Snapshot = snapshot;
@@ -229,7 +243,7 @@ internal static class DesktopPrivilegeTests
         internal DesktopSaveTargetV1? LastSave;
         internal DesktopApprovalRewriteV1? Rewrite;
         internal bool DropReceipt, PasswordProvided, ReplacementProvided;
-        internal int Answers, Decisions, Cancellations, HostWrites;
+        internal int Answers, SavedUses, Decisions, Cancellations, HostWrites;
         internal string? HostRevision, KeyPath;
         internal SuPasswordActionV1 SuAction;
 
@@ -262,6 +276,14 @@ internal static class DesktopPrivilegeTests
             Answers++;
             LastBinding = binding;
             LastSave = save;
+            return DropReceipt ? Task.FromException<DesktopPromptReceiptV1>(new IOException("synthetic lost receipt"))
+                : Task.FromResult(Receipt);
+        }
+
+        public Task<DesktopPromptReceiptV1> UseSavedPassword(DesktopPromptBindingV1 binding, CancellationToken ct)
+        {
+            SavedUses++;
+            LastBinding = binding;
             return DropReceipt ? Task.FromException<DesktopPromptReceiptV1>(new IOException("synthetic lost receipt"))
                 : Task.FromResult(Receipt);
         }

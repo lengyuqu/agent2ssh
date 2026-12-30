@@ -14,6 +14,9 @@ use crate::{
 
 use super::{config_path, migrate_config, normalize_config};
 
+mod use_binding;
+pub use use_binding::{HostCredentialBinding, HostCredentialError};
+
 /// The disk-only form of HostProfile.su_password. A clear retains a non-secret
 /// revision so a window from before a replace-and-clear cannot save over it.
 #[derive(Serialize, Deserialize)]
@@ -131,19 +134,23 @@ fn tagged(value: Option<&str>) -> Option<&str> {
     }
 }
 
+fn revision(host: &HostProfile, record: Option<&SuRecord>) -> Result<String> {
+    Ok(sha256_bytes(&serde_json::to_vec(&(
+        host.clone().redacted_for_transport(),
+        endpoint(host)?,
+        tagged(host.password.as_deref()),
+        tagged(host.passphrase.as_deref()),
+        record,
+    ))?))
+}
+
 pub(crate) fn state(name: &str) -> Result<Option<HostPrivilegeStateV1>> {
     let disk = read_for_save(&config_path()?)?;
     let Some(host) = disk.config.hosts.iter().find(|host| host.name == name) else {
         return Ok(None);
     };
     let record = disk.su_passwords.get(name);
-    let revision = sha256_bytes(&serde_json::to_vec(&(
-        host.clone().redacted_for_transport(),
-        endpoint(host)?,
-        tagged(host.password.as_deref()),
-        tagged(host.passphrase.as_deref()),
-        record,
-    ))?);
+    let revision = revision(host, record)?;
     let su_password = match record.and_then(|record| record.credential.as_ref()) {
         None if secrets::secret_exists(&secrets::host_su_account(name)) => {
             CredentialStateV1::Unavailable
@@ -172,6 +179,9 @@ pub(crate) enum SuChange<'a> {
     Keep,
     Clear,
     Replace(&'a str),
+    // The incoming profile holds the new login value. Stage it through the
+    // paired writer only while the previous account matches this reference.
+    GuardedLoginWrite(Option<&'a str>),
 }
 
 pub(crate) struct SuEdit<'a> {
@@ -225,6 +235,15 @@ impl DiskConfig {
                     }
                 }
                 SuChange::Keep => {}
+                SuChange::GuardedLoginWrite(expected) => {
+                    let store = writer.insert(HostSuStore::open(true)?);
+                    store.check_login_before_write(
+                        name,
+                        expected,
+                        self.config.secrets_generation,
+                    )?;
+                    changed = true;
+                }
                 SuChange::Clear => {
                     if secrets::is_initialized()
                         && (record.as_ref().and_then(SuRecord::reference).is_some()

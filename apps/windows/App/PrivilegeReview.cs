@@ -197,19 +197,55 @@ public sealed partial class MainWindow
         var binding = prompt.Prompt.Binding;
         var verify = PrivilegeButton("PrivilegeVerify", "输入应答…");
         var cancel = PrivilegeButton("PrivilegeCancelTask", "取消任务");
+        var useSaved = prompt.AllowedSavedChoice is { } choice && connection.PrivilegeSession?.SupportsSavedPassword == true
+            ? PrivilegeButton("PrivilegeUseSavedPassword", choice == DesktopSaveTargetV1.LoginPassword
+                ? "使用已保存的登录账户密码" : "使用已保存的 su 密码")
+            : null;
         verify.Click += async (_, _) => await ShowPrivilegePrompt(connection, prompt);
         cancel.Click += async (_, _) => await CancelPrivilegeTask(connection, prompt);
         var panel = Form(Label(PrivilegeChallengeTitle(prompt), strong: true), PrivilegeSummary(prompt.Prompt.Plan),
             status, verify, cancel);
+        if (useSaved != null)
+        {
+            useSaved.Click += async (_, _) => await UseSavedPrivilegePassword(connection, prompt);
+            panel.Children.Insert(panel.Children.Count - 2, useSaved);
+        }
         return new(PrivilegeCardFrame(binding.TaskId, panel), prompt, () =>
         {
             bool pending = connection.PrivilegeSnapshot?.Contains(prompt, DateTimeOffset.UtcNow) == true;
             bool ready = CanUsePrivilege(connection) && pending;
-            var attempts = connection.PrivilegeSession!.Attempts;
-            verify.IsEnabled = ready && attempts.CanAnswer(binding);
-            cancel.IsEnabled = ready && attempts.CanCancel(binding);
+            var attempts = connection.PrivilegeSession?.Attempts;
+            verify.IsEnabled = ready && attempts?.CanAnswer(binding) == true;
+            if (useSaved != null) useSaved.IsEnabled = verify.IsEnabled;
+            cancel.IsEnabled = ready && attempts?.CanCancel(binding) == true;
             status.Text = pending ? PrivilegeDeadline(prompt) : "应答有效期已结束，等候服务确认。";
         });
+    }
+
+    private async Task UseSavedPrivilegePassword(ReviewConnection connection, DesktopAuthentication prompt)
+    {
+        if (!CanUsePrivilege(connection) ||
+            connection.PrivilegeSnapshot?.Contains(prompt, DateTimeOffset.UtcNow) != true ||
+            connection.PrivilegeSession is not { SupportsSavedPassword: true } session) return;
+        try
+        {
+            var receipt = await session.UseSavedPassword(prompt, connection.Token);
+            TrackPrivilegeFeedback(connection, prompt.Task.TaskId, receipt switch
+            {
+                DesktopPromptReceiptV1.Received => "使用请求已收到。请查看原任务的验证结果。",
+                DesktopPromptReceiptV1.AlreadyHandled => "该应答已处理。请查看原任务。",
+                DesktopPromptReceiptV1.Expired => "验证已过期。请查看原任务。",
+                _ => "原验证绑定已变化。请查看原任务。"
+            });
+        }
+        catch (Exception)
+        {
+            TrackPrivilegeFeedback(connection, prompt.Task.TaskId, "应答回执待确认。正在查询原待办与任务。");
+        }
+        finally
+        {
+            if (IsCurrentReview(connection)) _ = ReadDesktopPrivilege(connection);
+        }
     }
 
     private static string PrivilegeChallengeTitle(DesktopAuthentication prompt) =>
