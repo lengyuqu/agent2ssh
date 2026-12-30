@@ -5779,7 +5779,12 @@
 "业务命令正在执行" = "Running the command";
 "主机保存结果待确认。请查询原服务中的相关主机。" = "The save result is unconfirmed. Check the host on the original service.";
 "主机或凭据修订已变化，请重新读取后核对。" = "The host or credentials changed. Reload and review them.";
-"仅用于 su 目标账户。未保存时按需询问。" = "Used only for the su target account. You’ll be prompted when needed.";
+"仅保存此主机的 su 密码。当前服务不支持自动验证。" = "Saves the su password for this host. Automatic verification is unavailable.";
+"保留会沿用原连接的 su 凭据绑定。请为新连接替换或清除该密码。" = "Keep leaves the su password bound to the original connection. Replace or clear it for the new connection.";
+"%@ · su 密码状态：%@" = "%@ · su password status: %@";
+"%@ · 未找到" = "%@ · Not found";
+"%@ · 当前状态待确认" = "%@ · Status uncertain";
+"主机保存结果待确认。已核对当前状态：%@" = "The host save is unconfirmed. Current observations: %@";
 "任务 %@" = "Task %@";
 "任务已取消。" = "The task was cancelled.";
 "优先尝试此密钥，其次尝试 SSH Agent 和默认密钥。" = "This key is tried first, followed by the SSH agent and default keys.";
@@ -5791,7 +5796,7 @@
 "命令已被阻止。" = "The command was blocked.";
 "完全放行 · 已跳过审批" = "Full access · Approval skipped";
 "审批已过期。" = "The approval expired.";
-"密钥未能登录时用于 SSH 登录，也用于常规 sudo 验证。" = "Used for SSH when key authentication cannot sign in, and for standard sudo verification.";
+"密钥未能登录时用于 SSH 登录。" = "Used for SSH when key authentication cannot sign in.";
 "已到截止时间，等待任务更新。" = "The deadline passed. Waiting for the task to update.";
 "已批准 · 等待身份验证" = "Approved · Awaiting verification";
 "已提交取消请求，等待任务更新。" = "Cancellation requested. Waiting for the task to update.";

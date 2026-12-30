@@ -466,12 +466,16 @@ final class Workspace {
     }
 
     var privilegeHostScope: PrivilegeDesktopScope? {
-        guard privilegeHostAdapter != nil, canWriteHosts, canEditCredentials else { return nil }
+        guard privilegeHostAdapter != nil, canWriteHosts, canEditCredentials,
+              daemonHealth?.instanceId.flatMap(UUID.init(uuidString:)) != nil else { return nil }
         return privilegeScope(requiring: [PrivilegeCapability.hosts])
     }
 
     var privilegeTaskScope: PrivilegeDesktopScope? {
-        guard privilegeTaskAdapter != nil else { return nil }
+        guard privilegeTaskAdapter != nil,
+              daemonHealth?.privilegeMethods?.contains(where: {
+                  PrivilegeOperationPlan.Identity.Method(rawValue: $0) != nil
+              }) == true else { return nil }
         return privilegeScope(requiring: [PrivilegeCapability.execute, PrivilegeCapability.prompts])
     }
 
@@ -661,6 +665,9 @@ final class Workspace {
         self.daemon = daemon
         self.broadcast = broadcast
         self.approvalFeedback = approvalFeedback
+        if daemon?.remoteWorkflow == nil {
+            privilegeHostAdapter = LocalHostPrivilegeAdapter(workspace: self)
+        }
         execution.attach(self)
         remoteEditors.attach(self)
         playbooks.attach(self)
@@ -690,7 +697,8 @@ final class Workspace {
                      version: String = "0.6.0", capabilities: Set<String> = [],
                      rules: [ForwardRule] = [], stats: [ForwardStats] = [],
                      tunnelCapability: TunnelCapability = .live,
-                     recoveryIdentity: (profile: String, instance: String)? = nil) {
+                     recoveryIdentity: (profile: String, instance: String)? = nil,
+                     privilegeMethods: [String]? = nil) {
         self.hosts = hosts
         self.connections = connections
         self.connectionsLoaded = online
@@ -708,7 +716,7 @@ final class Workspace {
             daemonHealth = Health(ok: true, version: version, pid: 4242,
                                   configDir: recoveryIdentity?.profile ?? "/tmp/agent2ssh-seed",
                                   capabilities: Array(capabilities), revision: recoveryIdentity.map { _ in UUID() },
-                                  instanceId: recoveryIdentity?.instance)
+                                  instanceId: recoveryIdentity?.instance, privilegeMethods: privilegeMethods)
             revision = daemonHealth?.revision
             lastOnlineAt = .now
             syncedAt = .now
@@ -3738,6 +3746,30 @@ final class Workspace {
     func reloadEditedHost(_ name: String, revision: UUID?) async throws -> Host? {
         let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         return try await readHosts(from: daemon, revision: revision).first { $0.name == name }
+    }
+
+    func saveHostPrivilege(_ write: HostWrite, plan: HostPrivilegeWritePlan, replacement: HostPrivilegeReplacement?,
+                           in scope: PrivilegeDesktopScope) async -> HostPrivilegeSaveResult {
+        guard privilegeHostScope == scope, let adapter = privilegeHostAdapter else { return .refused(.bindingChanged) }
+        do {
+            try await adapter.write(write, plan: plan, replacement: replacement, in: scope)
+        } catch HostPrivilegeWriteIssue.outcomeUnknown {
+            guard privilegeHostScope == scope, privilegeHostAdapter === adapter,
+                  let (daemon, _) = try? managementService(true, revision: scope.revision) else {
+                return .unconfirmed(nil)
+            }
+            let target = write.host.profile.name
+            let names = write.originalName.flatMap { $0 == target ? nil : [$0, target] } ?? [target]
+            let observations = try? await daemon.observeHostPrivilegeWrite(names, in: scope)
+            guard privilegeHostScope == scope, privilegeHostAdapter === adapter else { return .unconfirmed(nil) }
+            return .unconfirmed(observations)
+        } catch {
+            return .refused(error)
+        }
+        guard privilegeHostScope == scope, privilegeHostAdapter === adapter else { return .unconfirmed(nil) }
+        await refreshHostAfterPrivilegeWrite(named: write.host.profile.name, in: scope)
+        guard privilegeHostScope == scope, privilegeHostAdapter === adapter else { return .unconfirmed(nil) }
+        return .saved
     }
 
     func refreshHostAfterPrivilegeWrite(named name: String, in scope: PrivilegeDesktopScope) async {

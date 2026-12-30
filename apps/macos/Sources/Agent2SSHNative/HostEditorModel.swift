@@ -89,8 +89,7 @@ struct HostDraft {
         guard original != nil else {
             return action == .clear ? nil : (.create(action), replacement)
         }
-        guard let state, acceptsPrivilegeState(state),
-              action == .keep || state.suPassword != .unavailable else { return nil }
+        guard let state, acceptsPrivilegeState(state) else { return nil }
         let update = HostPrivilegeUpdate(expectedRevision: state.revision, suPassword: action)
         return (.update(update), replacement)
     }

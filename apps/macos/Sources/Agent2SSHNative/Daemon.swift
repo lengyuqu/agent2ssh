@@ -152,6 +152,7 @@ struct Health: Decodable, Sendable {
     let capabilities: [String]?
     var revision: UUID?
     var instanceId: String? = nil
+    var privilegeMethods: [String]? = nil
 
     func supports(_ capability: String) -> Bool { capabilities?.contains(capability) == true }
     var supportsCredentials: Bool { supports("secrets.unlock") }
@@ -434,6 +435,117 @@ actor Daemon {
               Self.canonicalPath(current.configDir) == profile,
               Self.canonicalPath(existing.configDir) == profile else { throw Self.bindingChanged }
         return current
+    }
+
+    private func requireHostPrivilegeBinding(_ scope: PrivilegeDesktopScope) throws -> UUID {
+        try requireRevision(scope.revision)
+        guard remoteWorkflow == nil, let health = credentials?.health,
+              health.supports(PrivilegeCapability.hosts), health.instanceId == scope.daemonInstanceID,
+              let instance = UUID(uuidString: scope.daemonInstanceID) else { throw Self.bindingChanged }
+        return instance
+    }
+
+    func verifyHostPrivilegeBinding(_ scope: PrivilegeDesktopScope) async throws {
+        _ = try requireHostPrivilegeBinding(scope)
+        let current = try await verifyReviewBinding(revision: scope.revision)
+        guard Self.isCompatibleVersion(current.version), current.supports(PrivilegeCapability.hosts) else {
+            throw Self.bindingChanged
+        }
+        _ = try requireHostPrivilegeBinding(scope)
+    }
+
+    private struct HostPrivilegeErrorCode: Decodable {
+        let code: String?
+    }
+
+    private static func changedHostPrivilegeInstance(_ data: Data) -> Bool {
+        (try? JSONDecoder().decode(HostPrivilegeErrorCode.self, from: data))?.code == "remote_instance_changed"
+    }
+
+    private func hostPrivilegeRequest(_ path: String, in scope: PrivilegeDesktopScope) throws -> URLRequest {
+        _ = try requireHostPrivilegeBinding(scope)
+        var request = try authenticated(path)
+        request.setValue(scope.daemonInstanceID, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
+        return request
+    }
+
+    func hostPrivilegeState(_ host: String, in scope: PrivilegeDesktopScope) async throws -> HostPrivilegeState? {
+        var request = try hostPrivilegeRequest("/desktop/host-privileges/state", in: scope)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(HostPrivilegeReadBody(host: host))
+        let (data, response) = try await http.data(for: request)
+        _ = try requireHostPrivilegeBinding(scope)
+        guard let reply = response as? HTTPURLResponse else { throw HostPrivilegeWriteIssue.rejected }
+        if reply.statusCode == 404 { return nil }
+        if reply.statusCode == 409, Self.changedHostPrivilegeInstance(data) { throw HostPrivilegeWriteIssue.bindingChanged }
+        guard (200..<300).contains(reply.statusCode),
+              let state = try? JSONDecoder().decode(HostPrivilegeState.self, from: data),
+              state.host == host, !state.revision.isEmpty else { throw HostPrivilegeWriteIssue.rejected }
+        return state
+    }
+
+    func observeHostPrivilegeWrite(_ names: [String], in scope: PrivilegeDesktopScope) async throws
+        -> [HostPrivilegeObservation] {
+        try await verifyHostPrivilegeBinding(scope)
+        let request = try hostPrivilegeRequest("/hosts", in: scope)
+        let (data, response) = try await http.data(for: request)
+        guard let reply = response as? HTTPURLResponse, (200..<300).contains(reply.statusCode) else {
+            throw HostPrivilegeWriteIssue.rejected
+        }
+        let hosts = try Self.decode([Host].self, from: data)
+        var result: [HostPrivilegeObservation] = []
+        for name in names {
+            try Task.checkCancellation()
+            let state = try await hostPrivilegeState(name, in: scope)
+            result.append(.init(host: name, profilePresent: hosts.contains { $0.name == name },
+                                suPassword: state?.suPassword))
+        }
+        try await verifyHostPrivilegeBinding(scope)
+        return result
+    }
+
+    func writeHostPrivilege(_ write: HostWrite, plan: HostPrivilegeWritePlan, replacement: HostPrivilegeReplacement?,
+                            in scope: PrivilegeDesktopScope) async throws(HostPrivilegeWriteIssue) {
+        let instance: UUID
+        let token: String
+        let body: Data
+        do {
+            instance = try requireHostPrivilegeBinding(scope)
+            guard let boundToken = credentials?.token else { throw Self.bindingChanged }
+            token = boundToken
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            body = try encoder.encode(HostPrivilegeWriteBody(write, plan: plan, replacement: replacement))
+            try Task.checkCancellation()
+        } catch {
+            throw .rejected
+        }
+        let baseURL = settings.baseURL
+        let trace = UUID().uuidString
+        let reply: SingleShotHTTP.Response
+        do {
+            // A PUT can be transparently retried by an HTTP session. This
+            // request has one connection and cannot be replayed after a lost reply.
+            reply = try await Task.detached(priority: .userInitiated) {
+                try SingleShotHTTP.putJSON(baseURL: baseURL, path: "/desktop/host-privileges", token: token,
+                                           traceId: trace, workflowInstance: instance, body: body)
+            }.value
+            try Task.checkCancellation()
+            _ = try requireHostPrivilegeBinding(scope)
+        } catch {
+            throw .outcomeUnknown
+        }
+        switch reply.status {
+        case 409 where Self.changedHostPrivilegeInstance(reply.body): throw .bindingChanged
+        case 404, 409: throw .conflict
+        case 400, 401, 403, 405, 422, 429: throw .rejected
+        case 200..<300:
+            guard let saved = try? Self.decode(Host.self, from: reply.body), saved.name == write.host.profile.name else {
+                throw .outcomeUnknown
+            }
+        default: throw .outcomeUnknown
+        }
     }
 
     func maintainAudit(_ plan: AuditMaintenancePlan) async throws -> AuditMaintenanceReply {
