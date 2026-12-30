@@ -11,6 +11,7 @@ private struct ProxySettingsAnchor: ViewModifier {
 
 struct ConnectionSettingsView: View {
     let workspace: Workspace
+    @Environment(\.settingsToolbarSection) private var toolbarSection
     let isProxy: Bool
     let revision: UUID?
     var remoteProxyLocation: RemoteManagementLocation? = nil
@@ -50,7 +51,9 @@ struct ConnectionSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(isProxy ? L("SSH 代理配置") : L("主机分组")).font(.headline)
+                if toolbarSection == nil {
+                    Text(isProxy ? L("SSH 代理配置") : L("主机分组")).font(.headline)
+                }
                 Spacer()
                 Button(L("刷新"), systemImage: "arrow.clockwise") { Task { await reload() } }
                     .accessibilityIdentifier("\(identifier)-refresh")

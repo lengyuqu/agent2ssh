@@ -27,46 +27,21 @@ struct AppearanceSettingsView: View {
         SettingsScrollReader {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    header
                     languageSection
                     themeSection.settingsAnchor(.interfaceTheme)
                     terminalFontSection
                     terminalPaletteSection
                     footer
                 }
-                .padding(18)
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                .padding(.bottom, 18)
             }
         }
         .onAppear { fonts = TerminalFont.installed() }
         .background(.background)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("appearance-settings")
-    }
-
-    private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(L("外观")).font(.headline)
-            Spacer()
-            Label(stateText, systemImage: stateIcon)
-                .font(.caption)
-                .foregroundStyle(prefs.state == .saved ? Color.secondary : Color.orange)
-                .accessibilityIdentifier("appearance-state")
-        }
-    }
-
-    private var stateText: String {
-        switch prefs.state {
-        case .saved: L("外观偏好已保存")
-        case .sessionOnly: L("仅本次有效：无法写入外观偏好")
-        case .recovered: L("外观偏好已损坏，已恢复默认值")
-        }
-    }
-    private var stateIcon: String {
-        switch prefs.state {
-        case .saved: "checkmark.circle"
-        case .sessionOnly: "exclamationmark.circle"
-        case .recovered: "arrow.counterclockwise.circle"
-        }
     }
 
     // MARK: Language

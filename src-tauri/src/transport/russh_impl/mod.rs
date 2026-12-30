@@ -45,7 +45,7 @@ pub use agent::{Agent, PublicKey};
 pub(crate) use channel::ExecInput;
 pub use channel::{Channel, Stderr};
 pub use forward::Listener;
-pub use sftp::{File, Sftp};
+pub use sftp::{sftp_channel_lost, File, Sftp};
 
 use super::types::{
     DisconnectCode, Error, ErrorKind, HashType, HostKeyKind, KeyboardInteractivePrompt, MethodType,

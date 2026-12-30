@@ -39,7 +39,7 @@ the `mcp_tools_match_skills_md_documentation` integration test.
 
 | # | Tool | Description |
 |---|------|-------------|
-| 1 | `ssh_list_hosts` | List configured SSH host profiles; optional daemon_alias lists the configured remote bearer- and scope-visible hosts. |
+| 1 | `ssh_list_hosts` | List SSH profiles. Optional `host` selects an exact alias. With `daemon_alias`, results remain limited to the remote bearer and scope. |
 | 2 | `ssh_list_daemons` | List all configured daemons (localhost + remote daemons from `~/.agent2ssh/remotes.toml`). Returns alias, URL, and connected status. |
 | 3 | `ssh_import_config` | Import SSH host profiles from `~/.ssh/config` (or a custom path). Skips aliases that already exist. |
 | 4 | `ssh_add_host` | Create or update an SSH host profile. |
@@ -70,8 +70,8 @@ the `mcp_tools_match_skills_md_documentation` integration test.
 | 29 | `ssh_sftp_rm` | Delete a single remote file via embedded SFTP. Rated low risk, but host approval policies may still require approval. |
 | 30 | `ssh_sftp_rmdir` | Remove an empty remote directory via embedded SFTP. Fails when the directory is not empty; use `ssh_sftp_rm_rf` for a recursive delete. Rated low risk. |
 | 31 | `ssh_sftp_rm_rf` | Recursively delete a remote directory tree (the remote `rm -rf`). Rated high risk, and blocked outright when the target is `/`, `/*` or `/.`. This cannot be undone. |
-| 32 | `ssh_sftp_upload` | Upload a local file to a remote host via embedded SFTP. |
-| 33 | `ssh_sftp_download` | Download a file from a remote host via embedded SFTP. |
+| 32 | `ssh_sftp_upload` | Upload via SFTP. Omit `timeout_secs` when using `managed: true`. |
+| 33 | `ssh_sftp_download` | Download via SFTP. Omit `timeout_secs` and `max_mb` when using `managed: true`. |
 | 34 | `ssh_session_usage` | Inspect daemon session occupancy, configured limits and idle time. |
 | 35 | `ssh_session_open` | Open a persistent interactive PTY session. Returns a `session_id` for subsequent write/read/close calls. |
 | 36 | `ssh_session_write` | Send input to an open PTY session (e.g. a command followed by `\n`). |
@@ -96,7 +96,7 @@ the `mcp_tools_match_skills_md_documentation` integration test.
 | 55 | `ssh_snippet_list` | List reusable command snippets from `~/.agent2ssh/snippets.json`. |
 | 56 | `ssh_snippet_save` | Create or replace a reusable command snippet without executing it. |
 | 57 | `ssh_snippet_delete` | Delete a reusable command snippet by name without executing it. |
-| 58 | `ssh_connection_status` | List all configured hosts and their current embedded SSH connection status. |
+| 58 | `ssh_connection_status` | List current embedded SSH connection status. Optional `host` selects an exact alias. |
 | 59 | `ssh_connect` | Manually establish and retain an embedded SSH connection to a specific host. |
 | 60 | `ssh_disconnect` | Manually close a retained embedded SSH connection to a specific host. |
 | 61 | `ssh_webhook_config` | Get or set webhook notification configuration. Use `action: "get"` to retrieve current config, or `action: "set"` with `url`/`events`/`secret` to update. |
@@ -255,7 +255,8 @@ Set `risk_override` on a host profile to override the risk level for non-blocked
 
 Agent2SSH can retain embedded SSH sessions for faster connection checks and preconnect workflows:
 
-- Use `ssh_connection_status` to see which hosts have active connections
+- Use `ssh_connection_status` to see which hosts have active connections.
+- Pass `{"host":"fenxiao"}` to `ssh_list_hosts` or `ssh_connection_status` to keep one host in the response. The alias is case-sensitive. Both tools return a list, empty if there is no visible match. Omit `host` for the full list.
 - Use `ssh_connect` to pre-establish a connection, `ssh_disconnect` to tear one down
 - Jump-host connections use the same embedded direct-tcpip bastion channel as exec, SFTP, terminal, sessions, and forwards
 
@@ -343,6 +344,8 @@ Multi-host exec responses retain each host’s original error string and include
 
 - `ssh_sftp_read` accepts `tail_bytes`, `tail_lines` or one-based `start_line`/`line_count` in addition to byte offsets. The returned byte offset and digest remain authoritative. `ssh_sftp_write` accepts `append:true` only with the previous full digest (a repeat conflicts), plus optional `verify:true`. New options require `sftp.file_ops`. Use `ssh_sftp_file` for copy, checksums, mode, link metadata, filename glob search and realpath/home. Copy is exclusive and verifies before publication. Search reports clipping; it never follows directory symlinks.
 - `ssh_exec_multi` accepts `strict_preflight`, `grouped` and `only_anomalies`. Grouped results place identical complete streams in `groups`; each member's result retains its host, command, risk, exit and duration metadata. Restore members' stdout/stderr from their group; incomplete captures remain separate. Nonzero exits count as failures. `ssh_task_start_multi` validates all targets and returns per-host task IDs. Poll them with the existing task tools. A batch request ID binds the full ordered resolved target list and command for 24 hours, including daemon restart (`exec.multi_task_receipts`). Individual hosts also retain their durable task receipts. An ambiguous remote result is never retried automatically.
+- For a large build artifact, call `ssh_sftp_upload` with `managed: true` and omit `timeout_secs`. Poll `ssh_transfer` with `action: "status"` and the returned `transfer_id`. The initial `bytes: 0` is a start receipt. Wait for `status: "succeeded"` before deploying the file. A paused or failed transfer can be resumed with `action: "resume"` and the same ID.
+- A dropped SFTP reply channel permits one recovery attempt per upload. Ordinary uploads reopen a nonempty partial without truncation, compare its entire prefix to the same source and write only the suffix. Managed uploads reuse the staged file and metadata, then verify the entire content before publication. A cancel, conflict, or uncertain publication never triggers an automatic replay.
 - `ssh_transfer` starts an upload or download with absolute paths on the daemon and remote host. It returns a UUID before the transfer completes, reuses the terminal resume-sidecar protocol, verifies the full content before publication and exposes bytes, total, speed, ETA and completion/error. `pause` requests cancellation, `resume` retries a paused/failed operation under the same ID. Completed results are retained in memory for up to an hour, at most 128 tracked transfers. Durable receipts (`sftp.transfer_receipts`) retain dispatch and terminal outcome for 24 hours. After daemon restart, a previously active or unknown transfer requires an intact matching sidecar; a completed ID cannot publish again. Destination content and metadata are checked again before publication. Existing synchronous upload/download remain compatible; set managed=true on ssh_sftp_upload/download to opt into the same managed protocol. Resumed terminal transfers verify the entire staged digest before publication.
 - `ssh_session_usage` shows the session-limit configuration and live session IDs, sources, host/tag dimensions and idle time. A running session can be reused through its ID with session read/write; selecting a different connection does not implicitly close other sessions. Defaults are unchanged pending measurements.
 - `ssh_connection_status` also returns the latest SSH attempt, phase and hop timings, last use, reuse count, and currently tracked SSH channels. Retained health and latest connection attempt are distinct.

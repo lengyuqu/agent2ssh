@@ -4,6 +4,7 @@ import SwiftUI
 /// and deleted; the terminal's own menu only inserts them.
 struct SnippetsSettingsView: View {
     let workspace: Workspace
+    @Environment(\.settingsToolbarSection) private var toolbarSection
     var paletteAction: RemotePaletteRequest.SnippetAction?
     var paletteSnippet: Snippet?
     @State private var draft: SnippetDraft?
@@ -104,8 +105,10 @@ struct SnippetsSettingsView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text(L("命令片段")).font(.headline)
-            Text(store.snippets.count.formatted()).font(.caption).foregroundStyle(.secondary)
+            if toolbarSection != .snippets {
+                Text(L("命令片段")).font(.headline)
+                Text(store.snippets.count.formatted()).font(.caption).foregroundStyle(.secondary)
+            }
             Spacer()
             if paletteAction == nil {
             TextField(L("搜索名称、命令或说明"), text: Binding(get: { store.query },

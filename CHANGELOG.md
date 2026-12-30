@@ -9,6 +9,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 ## [Unreleased]
 
 ### Native desktop
+- macOS Settings puts the sidebar toggle, section title and appearance save status beside the window controls. The window supports native resizing and zoom.
 - Windows can open named shells in ConPTY tabs and splits, browse local files without SSH and transfer files through a chosen SSH pane or an independent connection.
 - macOS can open named local environments in tabs and splits, preserving their working directory, variables and startup command. The file panel works without an SSH connection and can pair a local pane with an SSH destination for transfers.
 - macOS can open a local interactive shell from the host sidebar, a new tab or a split, even with no SSH profiles. The daemon advertises `terminal.local` and applies terminal input policies, auditing and optional recording to the shell.
@@ -33,6 +34,9 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 - **Netcatty backups with `safeStorage-gzip-v1` import directly.** Netcatty compresses the vault JSON inside `safeStorage` in newer backups; the importer now base64-decodes and gunzips it through the same OS credential-store path as `safeStorage-v1`, bounded at 25 MiB compressed and 128 MiB expanded, and verifies the gzip trailer and every envelope field instead of treating a malformed envelope as an empty bare payload. Sealed passwords accept both the legacy marker and content-tagged references on first save and after restart.
 
 ### Changed
+- The daemon, CLI and MCP server now report 0.7.0. The native applications keep their independent versions.
+- MCP tools `ssh_list_hosts` and `ssh_connection_status` accept an exact `host` filter. SFTP upload and download schemas flag `timeout_secs` as incompatible with `managed: true`.
+- Ordinary uploads can reconnect once after a lost SFTP write response and verify a nonempty remote prefix before continuing. Managed uploads can recover once before publication and verify the entire staged file.
 - Commands, SFTP reads and SFTP writes have separate rolling limits. Each class defaults to 300 operations per host, 600 per source and 900 per tag in 60 seconds. Existing overrides apply per class. Rate refusals include the affected class and retry delay.
 - SFTP text listings and stat show symbolic link targets. Conditional write conflicts explain how to use the current whole-file digest.
 - Local port forwards reuse the rule's authenticated SSH connection across concurrent clients and retire it after a channel-open timeout.

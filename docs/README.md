@@ -26,6 +26,7 @@ This tree keeps documents that describe the current product. Completed plans, de
 - [API contract](api.yaml) — daemon HTTP and WebSocket. A new daemon route and its `paths:` entry land together
 - [Known issues](KNOWN-ISSUES.md) — current limits and unverified ranges
 - [Native builds](RELEASE.md) — client versions, CI artifacts and verification
+- Windows WinUI development notes · [Round 1](windows-winui-polish.md) · [Round 2](windows-winui-polish-round2.md) · [Round 3](windows-winui-polish-round3.md)
 - [Branch protection](guides/branch-protection.md) — direct-to-`main` rules on GitHub
 
 ## 简体中文

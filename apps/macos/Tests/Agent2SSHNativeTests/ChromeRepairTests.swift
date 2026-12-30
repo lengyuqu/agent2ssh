@@ -730,13 +730,41 @@ func repairSource(_ relative: String) throws -> String {
 
 // MARK: - MAC-FIX-06 SettingsView 分栏导航
 
+@MainActor @Test func settingsChromeSurvivesFrameRestorationAndDetachesFromClosedWindows() {
+    _ = NSApplication.shared
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 640),
+                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    window.title = "Settings"
+    window.toolbarStyle = .preference
+    let anchor = SettingsWindowChrome.Anchor()
+    window.contentView?.addSubview(anchor)
+    let center = NotificationCenter.default
+    center.post(name: NSWindow.didUpdateNotification, object: window)
+    #expect(window.toolbarStyle == .unifiedCompact)
+    #expect(window.titleVisibility == .hidden && window.title == "Settings")
+    #expect(window.styleMask.contains([.closable, .miniaturizable, .resizable]))
+
+    window.styleMask.remove(.resizable)
+    center.post(name: NSWindow.didUpdateNotification, object: window)
+    #expect(window.styleMask.contains(.resizable))
+
+    anchor.removeFromSuperview()
+    window.styleMask.remove(.resizable)
+    center.post(name: NSWindow.didUpdateNotification, object: window)
+    #expect(!window.styleMask.contains(.resizable))
+}
+
 @MainActor @Test func macFix06SettingsViewUsesFourGroupSplitNavigationCoveringAllSections() throws {
     let source = try repairSource("Agent2SSHNative.swift")
     let settingsRange = try #require(source.range(of: "struct SettingsView: View"))
     let settingsBody = String(source[settingsRange.lowerBound...])
     #expect(settingsBody.contains("NavigationSplitView"), "SettingsView 必须使用 NavigationSplitView")
     #expect(!settingsBody.contains("TabView(selection:"), "SettingsView 不应再使用 17 个平级 TabView")
-    #expect(settingsBody.contains(".frame(width: 780, height: 640)"))
+    #expect(settingsBody.contains(".frame(minWidth: 780, minHeight: 640)"))
+    #expect(settingsBody.contains(".toolbar { SettingsWindowToolbar(workspace: workspace) }"))
+    #expect(settingsBody.contains(".background(SettingsWindowChrome())"))
 
     let grouped = SettingsGroup.allCases.flatMap(\.sections)
     #expect(SettingsGroup.allCases.count == 4)

@@ -16,7 +16,9 @@ This file holds what always applies. The detail for each area is in
 ## Rules that always apply
 
 1. **Hosts are addressed by alias.** Start with `ssh_list_hosts` (CLI:
-   `agent2ssh host list --json`) and use an alias from it.
+   `agent2ssh host list --json`) and use an alias from it. If you know the alias,
+   pass `{"host":"fenxiao"}` to `ssh_list_hosts` or `ssh_connection_status` for
+   an exact match without the rest of the inventory.
 2. **Confirm with the user before `force: true`.** A `high`-risk command (see
    Risk Levels below) needs their yes first; say exactly what it will do.
 3. **Read results as they come.** `ssh_exec` (and `local_exec`,
@@ -104,6 +106,7 @@ Explain the exact command and its effect first.
 | Run command | `agent2ssh exec <host> "<cmd>" --json` / `ssh_exec` |
 | Run on many hosts | `agent2ssh exec-multi h1 h2 --command "..."` / `ssh_exec_multi` |
 | Upload file | `agent2ssh sftp put <host> <local> <remote>` / `ssh_sftp_upload` |
+| Upload large artifacts | `ssh_sftp_upload` with `managed: true`, omit `timeout_secs`. Poll `ssh_transfer` with `action: "status"` and the returned ID until `succeeded`. |
 | Download file | `agent2ssh sftp get <host> <remote> <local>` / `ssh_sftp_download` |
 | Read file bytes | `agent2ssh sftp read <host> <path>` / `ssh_sftp_read` |
 | Create/replace file bytes | `agent2ssh sftp write <host> <path>` (stdin) / `ssh_sftp_write` |

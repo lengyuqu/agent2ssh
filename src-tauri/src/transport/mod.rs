@@ -31,7 +31,9 @@
 
 mod russh_impl;
 pub(crate) use russh_impl::ExecInput;
-pub use russh_impl::{Agent, Channel, File, Listener, PublicKey, Session, Sftp, Stderr};
+pub use russh_impl::{
+    sftp_channel_lost, Agent, Channel, File, Listener, PublicKey, Session, Sftp, Stderr,
+};
 
 mod types;
 pub use types::{

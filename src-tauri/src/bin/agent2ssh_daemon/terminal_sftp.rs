@@ -1203,21 +1203,41 @@ async fn start_managed_on_route(
             if operation.is_exchange() {
                 return run_exchange(&record, &operation, &transfer).await;
             }
-            let (profile, session, sftp) = agent2ssh::core::open_managed_sftp(&host, 10).await?;
-            let record_route = record.route;
-            ensure!(
-                agent2ssh::connection::connection_identity(&profile)? == record_route,
-                "transfer host routing changed; reopen with the current host"
-            );
-            check_cancelled(&transfer)?;
-            tokio::task::spawn_blocking(move || {
-                let attachment = Attachment::new(profile, session, record_route);
-                let result = run(&attachment, &sftp, operation, Some(&transfer));
-                let _ = sftp.close();
-                result
-            })
-            .await
-            .context("managed SFTP transfer worker failed")?
+            let attempt = || async {
+                check_cancelled(&transfer)?;
+                let (profile, session, sftp) = agent2ssh::core::open_managed_sftp(&host, 10).await?;
+                let record_route = record.route;
+                ensure!(
+                    agent2ssh::connection::connection_identity(&profile)? == record_route,
+                    "transfer host routing changed; reopen with the current host"
+                );
+                check_cancelled(&transfer)?;
+                let transfer = transfer.clone();
+                let operation = operation.clone();
+                tokio::task::spawn_blocking(move || {
+                    let attachment = Attachment::new(profile, session, record_route);
+                    let result = run(&attachment, &sftp, operation, Some(&transfer));
+                    let _ = sftp.close();
+                    result
+                })
+                .await
+                .context("managed SFTP transfer worker failed")?
+            };
+            match attempt().await {
+                Err(error) if matches!(operation, Operation::Upload { resume: true, .. })
+                    && agent2ssh::transport::sftp_channel_lost(&error)
+                    && !transfer.publication_started.load(Ordering::SeqCst)
+                    && !transfer.cancelled.load(Ordering::SeqCst) => {
+                    // One channel recovery inside the same reservation. The
+                    // partial and pinned source/destination are revalidated
+                    // below, and the entire staged file is verified before rename.
+                    let bytes = transfer.bytes.load(Ordering::Relaxed);
+                    attempt().await.with_context(|| format!(
+                        "SFTP channel disconnected at {bytes} reported bytes ({error:#}); managed upload recovery failed"
+                    ))
+                }
+                result => result,
+            }
         }
         .await;
         shutdown_watch.abort();
@@ -2436,6 +2456,11 @@ fn upload(
         }
     };
 
+    // A reconnect after staging must find this exact pair. Never restart
+    // from scratch if someone removed the partial or its metadata.
+    transfer
+        .require_existing_partial
+        .store(true, Ordering::SeqCst);
     let mut reader = (&mut input).take(size - offset);
     let copied = copy_cancellable_with_chunk(
         &mut reader,

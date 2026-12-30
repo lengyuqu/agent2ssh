@@ -8,6 +8,7 @@ use std::{
 use tokio::{sync::Semaphore, task::JoinSet};
 
 mod team_config;
+mod upload;
 pub use team_config::*;
 
 use crate::{
@@ -2665,7 +2666,16 @@ fn sftp_operation_failure(
         path: path.into(),
         target_path: target.map(str::to_owned),
         status_code,
-        reason: format!("{error:#}"),
+        reason: {
+            let reason = format!("{error:#}");
+            if crate::transport::sftp_channel_lost(&error)
+                && !reason.starts_with("SFTP channel disconnected")
+            {
+                format!("SFTP channel disconnected: {reason}")
+            } else {
+                reason
+            }
+        },
     }
     .into()
 }
@@ -2811,7 +2821,6 @@ pub async fn sftp_upload_core_with_options(
     let timeout = timeout_secs.unwrap_or(60);
     tokio::spawn(async move {
         let transfer_result = async {
-            use std::io::{Seek, SeekFrom};
             let registration = transfer_id
                 .as_deref()
                 .map(crate::sftp_transfer::register)
@@ -2836,62 +2845,18 @@ pub async fn sftp_upload_core_with_options(
                     timeout,
                     cancel,
                     || {
-                        let mut local_file =
-                            std::fs::File::open(&local_for_task).with_context(|| {
-                                format!("failed to open local file {local_for_task}")
-                            })?;
-                        let local_len = local_file.metadata().ok().map(|m| m.len());
-                        // K6: resume appends from the remote file's current length.
-                        let existing = sftp
-                            .stat(Path::new(&remote_path))
-                            .ok()
-                            .and_then(|s| s.size)
-                            .unwrap_or(0);
-                        let offset =
-                            crate::sftp_transfer::resume_offset(resume, existing, local_len);
-                        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::Interrupted,
-                                "transfer cancelled",
-                            )
-                            .into());
-                        }
-                        let mut remote_file = if offset > 0 {
-                            local_file.seek(SeekFrom::Start(offset))?;
-                            sftp.open_mode(
-                                Path::new(&remote_path),
-                                crate::transport::OpenFlags::WRITE
-                                    | crate::transport::OpenFlags::APPEND,
-                                0o644,
-                                crate::transport::OpenType::File,
-                            )
-                            .with_context(|| {
-                                format!("failed to open remote file for resume {remote_path}")
-                            })?
-                        } else {
-                            sftp.create(Path::new(&remote_path)).with_context(|| {
-                                format!("failed to create remote file {remote_path}")
-                            })?
-                        };
-                        let chunk = crate::sftp_transfer::upload_chunk_for_server(
-                            session.banner().as_deref(),
-                        );
-                        // Guarded so a server that stops reading reports how far it got. The
-                        // guards inside the copy loop react to a reply, and the failure this
-                        // exists for is the absence of one.
-                        let copied = {
-                            let mut guarded =
-                                crate::sftp_transfer::stall_guard(&mut remote_file, chunk);
-                            crate::sftp_transfer::copy_cancellable_with_chunk(
-                                &mut local_file,
-                                &mut guarded,
-                                cancel,
-                                chunk,
-                            )?
-                        };
-                        // Flush only confirms write acknowledgements; CLOSE can still fail.
-                        remote_file.close()?;
-                        Ok(offset + copied)
+                        upload::copy(
+                            &embedded_host,
+                            &sftp,
+                            &local_for_task,
+                            Path::new(&remote_path),
+                            resume,
+                            timeout,
+                            cancel,
+                            crate::sftp_transfer::upload_chunk_for_server(
+                                session.banner().as_deref(),
+                            ),
+                        )
                     },
                 )
             })

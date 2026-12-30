@@ -1864,6 +1864,69 @@ fn batch3_value(response: Value) -> Value {
     response["result"]["structuredContent"].clone()
 }
 
+#[test]
+fn list_tools_filter_exact_alias_before_formatting_with_and_without_daemon() {
+    let mut daemon = TestDaemon::start("list-aliased");
+    let hosts = (0..65)
+        .map(|i| {
+            json!({
+                "name":if i==64 {"fenxiao".to_string()} else {format!("fenxiao-{i}")},
+                "host":"127.0.0.1", "user":"alice", "port":22
+            })
+        })
+        .collect::<Vec<_>>();
+    std::fs::write(
+        daemon.dir.join("hosts.json"),
+        serde_json::to_vec(&json!({"schema_version":1,"hosts":hosts})).unwrap(),
+    )
+    .unwrap();
+    for online in [true, false] {
+        if !online {
+            daemon.child.kill().unwrap();
+            daemon.child.wait().unwrap();
+        }
+        let mut mcp = McpSession::start(&daemon);
+        for (tool, field) in [
+            ("ssh_list_hosts", "name"),
+            ("ssh_connection_status", "host"),
+        ] {
+            mcp.call(1, tool, json!({"host":"fenxiao"}));
+            let response = mcp.next_response();
+            assert!(!result_text(&response).contains("fenxiao-"));
+            let selected = batch3_value(response);
+            let rows = selected["result"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0][field], "fenxiao");
+            mcp.call(2, tool, json!({"host":"Fenxiao"}));
+            assert_eq!(batch3_value(mcp.next_response())["result"], json!([]));
+            mcp.call(3, tool, json!({}));
+            assert_eq!(
+                batch3_value(mcp.next_response())["result"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                65
+            );
+            for invalid in [json!(" "), json!(false), json!(null)] {
+                mcp.call(4, tool, json!({"host":invalid}));
+                assert_eq!(error_code(&mcp.next_response()), "invalid_arguments");
+            }
+        }
+    }
+}
+
+#[test]
+fn managed_timeout_is_rejected_before_transfer_dispatch() {
+    let daemon = TestDaemon::start("managed-timeout");
+    let mut mcp = McpSession::start(&daemon);
+    for tool in ["ssh_sftp_upload", "ssh_sftp_download"] {
+        mcp.call(1,tool,json!({"managed":true,"timeout_secs":30,"host":"absent","local_path":"x","remote_path":"y"}));
+        let reply = mcp.next_response();
+        assert_eq!(error_code(&reply), "invalid_arguments");
+        assert!(result_text(&reply).contains("timeout_secs"));
+    }
+}
+
 fn fixture_status(rig: &mut Rig) -> Value {
     let hosts = batch3_value(rig.call(80, "ssh_connection_status", json!({})));
     hosts["result"]
@@ -2560,6 +2623,70 @@ fn batch3_snippet_and_playbook_runtime_output_workflow() {
     let denied = rig.mcp.next_response();
     assert_eq!(denied["result"]["isError"], true, "{denied}");
     assert_eq!(rig.proxy.accepted(), before);
+}
+
+#[test]
+fn uploads_resume_after_one_real_channel_loss_without_sending_a_second_tool_call() {
+    if !batch3_loopback() {
+        return;
+    }
+    let Some(mut rig) = Rig::new("upload-reconnect") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("build.jar");
+    let data = (0..8 * 1024 * 1024)
+        .map(|i| (i % 251) as u8)
+        .collect::<Vec<_>>();
+    std::fs::write(&src, &data).unwrap();
+    for managed in [false, true] {
+        let dest = dir.path().join(if managed { "managed" } else { "plain" });
+        let id = uuid::Uuid::new_v4().to_string();
+        let partial = if managed {
+            dir.path().join(format!(".agent2ssh-{id}.resume.part"))
+        } else {
+            dest.clone()
+        };
+        rig.proxy.set_delay_ms(2);
+        rig.mcp.call(1,"ssh_sftp_upload",json!({"host":"fixture","local_path":src,"remote_path":dest,"managed":managed,"transfer_id":id}));
+        if managed {
+            let start = batch3_value(rig.mcp.next_response());
+            assert_eq!(start["transfer_id"], id);
+        }
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while !std::fs::metadata(&partial).is_ok_and(|m| m.len() >= 1024 * 1024) {
+            assert!(Instant::now() < deadline, "no partial written");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if managed {
+            assert!(!dest.exists());
+        }
+        let count = rig.proxy.accepted();
+        rig.proxy.sever_all();
+        rig.proxy.set_delay_ms(0);
+        let result = if managed {
+            loop {
+                let v = batch3_value(rig.call(
+                    2,
+                    "ssh_transfer",
+                    json!({"action":"status","transfer_id":id}),
+                ));
+                if v["status"] != "running" {
+                    assert_eq!(v["status"], "succeeded", "{v}");
+                    assert!(v["resumed_from"].as_u64().unwrap() > 0);
+                    assert!(v["sha256"].is_string());
+                    break v;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        } else {
+            batch3_value(rig.mcp.next_response())
+        };
+        assert_eq!(result["bytes"], data.len() as u64);
+        assert_eq!(rig.proxy.accepted(), count + 1);
+        assert!(std::fs::read(&dest).unwrap() == data);
+    }
 }
 
 #[test]
@@ -3496,6 +3623,19 @@ fn batch4_host_suggestions_use_bearer_and_remote_scope() {
     let list = batch3_value(rig.call(4, "ssh_list_hosts", json!({"daemon_alias":"narrow"})));
     assert_eq!(list["result"].as_array().unwrap().len(), 2);
     assert!(!list.to_string().contains("prod-wbe2"));
+    let selected = batch3_value(rig.call(
+        5,
+        "ssh_list_hosts",
+        json!({"daemon_alias":"narrow","host":"prod-web"}),
+    ));
+    assert_eq!(selected["result"].as_array().unwrap().len(), 1);
+    assert_eq!(selected["result"][0]["name"], "prod-web");
+    let hidden = batch3_value(rig.call(
+        6,
+        "ssh_list_hosts",
+        json!({"daemon_alias":"narrow","host":"prod-wbe2"}),
+    ));
+    assert_eq!(hidden["result"], json!([]));
     let cli = std::process::Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
         .env("AGENT2SSH_CONFIG_DIR", &rig.daemon.dir)
         .env("AGENT2SSH_SECRETS_BACKEND", "memory")

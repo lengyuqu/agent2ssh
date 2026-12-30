@@ -1575,6 +1575,33 @@ async fn mcp_lists_core_tools_by_default_and_hidden_ones_still_run() {
         true
     );
     assert!(tool("ssh_exec").unwrap().get("annotations").is_none());
+    for name in ["ssh_list_hosts", "ssh_connection_status"] {
+        assert_eq!(
+            tool(name).unwrap()["inputSchema"]["properties"]["host"]["type"],
+            "string"
+        );
+    }
+    for name in ["ssh_sftp_upload", "ssh_sftp_download"] {
+        let definition = tool(name).unwrap();
+        let schema = &definition["inputSchema"];
+        assert!(definition["description"]
+            .as_str()
+            .unwrap()
+            .contains("omit timeout_secs"));
+        assert!(schema["properties"]["managed"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("timeout_secs"));
+        assert!(schema["properties"]["timeout_secs"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("managed=true"));
+        assert_eq!(
+            schema["not"]["required"],
+            serde_json::json!(["managed", "timeout_secs"])
+        );
+        assert_eq!(schema["not"]["properties"]["managed"]["const"], true);
+    }
 
     let doctor = response_with_id(&responses, 3);
     assert!(doctor.get("error").is_none(), "{doctor}");

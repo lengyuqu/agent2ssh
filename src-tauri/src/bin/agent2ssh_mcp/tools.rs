@@ -151,6 +151,15 @@ pub(super) fn resolve_tool_call(name: &str, mut args: Value) -> Result<ToolCall,
         .ok_or_else(|| McpError::unknown_tool(name))?;
     validate_required_args(definition, &args)?;
     let tool = tool_kind(name).ok_or_else(|| McpError::unknown_tool(name))?;
+    if matches!(tool, McpTool::SshListHosts | McpTool::SshConnectionStatus)
+        && args
+            .get("host")
+            .is_some_and(|host| host.as_str().is_none_or(|v| v.trim().is_empty()))
+    {
+        return Err(McpError::invalid_args(
+            "host must be a non-empty SSH host alias",
+        ));
+    }
     if tool == McpTool::SshSftpChmod {
         // The dedicated tool uses familiar octal notation. The shared file
         // operation and daemon use the numeric permission bits.
@@ -299,8 +308,11 @@ pub(super) fn tool_definitions() -> Vec<Value> {
     json!([
                 {
                     "name": "ssh_list_hosts",
-                    "description": "List configured SSH host profiles. With daemon_alias, list only hosts visible to the configured remote daemon bearer and scope.",
-                    "inputSchema": { "type": "object", "properties": {"daemon_alias":{"type":"string","description":"Configured daemon alias; omit for the local host registry."}} }
+                    "description": "List configured SSH profiles, optionally filtered by exact host alias. With daemon_alias, only hosts visible to the remote bearer and scope are returned.",
+                    "inputSchema": { "type": "object", "properties": {
+                        "host": {"type":"string","minLength":1,"description":"Exact, case-sensitive host alias. Omit for all visible hosts. No match returns an empty list."},
+                        "daemon_alias":{"type":"string","description":"Configured daemon alias; omit for the local host registry."}
+                    } }
                 },
                 {
                     "name": "ssh_list_daemons",
@@ -679,34 +691,36 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_sftp_upload",
-                    "description": "Upload a local file to a remote host via embedded SFTP.",
+                    "description": "Upload a local file to a remote host via embedded SFTP. With managed=true, omit timeout_secs and poll ssh_transfer with the returned transfer_id.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host", "local_path", "remote_path"],
+                        "not": { "required": ["managed", "timeout_secs"], "properties": { "managed": { "const": true } } },
                         "properties": {
-                            "managed":{"type":"boolean","description":"Start a daemon-managed verified resumable transfer and return transfer_id."},
+                            "managed":{"type":"boolean","description":"Start a verified resumable daemon transfer. Mutually exclusive with timeout_secs when true. Returns transfer_id, not final completion."},
                             "replace":{"type":"boolean","description":"Managed mode only: replace an existing regular destination explicitly."},
                             "host":        { "type": "string", "description": "Host profile alias." },
                             "local_path":  { "type": "string", "description": "Local file path to upload." },
                             "remote_path": { "type": "string", "description": "Destination path on the remote host." },
-                            "resume": { "type": "boolean" }, "transfer_id": { "type": "string" }, "timeout_secs": { "type": "integer" }
+                            "resume": { "type": "boolean" }, "transfer_id": { "type": "string" }, "timeout_secs": { "type": "integer", "description": "Ordinary SFTP only. Omit when managed=true." }
                         }
                     }
                 },
                 {
                     "name": "ssh_sftp_download",
-                    "description": "Download a file from a remote host via embedded SFTP.",
+                    "description": "Download a file from a remote host via embedded SFTP. With managed=true, omit timeout_secs and poll ssh_transfer with the returned transfer_id.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host", "remote_path", "local_path"],
+                        "not": { "required": ["managed", "timeout_secs"], "properties": { "managed": { "const": true } } },
                         "properties": {
-                            "managed":{"type":"boolean","description":"Start a daemon-managed verified resumable transfer and return transfer_id."},
+                            "managed":{"type":"boolean","description":"Start a verified resumable daemon transfer. Mutually exclusive with timeout_secs when true. Returns transfer_id, not final completion."},
                             "replace":{"type":"boolean","description":"Managed mode only: replace an existing regular destination explicitly."},
                             "host":        { "type": "string", "description": "Host profile alias." },
                             "remote_path": { "type": "string", "description": "Remote file path to download." },
                             "local_path":  { "type": "string", "description": "Local destination path." },
-                            "resume": { "type": "boolean" }, "transfer_id": { "type": "string" }, "timeout_secs": { "type": "integer" },
-                            "max_mb":      { "type": "integer", "description": "Hard cap on the remote file size in MiB (default 100). Larger files are rejected with guidance to use scp/rsync." }
+                            "resume": { "type": "boolean" }, "transfer_id": { "type": "string" }, "timeout_secs": { "type": "integer", "description": "Ordinary SFTP only. Omit when managed=true." },
+                            "max_mb":      { "type": "integer", "description": "Ordinary download limit in MiB (default 100). Omit for managed transfers, which have their own fixed cap." }
                         }
                     }
                 },
@@ -925,8 +939,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_connection_status",
-                    "description": "List configured hosts, explicitly retained connections and any automatic daemon reuse under auto_reuse.",
-                    "inputSchema": { "type": "object", "properties": {} }
+                    "description": "List configured hosts, explicitly retained connections and automatic daemon reuse. Pass host for just one alias.",
+                    "inputSchema": { "type": "object", "properties": {
+                        "host": {"type":"string","minLength":1,"description":"Exact, case-sensitive host alias. Omit for all hosts. No match returns an empty list."}
+                    } }
                 },
                 {
                     "name": "ssh_connect",

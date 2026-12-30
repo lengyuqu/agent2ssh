@@ -153,6 +153,9 @@ fn timeout_details(
 
 fn sftp_error_hint(code: &str, operation: Option<&str>) -> &'static str {
     match (code, operation) {
+        ("sftp_connection_lost", Some("upload")) =>
+            "The SFTP channel closed. Inspect the remote partial before retrying. For a staged, verified upload use managed=true without timeout_secs, then poll ssh_transfer with the returned transfer_id.",
+        ("sftp_connection_lost", _) => "The SFTP connection closed. Check connectivity and the transfer state before retrying.",
         ("sftp_conflict", Some("write")) =>
             "Read the current file with ssh_sftp_read and review the changes. To replace it, pass the SHA-256 of the entire current file as expected_sha256 to ssh_sftp_write, not a single page digest. Use a new path to keep both versions.",
         ("sftp_conflict", _) => "Inspect the current remote metadata and content before retrying. Use a new destination if the original already exists.",
@@ -1688,6 +1691,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             serde_json::to_value(
                 hosts
                     .into_iter()
+                    .filter(|row| args["host"].as_str().is_none_or(|name| row.name == name))
                     .map(HostProfile::redacted_for_transport)
                     .collect::<Vec<_>>(),
             )?
@@ -2413,7 +2417,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 if args["timeout_secs"].is_number()
                     || args["max_mb"].as_u64().is_some_and(|cap| cap != 100)
                 {
-                    return Err(McpError::invalid_args("managed transfer uses the resumable daemon protocol and its download cap; omit legacy timeout_secs/max_mb"));
+                    return Err(McpError::invalid_args("managed=true uses the resumable daemon protocol; omit timeout_secs and max_mb for ssh_sftp_upload"));
                 }
                 if args["resume"] == true && args["transfer_id"].is_null() {
                     return Err(McpError::invalid_args(
@@ -3064,7 +3068,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
         McpTool::SshConnectionStatus => {
             // The daemon's connections are the ones an exec will use, so they are
             // the ones worth reporting when it is running.
-            match daemon_request::<Value>(
+            let mut statuses = match daemon_request::<Value>(
                 reqwest::Method::GET,
                 &["connections"],
                 None,
@@ -3074,7 +3078,14 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             {
                 DaemonAttempt::Handled(statuses) => statuses,
                 DaemonAttempt::Fallback => serde_json::to_value(list_active_connections().await)?,
+            };
+            if let Some(name) = args["host"].as_str() {
+                statuses
+                    .as_array_mut()
+                    .ok_or_else(|| McpError::internal("invalid daemon connection status list"))?
+                    .retain(|row| row["host"].as_str() == Some(name));
             }
+            statuses
         }
         McpTool::SshConnect => {
             let host = args["host"]

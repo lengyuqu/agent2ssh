@@ -22,6 +22,8 @@ struct Agent2SSHNativeApp: App {
             SettingsView(workspace: app.workspace, preferences: app.preferences)
                 .nativeAppTheme()
         }
+        .defaultSize(width: 780, height: 640)
+        .windowResizability(.contentMinSize)
         Window(L("服务监控"), id: ServiceMonitorView.windowID) {
             ServiceMonitorView(workspace: app.workspace)
                 .nativeAppTheme()
@@ -1774,11 +1776,14 @@ struct SettingsView: View {
             .accessibilityIdentifier("settings-sidebar")
         } detail: {
             detailView(for: workspace.settingsSection)
+                .environment(\.settingsToolbarSection, workspace.settingsSection)
                 .environment(\.settingsLocation,
                               location?.target.section == workspace.settingsSection ? location : nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .toolbar { SettingsWindowToolbar(workspace: workspace) }
         }
-        .frame(width: 780, height: 640)
+        .frame(minWidth: 780, minHeight: 640)
+        .background(SettingsWindowChrome())
         .sheet(isPresented: $netcattyOpen) {
             NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
         }

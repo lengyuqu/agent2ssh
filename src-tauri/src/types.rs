@@ -900,6 +900,7 @@ impl SftpOperationError {
             {
                 "sftp_conflict"
             }
+            None if self.reason.starts_with("SFTP channel disconnected") => "sftp_connection_lost",
             _ => match crate::error_codes::code_for_message(&self.reason) {
                 "tool_error" => "sftp_failed",
                 code => code,

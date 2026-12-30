@@ -12,7 +12,7 @@ Linux 桌面端暂停构建和维护。如果用户认可 Linux 原生客户端�
 | --- | --- | --- |
 | macOS 原生客户端 | 0.7.8 | [Info.plist](../apps/macos/Info.plist) 的 `CFBundleShortVersionString` |
 | Windows 原生客户端 | 0.7.0 | [WinUI 项目](../apps/windows/App/Agent2SSHNative.csproj) 的 `Version` |
-| CLI、daemon、MCP server | 0.6.0 | [Cargo.toml](../src-tauri/Cargo.toml) 的 `package.version` |
+| CLI、daemon、MCP server | 0.7.0 | [Cargo.toml](../src-tauri/Cargo.toml) 的 `package.version` |
 
 两个应用各自管理版本号。只升级 Mac 客户端时，无需修改 Windows、Rust 包、Tauri 或前端版本。Mac 包使用完整提交历史确定递增构建号，并用 `Agent2SSHHelperVersion` 记录同一提交构建的 Rust 工具版本。Windows 的 [打包脚本](../apps/windows/scripts/build.ps1) 从 WinUI 项目读取版本。`versions.json` 的 `appVersion` 为客户端版本，`informationalVersion` 追加提交号和可选的 `.dirty` 标记。CLI、daemon、MCP 使用共享 Rust 版本。Windows x64 的交付物为 [EXE 安装包](../apps/windows/scripts/package-installer.ps1) 与校验文件。本机可另用 `-Archive` 生成便携 ZIP。
 

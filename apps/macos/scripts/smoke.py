@@ -240,7 +240,16 @@ class FaultConnection(StreamRequestHandler):
             if path == b"/health" and (self.server.root / "old-version").exists():
                 with upstream.makefile("rb") as response:
                     reply = response.read()
-                self.connection.sendall(reply.replace(b'"version":"0.6.0"', b'"version":"0.5.9"', 1))
+                # A real /health response has a JSON body and Content-Length.
+                # Keep the old-daemon case independent of the current build.
+                headers, _, payload = reply.partition(b"\r\n\r\n")
+                health = json.loads(payload)
+                health["version"] = "0.5.9"
+                payload = json.dumps(health, separators=(",", ":")).encode()
+                lines = [line for line in headers.split(b"\r\n")
+                         if not line.lower().startswith(b"content-length:")]
+                lines.append(f"Content-Length: {len(payload)}".encode())
+                self.connection.sendall(b"\r\n".join(lines) + b"\r\n\r\n" + payload)
                 return
             if method == b"POST" and path == b"/gate/pause":
                 with (self.server.root / "gate-requests").open("ab") as log:

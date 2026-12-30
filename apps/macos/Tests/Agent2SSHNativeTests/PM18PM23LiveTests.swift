@@ -35,6 +35,7 @@ struct PM18PM23LiveTests {
             let secrets: [String]
         }
 
+        let helperVersion: String
         let root: String
         let app: String
         let cli: String
@@ -694,7 +695,7 @@ struct PM18PM23LiveTests {
         let primary = try contextWorkspace("primary", manifest: manifest)
         defer { primary.stop() }
         try await waitForP3 { primary.available && primary.hostsLoaded }
-        #expect(primary.daemonVersion == "0.6.0")
+        #expect(primary.daemonVersion == manifest.helperVersion)
         #expect(primary.daemonPID != nil)
         #expect(primary.consoleAddress?.contains("/console") == true)
         #expect(primary.consoleAddress?.contains(manifest.contexts["primary"]!.token) == false)
@@ -731,7 +732,7 @@ struct PM18PM23LiveTests {
         #expect(empty.hosts.isEmpty)
         #expect(empty.isFirstUse)
         #expect(empty.hostSidebarState == .empty)
-        #expect(empty.daemonVersion == "0.6.0")
+        #expect(empty.daemonVersion == manifest.helperVersion)
 
         // Stopped profile: rediscover fails cleanly without starting; explicit
         // start local service launches the real daemon via the bundled CLI.
@@ -743,7 +744,7 @@ struct PM18PM23LiveTests {
         #expect(stopped.lifecycleError?.contains("未发现可用的本地 daemon") == true)
         await stopped.startLocalDaemon()
         try await waitForP3(.seconds(20)) { stopped.available }
-        #expect(stopped.daemonVersion == "0.6.0")
+        #expect(stopped.daemonVersion == manifest.helperVersion)
         #expect(stopped.lifecycleNotice?.contains("已启动并连接到本地 daemon") == true)
         stopped.stop()
 
@@ -752,7 +753,7 @@ struct PM18PM23LiveTests {
         let stripped = try contextWorkspace("stripped", manifest: manifest)
         defer { stripped.stop() }
         try await waitForP3 { stripped.available && stripped.hostsLoaded }
-        #expect(stripped.daemonVersion == "0.6.0")
+        #expect(stripped.daemonVersion == manifest.helperVersion)
         #expect(stripped.daemonPID != nil)
         #expect(stripped.supports(.configSnapshots) == false)
         #expect(stripped.supports(.webdavSync) == false)

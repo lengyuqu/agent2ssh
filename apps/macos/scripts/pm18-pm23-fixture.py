@@ -21,6 +21,7 @@ import http.client
 import http.server
 import json
 import os
+import plistlib
 from pathlib import Path
 import re
 import shutil
@@ -786,7 +787,10 @@ ForceCommand {shell}
         }
 
     def write_manifest(self):
+        with (self.app / "Contents/Info.plist").open("rb") as stream:
+            helper_version = plistlib.load(stream)["Agent2SSHHelperVersion"]
         manifest = {
+            "helper_version": helper_version,
             "root": str(self.root),
             "app": str(self.app),
             "cli": str(self.app / "Contents/Helpers/agent2ssh"),

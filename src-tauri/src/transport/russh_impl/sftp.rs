@@ -27,6 +27,26 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use super::block_on;
 use crate::transport::types::{Error, ErrorKind, FileStat, OpenFlags, OpenType};
 
+// russh-sftp 4 drops pending reply senders when its reader terminates.
+// Match only transport errors, never arbitrary status text from the server.
+pub fn sftp_channel_lost(error: &anyhow::Error) -> bool {
+    let closed = |message: &str| matches!(message, "sender dropped" | "session closed");
+    error.chain().any(|cause| {
+        if let Some(err) = cause.downcast_ref::<Error>() {
+            return match err.kind() {
+                ErrorKind::SftpStatus(6 | 7) => true,
+                ErrorKind::Other => closed(err.message()),
+                _ => false,
+            };
+        }
+        let inner = cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .and_then(|e| e.downcast_ref::<RhError>());
+        matches!(inner, Some(RhError::UnexpectedBehavior(message)) if closed(message))
+    })
+}
+
 impl From<RhError> for Error {
     fn from(error: RhError) -> Self {
         // `russh-sftp` reports both protocol-level status codes and transport
@@ -313,5 +333,25 @@ impl Write for File {
 impl Seek for File {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
         block_on(async { self.inner.seek(pos).await })
+    }
+}
+
+#[cfg(test)]
+mod disconnect_tests {
+    use super::*;
+
+    #[test]
+    fn lost_reply_sender_is_distinct_from_status_text_and_timeouts() {
+        let closed = RhError::UnexpectedBehavior("sender dropped".into());
+        let io = std::io::Error::from(closed.clone());
+        assert!(sftp_channel_lost(&anyhow::Error::new(io).context("write")));
+        assert!(sftp_channel_lost(&Error::from(closed).into()));
+        assert!(!sftp_channel_lost(
+            &std::io::Error::other("sender dropped").into()
+        ));
+        assert!(!sftp_channel_lost(
+            &Error::new(ErrorKind::SftpStatus(3), "session closed").into()
+        ));
+        assert!(!sftp_channel_lost(&Error::from(RhError::Timeout).into()));
     }
 }

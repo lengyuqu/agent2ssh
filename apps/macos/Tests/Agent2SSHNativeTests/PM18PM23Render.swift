@@ -25,6 +25,7 @@ struct PM18PM23Render {
             let configDir: String
             let token: String
         }
+        let helperVersion: String
         let root: String
         let cli: String
         let dav: Dav
@@ -411,7 +412,7 @@ struct PM18PM23Render {
 
         let stripped = try await readyWorkspace("stripped", manifest: manifest)
         defer { stripped.stop() }
-        #expect(stripped.daemonVersion == "0.6.0")
+        #expect(stripped.daemonVersion == manifest.helperVersion)
         try snapshot(ConfigSyncSettingsView(workspace: stripped, initialSection: .snapshots),
                      size: NSSize(width: 700, height: 640), name: "pm23-old-daemon-snapshots.png")
         try snapshot(DiagnosticsSettingsView(workspace: stripped),
