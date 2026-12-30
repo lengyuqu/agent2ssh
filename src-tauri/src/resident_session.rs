@@ -732,6 +732,12 @@ fn poll_sentinel(
 
     if Instant::now() >= deadline {
         handle.kill_tree();
+        // The dead handle stays registered until close or the idle sweep.
+        // Reap on this blocking worker now; later waits use Child's cached status.
+        handle
+            .child
+            .wait()
+            .context("reap timed-out resident shell")?;
         return Ok(Some(WaitOutcome::TimedOut {
             timeout_secs: timeout.as_secs(),
         }));
