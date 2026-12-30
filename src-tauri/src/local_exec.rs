@@ -1076,7 +1076,7 @@ impl LocalLaunchContext {
 
 /// The selected launch path, before shell profiles or an environment prelude.
 /// A WSL launch can be specified in either host or distribution coordinates.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct LocalStartupDirectory {
     pub path: String,
     pub namespace: &'static str,

@@ -200,6 +200,10 @@ pub(super) fn resolve_registered_launch(
 }
 
 impl ResolvedLocalLaunch {
+    pub(crate) fn launcher_directory(&self) -> &Path {
+        &self.diagnostic.launcher_directory
+    }
+
     /// Internal launch identity for reuse and task dispatch. Hashes the effective
     /// argv, launch locations, program identity, config, inherited variables and
     /// initialization. A file identity stamp detects ordinary updates in place

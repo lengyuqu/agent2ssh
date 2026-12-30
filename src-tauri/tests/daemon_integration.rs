@@ -5502,7 +5502,7 @@ fn resident_session_routes_run_the_shared_preflight() {
         .find("preflight_guarded_request(")
         .expect("resident_session_exec does not run the shared gate chain");
     let session_host = exec_body
-        .find("session_host(id)")
+        .find("resident_owned_session_host(id, caller.as_ref())")
         .expect("resident_session_exec does not authorize against the session's own host id");
     assert!(
         session_host < exec_preflight,
@@ -5525,7 +5525,7 @@ fn resident_close_has_ordered_preflight(daemon: &str) -> bool {
     }
     let close = handler_body(daemon, "async fn resident_session_close(");
     match (
-        close.find("session_host(id)"),
+        close.find("resident_owned_session_host(id, caller.as_ref())"),
         close.find("preflight_guarded_request("),
         close.find("resident_close_core(id)"),
     ) {
@@ -5555,7 +5555,10 @@ fn resident_session_close_source_guard_detects_compilable_mutations() {
     let start = daemon.find("async fn resident_session_close(").unwrap();
     let (before, close_and_rest) = daemon.split_at(start);
     for (needle, replacement) in [
-        ("session_host(id)", "session_host /* guard probe */(id)"),
+        (
+            "resident_owned_session_host(id, caller.as_ref())",
+            "resident_owned_session_host /* guard probe */(id, caller.as_ref())",
+        ),
         (
             "preflight_guarded_request(",
             "preflight_guarded_request /* guard probe */(",

@@ -80,7 +80,6 @@ use anyhow::{anyhow, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Serialize;
 use std::{
-    collections::HashMap,
     io::{ErrorKind, Read, Write},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex as StdMutex},
@@ -94,11 +93,20 @@ use crate::{
     events::{publish_event, EventType},
     local_exec::{
         apply_plan_context, check_exec_depth, configure_process_group, kill_process_tree,
-        resolve_plan_for_host_with_context, wsl_startup_process, CommandStyle, EnvironmentPlan,
+        resolve_local_launch, wsl_startup_process, CommandStyle, EnvironmentPlan,
         LocalLaunchContext, LocalStartupDirectory, DEPTH_ENV,
     },
     store::append_audit,
     types::{ExecResult, RiskLevel, LOCAL_ENV_PREFIX},
+};
+
+mod registry;
+pub(crate) use registry::ResidentRegistry;
+use registry::{close_entry, ready_handle, ready_handles, CloseReason};
+pub use registry::{
+    close_resident_sessions_on_shutdown, resident_open_for_caller, resident_owned_session_host,
+    resident_visible_sessions, ResidentCaller, ResidentReuse, ResidentReuseError, NAMESPACE_HEADER,
+    REUSE_CAPABILITY,
 };
 
 /// How long opening a session may take. The Visual Studio bootstrap — the
@@ -399,6 +407,15 @@ pub struct ResidentHandle {
 }
 
 impl ResidentHandle {
+    fn is_available(&mut self) -> Result<bool> {
+        if !self.dead && self.child.try_wait()?.is_some() {
+            self.dead = true;
+        }
+        Ok(!self.closed
+            && !self.dead
+            && (self.running || self.last_active.elapsed() <= Duration::from_secs(idle_ttl_secs())))
+    }
+
     fn kill_tree(&mut self) {
         if !self.tree_killed {
             kill_process_tree(&mut self.child);
@@ -411,22 +428,20 @@ impl ResidentHandle {
 impl Drop for ResidentHandle {
     fn drop(&mut self) {
         self.kill_tree();
+        let _ = self.child.wait();
     }
-}
-
-fn registry() -> &'static tokio::sync::Mutex<HashMap<Uuid, Arc<StdMutex<ResidentHandle>>>> {
-    &app_state().resident_sessions
 }
 
 // ── Open ────────────────────────────────────────────────────────────────────
 
 /// What opening a session reports.
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ResidentSessionInfo {
     pub id: Uuid,
     pub host: String,
     pub label: String,
     pub warmup_ms: u128,
+    pub reused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub startup_directory: Option<LocalStartupDirectory>,
 }
@@ -497,70 +512,7 @@ pub async fn resident_open_core_with_context(
     host: &str,
     context: &LocalLaunchContext,
 ) -> Result<ResidentSessionInfo> {
-    // Resolved on the async side like the one-shot path does: an environment
-    // that cannot be built is a refusal the caller can audit, not an I/O
-    // error from mid-spawn.
-    reject_container_host(host)?;
-    let plan = resolve_plan_for_host_with_context(host, context)?;
-    let startup_directory = plan.startup_directory(context);
-    let depth = check_exec_depth()?;
-
-    let max = max_sessions();
-    if max > 0 {
-        let current = registry().lock().await.len();
-        if current >= max {
-            return Err(anyhow!(
-                "resident session limit reached: {current} active (max {max}); close one or \
-                 raise {MAX_SESSIONS_ENV}"
-            ));
-        }
-    }
-
-    let id = Uuid::new_v4();
-    let lifecycle = crate::app_state::lifecycle();
-    let reservation = crate::lifecycle::LifecycleRegistry::reserve(
-        &lifecycle,
-        &id.to_string(),
-        crate::app_state::ResourceKind::ResidentSession,
-        crate::app_state::ResourceOwner::Headless(Uuid::new_v4()),
-    )
-    .map_err(|e| anyhow!("lifecycle reserve failed: {e}"))?;
-
-    let host_owned = host.to_string();
-    let spawned = tokio::task::spawn_blocking(move || spawn_and_warm(host_owned, plan, depth))
-        .await
-        .map_err(|e| anyhow!("resident session warmup task failed: {e}"))?;
-    let (mut handle, warmup_ms) = spawned.inspect_err(|_| {
-        // A failed warmup leaves nothing to activate; the reservation's Drop
-        // marks the lifecycle entry Closed, and the handle's Drop kills the
-        // half-warm shell.
-    })?;
-    handle.id = id;
-
-    let label;
-    {
-        let mut store = registry().lock().await;
-        if max > 0 && store.len() >= max {
-            return Err(anyhow!(
-                "resident session limit reached: {} active (max {max}); close one or raise \
-                 {MAX_SESSIONS_ENV}",
-                store.len()
-            ));
-        }
-        label = handle.label.clone();
-        store.insert(id, Arc::new(StdMutex::new(handle)));
-    }
-    reservation
-        .activate()
-        .map_err(|e| anyhow!("lifecycle activate failed: {e}"))?;
-
-    Ok(ResidentSessionInfo {
-        id,
-        host: host.to_string(),
-        label,
-        warmup_ms,
-        startup_directory,
-    })
+    resident_open_for_caller(host, context, None, None).await
 }
 
 /// Spawn the environment's shell without a command, then run its prelude (if
@@ -568,10 +520,13 @@ pub async fn resident_open_core_with_context(
 /// how long the warmup took — the number that shows an agent what opening
 /// saved it on every later command.
 fn spawn_and_warm(
+    id: Uuid,
     host: String,
     plan: EnvironmentPlan,
     depth: u32,
+    cancelled: impl Fn() -> bool,
 ) -> Result<(ResidentHandle, u128)> {
+    anyhow::ensure!(!cancelled(), "resident session warmup cancelled");
     let started = Instant::now();
     let mut process = wsl_startup_process(&plan, None).unwrap_or_else(|| {
         let mut process = Command::new(&plan.program);
@@ -605,7 +560,7 @@ fn spawn_and_warm(
     let stdin = child.stdin.take();
 
     let mut handle = ResidentHandle {
-        id: Uuid::new_v4(), // replaced by the caller with the lifecycle id
+        id,
         host,
         label: plan.label.clone(),
         plan,
@@ -636,17 +591,46 @@ fn spawn_and_warm(
             .unwrap_or_else(|| warmup_command(handle.plan.style)),
     );
     let nonce = new_nonce();
-    write_frame(
-        &handle.stdin,
-        &handle.plan,
-        &handle.host,
-        &warm_command,
-        &nonce,
-    )?;
-    match wait_for_sentinel(&mut handle, &nonce, Duration::from_secs(OPEN_TIMEOUT_SECS))
-        .map_err(|error| anyhow!("resident session failed to warm up: {error}"))?
-    {
-        WaitOutcome::Completed { .. } => {}
+    let timeout = Duration::from_secs(OPEN_TIMEOUT_SECS);
+    let frame = command_frame(&handle.plan, &warm_command, &nonce);
+    let stdin = Arc::clone(&handle.stdin);
+    let shell = handle.host.clone();
+    // A shell which never reads stdin can also block a large prelude write.
+    // Keep the deadline and cancellation checks active while that write runs.
+    let (write_done, write_result) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = write_done.send(write_encoded_frame(&stdin, &shell, &frame));
+    });
+    let deadline = started + timeout;
+    let mut written = false;
+    let outcome = loop {
+        anyhow::ensure!(!cancelled(), "resident session warmup cancelled");
+        if !written {
+            match write_result.try_recv() {
+                Ok(result) => {
+                    result?;
+                    written = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    anyhow::bail!("resident warmup writer stopped");
+                }
+            }
+        }
+        if let Some(outcome) = poll_sentinel(&mut handle, &nonce, deadline, timeout)
+            .context("resident session failed to warm up")?
+        {
+            break outcome;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    };
+    match outcome {
+        WaitOutcome::Completed { status, .. } => {
+            anyhow::ensure!(
+                status.command_status != CommandStatus::Failed,
+                "resident session prelude failed"
+            );
+        }
         WaitOutcome::ShellExited { code } => {
             let buffer = handle.buffer.lock().unwrap_or_else(|p| p.into_inner());
             let output = String::from_utf8_lossy(&buffer.data);
@@ -661,7 +645,7 @@ fn spawn_and_warm(
         WaitOutcome::Closed => anyhow::bail!("resident session closed during warmup"),
     }
 
-    handle.last_active = started;
+    handle.last_active = Instant::now();
     let warmup_ms = started.elapsed().as_millis();
     Ok((handle, warmup_ms))
 }
@@ -692,7 +676,14 @@ fn write_frame(
     command: &str,
     nonce: &str,
 ) -> Result<()> {
-    let frame = command_frame(plan, command, nonce);
+    write_encoded_frame(stdin, host, &command_frame(plan, command, nonce))
+}
+
+fn write_encoded_frame(
+    stdin: &StdMutex<Option<ChildStdin>>,
+    host: &str,
+    frame: &str,
+) -> Result<()> {
     let mut sink = stdin.lock().unwrap_or_else(|p| p.into_inner());
     let stdin = sink
         .as_mut()
@@ -719,27 +710,6 @@ enum WaitOutcome {
     ShellExited { code: Option<i32> },
     /// An explicit close cancelled the command.
     Closed,
-}
-
-/// Read the session buffer until `nonce`'s sentinel appears, the deadline
-/// passes, or the shell exits.
-///
-/// On timeout the whole session is killed — a command cannot be interrupted
-/// inside its shell, and a shell stuck mid-command is not a session worth
-/// keeping. The caller owns what that means for the API surface.
-fn wait_for_sentinel(
-    handle: &mut ResidentHandle,
-    nonce: &str,
-    timeout: Duration,
-) -> Result<WaitOutcome> {
-    let deadline = Instant::now() + timeout;
-
-    loop {
-        if let Some(outcome) = poll_sentinel(handle, nonce, deadline, timeout)? {
-            return Ok(outcome);
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    }
 }
 
 /// One non-waiting observation. Registered sessions release the handle lock
@@ -872,11 +842,8 @@ pub async fn resident_exec_with_status_core(
     change_id: Option<String>,
     side_effect: Option<String>,
 ) -> Result<ResidentExecResult> {
-    let handle = {
-        let store = registry().lock().await;
-        store.get(&session_id).cloned()
-    }
-    .ok_or_else(|| anyhow!("unknown resident session: {session_id}"))?;
+    let handle = ready_handle(session_id)
+        .ok_or_else(|| anyhow!("unknown resident session: {session_id}"))?;
 
     let timeout = Duration::from_secs(timeout_secs.unwrap_or(60));
     let command_for_run = command.clone();
@@ -895,8 +862,8 @@ pub async fn resident_exec_with_status_core(
     .await
     .map_err(|e| anyhow!("resident exec task failed: {e}"))?;
 
-    let (captured, host) = match outcome {
-        Ok((captured, host)) => (captured, host),
+    let (captured, host, risk_classifiable) = match outcome {
+        Ok(capture) => capture,
         Err(ResidentExecError::Closed) => {
             return Err(anyhow!("resident session was closed; command cancelled"));
         }
@@ -926,7 +893,7 @@ pub async fn resident_exec_with_status_core(
     // resident shell for `local:cmd` interprets cmd syntax however the command
     // was written. Read from the handle, which was resolved when the shell was
     // opened.
-    let risk_unclassified = !crate::local_exec::host_risk_is_classifiable(&host);
+    let risk_unclassified = !risk_classifiable;
     let result = ExecResult {
         host,
         command,
@@ -982,7 +949,7 @@ fn exec_in_session(
     handle: &Arc<StdMutex<ResidentHandle>>,
     command: &str,
     timeout: Duration,
-) -> Result<(CommandCapture, String), ResidentExecError> {
+) -> Result<(CommandCapture, String, bool), ResidentExecError> {
     let (stdin, plan, host) = {
         let mut handle = handle.lock().unwrap_or_else(|p| p.into_inner());
         if handle.closed {
@@ -1055,14 +1022,14 @@ fn exec_in_session(
         }
         WaitOutcome::ShellExited { code } => return Err(ResidentExecError::ShellExited { code }),
     };
-    Ok((capture, host))
+    Ok((capture, host, plan.risk_is_classifiable()))
 }
 
 /// The `local:<id>` host a session was opened for, or `None` if the id is
 /// unknown. Read-only lookup so the daemon can authorize a command against
 /// the session's own host id rather than anything the client claims.
 pub async fn session_host(session_id: Uuid) -> Option<String> {
-    let handle = registry().lock().await.get(&session_id).cloned()?;
+    let handle = ready_handle(session_id)?;
     let handle = handle.lock().ok()?;
     Some(handle.host.clone())
 }
@@ -1071,53 +1038,25 @@ pub async fn session_host(session_id: Uuid) -> Option<String> {
 /// lifecycle entry. Returns the session's host id (for the audit entry).
 /// Closing a dead session still reclaims the entry.
 pub async fn resident_close_core(session_id: Uuid) -> Result<String> {
-    let handle = registry()
-        .lock()
-        .await
-        .remove(&session_id)
-        .ok_or_else(|| anyhow!("unknown resident session: {session_id}"))?;
-    {
-        let mut handle = handle.lock().unwrap_or_else(|p| p.into_inner());
-        handle.closed = true;
-        handle.dead = true;
-    }
-    // taskkill can take time on Windows. Perform process-tree teardown on a
-    // blocking worker, without a registry lock or the command-serialization lock.
-    let host = tokio::task::spawn_blocking(move || {
-        let host = {
-            let mut handle = handle.lock().unwrap_or_else(|p| p.into_inner());
-            handle.kill_tree();
-            let _ = handle.child.wait();
-            handle.host.clone()
-        };
-        // This worker continues if its caller cancels while awaiting teardown.
-        // Keep lifecycle cleanup here too, after releasing the handle lock.
-        let _ = crate::app_state::lifecycle()
-            .lock()
-            .unwrap()
-            .close(&session_id.to_string(), None);
-        host
+    close_entry(session_id, CloseReason::Explicit).await
+}
+
+fn resident_summary(handle: &Arc<StdMutex<ResidentHandle>>) -> Option<ResidentSessionSummary> {
+    let handle = handle.lock().ok()?;
+    Some(ResidentSessionSummary {
+        id: handle.id,
+        host: handle.host.clone(),
+        label: handle.label.clone(),
+        idle_secs: handle.last_active.elapsed().as_secs(),
+        dead: handle.dead,
     })
-    .await
-    .map_err(|e| anyhow!("resident close task failed: {e}"))?;
-    Ok(host)
 }
 
 /// List sessions, oldest activity first not guaranteed — registry order.
 pub async fn resident_list_core() -> Vec<ResidentSessionSummary> {
-    let handles: Vec<_> = registry().lock().await.values().cloned().collect();
-    handles
+    ready_handles()
         .iter()
-        .filter_map(|handle| {
-            let handle = handle.lock().ok()?;
-            Some(ResidentSessionSummary {
-                id: handle.id,
-                host: handle.host.clone(),
-                label: handle.label.clone(),
-                idle_secs: handle.last_active.elapsed().as_secs(),
-                dead: handle.dead,
-            })
-        })
+        .filter_map(resident_summary)
         .collect()
 }
 
@@ -1130,11 +1069,7 @@ pub async fn resident_list_core() -> Vec<ResidentSessionSummary> {
 /// if nothing marked it yet, so a collector can stop polling without waiting
 /// for the idle reaper.
 pub async fn resident_get_core(session_id: Uuid) -> Result<ResidentSessionDetail> {
-    let handle = registry()
-        .lock()
-        .await
-        .get(&session_id)
-        .cloned()
+    let handle = ready_handle(session_id)
         .ok_or_else(|| anyhow!("unknown resident session: {session_id}"))?;
     let mut handle = handle.lock().unwrap_or_else(|p| p.into_inner());
     let mut dead = handle.dead;
@@ -1159,21 +1094,16 @@ pub async fn resident_get_core(session_id: Uuid) -> Result<ResidentSessionDetail
 /// Reclaim every session idle past the TTL. Called periodically by the daemon;
 /// returns how many sessions were closed.
 pub async fn reap_idle_sessions() -> usize {
-    let ttl = Duration::from_secs(idle_ttl_secs());
-    let expired: Vec<Uuid> = {
-        let handles: Vec<_> = registry().lock().await.values().cloned().collect();
-        handles
-            .iter()
-            .filter_map(|handle| {
-                let handle = handle.lock().ok()?;
-                (!handle.dead && !handle.running && handle.last_active.elapsed() > ttl)
-                    .then_some(handle.id)
-            })
-            .collect()
-    };
+    let expired: Vec<Uuid> = ready_handles()
+        .iter()
+        .filter_map(|handle| {
+            let mut handle = handle.lock().ok()?;
+            (!handle.is_available().ok()?).then_some(handle.id)
+        })
+        .collect();
     let mut closed = 0;
     for id in expired {
-        if resident_close_core(id).await.is_ok() {
+        if close_entry(id, CloseReason::Unavailable).await.is_ok() {
             closed += 1;
         }
     }

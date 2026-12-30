@@ -1314,6 +1314,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "wsl_cwd": { "type": "string", "description": "Absolute directory inside the WSL distribution. WSL environments only. Mutually exclusive with cwd." },
                             "program": { "type": "string", "description": "Absolute path of a discovered executable candidate." },
                             "expected_program": { "type": "string", "description": "Absolute path the selected executable must match before launch." },
+                            "reuse_key": { "type": "string", "description": "Opt in to reusing a shell in this MCP instance and project. Use a distinct key for each task." },
+                            "expected_session_id": { "type": "string", "description": "With reuse_key, require the original session ID. Use this when the command depends on prior shell state." },
                             "force": { "type": "boolean", "description": "Skip the approval prompt if policy asks for one." },
                             "reason": { "type": "string", "description": "Why this session is opened; recorded in the audit entry." },
                             "change_id": { "type": "string", "description": "Change/ticket id for the audit entry." }

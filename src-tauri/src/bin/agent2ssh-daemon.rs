@@ -66,6 +66,10 @@ use agent2ssh::remote::{
     check_daemon_scope, check_daemon_version, daemon_scope_allows_host, diagnose_daemon,
     get_daemon_with_scope, get_daemons_unified_view, list_daemons_core, DaemonScope,
 };
+use agent2ssh::resident_session::{
+    resident_open_for_caller, resident_owned_session_host, resident_visible_sessions,
+    ResidentCaller, ResidentReuse, ResidentReuseError, NAMESPACE_HEADER, REUSE_CAPABILITY,
+};
 use agent2ssh::risk_config::classify_with_user_rules;
 use agent2ssh::session::*;
 use agent2ssh::snippets::{load_snippets, remove_snippet, Snippet};
@@ -77,7 +81,7 @@ use anyhow::Context;
 use axum::{
     body::Bytes,
     extract::{Extension, FromRequest, Path, Query, State, WebSocketUpgrade},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse,
@@ -1905,6 +1909,7 @@ async fn health() -> Json<serde_json::Value> {
             RESIDENT_CWD_CAPABILITY,
             LOCAL_ENVIRONMENT_INFO_CAPABILITY,
             agent2ssh::resident_session::COMMAND_STATUS_CAPABILITY,
+            REUSE_CAPABILITY,
         ]
         .map(serde_json::Value::from),
     );
@@ -5281,6 +5286,8 @@ struct ResidentOpenBody {
     host: String,
     #[serde(flatten)]
     launch: LocalLaunchContext,
+    reuse_key: Option<String>,
+    expected_session_id: Option<Uuid>,
     #[serde(default)]
     source: Option<String>,
     #[serde(default)]
@@ -5315,6 +5322,35 @@ const RESIDENT_OPEN_COMMAND: &str = "resident-session open";
 const RESIDENT_READ_COMMAND: &str = "resident-session read";
 const RESIDENT_CLOSE_COMMAND: &str = "resident-session close";
 
+fn resident_caller(
+    headers: &HeaderMap,
+    auth: &AuthContext,
+) -> Result<Option<ResidentCaller>, (StatusCode, Json<ErrorBody>)> {
+    headers
+        .get(NAMESPACE_HEADER)
+        .map(|namespace| {
+            let namespace = namespace.to_str().map_err(|_| {
+                err(
+                    StatusCode::BAD_REQUEST,
+                    "resident namespace header must contain ASCII text",
+                )
+            })?;
+            ResidentCaller::new(auth.principal, namespace)
+                .map_err(|error| err(StatusCode::BAD_REQUEST, error))
+        })
+        .transpose()
+}
+
+fn resident_open_error(error: anyhow::Error) -> (StatusCode, Json<ErrorBody>) {
+    if let Some(reuse_error) = error.downcast_ref::<ResidentReuseError>() {
+        return (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded(reuse_error.code(), reuse_error)),
+        );
+    }
+    local_shell_error(error)
+}
+
 /// Open a resident session in a `local:<id>` environment.
 ///
 /// Blocks until the shell is warm (the Visual Studio bootstrap — the slowest
@@ -5325,6 +5361,7 @@ const RESIDENT_CLOSE_COMMAND: &str = "resident-session close";
 async fn resident_session_open(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
     Json(req): Json<ResidentOpenBody>,
 ) -> Result<Json<agent2ssh::resident_session::ResidentSessionInfo>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -5359,9 +5396,29 @@ async fn resident_session_open(
     )
     .await?;
 
+    let reuse = match (req.reuse_key, req.expected_session_id) {
+        (Some(key), expected) => {
+            let caller = resident_caller(&headers, &auth)?.ok_or_else(|| {
+                err(
+                    StatusCode::BAD_REQUEST,
+                    format!("reuse_key requires the {NAMESPACE_HEADER} header"),
+                )
+            })?;
+            Some(
+                ResidentReuse::new(caller, key, expected)
+                    .map_err(|error| err(StatusCode::BAD_REQUEST, error))?,
+            )
+        }
+        (None, Some(_)) => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "expected_session_id requires reuse_key",
+            ))
+        }
+        (None, None) => None,
+    };
     let started = Instant::now();
-    match agent2ssh::resident_session::resident_open_core_with_context(&req.host, &req.launch).await
-    {
+    match resident_open_for_caller(&req.host, &req.launch, reuse, Some(s.shutdown.clone())).await {
         Ok(info) => {
             append_operation_audit(
                 &source,
@@ -5385,7 +5442,7 @@ async fn resident_session_open(
                 started.elapsed().as_millis(),
                 Some(&message),
             );
-            Err(local_shell_error(error))
+            Err(resident_open_error(error))
         }
     }
 }
@@ -5400,19 +5457,19 @@ async fn resident_session_open(
 async fn resident_session_exec(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(req): Json<ResidentExecBody>,
 ) -> Result<Json<agent2ssh::resident_session::ResidentExecResult>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
 
-    let host = agent2ssh::resident_session::session_host(id)
-        .await
-        .ok_or_else(|| {
-            err(
-                StatusCode::BAD_REQUEST,
-                format!("unknown resident session: {id}"),
-            )
-        })?;
+    let caller = resident_caller(&headers, &auth)?;
+    let host = resident_owned_session_host(id, caller.as_ref()).ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!("unknown resident session: {id}"),
+        )
+    })?;
 
     let source = source_or_env_for_request(req.source.clone(), "daemon")?;
     ensure_command_length(&req.command)?;
@@ -5454,14 +5511,15 @@ async fn resident_session_exec(
 async fn resident_session_list(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
 ) -> Result<
     Json<Vec<agent2ssh::resident_session::ResidentSessionSummary>>,
     (StatusCode, Json<ErrorBody>),
 > {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
+    let caller = resident_caller(&headers, &auth)?;
     Ok(Json(
-        agent2ssh::resident_session::resident_list_core()
-            .await
+        resident_visible_sessions(caller.as_ref())
             .into_iter()
             .filter(|session| scope_allows_observe_host(&auth, &session.host))
             .collect(),
@@ -5479,18 +5537,18 @@ async fn resident_session_list(
 async fn resident_session_get(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<agent2ssh::resident_session::ResidentSessionDetail>, (StatusCode, Json<ErrorBody>)>
 {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    let host = agent2ssh::resident_session::session_host(id)
-        .await
-        .ok_or_else(|| {
-            err(
-                StatusCode::BAD_REQUEST,
-                format!("unknown resident session: {id}"),
-            )
-        })?;
+    let caller = resident_caller(&headers, &auth)?;
+    let host = resident_owned_session_host(id, caller.as_ref()).ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!("unknown resident session: {id}"),
+        )
+    })?;
     check_daemon_scope(&auth.scope, &host, &host_tags(&host), RESIDENT_READ_COMMAND)
         .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
     agent2ssh::resident_session::resident_get_core(id)
@@ -5503,17 +5561,17 @@ async fn resident_session_get(
 async fn resident_session_close(
     State(s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
-    let host = agent2ssh::resident_session::session_host(id)
-        .await
-        .ok_or_else(|| {
-            err(
-                StatusCode::BAD_REQUEST,
-                format!("unknown resident session: {id}"),
-            )
-        })?;
+    let caller = resident_caller(&headers, &auth)?;
+    let host = resident_owned_session_host(id, caller.as_ref()).ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            format!("unknown resident session: {id}"),
+        )
+    })?;
     let PreflightResult { source, risk, .. } = preflight_guarded_request(
         &s,
         ExecutionClass::Exec,
@@ -10863,9 +10921,17 @@ async fn main() -> anyhow::Result<()> {
     // 3. WS handlers drain pending messages, then send Close frames
     // 4. DrainRegistry waits for all connections to finish draining
     // 5. PID file cleaned up
+    let resident_shutdown = {
+        let shutdown = shutdown_clone.clone();
+        tokio::spawn(async move {
+            shutdown.cancelled().await;
+            agent2ssh::resident_session::close_resident_sessions_on_shutdown().await;
+        })
+    };
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal(shutdown_clone))
         .await?;
+    resident_shutdown.await?;
 
     // Upgraded WebSockets can outlive axum's HTTP serve future. Wait for their
     // handlers to unregister after cleanup, with one bound below the stop wait.
