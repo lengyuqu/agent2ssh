@@ -994,14 +994,14 @@ async fn http_hosts_list_returns_valid_json_array() {
 // Part 3: MCP tool enumeration test (P4-1)
 // ============================================================================
 
-/// Meta-test: verify the MCP binary declares exactly 97 tools by parsing
+/// Meta-test: verify the MCP binary declares exactly 98 tools by parsing
 /// the schema-driven tool registry and counting `"name":` entries.
 ///
 /// This avoids the need to run the MCP server over stdio JSON-RPC, which
 /// requires a full process lifecycle. Instead we treat the source as the
 /// canonical tool registry and assert on its structure.
 #[test]
-fn mcp_tool_list_contains_exactly_97_tools() {
+fn mcp_tool_list_contains_exactly_98_tools() {
     let registry = include_str!("../src/bin/agent2ssh_mcp/tools.rs");
     // Every tool entry carries a top-level `"name": "..."`; nothing else in the
     // file uses that exact shape (property schemas name their fields without
@@ -1009,8 +1009,8 @@ fn mcp_tool_list_contains_exactly_97_tools() {
     let tool_count = registry.matches("\"name\": \"").count();
 
     assert_eq!(
-        tool_count, 97,
-        "Expected exactly 97 MCP tools, found {tool_count}. \
+        tool_count, 98,
+        "Expected exactly 98 MCP tools, found {tool_count}. \
          If you added or removed a tool, update this count and the expected list below."
     );
 }
@@ -1104,6 +1104,7 @@ fn mcp_tool_list_contains_all_expected_names() {
         "ssh_algo_prefs_clear",
         "local_environment_inspect",
         "local_exec",
+        "local_task",
         "resident_session_open",
         "resident_session_exec",
         "resident_session_close",
@@ -1218,6 +1219,7 @@ fn mcp_call_tool_handler_covers_all_tools() {
         "ssh_algo_prefs_clear",
         "local_environment_inspect",
         "local_exec",
+        "local_task",
         "resident_session_open",
         "resident_session_exec",
         "resident_session_close",
@@ -1911,6 +1913,7 @@ fn mcp_tools_match_skills_md_documentation() {
         "ssh_algo_prefs_clear",
         "local_environment_inspect",
         "local_exec",
+        "local_task",
         "resident_session_open",
         "resident_session_exec",
         "resident_session_close",
@@ -2746,7 +2749,12 @@ fn parse_route_table(daemon: &str) -> RouteTable {
 /// Resolve qualified handlers in the module where the real route lives.
 /// Unknown modules must fail the same checks as an unknown top-level handler.
 fn handler_item<'a>(daemon: &'a str, handler: &str) -> Option<&'a str> {
-    let (source, signature) = if let Some(name) = handler.strip_prefix("service_doctor::") {
+    let (source, signature) = if let Some(name) = handler.strip_prefix("local_tasks::") {
+        (
+            include_str!("../src/bin/agent2ssh_daemon/local_tasks.rs"),
+            format!("\npub(super) async fn {name}("),
+        )
+    } else if let Some(name) = handler.strip_prefix("service_doctor::") {
         (
             include_str!("../src/bin/agent2ssh_daemon/doctor.rs"),
             format!("\npub(super) async fn {name}("),

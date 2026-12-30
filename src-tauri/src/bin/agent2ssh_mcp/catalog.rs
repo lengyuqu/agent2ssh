@@ -2,7 +2,7 @@
 //!
 //! Every tool in a `tools/list` answer is paid for in the model's context on
 //! every turn of every session, whether or not it is ever called. The registry
-//! holds 97 tools and an agent that runs
+//! holds 98 tools and an agent that runs
 //! commands and moves files uses a couple of dozen of them. The rest (redaction
 //! and highlight rules, SSH algorithm preferences, team-config sync, webhook
 //! setup, metrics) are configuration a person does in the desktop app.
@@ -124,6 +124,7 @@ const CATALOG: &[(&str, Group, u8)] = &[
     ("ssh_disconnect", Core, ADD | IDEM),
     ("ssh_connection_status", Core, RO | LOCAL),
     ("local_exec", Core, 0),
+    ("local_task", Core, 0),
     ("resident_session_open", Core, ADD),
     ("resident_session_exec", Core, 0),
     ("resident_session_close", Core, ADD | IDEM),
@@ -458,6 +459,7 @@ mod tests {
             "ssh_sftp_upload",
             "ssh_connect",
             "local_exec",
+            "local_task",
         ] {
             assert!(names.contains(must), "{must} is not in the default list");
         }
@@ -488,7 +490,7 @@ mod tests {
             .any(|tool| tool["name"] == "ssh_forward_list"));
         assert_eq!(
             listed_tools(definitions, &Profile::parse(Some("all"))).len(),
-            97
+            98
         );
     }
 

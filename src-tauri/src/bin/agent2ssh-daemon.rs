@@ -109,6 +109,8 @@ mod agent2ssh_daemon_trace;
 mod exec_tasks;
 #[path = "agent2ssh_daemon/local_pty.rs"]
 mod local_pty;
+#[path = "agent2ssh_daemon/local_tasks.rs"]
+mod local_tasks;
 #[path = "agent2ssh_daemon/remote_workflow.rs"]
 mod remote_workflow;
 #[path = "agent2ssh_daemon/doctor.rs"]
@@ -437,6 +439,7 @@ struct AppState {
     /// T2-16: Prompt waiter for 2FA/OTP keyboard-interactive responses.
     prompt_waiter: agent2ssh::prompt_waiter::PromptWaiter,
     tasks: Arc<exec_tasks::Registry>,
+    local_tasks: Arc<exec_tasks::Registry>,
     transfers: Arc<terminal_sftp::TransferRegistry>,
     playbook_runs: Arc<Mutex<HashMap<Uuid, PlaybookRunRecord>>>,
     playbook_receipts: Arc<work_receipts::Receipts>,
@@ -1905,6 +1908,7 @@ async fn health() -> Json<serde_json::Value> {
             RESIDENT_CWD_CAPABILITY,
             LOCAL_ENVIRONMENT_INFO_CAPABILITY,
             agent2ssh::resident_session::COMMAND_STATUS_CAPABILITY,
+            agent2ssh::local_exec::LOCAL_TASKS_CAPABILITY,
         ]
         .map(serde_json::Value::from),
     );
@@ -10379,6 +10383,7 @@ async fn main() -> anyhow::Result<()> {
         drain_registry: agent2ssh::ws_drain::DrainRegistry::new(),
         prompt_waiter,
         tasks: Arc::new(exec_tasks::Registry::persistent(&config_dir)),
+        local_tasks: Arc::new(exec_tasks::Registry::persistent_local(&config_dir)),
         transfers: Arc::new(terminal_sftp::TransferRegistry::persistent(&config_dir)),
         playbook_runs: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         sftp_batches: Arc::new(sftp_batch::Registry::persistent(&config_dir)),
@@ -10482,12 +10487,16 @@ async fn main() -> anyhow::Result<()> {
         .allow_headers(Any);
 
     let jobs = state.tasks.clone();
+    let local_jobs = state.local_tasks.clone();
     let shutdown = state.shutdown.clone();
     tokio::spawn(async move {
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
-                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => jobs.reap(),
+                _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {
+                    jobs.reap();
+                    local_jobs.reap();
+                },
             }
         }
     });
@@ -10566,6 +10575,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/ping", post(ping))
         .route("/exec", post(exec))
         .route("/local-exec", post(local_exec))
+        .route(
+            "/local-tasks",
+            post(local_tasks::start).get(local_tasks::list),
+        )
+        .route("/local-tasks/lookup", get(local_tasks::lookup))
+        .route("/local-tasks/{id}", get(local_tasks::status))
+        .route("/local-tasks/{id}/output", post(local_tasks::output))
+        .route("/local-tasks/{id}/result", get(local_tasks::result))
+        .route("/local-tasks/{id}/stop", post(local_tasks::stop))
         .route("/exec-multi", post(exec_multi))
         .route("/exec/compare", post(exec_compare))
         .route("/exec/stream", get(exec_stream))
@@ -11559,6 +11577,7 @@ mod tests {
             drain_registry: agent2ssh::ws_drain::DrainRegistry::new(),
             prompt_waiter: agent2ssh::prompt_waiter::PromptWaiter::new(),
             tasks: Arc::new(exec_tasks::Registry::new()),
+            local_tasks: Arc::new(exec_tasks::Registry::new()),
             transfers: Arc::new(terminal_sftp::TransferRegistry::new()),
             playbook_runs: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             sftp_batches: Arc::new(sftp_batch::Registry::new()),

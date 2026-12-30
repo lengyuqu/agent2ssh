@@ -1122,6 +1122,11 @@ pub(crate) fn resolve_plan_for_host_with_context(
 }
 
 pub(crate) use launch_environment::resolve_local_launch;
+pub(crate) mod task_capture;
+pub use task_capture::{
+    resolve_local_task_launch, LocalTaskInterruption, LocalTaskLaunch, LocalTaskStop,
+    LOCAL_TASKS_CAPABILITY,
+};
 
 fn apply_launch_directory(plan: &mut EnvironmentPlan, context: &LocalLaunchContext) -> Result<()> {
     if context.cwd.is_some() && context.wsl_cwd.is_some() {
@@ -1534,24 +1539,55 @@ enum ReaderStream {
 /// the pipe open is released by the caller killing the process group, not by
 /// anything this thread can decide on its own.
 fn spawn_reader<R: Read + Send + 'static>(
-    mut source: R,
+    source: R,
     max_bytes: usize,
     stream: ReaderStream,
     sender: mpsc::Sender<(ReaderStream, BoundedCapture)>,
 ) {
+    spawn_observed_reader(source, max_bytes, stream, None, move |capture, _| {
+        let _ = sender.send((stream, capture));
+    });
+}
+
+fn spawn_observed_reader<R: Read + Send + 'static>(
+    mut source: R,
+    max_bytes: usize,
+    stream: ReaderStream,
+    observer: Option<std::sync::Arc<dyn crate::embedded_ssh::ExecObserver>>,
+    finish: impl FnOnce(BoundedCapture, bool) + Send + 'static,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut capture = BoundedCapture::new(max_bytes);
         let mut buffer = [0u8; 8192];
-        loop {
+        let complete = loop {
             match source.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => capture.push(&buffer[..read]),
+                Ok(0) => break true,
+                Ok(read) => {
+                    let bytes = &buffer[..read];
+                    capture.push(bytes);
+                    if let Some(observer) = observer.as_ref() {
+                        observer.output(matches!(stream, ReaderStream::Stderr), bytes);
+                    }
+                }
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(_) => break false,
             }
-        }
-        let _ = sender.send((stream, capture));
-    });
+        };
+        finish(capture, complete);
+    })
+}
+
+fn write_child_input(child: &mut Child, stdin: Option<&[u8]>) {
+    if let Some(mut sink) = child.stdin.take() {
+        let payload = stdin.map(|data| data.to_vec());
+        // A writer ends when the process closes its input or its tree is killed.
+        thread::spawn(move || {
+            if let Some(payload) = payload {
+                let _ = sink.write_all(&payload);
+            }
+            let _ = sink.flush();
+        });
+    }
 }
 
 /// Collect both streams, killing the process group if a reader is stuck holding
@@ -1651,19 +1687,7 @@ pub(crate) fn run_local_command_capture(
     // once both readers are done.
     drop(sender);
 
-    if let Some(mut sink) = child.stdin.take() {
-        let payload = stdin.map(|data| data.to_vec());
-        // Detached on purpose: joining would block the result on a child that
-        // never reads its stdin, and the thread ends by itself when the pipe
-        // breaks on child exit.
-        thread::spawn(move || {
-            if let Some(payload) = payload {
-                let _ = sink.write_all(&payload);
-            }
-            let _ = sink.flush();
-            // Dropping `sink` closes the pipe, which is how the child sees EOF.
-        });
-    }
+    write_child_input(&mut child, stdin);
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let mut timed_out = false;

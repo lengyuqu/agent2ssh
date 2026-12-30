@@ -98,6 +98,7 @@ pub(super) enum McpTool {
     SshAlgoPrefsClear,
     LocalEnvironmentInspect,
     LocalExec,
+    LocalTask,
     ResidentSessionOpen,
     ResidentSessionExec,
     ResidentSessionClose,
@@ -267,6 +268,7 @@ fn tool_kind(name: &str) -> Option<McpTool> {
         "ssh_algo_prefs_clear" => Some(McpTool::SshAlgoPrefsClear),
         "local_environment_inspect" => Some(McpTool::LocalEnvironmentInspect),
         "local_exec" => Some(McpTool::LocalExec),
+        "local_task" => Some(McpTool::LocalTask),
         "resident_session_open" => Some(McpTool::ResidentSessionOpen),
         "resident_session_exec" => Some(McpTool::ResidentSessionExec),
         "resident_session_close" => Some(McpTool::ResidentSessionClose),
@@ -1299,6 +1301,36 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "reason": { "type": "string", "description": "Why this command runs; recorded in the audit entry." },
                             "change_id": { "type": "string", "description": "Change/ticket id for the audit entry." },
                             "side_effect": { "type": "string", "description": "What the command changes, for the audit entry." }
+                        }
+                    }
+                },
+                {
+                    "name": "local_task",
+                    "description": "Start and manage a background command in an independent local shell on the daemon machine. Start requires host, command and a unique request_id. On a lost start response, look up that request_id before further action. An unavailable receipt does not establish that the command failed to run. Poll stdout and stderr by their independent byte cursors; content_base64 preserves every retained byte.",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["action"],
+                        "properties": {
+                            "action": {"type":"string","enum":["start","lookup","list","status","poll","result","stop"]},
+                            "request_id": {"type":"string","description":"Required for start and lookup; use a unique ID for each intended command."},
+                            "task_id": {"type":"string","description":"Required for status, poll, result and stop."},
+                            "source": {"type":"string","description":"Lookup only. Source that originally started the request; defaults to the current MCP source."},
+                            "host": {"type":"string","description":"Start only. 'local' or a named 'local:<environment>' shell."},
+                            "command": {"type":"string","description":"Start only. Command to execute."},
+                            "cwd": {"type":"string","description":"Absolute startup directory on the daemon machine. Mutually exclusive with wsl_cwd."},
+                            "wsl_cwd": {"type":"string","description":"Absolute startup directory inside the selected WSL distribution."},
+                            "program": {"type":"string","description":"Absolute path of a discovered shell executable candidate."},
+                            "expected_program": {"type":"string","description":"Absolute path the selected shell must match."},
+                            "timeout_secs": {"type":"integer","minimum":0,"description":"Seconds from process spawn to timeout. Defaults to 60."},
+                            "force": {"type":"boolean","description":"Use the existing forced-execution policy for this command."},
+                            "reason": {"type":"string","description":"Audit reason."},
+                            "change_id": {"type":"string","description":"Audit change/ticket ID."},
+                            "side_effect": {"type":"string","description":"Declared side effect for audit."},
+                            "stdin": {"type":"string","description":"Input written to the command before stdin closes."},
+                            "max_output_bytes": {"type":"integer","minimum":0,"description":"Maximum final inline output bytes per stream, at most 1 MiB."},
+                            "stdout_offset": {"type":"integer","minimum":0,"description":"Poll cursor. Default 0."},
+                            "stderr_offset": {"type":"integer","minimum":0,"description":"Poll cursor. Default 0."},
+                            "max_bytes": {"type":"integer","minimum":1,"maximum":65536,"description":"Poll page size in bytes per stream. Default 16384."}
                         }
                     }
                 },

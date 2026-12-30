@@ -15,9 +15,9 @@ fn cli_bin() -> std::path::PathBuf {
 }
 
 /// How many tools a default `tools/list` offers: the `core` group.
-const DEFAULT_LISTED_TOOLS: usize = 35;
+const DEFAULT_LISTED_TOOLS: usize = 36;
 /// How many the registry holds, and `AGENT2SSH_MCP_TOOLS=all` lists.
-const ALL_TOOLS: usize = 97;
+const ALL_TOOLS: usize = 98;
 
 fn mcp_bin() -> std::path::PathBuf {
     env!("CARGO_BIN_EXE_agent2ssh-mcp").into()
