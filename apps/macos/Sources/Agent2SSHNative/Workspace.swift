@@ -449,7 +449,83 @@ final class Workspace {
         quickTerminal.session?.isOpening == true || tabs.sessions.contains { $0.isOpening } || !openingConnections.isEmpty
     }
     private var openingConnections = Set<String>()
-    var approvals: [Approval] { review.pending }
+    var approvals: [Approval] {
+        let managedIDs = privilegeTaskScope == nil ? [] : credentials.privilege.ownedApprovalIDs
+        return review.pending.filter { !managedIDs.contains($0.id) }
+    }
+
+    var privilegeHostAdapter: (any HostPrivilegeAdapter)?
+    var privilegeTaskAdapter: (any PrivilegeTaskAdapter)?
+
+    private func privilegeScope(requiring capabilities: [String]) -> PrivilegeDesktopScope? {
+        // The v1 desktop management boundary is the local daemon.
+        guard remoteServiceName == nil, available, isPresentedService, let revision = hostRevision,
+              let health = daemonHealth, let instance = health.instanceId, !instance.isEmpty,
+              capabilities.allSatisfy(health.supports) else { return nil }
+        return .init(workspace: instanceToken, revision: revision, daemonInstanceID: instance)
+    }
+
+    var privilegeHostScope: PrivilegeDesktopScope? {
+        guard privilegeHostAdapter != nil, canWriteHosts, canEditCredentials else { return nil }
+        return privilegeScope(requiring: [PrivilegeCapability.hosts])
+    }
+
+    var privilegeTaskScope: PrivilegeDesktopScope? {
+        guard privilegeTaskAdapter != nil else { return nil }
+        return privilegeScope(requiring: [PrivilegeCapability.execute, PrivilegeCapability.prompts])
+    }
+
+    var privilegePendingCount: Int {
+        let model = credentials.privilege
+        guard let scope = privilegeTaskScope, model.scope == scope, model.isCurrent else { return 0 }
+        let now = Date.now
+        return model.rows.filter { row in
+            if let approval = row.pendingApproval(in: scope) {
+                return approval.expiresAt > now && model.feedback(for: approval) == nil
+            }
+            if let prompt = row.pendingPrompt(in: scope) {
+                return row.deadline(for: prompt) > now && model.feedback(for: prompt) == nil
+            }
+            return false
+        }.count
+    }
+
+    var reviewPendingCount: Int { approvals.count + privilegePendingCount }
+
+    func observePrivilegeTasks(in scope: PrivilegeDesktopScope?) async {
+        let model = credentials.privilege
+        guard privilegeTaskScope == scope, !Task.isCancelled else { return }
+        model.bind(scope)
+        guard let scope, let adapter = privilegeTaskAdapter else { return }
+        while !Task.isCancelled, privilegeTaskScope == scope, privilegeTaskAdapter === adapter {
+            let updated = await model.refresh(in: scope, adapter: adapter) {
+                self.privilegeTaskScope == scope && self.privilegeTaskAdapter === adapter
+            }
+            if updated {
+                for row in model.rows {
+                    guard !Task.isCancelled, privilegeTaskScope == scope else { return }
+                    if let prompt = row.pendingPrompt(in: scope), row.deadline(for: prompt) > .now,
+                       model.feedback(for: prompt) == nil {
+                        await notifier.notifyPrivilegeTask(row.id, scope: scope)
+                    } else if let approval = row.pendingApproval(in: scope), approval.expiresAt > .now,
+                              model.feedback(for: approval) == nil {
+                        await notifier.notifyPrivilegeTask(row.id, scope: scope, waitingApproval: true)
+                    }
+                }
+            }
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        }
+    }
+
+    func locatePrivilegeTask(_ route: SystemNotifier.Route) async -> Bool {
+        guard route.kind == .privilege, let scope = privilegeTaskScope, let adapter = privilegeTaskAdapter,
+              route.revision == scope.revision, route.daemonInstanceID == scope.daemonInstanceID else { return false }
+        let model = credentials.privilege
+        guard await model.refresh(in: scope, adapter: adapter, stillCurrent: {
+            self.privilegeTaskScope == scope && self.privilegeTaskAdapter === adapter
+        }) else { return false }
+        return model.locate(route.id, in: scope)
+    }
     let approvalFeedback: ApprovalDecisionFeedback
     @ObservationIgnored private var remoteApprovalFeedbackIssues: [String: ApprovalDecisionFeedback.IssueStore] = [:]
 
@@ -1162,6 +1238,8 @@ final class Workspace {
                 return event.id == route.id && event.data?.host == route.host
             }) else { throw RegisteredNotificationIssue.gone }
             target = .event(route.id)
+        case .privilege:
+            throw RegisteredNotificationIssue.changedAccess
         }
         return LocateRequest(target: target, revision: route.revision)
     }
@@ -2205,6 +2283,9 @@ final class Workspace {
     /// a caller that needs to know the decision landed.
     @discardableResult
     func decideApproval(_ id: String, approve: Bool) async throws -> Bool {
+        guard !credentials.privilege.ownedApprovalIDs.contains(id) else {
+            throw DaemonError(message: L("请在任务的审批卡中确认此操作。"), kind: .diagnostic)
+        }
         guard available, let daemon, let revision, revision == self.revision else {
             throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
@@ -2225,6 +2306,7 @@ final class Workspace {
     private func respond(to id: String, approve: Bool, confirmed: ApprovalNotificationPlan?,
                          presentation: UUID? = nil) -> Bool {
         guard available, let daemon, let revision, !uncertainApprovals.contains(id), !checkingApprovals.contains(id),
+              !credentials.privilege.ownedApprovalIDs.contains(id),
               confirmed == nil || confirmed?.revision == revision,
               let request = confirmed?.request ?? review.pending.first(where: { $0.id == id }),
               let expiresAt = request.expiresAt, expiresAt > .now,
@@ -2288,7 +2370,8 @@ final class Workspace {
     }
 
     func approvalRewritePlan(_ request: Approval) -> ApprovalRewritePlan? {
-        guard approvalRewriteSupported, let revision, let instance = daemonHealth?.instanceId,
+        guard !credentials.privilege.ownedApprovalIDs.contains(request.id),
+              approvalRewriteSupported, let revision, let instance = daemonHealth?.instanceId,
               request.context?.rewritable == true, review.pending.contains(request),
               approvalReviewEligibility(request.id).isReady else { return nil }
         return ApprovalRewritePlan(request: request, workspaceInstance: instanceToken,
@@ -3655,6 +3738,16 @@ final class Workspace {
     func reloadEditedHost(_ name: String, revision: UUID?) async throws -> Host? {
         let (daemon, revision) = try managementService(canWriteHosts, revision: revision)
         return try await readHosts(from: daemon, revision: revision).first { $0.name == name }
+    }
+
+    func refreshHostAfterPrivilegeWrite(named name: String, in scope: PrivilegeDesktopScope) async {
+        guard privilegeHostScope == scope else { return }
+        let saved = try? await reloadEditedHost(name, revision: scope.revision)
+        guard privilegeHostScope == scope else { return }
+        if saved != nil { selected = name }
+        refresh([.hosts, .connections])
+        actionNotice = L("已保存主机 \(name)。")
+        noteLocalWebDavChange(revision: scope.revision)
     }
 
     func writeHost(_ write: HostWrite, revision: UUID?) async throws {

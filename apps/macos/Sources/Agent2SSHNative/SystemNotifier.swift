@@ -35,12 +35,13 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// real object, so a stale notification cannot act on a recycled id.
     struct Route: Equatable, Sendable {
         enum Kind: Hashable, Sendable {
-            case approval, activity
+            case approval, activity, privilege
 
             init?(prefix: String) {
                 switch prefix {
                 case "approval": self = .approval
                 case "activity": self = .activity
+                case "privilege": self = .privilege
                 default: return nil
                 }
             }
@@ -50,6 +51,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
                 switch self {
                 case .approval: "approval"
                 case .activity: "activity"
+                case .privilege: "privilege"
                 }
             }
         }
@@ -68,6 +70,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         var registeredScope: RegisteredNotificationScope? = nil
         var registeredDelivery: UUID? = nil
         var registeredHostRouteHash: String? = nil
+        var daemonInstanceID: String? = nil
         /// The notification's own identifier, derived from the object id so a
         /// repeat delivery for the same object is recognisable — and so the tap
         /// handler can rebuild the route without trusting the banner's payload.
@@ -110,6 +113,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
     static let approveAction = "agent2ssh.approval.approve"
     static let rejectAction = "agent2ssh.approval.reject"
     private static let revisionKey = "agent2ssh.delivery-revision"
+    private static let instanceKey = "agent2ssh.delivery-instance"
 
     static func approvalNotificationCategory() -> UNNotificationCategory {
         UNNotificationCategory(identifier: approvalCategory, actions: [
@@ -249,6 +253,14 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
                    supportsActions: supportsActions)
     }
 
+    func notifyPrivilegeTask(_ id: String, scope: PrivilegeDesktopScope, waitingApproval: Bool = false) async {
+        let route = Route(kind: .privilege, id: id, host: nil, revision: scope.revision,
+                          daemonInstanceID: scope.daemonInstanceID)
+        let delivery = "\(deliveryKey(route))|\(scope.daemonInstanceID)|\(waitingApproval)"
+        guard enabled, authorization == .granted, delivered.insert(delivery).inserted else { return }
+        await post(route, title: waitingApproval ? L("有待审批的托管任务") : L("有任务需要身份验证"))
+    }
+
     /// Offer an activity event. Only the "needs attention" rule qualifies, so a
     /// highlight in the list and a banner are the same set.
     ///
@@ -352,6 +364,7 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         if let revision = route.revision {
             if route.registeredScope == nil {
                 content.userInfo = [Self.revisionKey: revision.uuidString]
+                if let instance = route.daemonInstanceID { content.userInfo[Self.instanceKey] = instance }
             }
             if route.kind == .approval && supportsActions {
                 content.categoryIdentifier = Self.approvalCategory
@@ -386,17 +399,18 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         let action = response.actionIdentifier
         let revision = (request.content.userInfo["agent2ssh.delivery-revision"] as? String)
             .flatMap(UUID.init(uuidString:))
+        let instance = request.content.userInfo["agent2ssh.delivery-instance"] as? String
         let identifier = request.identifier
         let category = request.content.categoryIdentifier
         if identifier.hasPrefix("registered-") {
             await self.refreshAuthorization()
         }
         await self.route(tapped: identifier, action: action, deliveryRevision: revision,
-                         category: category)
+                         deliveryInstance: instance, category: category)
     }
 
     func route(tapped identifier: String, action: String = UNNotificationDefaultActionIdentifier,
-               deliveryRevision: UUID? = nil, category: String? = nil) {
+               deliveryRevision: UUID? = nil, deliveryInstance: String? = nil, category: String? = nil) {
         if identifier.hasPrefix("registered-") {
             routeRegistered(tapped: identifier, action: action, category: category)
             return
@@ -411,7 +425,8 @@ final class SystemNotifier: NSObject, UNUserNotificationCenterDelegate {
         let remembered = routes[identifier]
         let revision = category == nil ? remembered?.revision : deliveryRevision
         let host = remembered?.revision == revision ? remembered?.host : nil
-        var route = Route(kind: kind, id: id, host: host, revision: revision)
+        let instance = category == nil ? remembered?.daemonInstanceID : deliveryInstance
+        var route = Route(kind: kind, id: id, host: host, revision: revision, daemonInstanceID: instance)
         switch action {
         case UNNotificationDefaultActionIdentifier:
             break

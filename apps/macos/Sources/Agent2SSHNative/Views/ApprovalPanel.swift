@@ -119,6 +119,29 @@ struct ApprovalPanel: View {
     @State private var modeConfirmation = ApprovalModeConfirmationModel()
     @State private var feedbackPanelID = UUID()
 
+    @ViewBuilder private var privilegeInbox: some View {
+        let model = workspace.credentials.privilege
+        if let notice = model.notice {
+            Label(notice, systemImage: "exclamationmark.circle")
+                .font(.caption).foregroundStyle(.orange)
+                .accessibilityIdentifier("privilege-binding-notice")
+        }
+        if let scope = workspace.privilegeTaskScope, let adapter = workspace.privilegeTaskAdapter,
+           model.scope == scope {
+            if !model.isCurrent {
+                Text(L("正在核对托管任务，暂不可提交审批或验证。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("privilege-snapshot-unavailable")
+            }
+            ForEach(model.inbox) { row in
+                PrivilegeTaskCard(row: row, scope: scope, model: model, adapter: adapter) {
+                    workspace.privilegeTaskScope == scope && workspace.privilegeTaskAdapter === adapter
+                }
+                .id("privilege-" + row.id)
+            }
+        }
+    }
+
     private var density: LayoutDensity { layout?.mode.density ?? .regular }
 
     private var remoteFeedbackContext: ApprovalFeedbackContext? {
@@ -266,7 +289,9 @@ struct ApprovalPanel: View {
                     ForEach(workspace.approvalFeedback.issues) { entry in
                         decisionIssue(entry)
                     }
-                    if workspace.approvals.isEmpty {
+                    privilegeInbox
+                    if workspace.approvals.isEmpty
+                        && (workspace.privilegeTaskScope == nil || workspace.credentials.privilege.inbox.isEmpty) {
                         Text(workspace.review.approvalTime == nil ? L("正在等待审批列表…") : L("没有待审批的请求"))
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -284,6 +309,12 @@ struct ApprovalPanel: View {
                     }
                     history
                     }.padding(density == .compact ? 8 : 12)
+                }
+                .task(id: workspace.credentials.privilege.locateTicket) {
+                    guard let id = workspace.credentials.privilege.locatedTask else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo("privilege-" + id, anchor: .center)
                 }
                 .onChange(of: selectedApprovalID) { _, id in
                     if let id { proxy.scrollTo(id, anchor: .center) }

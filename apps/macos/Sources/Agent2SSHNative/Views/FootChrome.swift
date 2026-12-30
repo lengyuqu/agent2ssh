@@ -48,7 +48,7 @@ struct FootChrome: View {
 
     private var footer: some View {
         let transfers = FooterTransfer.ordered(in: workspace.tabs)
-        let pending = workspace.approvals.count
+        let pending = workspace.reviewPendingCount
         return VStack(alignment: .leading, spacing: 3) {
             if let entry = feedback {
                 ApprovalDecisionBanner(entry: entry) {
