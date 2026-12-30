@@ -98,7 +98,8 @@ use crate::{
     events::{publish_event, EventType},
     local_exec::{
         apply_plan_context, check_exec_depth, configure_process_group, kill_process_tree,
-        resolve_plan_for_host, CommandStyle, EnvironmentPlan, DEPTH_ENV,
+        resolve_plan_for_host_with_context, CommandStyle, EnvironmentPlan, LocalLaunchContext,
+        DEPTH_ENV,
     },
     store::append_audit,
     types::{ExecResult, RiskLevel, LOCAL_ENV_PREFIX},
@@ -413,11 +414,20 @@ fn reject_container_host(host: &str) -> Result<()> {
 /// environment-establishment cost. Performed on a blocking task: the VS
 /// bootstrap takes seconds.
 pub async fn resident_open_core(host: &str) -> Result<ResidentSessionInfo> {
+    resident_open_core_with_context(host, &LocalLaunchContext::default()).await
+}
+
+/// Open in the given startup directory. Subsequent commands use the shell's
+/// current directory, including any changes made by its prelude or commands.
+pub async fn resident_open_core_with_context(
+    host: &str,
+    context: &LocalLaunchContext,
+) -> Result<ResidentSessionInfo> {
     // Resolved on the async side like the one-shot path does: an environment
     // that cannot be built is a refusal the caller can audit, not an I/O
     // error from mid-spawn.
     reject_container_host(host)?;
-    let plan = resolve_plan_for_host(host)?;
+    let plan = resolve_plan_for_host_with_context(host, context)?;
     let depth = check_exec_depth()?;
 
     let max = max_sessions();

@@ -990,17 +990,73 @@ pub fn host_risk_is_classifiable(host: &str) -> bool {
     true
 }
 
+/// Request-specific startup options for local execution and resident opens.
+/// Paths are interpreted on the daemon host unless explicitly marked as WSL.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+pub struct LocalLaunchContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wsl_cwd: Option<String>,
+}
+
+impl LocalLaunchContext {
+    pub fn has_directory(&self) -> bool {
+        self.cwd.is_some() || self.wsl_cwd.is_some()
+    }
+}
+
+pub const LOCAL_EXEC_CWD_CAPABILITY: &str = "local.exec.cwd";
+pub const RESIDENT_CWD_CAPABILITY: &str = "resident.cwd";
+
 pub(crate) fn resolve_plan_for_host(host: &str) -> Result<EnvironmentPlan> {
+    resolve_plan_for_host_with_context(host, &LocalLaunchContext::default())
+}
+
+pub(crate) fn resolve_plan_for_host_with_context(
+    host: &str,
+    context: &LocalLaunchContext,
+) -> Result<EnvironmentPlan> {
+    if context.cwd.is_some() && context.wsl_cwd.is_some() {
+        anyhow::bail!("cwd and wsl_cwd are mutually exclusive");
+    }
     if let Some((runtime, container_id)) = container_target_for_host(host) {
+        if context.has_directory() {
+            anyhow::bail!("cwd and wsl_cwd are not supported for container execution");
+        }
         return container_plan(runtime, container_id);
     }
 
-    resolve_registered_plan(host, &local_environments::current())
+    let mut plan = resolve_registered_plan_inner(host, &local_environments::current())?;
+    if let Some(cwd) = &context.cwd {
+        let path = PathBuf::from(cwd);
+        if !path.is_absolute() {
+            anyhow::bail!("cwd '{cwd}' must be an absolute path on the target machine");
+        }
+        plan.cwd = Some(path);
+    }
+    if context.wsl_cwd.is_some() && plan.style != CommandStyle::WslLoginShell {
+        anyhow::bail!("wsl_cwd is only supported for WSL environments");
+    }
+    if context.has_directory() && plan.style == CommandStyle::WslLoginShell {
+        anyhow::bail!("explicit WSL working directories are not available");
+    }
+    validate_plan_directory(&plan)?;
+    Ok(plan)
 }
 
 /// Resolve a non-container exec target against the same registry snapshot as
 /// its catalog row. A reload during enumeration applies to the next request.
 pub(crate) fn resolve_registered_plan(
+    host: &str,
+    registry: &local_environments::EnvironmentRegistry,
+) -> Result<EnvironmentPlan> {
+    let plan = resolve_registered_plan_inner(host, registry)?;
+    validate_plan_directory(&plan)?;
+    Ok(plan)
+}
+
+fn resolve_registered_plan_inner(
     host: &str,
     registry: &local_environments::EnvironmentRegistry,
 ) -> Result<EnvironmentPlan> {
@@ -1054,19 +1110,23 @@ fn custom_environment_plan(environment: &CustomEnvironment) -> Result<Environmen
         )
     })?;
 
-    // Checked per call rather than at load: a drive or mount can come and go
-    // between starting the daemon and the command, and a spawn failure here
-    // would name the shell instead of the directory.
-    if let Some(cwd) = &environment.cwd {
+    Ok(layer_custom_environment(base, environment))
+}
+
+/// Validate the final directory after applying request overrides. A configured
+/// directory can disappear between requests and an explicit directory can
+/// replace it even when the configured one is unavailable.
+fn validate_plan_directory(plan: &EnvironmentPlan) -> Result<()> {
+    if let Some(cwd) = &plan.cwd {
         if !cwd.is_dir() {
-            return Err(anyhow!(
-                "environment '{}': working directory '{}' does not exist",
-                environment.id,
+            anyhow::bail!(
+                "{}: working directory '{}' does not exist or is not a directory",
+                plan.label,
                 cwd.display()
-            ));
+            );
         }
     }
-    Ok(layer_custom_environment(base, environment))
+    Ok(())
 }
 
 /// Layer a definition over its resolved base. Pure, so the composition rules can
