@@ -262,10 +262,11 @@ fn cli_relative_cwd_and_mcp_resident_open_use_the_requested_directory() {
             "git rev-parse --show-toplevel",
         ],
     ));
-    assert_eq!(
-        physical_path(result["stdout"].as_str().unwrap().trim()),
-        physical_path(alpha.to_str().unwrap())
-    );
+    // A resident cmd can print its prompt immediately before the Git output.
+    // The UTF-8 Git path uses forward slashes, distinct from that prompt.
+    let root = physical_path(alpha.to_str().unwrap());
+    let output = result["stdout"].as_str().unwrap();
+    assert!(output.lines().any(|line| line.ends_with(&root)), "{result}");
     cli_json(cli(
         &daemon.dir,
         &daemon.addr,
@@ -314,7 +315,10 @@ fn cli_relative_cwd_and_mcp_resident_open_use_the_requested_directory() {
         json!({"session_id":id,"command":"git rev-parse --show-prefix","force":true}),
     );
     let observed = mcp_result(&reply)["stdout"].as_str().unwrap();
-    assert!(observed.lines().any(|line| line == "nested/"), "{reply}");
+    assert!(
+        observed.lines().any(|line| line.ends_with("nested/")),
+        "{reply}"
+    );
     let reply = mcp_call(
         &mut mcp,
         5,
@@ -564,6 +568,8 @@ fn launch_directory_metadata_is_distinct_from_the_location_after_prelude() {
 #[cfg(windows)]
 #[test]
 fn windows_providers_preserve_project_roots_when_installed() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
     if std::env::var_os("AGENT2SSH_TEST_WINDOWS_LOCAL_CWD").is_none() {
         eprintln!("skipping real Windows providers: set AGENT2SSH_TEST_WINDOWS_LOCAL_CWD=1");
         return;
@@ -574,13 +580,13 @@ fn windows_providers_preserve_project_roots_when_installed() {
     for (host, command) in [
         (
             "local:pwsh",
-            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-Location).Path; Get-Content project.txt",
+            "'A2S_CWD_B64=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Location).Path)); Get-Content project.txt",
         ),
         (
             "local:vs",
-            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-Location).Path; Get-Content project.txt; where.exe cl",
+            "'A2S_CWD_B64=' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Location).Path)); Get-Content project.txt; where.exe cl",
         ),
-        ("local:gitbash", "pwd -W; cat project.txt"),
+        ("local:gitbash", "printf 'A2S_ACTUAL_CWD=%s\\n' \"$(pwd -W)\"; cat project.txt"),
     ] {
         let result = decode(
             daemon.post_local_exec(json!({
@@ -590,7 +596,15 @@ fn windows_providers_preserve_project_roots_when_installed() {
         );
         assert_eq!(result["exit_code"], 0, "{result}");
         let stdout = result["stdout"].as_str().unwrap();
-        assert_eq!(physical_path(stdout.lines().next().unwrap()), native_path, "{result}");
+        // The developer-shell banner can initialize PowerShell's output writer
+        // in the system encoding before the command runs.
+        let cwd = stdout.lines().find_map(|line| {
+            if let Some(encoded) = line.strip_prefix("A2S_CWD_B64=") {
+                return Some(String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap());
+            }
+            line.strip_prefix("A2S_ACTUAL_CWD=").map(str::to_owned)
+        }).unwrap_or_else(|| panic!("no directory probe output: {result}"));
+        assert_eq!(physical_path(&cwd), native_path, "{result}");
         assert!(stdout.lines().any(|line| line == "providers"), "{result}");
         if host == "local:vs" {
             assert!(stdout.to_lowercase().contains("cl.exe"), "{result}");
@@ -648,6 +662,19 @@ fn real_wsl_launch_uses_both_path_namespaces_and_refuses_missing_directories() {
     }
 
     let missing = format!("{guest}/missing-cwd");
+    let relative = decode(
+        daemon.post_local_exec(json!({
+            "host":named,"wsl_cwd":"relative","command":"echo MUST_NOT_RUN","force":true
+        })),
+        400,
+    );
+    assert!(
+        relative["error"]
+            .as_str()
+            .unwrap()
+            .contains("absolute WSL path"),
+        "{relative}"
+    );
     let failed = decode(
         daemon.post_local_exec(json!({
             "host":named,"wsl_cwd":missing,"command":"echo MUST_NOT_RUN","force":true
