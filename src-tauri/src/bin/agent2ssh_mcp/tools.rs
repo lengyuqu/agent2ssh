@@ -96,6 +96,7 @@ pub(super) enum McpTool {
     SshAlgoPrefsGet,
     SshAlgoPrefsSet,
     SshAlgoPrefsClear,
+    LocalEnvironmentInspect,
     LocalExec,
     ResidentSessionOpen,
     ResidentSessionExec,
@@ -264,6 +265,7 @@ fn tool_kind(name: &str) -> Option<McpTool> {
         "ssh_algo_prefs_get" => Some(McpTool::SshAlgoPrefsGet),
         "ssh_algo_prefs_set" => Some(McpTool::SshAlgoPrefsSet),
         "ssh_algo_prefs_clear" => Some(McpTool::SshAlgoPrefsClear),
+        "local_environment_inspect" => Some(McpTool::LocalEnvironmentInspect),
         "local_exec" => Some(McpTool::LocalExec),
         "resident_session_open" => Some(McpTool::ResidentSessionOpen),
         "resident_session_exec" => Some(McpTool::ResidentSessionExec),
@@ -1262,6 +1264,22 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "inputSchema": { "type": "object", "properties": {} }
                 },
                 {
+                    "name": "local_environment_inspect",
+                    "description": "Inspect the selected executable and its candidates, launch directory, shell style, profile mode, and WSL distribution for one local shell environment. Requires daemon administrator access. Optional version probe uses a fixed command and a deadline.",
+                    "inputSchema": {
+                        "type": "object",
+                        "required": ["host"],
+                        "properties": {
+                            "host": { "type": "string", "description": "'local' or a named 'local:<environment>' shell." },
+                            "cwd": { "type": "string", "description": "Absolute startup directory on the daemon machine. Mutually exclusive with wsl_cwd." },
+                            "wsl_cwd": { "type": "string", "description": "Absolute directory inside the WSL distribution. Mutually exclusive with cwd." },
+                            "program": { "type": "string", "description": "Absolute path of a discovered executable candidate." },
+                            "expected_program": { "type": "string", "description": "Absolute path the selected executable must match." },
+                            "probe_version": { "type": "boolean", "description": "Query the selected executable for its version. Defaults to false." }
+                        }
+                    }
+                },
+                {
                     "name": "local_exec",
                     "description": "Run one command on the machine the daemon runs on, in a one-shot terminal environment: 'local' for the default shell, 'local:<environment>' for a named shell of this machine's OS (Windows: local:pwsh, local:cmd, local:gitbash, local:vs, local:wsl[:<distribution>]; macOS: local:zsh, local:bash, local:sh, local:pwsh; Linux: local:bash, local:sh, local:dash, local:zsh, local:pwsh; or an id you defined in environments.toml), or 'local:<runtime>:<container-id>' (local:docker:abc123) for one command inside a container. Forwards to the daemon, so the same gate chain as SSH exec applies (scope, risk, approval). For a shell whose state persists across commands use resident_session_open.",
                     "inputSchema": {
@@ -1273,6 +1291,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "command": { "type": "string", "description": "The command line to run." },
                             "cwd": { "type": "string", "description": "Absolute startup directory on the daemon machine. Overrides the environment default. Mutually exclusive with wsl_cwd. Unsupported for containers." },
                             "wsl_cwd": { "type": "string", "description": "Absolute directory inside the WSL distribution. WSL environments only. Mutually exclusive with cwd." },
+                            "program": { "type": "string", "description": "Absolute path of a discovered executable candidate. Unsupported for containers." },
+                            "expected_program": { "type": "string", "description": "Absolute path the selected executable must match before launch. Unsupported for containers." },
                             "timeout_secs": { "type": "integer", "description": "Per-command timeout (default 60). At the deadline the process tree is killed and the error result carries the output printed so far." },
                             "max_output_bytes": { "type": "integer", "description": "How many bytes of stdout and of stderr the result carries inline (default 32768 each). Larger output keeps its head and tail; the full text is saved to a file named in the result." },
                             "force": { "type": "boolean", "description": "Skip the approval prompt for a high-risk command." },
@@ -1292,6 +1312,8 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "host":   { "type": "string", "description": "The 'local:<id>' environment to live in." },
                             "cwd": { "type": "string", "description": "Absolute startup directory on the daemon machine. Overrides the environment default. Mutually exclusive with wsl_cwd." },
                             "wsl_cwd": { "type": "string", "description": "Absolute directory inside the WSL distribution. WSL environments only. Mutually exclusive with cwd." },
+                            "program": { "type": "string", "description": "Absolute path of a discovered executable candidate." },
+                            "expected_program": { "type": "string", "description": "Absolute path the selected executable must match before launch." },
                             "force": { "type": "boolean", "description": "Skip the approval prompt if policy asks for one." },
                             "reason": { "type": "string", "description": "Why this session is opened; recorded in the audit entry." },
                             "change_id": { "type": "string", "description": "Change/ticket id for the audit entry." }

@@ -47,9 +47,29 @@ impl LocalProgramCandidate {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalProgramErrorCode {
+    LocalProgramMismatch,
+    LocalProgramInvalidPath,
+    LocalProgramUnsupported,
+    LocalProgramUnavailable,
+}
+
+impl LocalProgramErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalProgramMismatch => "local_program_mismatch",
+            Self::LocalProgramInvalidPath => "local_program_invalid_path",
+            Self::LocalProgramUnsupported => "local_program_unsupported",
+            Self::LocalProgramUnavailable => "local_program_unavailable",
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct LocalProgramError {
-    pub code: &'static str,
+    pub code: LocalProgramErrorCode,
     pub program: Option<String>,
     pub expected_program: Option<String>,
     pub actual_program: Option<String>,
@@ -57,20 +77,21 @@ pub struct LocalProgramError {
 
 impl std::fmt::Display for LocalProgramError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use LocalProgramErrorCode::*;
         match self.code {
-            "local_program_mismatch" => write!(
+            LocalProgramMismatch => write!(
                 f,
                 "expected program '{}' but resolved '{}'",
                 self.expected_program.as_deref().unwrap_or_default(),
                 self.actual_program.as_deref().unwrap_or_default()
             ),
-            "local_program_invalid_path" => {
+            LocalProgramInvalidPath => {
                 f.write_str("program and expected_program must be absolute executable paths on the target machine")
             }
-            "local_program_unsupported" => {
+            LocalProgramUnsupported => {
                 f.write_str("program and expected_program are only supported for shell execution")
             }
-            _ => write!(
+            LocalProgramUnavailable => write!(
                 f,
                 "program '{}' is not an available candidate for this environment",
                 self.program.as_deref().unwrap_or_default()
@@ -82,7 +103,7 @@ impl std::fmt::Display for LocalProgramError {
 impl std::error::Error for LocalProgramError {}
 
 impl LocalProgramError {
-    pub(super) fn new(code: &'static str, context: &LocalLaunchContext) -> Self {
+    pub(super) fn new(code: LocalProgramErrorCode, context: &LocalLaunchContext) -> Self {
         Self {
             code,
             program: context.program.clone(),
@@ -114,6 +135,7 @@ pub(super) fn select_program(
     candidates: &[LocalProgramCandidate],
     context: &LocalLaunchContext,
 ) -> Result<Option<LocalProgramCandidate>> {
+    use LocalProgramErrorCode::*;
     let program = context.program.as_deref().map(Path::new);
     let expected = context.expected_program.as_deref().map(Path::new);
     if program
@@ -121,7 +143,7 @@ pub(super) fn select_program(
         .chain(expected)
         .any(|path| !path.is_absolute())
     {
-        return Err(LocalProgramError::new("local_program_invalid_path", context).into());
+        return Err(LocalProgramError::new(LocalProgramInvalidPath, context).into());
     }
     let actual = match program {
         Some(path) => Some(
@@ -129,7 +151,7 @@ pub(super) fn select_program(
                 .iter()
                 .find(|candidate| same_program(candidate.path(), path))
                 .ok_or_else(|| {
-                    let mut error = LocalProgramError::new("local_program_unavailable", context);
+                    let mut error = LocalProgramError::new(LocalProgramUnavailable, context);
                     error.actual_program = candidates
                         .first()
                         .map(|candidate| candidate.shell.path.clone());
@@ -140,7 +162,7 @@ pub(super) fn select_program(
     };
     if let (Some(expected), Some(actual)) = (expected, actual) {
         if !same_program(actual.path(), expected) {
-            let mut error = LocalProgramError::new("local_program_mismatch", context);
+            let mut error = LocalProgramError::new(LocalProgramMismatch, context);
             error.actual_program = Some(actual.shell.path.clone());
             return Err(error.into());
         }
@@ -187,13 +209,13 @@ fn powershell_candidates(dirs: &[PathBuf]) -> Vec<LocalProgramCandidate> {
 }
 
 #[cfg(windows)]
-fn git_bash_candidates(dirs: &[PathBuf]) -> Vec<LocalProgramCandidate> {
+fn git_bash_candidates(dirs: &[PathBuf], include_alternatives: bool) -> Vec<LocalProgramCandidate> {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     let (mut git, other): (Vec<_>, Vec<_>) = from_path(&["bash.exe"], ShellFamily::Posix, dirs)
         .into_iter()
         .filter(|candidate| !is_wsl_bash_launcher(&candidate.shell.path))
         .partition(|candidate| candidate.shell.path.to_ascii_lowercase().contains("git"));
-    if git.is_empty() {
+    if git.is_empty() || include_alternatives {
         let installs = shell_list::git_bash_candidate_roots();
         let registered = [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
             .into_iter()
@@ -224,8 +246,13 @@ fn git_bash_candidates(dirs: &[PathBuf]) -> Vec<LocalProgramCandidate> {
     git
 }
 
-fn named_candidates(environment: LocalEnvironment) -> Vec<LocalProgramCandidate> {
+fn named_candidates(
+    environment: LocalEnvironment,
+    include_alternatives: bool,
+) -> Vec<LocalProgramCandidate> {
     let dirs = path_directories();
+    #[cfg(not(windows))]
+    let _ = include_alternatives;
     let (name, family) = match environment {
         LocalEnvironment::Pwsh | LocalEnvironment::VsDevShell => {
             return powershell_candidates(&dirs)
@@ -233,7 +260,7 @@ fn named_candidates(environment: LocalEnvironment) -> Vec<LocalProgramCandidate>
         LocalEnvironment::Cmd => ("cmd.exe", ShellFamily::Cmd),
         LocalEnvironment::Wsl => ("wsl.exe", ShellFamily::Posix),
         #[cfg(windows)]
-        LocalEnvironment::GitBash => return git_bash_candidates(&dirs),
+        LocalEnvironment::GitBash => return git_bash_candidates(&dirs, include_alternatives),
         #[cfg(not(windows))]
         LocalEnvironment::GitBash => ("bash", ShellFamily::Posix),
         LocalEnvironment::Zsh => ("zsh", ShellFamily::Posix),
@@ -263,10 +290,10 @@ fn named_candidates(environment: LocalEnvironment) -> Vec<LocalProgramCandidate>
 
 pub(super) fn candidates(
     environment: LocalEnvironment,
-    include_default_alternatives: bool,
+    include_alternatives: bool,
 ) -> Vec<LocalProgramCandidate> {
     if environment != LocalEnvironment::Default {
-        return named_candidates(environment);
+        return named_candidates(environment, include_alternatives);
     }
     let (shell, source) = if let Some(requested) = shell_override() {
         let installed = if requested.components().count() == 1 {
@@ -290,7 +317,7 @@ pub(super) fn candidates(
     };
     selected.shell.name = shell.name;
     let mut result = vec![selected];
-    if include_default_alternatives {
+    if include_alternatives {
         let stem = file_stem_lower(Path::new(&shell.path));
         let dirs = path_directories();
         let additional = match shell.family {
@@ -328,7 +355,7 @@ mod tests {
                 std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
-        let find = |dirs| from_path(&["pwsh.exe"], ShellFamily::PowerShell, dirs);
+        let find = |dirs: &[PathBuf]| from_path(&["pwsh.exe"], ShellFamily::PowerShell, dirs);
         let candidates = find(&dirs);
         let first = &candidates[0].shell.path;
         let second = &candidates[1].shell.path;
@@ -341,7 +368,7 @@ mod tests {
         };
         let error = select_program(&candidates, &constrained).unwrap_err();
         let error = error.downcast_ref::<LocalProgramError>().unwrap();
-        assert_eq!(error.code, "local_program_mismatch");
+        assert_eq!(error.code, LocalProgramErrorCode::LocalProgramMismatch);
         assert_eq!(error.actual_program.as_ref(), Some(first));
         let selected = LocalLaunchContext {
             program: Some(second.clone()),
@@ -356,7 +383,7 @@ mod tests {
                 .downcast_ref::<LocalProgramError>()
                 .unwrap()
                 .code,
-            "local_program_unavailable"
+            LocalProgramErrorCode::LocalProgramUnavailable
         );
     }
 }

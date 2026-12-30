@@ -103,7 +103,9 @@ mod interactive;
 mod launch_environment;
 mod programs;
 pub use launch_environment::{inspect_local_environment, LocalEnvironmentDiagnostic};
-pub use programs::{LocalProgramCandidate, LocalProgramError, ProgramSource};
+pub use programs::{
+    LocalProgramCandidate, LocalProgramError, LocalProgramErrorCode, ProgramSource,
+};
 #[cfg(windows)]
 pub(crate) mod wsl_inventory;
 #[cfg(any(target_os = "macos", windows))]
@@ -1062,6 +1064,14 @@ impl LocalLaunchContext {
     pub fn has_program_constraint(&self) -> bool {
         self.program.is_some() || self.expected_program.is_some()
     }
+
+    pub fn required_capabilities(&self, cwd_capability: &'static str) -> [Option<&'static str>; 2] {
+        [
+            self.has_directory().then_some(cwd_capability),
+            self.has_program_constraint()
+                .then_some(LOCAL_ENVIRONMENT_INFO_CAPABILITY),
+        ]
+    }
 }
 
 /// The selected launch path, before shell profiles or an environment prelude.
@@ -1100,7 +1110,11 @@ pub(crate) fn resolve_plan_for_host_with_context(
             anyhow::bail!("cwd and wsl_cwd are not supported for container execution");
         }
         if context.has_program_constraint() {
-            return Err(LocalProgramError::new("local_program_unsupported", context).into());
+            return Err(LocalProgramError::new(
+                LocalProgramErrorCode::LocalProgramUnsupported,
+                context,
+            )
+            .into());
         }
         return container_plan(runtime, container_id);
     }

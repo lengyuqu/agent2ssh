@@ -33,6 +33,7 @@ pub struct LocalEnvironmentDiagnostic {
     pub launcher_directory: PathBuf,
     pub directory_source: &'static str,
     pub wsl_directory: Option<String>,
+    pub wsl_directory_namespace: Option<&'static str>,
     pub distribution: Option<String>,
     pub distribution_source: Option<&'static str>,
     pub version: Option<String>,
@@ -109,11 +110,14 @@ pub(super) fn resolve_registered_launch(
         _ => resolve_environment_from_shells(base, request.distro.as_deref(), installed),
     };
     let mut plan = result.map_err(|error| match custom {
-        Some(config) => error.context(format!(
-            "environment '{}' is based on {}, which is not usable: {error:#}",
-            config.id,
-            base.label()
-        )),
+        Some(config) => {
+            let message = format!(
+                "environment '{}' is based on {}, which is not usable: {error}",
+                config.id,
+                base.label()
+            );
+            anyhow!(message)
+        }
         None => error,
     })?;
     let selected = selected.expect("a shell plan cannot be built without a program");
@@ -144,11 +148,11 @@ pub(super) fn resolve_registered_launch(
         CommandStyle::CmdSlashC => ("cmd", "autorun_disabled"),
         CommandStyle::WslLoginShell => ("wsl", "login"),
     };
-    let wsl_directory = plan
-        .prefix
-        .windows(2)
-        .find(|pair| pair[0] == "--cd")
-        .map(|pair| pair[1].clone());
+    let wsl_directory = plan.wsl_cd.as_ref().map(|dir| dir.path.clone());
+    let wsl_directory_namespace =
+        plan.wsl_cd
+            .as_ref()
+            .map(|dir| if dir.host_path { "native" } else { "wsl" });
     let directory_source = if context.wsl_cwd.is_some() {
         "wsl_request"
     } else if context.cwd.is_some() {
@@ -177,6 +181,7 @@ pub(super) fn resolve_registered_launch(
         },
         directory_source,
         wsl_directory,
+        wsl_directory_namespace,
         distribution,
         distribution_source,
         version: None,
@@ -219,6 +224,8 @@ impl ResolvedLocalLaunch {
             info.shell_style,
             info.profile_mode,
             &info.distribution,
+            &info.wsl_directory,
+            info.wsl_directory_namespace,
             &plan.prefix,
             plan.style.invocation(""),
             plan.forwards_stdin,
@@ -382,4 +389,77 @@ fn bounded_stdout(mut process: Command, timeout: Duration) -> Option<Vec<u8>> {
     output
         .filter(|(_, capture)| !capture.truncated())
         .map(|(_, capture)| capture.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_covers_configuration_and_initialization_changes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let dir = fixture.path().to_str().unwrap().replace('\\', "/");
+        let config = |value: &str, prelude: &str| {
+            EnvironmentRegistry::parse(&format!(
+                "[[environment]]\nid = 'fingerprint'\ncwd = '{dir}'\nprelude = '{prelude}'\n[environment.env]\nA2S_TEST = '{value}'\n"
+            ))
+        };
+        let launch = |registry: &EnvironmentRegistry| {
+            resolve_registered_launch(
+                "local:fingerprint",
+                registry,
+                &LocalLaunchContext::default(),
+                false,
+            )
+            .unwrap()
+        };
+        let registry = config("one", "echo one");
+        let baseline = launch(&registry);
+        let before = baseline.fingerprint().unwrap();
+        assert_eq!(before, launch(&registry).fingerprint().unwrap());
+        assert_ne!(
+            before,
+            launch(&config("two", "echo one")).fingerprint().unwrap()
+        );
+        assert_ne!(
+            before,
+            launch(&config("one", "echo two")).fingerprint().unwrap()
+        );
+
+        let mut updated = launch(&registry);
+        let boot = fixture.path().join("bootstrap.ps1");
+        std::fs::write(&boot, b"setup A").unwrap();
+        updated.initialization_script = Some(boot.clone());
+        let before_setup = updated.fingerprint().unwrap();
+        std::fs::write(&boot, b"setup B").unwrap();
+        assert_ne!(before_setup, updated.fingerprint().unwrap());
+        updated.plan.prefix.push("--different-argument".into());
+        assert_ne!(before, updated.fingerprint().unwrap());
+
+        updated.diagnostic.launcher_directory = std::env::current_dir().unwrap();
+        assert_ne!(
+            updated.fingerprint().unwrap(),
+            baseline.fingerprint().unwrap()
+        );
+        let report = serde_json::to_string(&baseline.diagnostic).unwrap();
+        assert!(!report.contains("A2S_TEST"));
+        assert!(!report.contains("echo one"));
+        assert!(!report.contains("fingerprint\":"));
+    }
+
+    #[test]
+    fn version_probe_timeout_is_bounded() {
+        #[cfg(windows)]
+        let mut process =
+            Command::new(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into()));
+        #[cfg(not(windows))]
+        let mut process = Command::new("/bin/sh");
+        #[cfg(windows)]
+        process.args(["/D", "/C", "ping -n 8 127.0.0.1"]);
+        #[cfg(not(windows))]
+        process.args(["-c", "sleep 8"]);
+        let start = Instant::now();
+        assert!(bounded_stdout(process, Duration::from_millis(100)).is_none());
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
 }

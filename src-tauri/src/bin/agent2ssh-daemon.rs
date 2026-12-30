@@ -45,7 +45,8 @@ use agent2ssh::limits::{
     load_execution_limits, ExecutionClass, ExecutionLimitRejection, ExecutionLimiter,
 };
 use agent2ssh::local_exec::{
-    LocalLaunchContext, LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY,
+    LocalLaunchContext, LocalProgramError, LocalProgramErrorCode,
+    LOCAL_ENVIRONMENT_INFO_CAPABILITY, LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY,
 };
 use agent2ssh::netcatty_import::{import_netcatty_core, ImportOptions, ImportReport};
 use agent2ssh::notify::{
@@ -1887,7 +1888,7 @@ async fn health() -> Json<serde_json::Value> {
                          "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
                          "containers.discover", "containers.capture-target", "integrations.mcp",
                          "integrations.skills", "cli.path",
-                         "approval.mode", "local-environments.list", "local-environments.shells", LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY, "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
+                         "approval.mode", "local-environments.list", "local-environments.shells", LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY, LOCAL_ENVIRONMENT_INFO_CAPABILITY, "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
                          "webhook.test", "webhook.status", "approval.notification_instance", "remote.workflow", "remote.workflow.metrics", "health.collect.bound_routes", "terminal.bound_route", "approval.policy_editor", "remote.workflow.non_file", remote_workflow::APPROVAL_REWRITE_CAPABILITY,
                          "remote.workflow.container_actions", remote_workflow::service_settings::CAPABILITY, remote_workflow::management::CAPABILITY, remote_workflow::service_management::CAPABILITY, "hosts.remove_by_name", remote_workflow::ADVANCED_CAPABILITY, "remote.workflow.managed_transfers", "sftp.exchange.restart", remote_workflow::management::PRIVATE_CAPABILITY, remote_workflow::management::CONNECTION_CONTROL_CAPABILITY, remote_workflow::activity::CAPABILITY, "remote.workflow.session_usage", remote_workflow::service_settings::EXTENDED],
         "instance_id": *APPROVAL_INSTANCE,
@@ -3619,6 +3620,24 @@ struct LocalExecBody {
     container_target: Option<agent2ssh::container_terminal::ContainerOpenRequest>,
 }
 
+fn local_program_error(error: &LocalProgramError) -> (StatusCode, Json<ErrorBody>) {
+    use LocalProgramErrorCode::*;
+    let status = match error.code {
+        LocalProgramMismatch | LocalProgramUnavailable => StatusCode::CONFLICT,
+        LocalProgramInvalidPath | LocalProgramUnsupported => StatusCode::BAD_REQUEST,
+    };
+    let mut body = ErrorBody::coded(error.code.as_str(), error);
+    body.details = serde_json::to_value(error).ok().map(Box::new);
+    (status, Json(body))
+}
+
+fn local_shell_error(error: anyhow::Error) -> (StatusCode, Json<ErrorBody>) {
+    if let Some(program) = error.downcast_ref::<LocalProgramError>() {
+        return local_program_error(program);
+    }
+    exec_err(StatusCode::BAD_REQUEST, error)
+}
+
 fn container_capture_error(
     error: &agent2ssh::container_terminal::ContainerOpenError,
 ) -> (StatusCode, Json<ErrorBody>) {
@@ -3694,6 +3713,14 @@ async fn local_exec(
                 "cwd and wsl_cwd are not supported for container execution",
             ));
         }
+        if launch.has_program_constraint() {
+            return Err(local_program_error(&LocalProgramError {
+                code: LocalProgramErrorCode::LocalProgramUnsupported,
+                program: launch.program,
+                expected_program: launch.expected_program,
+                actual_program: None,
+            }));
+        }
         agent2ssh::container_terminal::validate_capture_host(target, &req.host)
             .map_err(|error| container_capture_error(&error))?;
     }
@@ -3759,7 +3786,7 @@ async fn local_exec(
         {
             return container_capture_error(error);
         }
-        exec_err(StatusCode::BAD_REQUEST, error)
+        local_shell_error(error)
     })
 }
 
@@ -5349,7 +5376,7 @@ async fn resident_session_open(
                 started.elapsed().as_millis(),
                 Some(&message),
             );
-            Err(err(StatusCode::BAD_REQUEST, message))
+            Err(local_shell_error(error))
         }
     }
 }
@@ -10968,12 +10995,44 @@ async fn playbook_delete(
 
 // PA13 · Local execution environments
 
+#[derive(Deserialize)]
+struct LocalEnvironmentQuery {
+    host: Option<String>,
+    #[serde(default)]
+    probe_version: bool,
+    #[serde(flatten)]
+    launch: LocalLaunchContext,
+}
+
 async fn local_environments_list(
     State(_s): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    Query(query): Query<LocalEnvironmentQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
+    if let Some(host) = query.host {
+        let diagnostic = tokio::task::spawn_blocking(move || {
+            agent2ssh::local_exec::inspect_local_environment(
+                &host,
+                &query.launch,
+                query.probe_version,
+            )
+        })
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .map_err(local_shell_error)?;
+        return serde_json::to_value(diagnostic)
+            .map(Json)
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error));
+    }
+    if query.probe_version || query.launch.has_directory() || query.launch.has_program_constraint()
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "environment inspection options require host",
+        ));
+    }
     // Shell inventory can invoke vswhere and wsl --list on Windows.
     let catalog = tokio::task::spawn_blocking(local_environment_catalog)
         .await
