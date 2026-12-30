@@ -25,6 +25,7 @@ use agent2ssh::remote::{
     check_daemon_scope, check_daemon_version, diagnose_daemon, get_daemon, get_daemon_with_scope,
     get_daemons_unified_view, list_daemons_core, tags_for_remote_scope_check,
 };
+use agent2ssh::resident_session::{NAMESPACE_HEADER, REUSE_CAPABILITY};
 use agent2ssh::risk_config::classify_with_user_rules;
 use agent2ssh::ssh_algo::{reset_algo_prefs, save_algo_prefs, AlgoPrefsState, SshAlgoPrefs};
 use agent2ssh::store::{audit_path, compute_metrics_trend, TrendPeriod};
@@ -525,6 +526,11 @@ fn response_error(context: &str, status: reqwest::StatusCode, body: &str) -> Mcp
         if let Ok(failure) = serde_json::from_value::<LocalProgramError>(body["details"].clone()) {
             return local_program_failure(error, &failure);
         }
+        if let Some(code @ ("resident_state_lost" | "resident_reuse_conflict")) =
+            body["code"].as_str()
+        {
+            return error.with_kind(code);
+        }
         if body["code"] == "rate_limited" {
             let hint = match body["details"]["retry_after_secs"].as_u64() {
                 Some(seconds) => format!("Wait {seconds}s for this rate window before retrying."),
@@ -806,8 +812,8 @@ async fn require_daemon_feature_if_reachable(
     require_daemon_features_if_reachable([Some(capability), None]).await
 }
 
-async fn require_daemon_features_if_reachable(
-    required: [Option<&str>; 2],
+async fn require_daemon_features_if_reachable<const N: usize>(
+    required: [Option<&str>; N],
 ) -> std::result::Result<bool, McpError> {
     if required.iter().all(Option::is_none) {
         return Ok(true);
@@ -827,6 +833,17 @@ async fn require_daemon_features_if_reachable(
             }
             Ok(true)
         }
+    }
+}
+
+fn optional_string_field<'a>(
+    args: &'a Value,
+    name: &str,
+) -> std::result::Result<Option<&'a str>, McpError> {
+    match &args[name] {
+        Value::Null => Ok(None),
+        Value::String(value) => Ok(Some(value)),
+        _ => Err(McpError::invalid_args(format!("{name} must be a string"))),
     }
 }
 
@@ -1037,7 +1054,7 @@ async fn exec_here(mut request: ExecRequest) -> std::result::Result<Value, McpEr
 /// runs the gate chain through to an approval prompt, so when it is not
 /// running the honest answer is an error naming that, never a weaker local
 /// path. A `null` body means DELETE; anything else POSTs as JSON.
-async fn daemon_only_request(
+async fn resident_daemon_request(
     path: &str,
     body: &Value,
     context: &str,
@@ -1060,8 +1077,11 @@ async fn daemon_only_request(
     } else {
         client.post(format!("{base_url}{path}")).json(body)
     };
+    static NAMESPACE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let namespace = NAMESPACE.get_or_init(|| format!("mcp:{}", uuid::Uuid::new_v4()));
     let response = request
         .bearer_auth(token)
+        .header(NAMESPACE_HEADER, namespace)
         .send()
         .await
         .map_err(|e| McpError::internal(format!("local daemon {context} failed: {e}")))?;
@@ -3909,7 +3929,19 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .ok_or_else(|| McpError::invalid_args("host required"))?
                 .to_string();
             let launch = local_launch_context(&args)?;
-            let capabilities = launch.required_capabilities(RESIDENT_CWD_CAPABILITY);
+            let reuse_key = optional_string_field(&args, "reuse_key")?;
+            let expected_session_id = optional_string_field(&args, "expected_session_id")?;
+            if let Some(id) = expected_session_id {
+                if reuse_key.is_none() {
+                    return Err(McpError::invalid_args(
+                        "expected_session_id requires reuse_key",
+                    ));
+                }
+                uuid::Uuid::parse_str(id)
+                    .map_err(|_| McpError::invalid_args("expected_session_id must be a UUID"))?;
+            }
+            let [directory, environment] = launch.required_capabilities(RESIDENT_CWD_CAPABILITY);
+            let capabilities = [directory, environment, reuse_key.map(|_| REUSE_CAPABILITY)];
             if !require_daemon_features_if_reachable(capabilities).await? {
                 return Err(
                     McpError::internal("resident session open requires a running daemon")
@@ -3922,12 +3954,14 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 "wsl_cwd": launch.wsl_cwd,
                 "program": launch.program,
                 "expected_program": launch.expected_program,
+                "reuse_key": reuse_key,
+                "expected_session_id": expected_session_id,
                 "force": args["force"].as_bool().unwrap_or(false),
                 "source": mcp_source(),
                 "reason": args["reason"].as_str(),
                 "change_id": args["change_id"].as_str(),
             });
-            daemon_only_request("/resident-sessions", &body, "resident session open").await?
+            resident_daemon_request("/resident-sessions", &body, "resident session open").await?
         }
         McpTool::ResidentSessionExec => {
             let session_id = args["session_id"]
@@ -3947,7 +3981,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 "change_id": args["change_id"].as_str(),
                 "side_effect": args["side_effect"].as_str(),
             });
-            let mut result = daemon_only_request(
+            let mut result = resident_daemon_request(
                 &format!("/resident-sessions/{session_id}/exec"),
                 &body,
                 "resident session exec",
@@ -3961,7 +3995,7 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                 .as_str()
                 .ok_or_else(|| McpError::invalid_args("session_id required"))?
                 .to_string();
-            daemon_only_request(
+            resident_daemon_request(
                 &format!("/resident-sessions/{session_id}"),
                 &serde_json::Value::Null,
                 "resident session close",

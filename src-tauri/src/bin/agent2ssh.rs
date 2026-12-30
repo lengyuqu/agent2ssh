@@ -394,6 +394,9 @@ enum Commands {
     },
     /// Manage resident sessions: long-lived shells for local environments
     Resident {
+        /// Explicit caller namespace used by every CLI process sharing a reuse key
+        #[arg(long, global = true)]
+        client_namespace: Option<String>,
         #[command(subcommand)]
         command: ResidentCommands,
     },
@@ -1641,6 +1644,12 @@ enum ResidentCommands {
         host: String,
         #[command(flatten)]
         launch: LocalShellLaunchArgs,
+        /// Opt in to reuse for this task within --client-namespace
+        #[arg(long, requires = "client_namespace")]
+        reuse_key: Option<String>,
+        /// Require the original session and fail if its state was lost
+        #[arg(long, requires = "reuse_key")]
+        expected_session_id: Option<uuid::Uuid>,
         /// Skip the approval prompt if policy asks for one
         #[arg(long)]
         force: bool,
@@ -2122,7 +2131,10 @@ fn cli_local_launch_context(
     })
 }
 
-async fn require_local_daemon_capabilities(alias: &str, required: [Option<&str>; 2]) -> Result<()> {
+async fn require_local_daemon_capabilities<const N: usize>(
+    alias: &str,
+    required: [Option<&str>; N],
+) -> Result<()> {
     if required.iter().all(Option::is_none) {
         return Ok(());
     }
@@ -2154,6 +2166,12 @@ async fn local_shell_daemon_response(
             return Err(anyhow::Error::new(failure)
                 .context(format!("daemon {route} failed (HTTP {status})")));
         }
+        if let Some(code) = body["code"]
+            .as_str()
+            .filter(|code| code.starts_with("resident_"))
+        {
+            anyhow::bail!("daemon {route} failed (HTTP {status}, {code}): {detail}");
+        }
         anyhow::bail!("daemon {route} failed (HTTP {status}): {detail}");
     }
     Ok(body)
@@ -2168,6 +2186,37 @@ async fn local_shell_daemon_request(
     require_local_daemon_capabilities(alias, required).await?;
     let response = remote_config_response(alias, reqwest::Method::POST, route, Some(body)).await?;
     local_shell_daemon_response(response, route).await
+}
+
+async fn resident_daemon_request(
+    alias: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+    client_namespace: Option<&str>,
+    launch_capabilities: [Option<&str>; 2],
+) -> Result<serde_json::Value> {
+    use agent2ssh::resident_session::{NAMESPACE_HEADER, REUSE_CAPABILITY};
+
+    let [directory, environment] = launch_capabilities;
+    require_local_daemon_capabilities(
+        alias,
+        [
+            directory,
+            environment,
+            client_namespace.map(|_| REUSE_CAPABILITY),
+        ],
+    )
+    .await?;
+    let mut request = remote_config_request(alias, method, path)?;
+    if let Some(namespace) = client_namespace {
+        anyhow::ensure!(!namespace.is_empty(), "--client-namespace cannot be empty");
+        request = request.header(NAMESPACE_HEADER, format!("cli:{namespace}"));
+    }
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    local_shell_daemon_response(request.send().await?, path).await
 }
 
 /// True when the daemon was not reached at all, so nothing was sent.
@@ -5548,10 +5597,15 @@ async fn async_main() -> Result<()> {
                 }
             }
         },
-        Commands::Resident { command } => match command {
+        Commands::Resident {
+            command,
+            client_namespace,
+        } => match command {
             ResidentCommands::Open {
                 host,
                 launch,
+                reuse_key,
+                expected_session_id,
                 force,
                 reason,
                 change_id,
@@ -5560,10 +5614,11 @@ async fn async_main() -> Result<()> {
                 let alias = daemon_alias.as_deref().unwrap_or("localhost");
                 let launch = cli_local_launch_context(alias, launch)?;
                 let capabilities = launch.required_capabilities(RESIDENT_CWD_CAPABILITY);
-                let info = local_shell_daemon_request(
+                let info = resident_daemon_request(
                     alias,
+                    reqwest::Method::POST,
                     "/resident-sessions",
-                    serde_json::json!({
+                    Some(serde_json::json!({
                         "host": host,
                         "cwd": launch.cwd,
                         "wsl_cwd": launch.wsl_cwd,
@@ -5573,7 +5628,10 @@ async fn async_main() -> Result<()> {
                         "reason": reason,
                         "change_id": change_id,
                         "source": "cli",
-                    }),
+                        "reuse_key": reuse_key,
+                        "expected_session_id": expected_session_id,
+                    })),
+                    client_namespace.as_deref(),
                     capabilities,
                 )
                 .await?;
@@ -5581,8 +5639,13 @@ async fn async_main() -> Result<()> {
                     println!("{}", serde_json::to_string_pretty(&info)?);
                 } else {
                     println!(
-                        "Resident session {} open on {} ({})",
+                        "Resident session {} {} on {} ({})",
                         info["id"].as_str().unwrap_or("?"),
+                        if info["reused"] == true {
+                            "reused"
+                        } else {
+                            "open"
+                        },
                         info["host"].as_str().unwrap_or("?"),
                         info["label"].as_str().unwrap_or("?"),
                     );
@@ -5598,7 +5661,7 @@ async fn async_main() -> Result<()> {
                 side_effect,
                 json,
             } => {
-                let result: serde_json::Value = remote_config(
+                let result = resident_daemon_request(
                     daemon_alias.as_deref().unwrap_or("localhost"),
                     reqwest::Method::POST,
                     &format!("/resident-sessions/{session_id}/exec"),
@@ -5611,16 +5674,20 @@ async fn async_main() -> Result<()> {
                         "side_effect": side_effect,
                         "source": "cli",
                     })),
+                    client_namespace.as_deref(),
+                    [None, None],
                 )
                 .await?;
                 print_resident_exec_result(result, json)?;
             }
             ResidentCommands::Close { session_id, json } => {
-                let body: serde_json::Value = remote_config(
+                let body = resident_daemon_request(
                     daemon_alias.as_deref().unwrap_or("localhost"),
                     reqwest::Method::DELETE,
                     &format!("/resident-sessions/{session_id}"),
                     None,
+                    client_namespace.as_deref(),
+                    [None, None],
                 )
                 .await?;
                 if json {
@@ -5630,13 +5697,16 @@ async fn async_main() -> Result<()> {
                 }
             }
             ResidentCommands::List { json } => {
-                let sessions: Vec<serde_json::Value> = remote_config(
+                let body = resident_daemon_request(
                     daemon_alias.as_deref().unwrap_or("localhost"),
                     reqwest::Method::GET,
                     "/resident-sessions",
                     None,
+                    client_namespace.as_deref(),
+                    [None, None],
                 )
                 .await?;
+                let sessions: Vec<serde_json::Value> = serde_json::from_value(body)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&sessions)?);
                     return Ok(());

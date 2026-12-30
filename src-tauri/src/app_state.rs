@@ -68,8 +68,7 @@ pub struct AppState {
     pub sessions: TokioMutex<HashMap<Uuid, Arc<Mutex<crate::session::SessionHandle>>>>,
 
     // resident_session.rs — long-lived local environment shells (`local:<id>`)
-    pub resident_sessions:
-        TokioMutex<HashMap<Uuid, Arc<Mutex<crate::resident_session::ResidentHandle>>>>,
+    pub(crate) resident_sessions: Mutex<crate::resident_session::ResidentRegistry>,
 
     // forward.rs — port forwarding handles
     pub forwards: TokioMutex<HashMap<Uuid, crate::forward::ForwardHandle>>,
@@ -139,7 +138,7 @@ impl AppState {
         let (event_tx, _) = broadcast::channel(1024);
         Self {
             sessions: TokioMutex::new(HashMap::new()),
-            resident_sessions: TokioMutex::new(HashMap::new()),
+            resident_sessions: Mutex::new(crate::resident_session::ResidentRegistry::default()),
             forwards: TokioMutex::new(HashMap::new()),
             connections: TokioMutex::new(Default::default()),
             transfer_cancels: Mutex::new(HashMap::new()),
