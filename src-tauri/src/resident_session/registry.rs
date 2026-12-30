@@ -313,10 +313,11 @@ pub async fn resident_open_for_caller(
                 if touch_if_available(&session, changed)? {
                     return Ok(reused_info(session.info));
                 }
-                let _ = close_entry(session.info.id, CloseReason::Unavailable).await;
+                let cleanup = close_entry(session.info.id, CloseReason::Unavailable).await;
                 if let Some(id) = expected {
                     return Err(ResidentReuseError::StateLost(id).into());
                 }
+                cleanup?;
             }
             OpenAction::Wait(id, waiter) => {
                 await_warmup(waiter).await?;
@@ -460,7 +461,9 @@ pub(super) async fn close_entry(id: Uuid, reason: CloseReason) -> Result<String>
     {
         let mut session = handle.lock().unwrap_or_else(|error| error.into_inner());
         anyhow::ensure!(!session.closed, "unknown resident session: {id}");
-        if matches!(reason, CloseReason::Unavailable) && session.is_available()? {
+        if matches!(reason, CloseReason::Unavailable)
+            && (session.running || session.is_available()?)
+        {
             anyhow::bail!("resident session is active: {id}");
         }
         session.closed = true;

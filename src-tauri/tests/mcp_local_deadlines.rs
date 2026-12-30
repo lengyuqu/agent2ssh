@@ -121,3 +121,82 @@ async fn resident_open_waits_for_shell_warmup_and_approval() {
     )
     .await;
 }
+
+#[cfg(feature = "daemon")]
+#[tokio::test]
+async fn resident_reuse_is_refused_before_opening_on_a_legacy_daemon() {
+    use axum::routing::get;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let dir = tempfile::tempdir().expect("isolated legacy fixture config");
+    std::fs::write(
+        dir.path().join("daemon.token"),
+        "legacy-resident-test-token",
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let dispatches = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/health",
+            get(|| async { Json(json!({"capabilities": ["resident.cwd"]})) }),
+        )
+        .route(
+            "/resident-sessions",
+            post({
+                let dispatches = Arc::clone(&dispatches);
+                move || async move {
+                    dispatches.fetch_add(1, Ordering::Relaxed);
+                    Json(json!({"id": "legacy-created-session"}))
+                }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mcp_reply = {
+        let path = dir.path().to_owned();
+        let addr = addr.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut mcp = common::daemon::McpSession::start_in(&path, &addr);
+            mcp.call(
+                1,
+                "resident_session_open",
+                json!({"host": "local", "reuse_key": "must-not-run"}),
+            );
+            mcp.next_response()
+        })
+        .await
+        .unwrap()
+    };
+    assert_eq!(mcp_reply["result"]["isError"], true, "{mcp_reply}");
+    assert!(
+        mcp_reply.to_string().contains("resident.reuse"),
+        "{mcp_reply}"
+    );
+    let cli = tokio::process::Command::new(env!("CARGO_BIN_EXE_agent2ssh"))
+        .env(agent2ssh::store::CONFIG_DIR_ENV, dir.path())
+        .env("AGENT2SSH_DAEMON_ADDR", addr)
+        .args([
+            "resident",
+            "open",
+            "--host",
+            "local",
+            "--reuse-key",
+            "must-not-run",
+            "--client-namespace",
+            "legacy-check",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!cli.status.success());
+    assert!(
+        String::from_utf8_lossy(&cli.stderr).contains("resident.reuse"),
+        "{cli:?}"
+    );
+    assert_eq!(dispatches.load(Ordering::Relaxed), 0);
+    server.abort();
+}
