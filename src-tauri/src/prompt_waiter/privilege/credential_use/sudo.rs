@@ -1,4 +1,4 @@
-//! Private non-PTY session. Only the askpass phase accepts a credential.
+//! Task-owned non-PTY session. Only sudo list mode can request a credential.
 //! Business output is never parsed for prompts, even if it resembles a frame.
 use super::{
     Context, CredentialUseService, CredentialUseStatus, DeliveryReceipt, HostCredentialBinding,
@@ -6,8 +6,11 @@ use super::{
 };
 use crate::{
     embedded_ssh::connect_embedded_ssh_with_config,
-    execution_control::managed::{ManagedBusinessDispatch, ManagedContext},
-    privilege_contract::PrivilegeErrorCodeV1 as Code,
+    execution_control::managed::{
+        AuthorizedManagedOperation, ManagedBusinessDispatch, ManagedContext,
+    },
+    privilege_contract::{OperationIdentityV1, PrivilegeErrorCodeV1 as Code, PrivilegeMethodV1},
+    risk_extra::{shell_quote, shell_words},
     transport::{Channel, Session},
 };
 use std::{
@@ -17,14 +20,57 @@ use std::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const BRIDGE: &str = include_str!("sudo_bridge.py");
+// The parent shell must remain alive for both sudo invocations: non-PTY
+// timestamps may be scoped to the parent PID. Never exec the second sudo.
+// -l checks the exact argv without executing it. Only its diagnostics reach
+// the control stream. The business command gets /dev/null, never SSH stdin.
+const NATIVE_SUDO: &str = r#"key=$1
+shift
+if [ ! -x /usr/bin/sudo ]; then
+    printf '%s:unsupported\n' "$key"
+    exit 1
+fi
+if ! /usr/bin/sudo -S -p "$key:ask:%p
+" -l -u root -- "$@" 2>&1 >/dev/null; then
+    printf '\n%s:refused\n' "$key"
+    exit 1
+fi
+printf '\n%s:ready\n' "$key"
+IFS= read -r grant || exit 1
+[ "$grant" = "$key:run" ] || exit 1
+/usr/bin/sudo -n -u root -- "$@" </dev/null
+exit "$?"
+"#;
+
+fn native_command(id: Uuid, approved: &str) -> String {
+    let args = shell_words(approved)
+        .iter()
+        .map(|arg| shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "exec /bin/sh -c {} agent2ssh {id} {args}",
+        shell_quote(NATIVE_SUDO)
+    )
+}
+
+fn control(line: &[u8], id: Uuid, account: &str, answered: bool) -> Option<Frame> {
+    let body = line.strip_prefix(format!("{id}:").as_bytes())?;
+    Some(match body {
+        b"ready" => Frame::Ready,
+        b"refused" => Frame::Refused,
+        _ if body.starts_with(b"ask:") && answered => Frame::Refused,
+        _ if body.strip_prefix(b"ask:") == Some(account.as_bytes()) => Frame::Ask,
+        _ => Frame::Unsupported,
+    })
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Frame {
     Ask,
     Ready,
     Refused,
-    Started,
+    Submitted,
     Interrupted,
     Unsupported,
 }
@@ -43,6 +89,9 @@ pub struct SudoChannel {
     phase: Option<Frame>,
     answer: Option<Zeroizing<Vec<u8>>>,
     stderr_first: bool,
+    approved: Option<String>,
+    stderr_prefix: Vec<u8>,
+    saw_stdout: bool,
 }
 
 impl Drop for SudoChannel {
@@ -81,6 +130,9 @@ impl SudoChannel {
             phase: None,
             answer: None,
             stderr_first: false,
+            approved: None,
+            stderr_prefix: Vec::new(),
+            saw_stdout: false,
         })
     }
 
@@ -109,17 +161,23 @@ impl SudoChannel {
         self.channel.is_some()
     }
 
-    pub async fn begin(&mut self) -> Frame {
-        if self.phase.is_some() {
+    pub async fn begin(&mut self, approval: &AuthorizedManagedOperation) -> Frame {
+        let plan = &approval.audit().plan;
+        if self.approved.is_some()
+            || self.host.host() != plan.host
+            || self.account() != plan.login_account
+            || !matches!(
+                plan.identity,
+                OperationIdentityV1::Privileged {
+                    method: PrivilegeMethodV1::Sudo,
+                    ..
+                }
+            )
+        {
             return Frame::Unsupported;
         }
-        let quote = |s: &str| format!("'{}'", s.replace('\'', "'\"'\"'"));
-        let command = format!(
-            "exec /usr/bin/python3 -IS -c {} {} {}",
-            quote(BRIDGE),
-            self.id,
-            quote(self.account())
-        );
+        self.approved = Some(plan.command.clone());
+        let command = native_command(self.id, &plan.command);
         if !self.send(Some(command), Zeroizing::default()).await {
             return Frame::Interrupted;
         }
@@ -174,6 +232,7 @@ impl SudoChannel {
     pub async fn dispatch(&mut self, dispatch: ManagedBusinessDispatch) -> Frame {
         let plan = dispatch.plan();
         if self.phase != Some(Frame::Ready)
+            || self.approved.as_ref() != Some(&plan.command)
             || self.host.host() != plan.host
             || self.account() != plan.login_account
             || dispatch.route_revision() != self.host.revision()
@@ -181,21 +240,20 @@ impl SudoChannel {
         {
             return Frame::Refused;
         }
-        self.phase = None;
-        if !self
-            .send(
-                None,
-                Zeroizing::new(format!("{}\n", plan.command).into_bytes()),
-            )
-            .await
-        {
+        self.phase = Some(Frame::Submitted);
+        let grant = Zeroizing::new(format!("{}:run\n", self.id).into_bytes());
+        if !self.send(None, grant).await {
             return Frame::Interrupted;
         }
-        self.frame().await
+        Frame::Submitted
     }
 
+    // The prompt may be split across arbitrary SSH packets. Consume only
+    // complete, task-specific lines and discard all pre-execution messages.
     async fn frame(&mut self) -> Frame {
+        let answered = self.phase == Some(Frame::Ask);
         let mut line = Vec::new();
+        let mut remaining = 16384;
         let Some(channel) = self.channel.as_mut() else {
             return Frame::Interrupted;
         };
@@ -203,24 +261,29 @@ impl SudoChannel {
             let mut byte = [0; 1];
             match channel.read(&mut byte) {
                 Ok(0) => return Frame::Interrupted,
-                Ok(_) if byte[0] == b'\n' => break,
-                Ok(_) if line.len() < 64 => line.push(byte[0]),
+                Ok(_) => {
+                    remaining -= 1;
+                    if remaining == 0 {
+                        return Frame::Unsupported;
+                    }
+                    if byte[0] != b'\n' {
+                        line.push(byte[0]);
+                        continue;
+                    }
+                    if let Some(event) =
+                        control(&line, self.id, self.host.login_account(), answered)
+                    {
+                        self.phase = Some(event.clone());
+                        return event;
+                    }
+                    line.clear();
+                }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-                _ => return Frame::Unsupported,
+                _ => return Frame::Interrupted,
             }
         }
-        let prefix = format!("{}:", self.id);
-        let event = match line.strip_prefix(prefix.as_bytes()) {
-            Some(b"ask") => Frame::Ask,
-            Some(b"ready") => Frame::Ready,
-            Some(b"refused") => Frame::Refused,
-            Some(b"started") => Frame::Started,
-            _ => Frame::Unsupported,
-        };
-        self.phase = Some(event.clone());
-        event
     }
 
     pub async fn output(&mut self) -> Output {
@@ -241,6 +304,12 @@ impl SudoChannel {
                     Err(_) => return Output::Lost,
                     Ok(n) => {
                         block.truncate(n);
+                        if stderr {
+                            let n = (5 - self.stderr_prefix.len()).min(block.len());
+                            self.stderr_prefix.extend_from_slice(&block[..n]);
+                        } else {
+                            self.saw_stdout = true;
+                        }
                         self.stderr_first = !stderr;
                         return if stderr {
                             Output::Stderr(block)
@@ -252,6 +321,12 @@ impl SudoChannel {
             }
             if channel.eof() {
                 if let Ok(status) = channel.exit_status() {
+                    // A changed policy, an expired timestamp and a program
+                    // printing sudo diagnostics may look the same. Never
+                    // claim a confirmed business start or replay on ambiguity.
+                    if status == 1 && !self.saw_stdout && self.stderr_prefix == b"sudo:" {
+                        return Output::Lost;
+                    }
                     return Output::Exit(status);
                 }
                 if channel.is_closed() {
@@ -265,4 +340,104 @@ impl SudoChannel {
 
 fn valid_password(value: &str) -> bool {
     !value.is_empty() && value.len() < 1024 && !value.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_bound_account_can_request_one_answer() {
+        let id = Uuid::new_v4();
+        let ask = format!("{id}:ask:alice");
+        assert_eq!(
+            control(ask.as_bytes(), id, "alice", false),
+            Some(Frame::Ask)
+        );
+        assert_eq!(
+            control(ask.as_bytes(), id, "alice", true),
+            Some(Frame::Refused)
+        );
+        assert_eq!(
+            control(ask.as_bytes(), id, "bob", false),
+            Some(Frame::Unsupported)
+        );
+        assert_eq!(
+            control(ask.as_bytes(), Uuid::new_v4(), "alice", false),
+            None
+        );
+        assert_eq!(control(b"Password:", id, "alice", false), None);
+        assert!(!valid_password("two\nlines"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_and_run_use_identical_literal_arguments_and_isolated_stdin() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+        let dir = tempfile::tempdir().unwrap();
+        let stub = dir.path().join("fixture");
+        std::fs::write(
+            &stub,
+            r#"#!/bin/sh
+case "$1" in
+  -S)
+    test "$2" = -p && test "$4" = -l || exit 70
+    shift 4
+    printf '%s\n' "$@" > checked
+    test "$MODE" != deny || exit 1
+    if test "$MODE" = ask; then
+      IFS= read -r value && test "$value" = synthetic || exit 71
+    fi
+    ;;
+  -n)
+    shift
+    printf '%s\n' "$@" > executed
+    if IFS= read -r value; then exit 72; fi
+    printf 'Password: '
+    exit 9
+    ;;
+  *) exit 73 ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let id = Uuid::new_v4();
+        let command = native_command(id, r#"printf '%s' "a b" '' '$(false)'"#);
+        assert!(!command.contains("python"));
+        let script = command.replace("/usr/bin/sudo", "./fixture");
+        for (mode, input, executed) in [
+            ("deny", format!("{id}:run\n"), false),
+            ("ask", "synthetic\nwrong-grant\n".to_string(), false),
+            ("ask", format!("synthetic\n{id}:run\nunused\n"), true),
+            ("cached", format!("{id}:run\nunused\n"), true),
+        ] {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env("MODE", mode)
+                .current_dir(dir.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            let checked = std::fs::read_to_string(dir.path().join("checked")).unwrap();
+            assert_eq!(checked, "-u\nroot\n--\nprintf\n%s\na b\n\n$(false)\n");
+            let path = dir.path().join("executed");
+            assert_eq!(path.exists(), executed);
+            if executed {
+                assert_eq!(out.status.code(), Some(9));
+                assert!(out.stdout.ends_with(b"Password: "));
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), checked);
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+    }
 }

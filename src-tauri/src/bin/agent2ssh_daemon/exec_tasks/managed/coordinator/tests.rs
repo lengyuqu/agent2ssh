@@ -295,7 +295,7 @@ impl Session for FakeSession {
         self.fixtures.scenario.mode
     }
 
-    async fn begin_verification(&mut self) -> Verification {
+    async fn begin_verification(&mut self, _: &AuthorizedManagedOperation) -> Verification {
         self.fixtures
             .seen
             .lock()
@@ -367,6 +367,7 @@ impl Session for FakeSession {
                 self.fixtures.seen.lock().unwrap().starts += 1;
                 Dispatch::Started
             }
+            Some(Dispatch::Submitted) => Dispatch::Submitted,
             Some(Dispatch::Refused) => Dispatch::Refused,
             Some(Dispatch::Unknown) => Dispatch::Unknown,
             None => pending().await,

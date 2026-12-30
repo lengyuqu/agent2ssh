@@ -240,8 +240,11 @@ impl Session for SudoChannel {
     fn output_mode(&self) -> OutputModeV1 {
         OutputModeV1::Separate
     }
-    async fn begin_verification(&mut self) -> Verification {
-        match self.begin().await {
+    async fn begin_verification(
+        &mut self,
+        approval: &agent2ssh::execution_control::managed::AuthorizedManagedOperation,
+    ) -> Verification {
+        match self.begin(approval).await {
             Frame::Ask => Verification::Challenge(Challenge {
                 account: self.account().into(),
                 kind: ChallengeKindV1::AccountPassword,
@@ -265,7 +268,7 @@ impl Session for SudoChannel {
     }
     async fn dispatch(&mut self, plan: ManagedBusinessDispatch) -> Dispatch {
         match SudoChannel::dispatch(self, plan).await {
-            Frame::Started => Dispatch::Started,
+            Frame::Submitted => Dispatch::Submitted,
             Frame::Refused => Dispatch::Refused,
             _ => Dispatch::Unknown,
         }

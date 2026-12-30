@@ -1,6 +1,6 @@
 //! Coordinates one admitted operation through a task-owned authentication and
 //! business channel. Standard SSH exec/PTY traffic cannot implement this
-//! boundary. The loopback sudo driver uses an isolated askpass bridge.
+//! boundary. The sudo driver uses a non-executing policy check before dispatch.
 
 use super::{start, AppState, AuthContext, Code, HttpError, ManagedTask, Submission, WorkResult};
 use agent2ssh::{
@@ -111,15 +111,18 @@ impl ReviewRevocation {
 }
 
 /// Only a trusted adapter with an isolated verifier, explicit account and
-/// a pre-business dispatch boundary can implement this interface. It must
-/// hold no business input or command until dispatch, and must keep all
-/// authentication data off the business event stream.
+/// a pre-business dispatch boundary can implement this interface. A policy
+/// check may inspect the approved argv, but only dispatch may release it for
+/// execution. Authentication data must stay off the business event stream.
 pub(crate) trait Session: Send {
     fn channel_id(&self) -> Uuid;
 
     fn output_mode(&self) -> OutputModeV1;
 
-    fn begin_verification(&mut self) -> impl Future<Output = Verification> + Send;
+    fn begin_verification(
+        &mut self,
+        approval: &AuthorizedManagedOperation,
+    ) -> impl Future<Output = Verification> + Send;
 
     /// For the bound verifier only. Neither a terminal nor the business stream
     /// can be used as the receiver. Acknowledging the value is not acceptance.
@@ -199,6 +202,9 @@ enum ManualInput {
 
 pub(crate) enum Dispatch {
     Started,
+    /// Native sudo has no start acknowledgement. Count time from submission
+    /// but report an unknown start until we have business evidence.
+    Submitted,
     Refused,
     Unknown,
 }
@@ -373,7 +379,7 @@ async fn coordinate<D: Driver>(
     operation.recheck(&current).await.map_err(failure)?;
     task.begin_ssh_dispatch(Some(mode))?;
 
-    let verification = session.begin_verification().await;
+    let verification = session.begin_verification(&operation).await;
     if session.channel_id() != channel_id {
         return Err(Code::PlanChanged.into());
     }
@@ -402,6 +408,7 @@ async fn coordinate<D: Driver>(
     task.begin_business_dispatch(mode)?;
     match session.dispatch(dispatch).await {
         Dispatch::Started => task.business_started()?,
+        Dispatch::Submitted => task.business_submitted()?,
         Dispatch::Refused => return Err(WorkResult::DispatchRefused),
         Dispatch::Unknown => return Err(WorkResult::Disconnected),
     }

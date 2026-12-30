@@ -103,6 +103,10 @@ def check(helpers, address, port, known_hosts, accounts, root):
             allowed = execute("allowed", "id -u", "sudo-allowed")
             assert allowed["command_started"] == "yes" and allowed["result"]["exit_code"] == 0
             assert allowed["result"]["stdout"].strip() == "0"
+            # Verify sudoers saw the approved business argv, not a launcher.
+            direct = execute("allowed", "printenv SUDO_COMMAND", "sudo-argv")
+            argv = direct["result"]["stdout"].strip().split()
+            assert len(argv) == 2 and Path(argv[0]).name == "printenv" and argv[1] == "SUDO_COMMAND"
             denied = execute("denied", "id -u", "sudo-denied")
             assert denied["command_started"] == "no" and denied["error"]["code"] == "authentication_failed"
             assert not denied.get("result") and not denied["outcome_unknown"]
@@ -120,7 +124,7 @@ def check(helpers, address, port, known_hosts, accounts, root):
                 refused = mcp(tool, "denied")
                 assert refused["command_started"] == "no" and not refused.get("result")
                 assert refused["error"]["code"] == "authentication_failed"
-            assert len(read("/tasks")["tasks"]) == 9
+            assert len(read("/tasks")["tasks"]) == 10
             audit = (root / "audit.jsonl").read_text()
             for row in read("/tasks")["tasks"]:
                 assert audit.count("credential use login_password task " + row["task_id"]) == 1
@@ -131,7 +135,7 @@ def check(helpers, address, port, known_hosts, accounts, root):
     for path in root.rglob("*"):
         if path.is_file():
             inspect(path.read_bytes())
-    print("PASS CLI and MCP sudo allow/deny, duplicate receipts, prompt-like output, stdin EOF, nonzero exit and credential checks")
+    print("PASS CLI and MCP sudo allow/deny, native argv, duplicate receipts, prompt-like output, stdin EOF, nonzero exit and credential checks")
 
 
 def main():

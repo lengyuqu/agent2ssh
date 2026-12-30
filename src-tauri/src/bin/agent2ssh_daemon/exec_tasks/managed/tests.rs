@@ -982,3 +982,36 @@ async fn launch_read_and_audit_use_real_daemon_components_with_mock_worker() {
     assert_eq!(metadata["authentication"], "accepted");
     assert!(metadata["wait_ms"].is_number());
 }
+
+#[tokio::test]
+async fn native_submission_requires_start_evidence_and_cannot_restart_the_timer() {
+    for stdout in [false, true] {
+        let task = new_task(&Registry::new());
+        run(task.clone(), ShutdownToken::new(), |worker| async move {
+            release_business(&worker);
+            assert_eq!(
+                worker.output(false, b"before release"),
+                Err(Code::PlanChanged)
+            );
+            worker.business_submitted().unwrap();
+            assert_eq!(worker.business_submitted(), Err(Code::PlanChanged));
+            worker.output(true, b"sudo: diagnostic").unwrap();
+            assert_eq!(view(&worker).command_started, CommandStartedV1::Unknown);
+            if stdout {
+                worker.output(false, b"0\n").unwrap();
+            }
+            WorkResult::Disconnected
+        })
+        .await;
+        let status = view(&task);
+        assert!(status.outcome_unknown);
+        assert_eq!(
+            status.command_started,
+            if stdout {
+                CommandStartedV1::Yes
+            } else {
+                CommandStartedV1::Unknown
+            }
+        );
+    }
+}

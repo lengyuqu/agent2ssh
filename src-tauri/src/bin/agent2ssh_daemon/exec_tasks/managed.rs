@@ -200,6 +200,7 @@ pub(super) struct ManagedState {
     output_mode: Option<OutputModeV1>,
     command_started: CommandStartedV1,
     business_attempt_at: Option<Instant>,
+    awaiting_start_evidence: bool,
     business_started_at: Option<Instant>,
     termination: Option<Code>,
     outcome_unknown: bool,
@@ -299,6 +300,7 @@ impl ManagedState {
                 output_mode: None,
                 command_started: CommandStartedV1::No,
                 business_attempt_at: None,
+                awaiting_start_evidence: false,
                 business_started_at: None,
                 termination: None,
                 outcome_unknown: false,
@@ -624,28 +626,47 @@ impl ManagedTask {
         })
     }
 
-    /// Only positive transport evidence establishes business start. The time
-    /// spent in approval, setup and user input is excluded from this deadline.
-    pub(crate) fn business_started(&self) -> Result<(), Code> {
+    /// Some transports confirm entry into the business process, while
+    /// native sudo only confirms submission. Both start the execution timer.
+    fn record_dispatch(&self, confirmed: bool) -> Result<(), Code> {
         self.update(|_, managed| {
             if managed.phase != Some(Phase::Executing)
                 || managed.command_started != CommandStartedV1::Unknown
+                || managed.awaiting_start_evidence
             {
                 return Err(Code::PlanChanged);
             }
             let deadline = deadline_after(managed.business_timeout)?;
-            managed.command_started = CommandStartedV1::Yes;
-            managed.business_started_at = Some(Instant::now());
+            if confirmed {
+                managed.command_started = CommandStartedV1::Yes;
+                managed.business_started_at = Some(Instant::now());
+            } else {
+                managed.awaiting_start_evidence = true;
+            }
             managed.deadline = Some((deadline, Code::ExecTimeout));
             Ok(())
         })
     }
 
+    pub(crate) fn business_started(&self) -> Result<(), Code> {
+        self.record_dispatch(true)
+    }
+
+    pub(crate) fn business_submitted(&self) -> Result<(), Code> {
+        self.record_dispatch(false)
+    }
+
     /// Only feed bytes the worker can attribute to the business stream.
     pub(crate) fn output(&self, stderr: bool, bytes: &[u8]) -> Result<(), Code> {
         self.update(|state, managed| {
-            if managed.command_started != CommandStartedV1::Yes {
+            if managed.command_started != CommandStartedV1::Yes && !managed.awaiting_start_evidence
+            {
                 return Err(Code::PlanChanged);
+            }
+            if !stderr && !bytes.is_empty() && managed.awaiting_start_evidence {
+                managed.awaiting_start_evidence = false;
+                managed.command_started = CommandStartedV1::Yes;
+                managed.business_started_at = managed.business_attempt_at;
             }
             if stderr && managed.output_mode == Some(OutputModeV1::Separate) {
                 state.stderr.push(bytes);

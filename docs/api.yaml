@@ -1937,7 +1937,7 @@ x-agent2ssh-privilege-v1:
     The health field privilege_methods lists supported methods
     independently of protocol capability. An absent or empty list enables no
     methods. The loopback listener advertises sudo with separate output via a
-    task-owned Linux askpass channel. Other listeners publish an empty list.
+    task-owned non-PTY SSH channel. Other listeners publish an empty list.
     The daemon must still establish support for the resolved host and its actual
     setup. Denials report unsupported_operation before business dispatch.
   request: >-
@@ -5441,7 +5441,10 @@ paths:
       description: >-
         Requires exec.privilege.v1 and support for the chosen method on the
         authenticated transport. Loopback supports sudo with separate output. The remote
-        Linux account must be allowed to run the one-shot Python 3 launcher via sudo.
+        Linux host needs /bin/sh and /usr/bin/sudo. List mode checks the approved
+        argv and may prompt once for the login password. After revalidation the
+        same parent runs sudo -n with that argv and stdin from /dev/null.
+        Password-required execution needs a reusable sudo timestamp.
       requestBody:
         required: true
         content:

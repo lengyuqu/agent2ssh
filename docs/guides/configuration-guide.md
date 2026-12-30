@@ -203,11 +203,15 @@ daemon 重启也会清空。现有会话继续运行，`secrets.enc` 保存的�
 
 凭据管理与执行能力分开声明。本机回环 daemon 的 `privilege_methods` 为 `["sudo"]`。只有显式托管请求可复用登录密码。普通 exec、交互终端和 su 不自动填密。非回环监听不提供此能力。
 
-托管 sudo 适用于受信任的 Linux 主机。需要 `/usr/bin/python3`、`/usr/bin/sudo`、可执行临时文件的 `/tmp` 和可读取子进程身份的 `/proc`。sudoers 实际授权的是一次性 Python 启动器。仅允许直接执行特定命令的账号可能会被拒绝，保留服务器现有权限即可。启动器按参数列表执行获批的单条命令，业务 stdin 为空，stdout 和 stderr 分开返回。无需安装常驻服务。
+远端 Linux 主机需要 `/bin/sh` 与 `/usr/bin/sudo`，无需 Python、临时脚本或常驻服务。sudoers 检查实际业务程序和参数。Agent2SSH 只接受一条受支持的命令，stdout 和 stderr 独立返回，业务 stdin 连接到 `/dev/null`。
 
-`ask` 和 `auto` 在 macOS 弹出单次系统确认框，其他平台没有此确认入口时拒绝执行。`full` 沿用既有授权检查。远端 [sudo 调用 askpass](https://manpages.debian.org/trixie/sudo/sudo.8.en.html) 并确认验证对象为登录账号时才取用一次已保存的登录密码。缺少凭据、验证失败或额外挑战时停止，不会自动重试或切换为 su。
+1. 本机先按原规则检查门禁、限额、作用域、命令风险和审批。`ask` 和 `auto` 在 macOS 弹出单次系统确认框，其他平台没有此确认入口时拒绝执行。`full` 只跳过人工审批。
+2. 通过审批后，在独占的非 PTY 通道用 [sudo 的列表模式](https://manpages.debian.org/trixie/sudo/sudo.8.en.html) 检查已批准的程序与参数，`-l` 不执行业务命令。只有 `-S -p` 的本次提示与登录账号匹配，才从本机凭据库取用一次密码。缺少凭据、账号不匹配或追加挑战时停止。
+3. daemon 再次确认计划和主机绑定。只有确认成功后才允许同一个普通用户 shell 执行 `sudo -n`，沿用相同的程序和参数，不再读取密码。禁止重放业务命令或自动切换为 su。
 
-开发时可用 `python3 scripts/smoke-managed-sudo.py src-tauri/target/debug <已信任主机地址>` 复测。先构建启用 daemon 功能的三个工具。脚本交互读取两组专用测试账号，分别要求有密码 sudo 权限和无 sudo 权限。在临时配置内启动独立 daemon，验证 CLI、MCP 的授权结果、重复请求、业务输入输出和凭据使用次数。
+**适用范围**　列表模式的密码规则和执行时的密码规则可以不同。需要同一父进程内可复用的 [sudoers 认证时间戳](https://manpages.debian.org/trixie/sudo/sudoers.5.en.html)，或命令本身免密。要求 TTY、禁用时间戳、混用免密和需密码规则等环境可能无法自动提权。遇到 `remote_outcome_unknown` 时仅查询原任务，不能据此重试。静默程序返回前，`command_started` 可能为 `unknown`。
+
+开发时可在本机用 `python3 scripts/smoke-managed-sudo.py src-tauri/target/debug <已信任主机地址>` 复测。先构建启用 daemon 功能的三个工具。脚本交互读取两组专用测试账号，分别要求有密码 sudo 权限和无 sudo 权限。在临时配置内启动独立 daemon，验证 CLI、MCP 的授权结果、重复请求、业务输入输出和凭据使用次数。
 
 ### 注意事项
 
