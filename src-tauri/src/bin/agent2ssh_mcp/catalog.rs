@@ -2,7 +2,7 @@
 //!
 //! Every tool in a `tools/list` answer is paid for in the model's context on
 //! every turn of every session, whether or not it is ever called. The registry
-//! holds 96 tools and an agent that runs
+//! holds 97 tools and an agent that runs
 //! commands and moves files uses a couple of dozen of them. The rest (redaction
 //! and highlight rules, SSH algorithm preferences, team-config sync, webhook
 //! setup, metrics) are configuration a person does in the desktop app.
@@ -63,7 +63,9 @@ impl Group {
         match self {
             Group::Core => "running commands, files, sessions, connections",
             Group::Ops => "port forwards, playbooks, snippets, recursive delete, preview/compare",
-            Group::Admin => "hosts, daemons, approvals, webhooks, team config sync",
+            Group::Admin => {
+                "hosts, daemons, local environments, approvals, webhooks, team config sync"
+            }
             Group::Rules => "redaction and highlight rules, SSH algorithm preferences",
             Group::Diagnostics => "doctor, metrics, health snapshots, audit export",
         }
@@ -152,6 +154,7 @@ const CATALOG: &[(&str, Group, u8)] = &[
     ("ssh_snippet_delete", Ops, IDEM | LOCAL),
     ("containers_start_service", Ops, ADD | IDEM | LOCAL),
     // ── Admin ───────────────────────────────────────────────────────────────
+    ("local_environment_inspect", Admin, RO | LOCAL),
     ("ssh_list_daemons", Admin, RO | LOCAL),
     ("ssh_import_config", Admin, ADD | LOCAL),
     ("ssh_remove_host", Admin, IDEM | LOCAL),
@@ -485,7 +488,7 @@ mod tests {
             .any(|tool| tool["name"] == "ssh_forward_list"));
         assert_eq!(
             listed_tools(definitions, &Profile::parse(Some("all"))).len(),
-            96
+            97
         );
     }
 

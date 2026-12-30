@@ -17,7 +17,8 @@ use agent2ssh::execution_control::{
     command_authorization_target, CommandAuthorizationError,
 };
 use agent2ssh::local_exec::{
-    LocalLaunchContext, LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY,
+    LocalLaunchContext, LocalProgramError, LOCAL_ENVIRONMENT_INFO_CAPABILITY,
+    LOCAL_EXEC_CWD_CAPABILITY, RESIDENT_CWD_CAPABILITY,
 };
 use agent2ssh::remote::{
     check_daemon_scope, check_daemon_version, diagnose_daemon, get_daemon, get_daemon_with_scope,
@@ -1333,6 +1334,35 @@ enum LocalEnvironmentsCommands {
         #[arg(long, required = true)]
         json: bool,
     },
+    /// Inspect an execution target on the daemon without running a command
+    Inspect {
+        #[arg(short = 'H', long)]
+        host: String,
+        #[command(flatten)]
+        launch: LocalShellLaunchArgs,
+        /// Probe only the selected executable, with a three-second deadline
+        #[arg(long)]
+        probe_version: bool,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Args)]
+struct LocalShellLaunchArgs {
+    /// Startup directory. Relative paths are expanded only for the local daemon.
+    #[arg(long, conflicts_with = "wsl_cwd")]
+    cwd: Option<String>,
+    /// Absolute startup directory inside the selected WSL distribution
+    #[arg(long)]
+    wsl_cwd: Option<String>,
+    /// Absolute path of an installed executable candidate for this shell
+    #[arg(long)]
+    program: Option<String>,
+    /// Require the selected executable to match this absolute path
+    #[arg(long)]
+    expected_program: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -1577,12 +1607,8 @@ enum LocalCommands {
         /// `local:<runtime>:<container-id>` (`local:docker:abc123`)
         #[arg(short = 'H', long)]
         host: String,
-        /// Startup directory. Relative paths are expanded only for the local daemon.
-        #[arg(long, conflicts_with = "wsl_cwd")]
-        cwd: Option<String>,
-        /// Absolute startup directory inside the selected WSL distribution
-        #[arg(long)]
-        wsl_cwd: Option<String>,
+        #[command(flatten)]
+        launch: LocalShellLaunchArgs,
         /// The command line to run
         command: String,
         /// Per-command timeout in seconds (default 60)
@@ -1613,12 +1639,8 @@ enum ResidentCommands {
         /// The `local:<id>` environment to live in
         #[arg(short = 'H', long)]
         host: String,
-        /// Startup directory. Relative paths are expanded only for the local daemon.
-        #[arg(long, conflicts_with = "wsl_cwd")]
-        cwd: Option<String>,
-        /// Absolute startup directory inside the selected WSL distribution
-        #[arg(long)]
-        wsl_cwd: Option<String>,
+        #[command(flatten)]
+        launch: LocalShellLaunchArgs,
         /// Skip the approval prompt if policy asks for one
         #[arg(long)]
         force: bool,
@@ -2047,16 +2069,25 @@ async fn remote_config_response(
     path: &str,
     body: Option<serde_json::Value>,
 ) -> Result<reqwest::Response> {
+    let mut request = remote_config_request(alias, method, path)?;
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    Ok(request.send().await?)
+}
+
+fn remote_config_request(
+    alias: &str,
+    method: reqwest::Method,
+    path: &str,
+) -> Result<reqwest::RequestBuilder> {
     let (url, token) = get_daemon(alias)?;
     let mut request =
         reqwest::Client::new().request(method, format!("{}{path}", url.trim_end_matches('/')));
     if let Some(token) = token {
         request = request.bearer_auth(token);
     }
-    if let Some(body) = body {
-        request = request.json(&body);
-    }
-    Ok(request.send().await?)
+    Ok(request)
 }
 
 fn cli_local_daemon(alias: &str) -> bool {
@@ -2066,10 +2097,9 @@ fn cli_local_daemon(alias: &str) -> bool {
 
 fn cli_local_launch_context(
     alias: &str,
-    cwd: Option<String>,
-    wsl_cwd: Option<String>,
+    launch: LocalShellLaunchArgs,
 ) -> Result<LocalLaunchContext> {
-    let cwd = match cwd {
+    let cwd = match launch.cwd {
         Some(path)
             if cli_local_daemon(alias)
                 && !path.is_empty()
@@ -2084,18 +2114,21 @@ fn cli_local_launch_context(
         }
         cwd => cwd,
     };
-    Ok(LocalLaunchContext { cwd, wsl_cwd })
+    Ok(LocalLaunchContext {
+        cwd,
+        wsl_cwd: launch.wsl_cwd,
+        program: launch.program,
+        expected_program: launch.expected_program,
+    })
 }
 
-async fn local_shell_daemon_request(
-    alias: &str,
-    route: &str,
-    body: serde_json::Value,
-    required_capability: Option<&str>,
-) -> Result<serde_json::Value> {
-    if let Some(capability) = required_capability {
-        let health: serde_json::Value =
-            remote_config(alias, reqwest::Method::GET, "/health", None).await?;
+async fn require_local_daemon_capabilities(alias: &str, required: [Option<&str>; 2]) -> Result<()> {
+    if required.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let health: serde_json::Value =
+        remote_config(alias, reqwest::Method::GET, "/health", None).await?;
+    for capability in required.into_iter().flatten() {
         if !health["capabilities"]
             .as_array()
             .is_some_and(|caps| caps.iter().any(|cap| cap == capability))
@@ -2103,7 +2136,13 @@ async fn local_shell_daemon_request(
             anyhow::bail!("daemon lacks {capability}; update it before sending this operation");
         }
     }
-    let response = remote_config_response(alias, reqwest::Method::POST, route, Some(body)).await?;
+    Ok(())
+}
+
+async fn local_shell_daemon_response(
+    response: reqwest::Response,
+    route: &str,
+) -> Result<serde_json::Value> {
     let status = response.status();
     let body = response
         .json::<serde_json::Value>()
@@ -2111,9 +2150,24 @@ async fn local_shell_daemon_request(
         .with_context(|| format!("failed to decode {route} response (HTTP {status})"))?;
     if !status.is_success() {
         let detail = body["error"].as_str().unwrap_or("request failed");
+        if let Ok(failure) = serde_json::from_value::<LocalProgramError>(body["details"].clone()) {
+            return Err(anyhow::Error::new(failure)
+                .context(format!("daemon {route} failed (HTTP {status})")));
+        }
         anyhow::bail!("daemon {route} failed (HTTP {status}): {detail}");
     }
     Ok(body)
+}
+
+async fn local_shell_daemon_request(
+    alias: &str,
+    route: &str,
+    body: serde_json::Value,
+    required: [Option<&str>; 2],
+) -> Result<serde_json::Value> {
+    require_local_daemon_capabilities(alias, required).await?;
+    let response = remote_config_response(alias, reqwest::Method::POST, route, Some(body)).await?;
+    local_shell_daemon_response(response, route).await
 }
 
 /// True when the daemon was not reached at all, so nothing was sent.
@@ -2356,7 +2410,10 @@ fn cli_host_suggestions(
 fn failure_json(error: &anyhow::Error) -> String {
     let message = format!("{error:#}");
     let mut detail = serde_json::json!({"code":agent2ssh::error_codes::code_for_message(&message),"message":message});
-    if let Some(failure) = error.downcast_ref::<agent2ssh::ExecFailure>() {
+    if let Some(failure) = error.downcast_ref::<LocalProgramError>() {
+        detail["code"] = serde_json::json!(failure.code.as_str());
+        detail["details"] = serde_json::to_value(failure).unwrap_or_default();
+    } else if let Some(failure) = error.downcast_ref::<agent2ssh::ExecFailure>() {
         detail["code"] = serde_json::json!(failure.code());
         detail["details"] = serde_json::to_value(failure).unwrap_or_default();
     } else if let Some(failure) = error.downcast_ref::<agent2ssh::SftpOperationError>() {
@@ -2502,6 +2559,86 @@ async fn async_main() -> Result<()> {
             }),
         };
         println!("{}", receipt);
+        return Ok(());
+    }
+
+    if let Commands::LocalEnvironments {
+        command:
+            LocalEnvironmentsCommands::Inspect {
+                host,
+                launch,
+                probe_version,
+                json,
+            },
+    } = cli.command
+    {
+        let alias = cli.daemon.as_deref().unwrap_or("localhost");
+        let launch = cli_local_launch_context(alias, launch)?;
+        require_local_daemon_capabilities(alias, [Some(LOCAL_ENVIRONMENT_INFO_CAPABILITY), None])
+            .await?;
+        let route = "/local-environments";
+        let response = remote_config_request(alias, reqwest::Method::GET, route)?
+            .query(&[
+                ("host", host.as_str()),
+                (
+                    "probe_version",
+                    if probe_version { "true" } else { "false" },
+                ),
+            ])
+            .query(&launch)
+            .send()
+            .await?;
+        let info = local_shell_daemon_response(response, route).await?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&info)?);
+        } else {
+            println!(
+                "{} ({}, {})",
+                host,
+                info["shell_style"].as_str().unwrap_or("?"),
+                info["config_source"].as_str().unwrap_or("?")
+            );
+            println!(
+                "  Program  {} ({})",
+                info["program"].as_str().unwrap_or("?"),
+                info["program_source"].as_str().unwrap_or("?")
+            );
+            println!(
+                "  Profile  {}",
+                info["profile_mode"].as_str().unwrap_or("?")
+            );
+            println!(
+                "  Launcher directory  {} ({})",
+                info["launcher_directory"].as_str().unwrap_or("?"),
+                info["directory_source"].as_str().unwrap_or("?")
+            );
+            if let Some(distro) = info["distribution"].as_str() {
+                println!("  WSL distribution  {distro}");
+            }
+            if let Some(directory) = info["wsl_directory"].as_str() {
+                println!(
+                    "  WSL directory  {directory} ({})",
+                    info["wsl_directory_namespace"].as_str().unwrap_or("?")
+                );
+            }
+            if probe_version {
+                println!(
+                    "  Version  {}",
+                    info["version"].as_str().unwrap_or("unknown")
+                );
+            }
+            if let Some(candidates) = info["candidates"].as_array() {
+                for candidate in candidates {
+                    if candidate["shell"]["path"] != info["program"] {
+                        println!(
+                            "  Candidate  {} ({})",
+                            candidate["shell"]["path"].as_str().unwrap_or("?"),
+                            candidate["source"].as_str().unwrap_or("?")
+                        );
+                    }
+                }
+            }
+        }
         return Ok(());
     }
 
@@ -5349,8 +5486,7 @@ async fn async_main() -> Result<()> {
         Commands::Local { command } => match command {
             LocalCommands::Exec {
                 host,
-                cwd,
-                wsl_cwd,
+                launch,
                 command,
                 timeout_secs,
                 force,
@@ -5360,12 +5496,14 @@ async fn async_main() -> Result<()> {
                 json,
             } => {
                 let alias = daemon_alias.as_deref().unwrap_or("localhost");
-                let launch = cli_local_launch_context(alias, cwd, wsl_cwd)?;
+                let launch = cli_local_launch_context(alias, launch)?;
                 let payload = serde_json::json!({
                     "host": host,
                     "command": command,
                     "cwd": launch.cwd,
                     "wsl_cwd": launch.wsl_cwd,
+                    "program": launch.program,
+                    "expected_program": launch.expected_program,
                     "timeout_secs": timeout_secs,
                     "force": force,
                     "reason": reason,
@@ -5373,8 +5511,9 @@ async fn async_main() -> Result<()> {
                     "side_effect": side_effect,
                     "source": "cli",
                 });
-                let capability = launch.has_directory().then_some(LOCAL_EXEC_CWD_CAPABILITY);
-                match local_shell_daemon_request(alias, "/local-exec", payload, capability).await {
+                let capabilities = launch.required_capabilities(LOCAL_EXEC_CWD_CAPABILITY);
+                match local_shell_daemon_request(alias, "/local-exec", payload, capabilities).await
+                {
                     Ok(result) => print_daemon_exec_result(&result, json)?,
                     Err(error) if cli_local_daemon(alias) && daemon_was_not_reached(&error) => {
                         eprintln!(
@@ -5412,16 +5551,15 @@ async fn async_main() -> Result<()> {
         Commands::Resident { command } => match command {
             ResidentCommands::Open {
                 host,
-                cwd,
-                wsl_cwd,
+                launch,
                 force,
                 reason,
                 change_id,
                 json,
             } => {
                 let alias = daemon_alias.as_deref().unwrap_or("localhost");
-                let launch = cli_local_launch_context(alias, cwd, wsl_cwd)?;
-                let capability = launch.has_directory().then_some(RESIDENT_CWD_CAPABILITY);
+                let launch = cli_local_launch_context(alias, launch)?;
+                let capabilities = launch.required_capabilities(RESIDENT_CWD_CAPABILITY);
                 let info = local_shell_daemon_request(
                     alias,
                     "/resident-sessions",
@@ -5429,12 +5567,14 @@ async fn async_main() -> Result<()> {
                         "host": host,
                         "cwd": launch.cwd,
                         "wsl_cwd": launch.wsl_cwd,
+                        "program": launch.program,
+                        "expected_program": launch.expected_program,
                         "force": force,
                         "reason": reason,
                         "change_id": change_id,
                         "source": "cli",
                     }),
-                    capability,
+                    capabilities,
                 )
                 .await?;
                 if json {

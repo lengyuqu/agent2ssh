@@ -1875,7 +1875,7 @@ async fn exec_local_core_impl(
     // environment that cannot be built — Git Bash not installed, no Visual
     // Studio found, a container runtime missing — is a refusal worth recording,
     // not an I/O error from mid-exec.
-    let resolved = if context.has_directory() {
+    let resolved = if context.has_directory() || context.has_program_constraint() {
         resolve_plan_for_host_with_context(&request.host, context)
     } else {
         resolve_plan_for_host(&request.host)

@@ -17,7 +17,7 @@ fn cli_bin() -> std::path::PathBuf {
 /// How many tools a default `tools/list` offers: the `core` group.
 const DEFAULT_LISTED_TOOLS: usize = 35;
 /// How many the registry holds, and `AGENT2SSH_MCP_TOOLS=all` lists.
-const ALL_TOOLS: usize = 96;
+const ALL_TOOLS: usize = 97;
 
 fn mcp_bin() -> std::path::PathBuf {
     env!("CARGO_BIN_EXE_agent2ssh-mcp").into()
@@ -436,7 +436,7 @@ async fn mcp_stdio_end_to_end_initialize_tools_and_risk() {
     .unwrap();
     let tool_count = tools["result"]["tools"].as_array().unwrap().len();
     // A second, independent place the tool count is pinned: `daemon_integration`
-    // counts the registry text and `docs/skills.md` (96, everything), this one
+    // counts the registry text and `docs/skills.md` (97, everything), this one
     // counts what a real `tools/list` returns over stdio *by default* — the core
     // group (see `agent2ssh_mcp/catalog.rs`). Both have to move together: the
     // daemon suite passing is not evidence that this one will.

@@ -100,6 +100,12 @@ use crate::{
 };
 
 mod interactive;
+mod launch_environment;
+mod programs;
+pub use launch_environment::{inspect_local_environment, LocalEnvironmentDiagnostic};
+pub use programs::{
+    LocalProgramCandidate, LocalProgramError, LocalProgramErrorCode, ProgramSource,
+};
 #[cfg(windows)]
 pub(crate) mod wsl_inventory;
 #[cfg(any(target_os = "macos", windows))]
@@ -658,8 +664,10 @@ fn git_bash(installed: &[ShellInfo]) -> Option<ShellInfo> {
 /// legacy launcher sits in `System32`), so no process spawning or filesystem
 /// probing is needed to recognise them.
 fn is_wsl_bash_launcher(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.contains("\\windowsapps\\") || lower.ends_with("\\system32\\bash.exe")
+    let lower = path.replace('/', "\\").to_ascii_lowercase();
+    lower.contains("\\windowsapps\\")
+        || lower.ends_with("\\system32\\bash.exe")
+        || lower.ends_with("\\syswow64\\bash.exe")
 }
 
 /// The MSVC architecture name for the host this build runs on.
@@ -763,6 +771,11 @@ fn vs_dev_shell_script_in(install: &Path) -> Option<PathBuf> {
 /// dot-sourcing needed — and `-SkipAutomaticLocation` keeps the caller's working
 /// directory instead of moving to the install root.
 fn vs_dev_shell_plan(installed: &[ShellInfo]) -> Result<EnvironmentPlan> {
+    let script = vs_bootstrap_script()?;
+    vs_dev_shell_plan_for_script(installed, &script)
+}
+
+fn vs_bootstrap_script() -> Result<PathBuf> {
     let script = find_vs_dev_shell_script().ok_or_else(|| {
         anyhow!(
             "Visual Studio developer shell not found: no Launch-VsDevShell.ps1 under a \
@@ -770,6 +783,10 @@ fn vs_dev_shell_plan(installed: &[ShellInfo]) -> Result<EnvironmentPlan> {
              version directories)"
         )
     })?;
+    Ok(script)
+}
+
+fn vs_dev_shell_plan_for_script(installed: &[ShellInfo], script: &Path) -> Result<EnvironmentPlan> {
     // The bootstrap is a PowerShell script, so it needs a PowerShell to run in.
     let shell =
         shell_with_stem(installed, &["pwsh", "pwsh-preview", "powershell"]).ok_or_else(|| {
@@ -859,17 +876,24 @@ pub(crate) fn resolve_environment(request: LocalEnvironmentRequest) -> Result<En
         return Ok(EnvironmentPlan::plain(&shell));
     }
 
-    let installed = list_shells();
+    resolve_environment_from_shells(environment, distro.as_deref(), &list_shells())
+}
+
+fn resolve_environment_from_shells(
+    environment: LocalEnvironment,
+    distro: Option<&str>,
+    installed: &[ShellInfo],
+) -> Result<EnvironmentPlan> {
     match environment {
         LocalEnvironment::Pwsh => {
-            shell_with_stem(&installed, &["pwsh", "pwsh-preview", "powershell"])
+            shell_with_stem(installed, &["pwsh", "pwsh-preview", "powershell"])
                 .map(|shell| EnvironmentPlan::plain(&shell))
                 .ok_or_else(|| anyhow!("no PowerShell found on PATH"))
         }
-        LocalEnvironment::Cmd => shell_with_stem(&installed, &["cmd"])
+        LocalEnvironment::Cmd => shell_with_stem(installed, &["cmd"])
             .map(|shell| EnvironmentPlan::plain(&shell))
             .ok_or_else(|| anyhow!("cmd.exe not found on PATH")),
-        LocalEnvironment::GitBash => git_bash(&installed)
+        LocalEnvironment::GitBash => git_bash(installed)
             .map(|shell| EnvironmentPlan::plain(&shell))
             .ok_or_else(|| {
                 anyhow!(
@@ -877,12 +901,12 @@ pub(crate) fn resolve_environment(request: LocalEnvironmentRequest) -> Result<En
                          locations or in the Git for Windows registry entry"
                 )
             }),
-        LocalEnvironment::VsDevShell => vs_dev_shell_plan(&installed),
-        LocalEnvironment::Wsl => wsl_plan(distro.as_deref(), &installed),
-        LocalEnvironment::Zsh => posix_shell_plan(&installed, "zsh"),
-        LocalEnvironment::Bash => posix_shell_plan(&installed, "bash"),
-        LocalEnvironment::Sh => posix_shell_plan(&installed, "sh"),
-        LocalEnvironment::Dash => posix_shell_plan(&installed, "dash"),
+        LocalEnvironment::VsDevShell => vs_dev_shell_plan(installed),
+        LocalEnvironment::Wsl => wsl_plan(distro, installed),
+        LocalEnvironment::Zsh => posix_shell_plan(installed, "zsh"),
+        LocalEnvironment::Bash => posix_shell_plan(installed, "bash"),
+        LocalEnvironment::Sh => posix_shell_plan(installed, "sh"),
+        LocalEnvironment::Dash => posix_shell_plan(installed, "dash"),
         // Returned before the scan. Kept so the match stays total and a future
         // variant cannot silently inherit another environment's behaviour.
         LocalEnvironment::Default => Ok(EnvironmentPlan::plain(&resolve_shell())),
@@ -1026,11 +1050,27 @@ pub struct LocalLaunchContext {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wsl_cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_program: Option<String>,
 }
 
 impl LocalLaunchContext {
     pub fn has_directory(&self) -> bool {
         self.cwd.is_some() || self.wsl_cwd.is_some()
+    }
+
+    pub fn has_program_constraint(&self) -> bool {
+        self.program.is_some() || self.expected_program.is_some()
+    }
+
+    pub fn required_capabilities(&self, cwd_capability: &'static str) -> [Option<&'static str>; 2] {
+        [
+            self.has_directory().then_some(cwd_capability),
+            self.has_program_constraint()
+                .then_some(LOCAL_ENVIRONMENT_INFO_CAPABILITY),
+        ]
     }
 }
 
@@ -1052,6 +1092,7 @@ pub(crate) struct WslDirectory {
 
 pub const LOCAL_EXEC_CWD_CAPABILITY: &str = "local.exec.cwd";
 pub const RESIDENT_CWD_CAPABILITY: &str = "resident.cwd";
+pub const LOCAL_ENVIRONMENT_INFO_CAPABILITY: &str = "local.exec.environment_info";
 
 pub(crate) fn resolve_plan_for_host(host: &str) -> Result<EnvironmentPlan> {
     resolve_plan_for_host_with_context(host, &LocalLaunchContext::default())
@@ -1068,10 +1109,24 @@ pub(crate) fn resolve_plan_for_host_with_context(
         if context.has_directory() {
             anyhow::bail!("cwd and wsl_cwd are not supported for container execution");
         }
+        if context.has_program_constraint() {
+            return Err(LocalProgramError::new(
+                LocalProgramErrorCode::LocalProgramUnsupported,
+                context,
+            )
+            .into());
+        }
         return container_plan(runtime, container_id);
     }
+    Ok(resolve_local_launch(host, context)?.plan)
+}
 
-    let mut plan = resolve_registered_plan_inner(host, &local_environments::current())?;
+pub(crate) use launch_environment::resolve_local_launch;
+
+fn apply_launch_directory(plan: &mut EnvironmentPlan, context: &LocalLaunchContext) -> Result<()> {
+    if context.cwd.is_some() && context.wsl_cwd.is_some() {
+        anyhow::bail!("cwd and wsl_cwd are mutually exclusive");
+    }
     if let Some(cwd) = &context.cwd {
         let path = PathBuf::from(cwd);
         if !path.is_absolute() {
@@ -1110,8 +1165,7 @@ pub(crate) fn resolve_plan_for_host_with_context(
         });
         plan.cwd = None;
     }
-    validate_plan_directory(&plan)?;
-    Ok(plan)
+    validate_plan_directory(plan)
 }
 
 /// Resolve a non-container exec target against the same registry snapshot as
@@ -1120,15 +1174,19 @@ pub(crate) fn resolve_registered_plan(
     host: &str,
     registry: &local_environments::EnvironmentRegistry,
 ) -> Result<EnvironmentPlan> {
-    let plan = resolve_registered_plan_inner(host, registry)?;
-    validate_plan_directory(&plan)?;
-    Ok(plan)
+    launch_environment::resolve_registered_launch(
+        host,
+        registry,
+        &LocalLaunchContext::default(),
+        false,
+    )
+    .map(|launch| launch.plan)
 }
 
-fn resolve_registered_plan_inner(
+fn registered_environment<'a>(
     host: &str,
-    registry: &local_environments::EnvironmentRegistry,
-) -> Result<EnvironmentPlan> {
+    registry: &'a local_environments::EnvironmentRegistry,
+) -> Result<(LocalEnvironmentRequest, Option<&'a CustomEnvironment>)> {
     // `environments.toml` is consulted only for a name no built-in owns:
     // `is_reserved_id` is also what stops a definition from taking one, so a
     // rejected `pwsh` entry can never shadow `local:pwsh`.
@@ -1151,35 +1209,22 @@ fn resolve_registered_plan_inner(
             {
                 return Err(anyhow!("'{kind}' takes no argument, but got '{argument}'"));
             }
-            return custom_environment_plan(environment);
+            return Ok((
+                LocalEnvironmentRequest {
+                    environment: environment.base,
+                    distro: environment.distro.clone(),
+                },
+                Some(environment),
+            ));
         }
     }
 
     environment_for_host(host)
-        .and_then(resolve_environment)
+        .map(|request| (request, None))
         .map_err(|error| match kind {
             Some(kind) => registry.annotate_unknown(kind, error),
             None => error,
         })
-}
-
-/// Build the plan for a user-defined environment: its base environment,
-/// resolved exactly as if the base had been named directly, with the
-/// definition's directory, variables and prelude layered on top.
-fn custom_environment_plan(environment: &CustomEnvironment) -> Result<EnvironmentPlan> {
-    let base = resolve_environment(LocalEnvironmentRequest {
-        environment: environment.base,
-        distro: environment.distro.clone(),
-    })
-    .map_err(|error| {
-        anyhow!(
-            "environment '{}' is based on {}, which is not usable: {error}",
-            environment.id,
-            environment.base.label()
-        )
-    })?;
-
-    Ok(layer_custom_environment(base, environment))
 }
 
 /// Validate the final directory after applying request overrides. A configured

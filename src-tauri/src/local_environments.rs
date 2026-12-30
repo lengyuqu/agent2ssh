@@ -554,18 +554,8 @@ pub fn list_runtime_environment_entries() -> Vec<RuntimeEnvironmentListing> {
             }
             match crate::local_exec::resolve_registered_plan(&listing.environment.id, &registry) {
                 Ok(plan) => {
-                    if plan.cwd.as_ref().is_some_and(|dir| !dir.is_dir()) {
-                        listing.availability_problem =
-                            Some("the working directory is unavailable".into());
-                        return listing;
-                    }
-                    listing.program = crate::shell_list::executable_path(&plan.program)
-                        .map(|path| path.to_string_lossy().into_owned());
-                    listing.available = listing.program.is_some();
-                    if !listing.available {
-                        listing.availability_problem =
-                            Some("the shell executable is unavailable".into());
-                    }
+                    listing.program = Some(plan.program.to_string_lossy().into_owned());
+                    listing.available = true;
                 }
                 Err(error) => listing.availability_problem = Some(error.to_string()),
             }
