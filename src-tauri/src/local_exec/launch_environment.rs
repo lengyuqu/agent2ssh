@@ -1,6 +1,7 @@
 //! Execution and diagnostics use one resolved launch snapshot. The public
 //! diagnostic contains no prelude, environment values, or internal fingerprint.
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -209,6 +210,15 @@ impl ResolvedLocalLaunch {
         reason = "resident reuse and background dispatch consume this internal API"
     )]
     pub(crate) fn fingerprint(&self) -> Result<[u8; 32]> {
+        let mut inherited: Vec<_> = std::env::vars_os().collect();
+        inherited.sort();
+        self.fingerprint_with_inherited_env(&inherited)
+    }
+
+    fn fingerprint_with_inherited_env(
+        &self,
+        inherited: &[(OsString, OsString)],
+    ) -> Result<[u8; 32]> {
         let mut digest = Sha256::new();
         let plan = &self.plan;
         let info = &self.diagnostic;
@@ -256,9 +266,7 @@ impl ResolvedLocalLaunch {
             hash_part(&mut digest, script.as_os_str().as_encoded_bytes());
             hash_part(&mut digest, &std::fs::read(script)?);
         }
-        let mut inherited: Vec<_> = std::env::vars_os().collect();
-        inherited.sort();
-        for (key, value) in &inherited {
+        for (key, value) in inherited {
             hash_part(&mut digest, key.as_encoded_bytes());
             hash_part(&mut digest, value.as_encoded_bytes());
         }
@@ -417,31 +425,35 @@ mod tests {
         };
         let registry = config("one", "echo one");
         let baseline = launch(&registry);
-        let before = baseline.fingerprint().unwrap();
-        assert_eq!(before, launch(&registry).fingerprint().unwrap());
+        let inherited = [("A2S_TEST_INHERITED".into(), "one".into())];
+        let fingerprint = |launch: &ResolvedLocalLaunch| {
+            launch.fingerprint_with_inherited_env(&inherited).unwrap()
+        };
+        let before = fingerprint(&baseline);
+        assert_eq!(before, fingerprint(&launch(&registry)));
         assert_ne!(
             before,
-            launch(&config("two", "echo one")).fingerprint().unwrap()
+            baseline
+                .fingerprint_with_inherited_env(&[("A2S_TEST_INHERITED".into(), "two".into())])
+                .unwrap()
         );
-        assert_ne!(
-            before,
-            launch(&config("one", "echo two")).fingerprint().unwrap()
-        );
+        assert_ne!(before, fingerprint(&launch(&config("two", "echo one"))));
+        assert_ne!(before, fingerprint(&launch(&config("one", "echo two"))));
 
         let mut different_cwd = launch(&registry);
         different_cwd.diagnostic.launcher_directory = std::env::current_dir().unwrap();
-        assert_ne!(before, different_cwd.fingerprint().unwrap());
+        assert_ne!(before, fingerprint(&different_cwd));
 
         let mut updated = launch(&registry);
         let boot = fixture.path().join("bootstrap.ps1");
         std::fs::write(&boot, b"setup A").unwrap();
         updated.initialization_script = Some(boot.clone());
-        let before_setup = updated.fingerprint().unwrap();
+        let before_setup = fingerprint(&updated);
         std::fs::write(&boot, b"setup B").unwrap();
-        let after_setup = updated.fingerprint().unwrap();
+        let after_setup = fingerprint(&updated);
         assert_ne!(before_setup, after_setup);
         updated.plan.prefix.push("--different-argument".into());
-        assert_ne!(after_setup, updated.fingerprint().unwrap());
+        assert_ne!(after_setup, fingerprint(&updated));
         let report = serde_json::to_string(&baseline.diagnostic).unwrap();
         assert!(!report.contains("A2S_TEST"));
         assert!(!report.contains("echo one"));
