@@ -25,6 +25,7 @@ public sealed partial class MainWindow
     private void BindInput()
     {
         Root.PreviewKeyDown += OnKey;
+        BindTerminalCredentialShortcuts();
         ReplaceTerminalInput();
     }
 
@@ -191,6 +192,12 @@ public sealed partial class MainWindow
             return;
         }
         if (previewFocused && HandlePreviewKey(e.Key, ctrl, shift, alt))
+        {
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && shift && alt && (e.Key is VirtualKey.P or VirtualKey.U) &&
+            await HandleTerminalCredentialKey(e, ctrl, shift, alt))
         {
             e.Handled = true;
             return;

@@ -45,6 +45,9 @@ public sealed partial class MainWindow
         internal string TargetLabel => RegisteredTarget is { } registered ?
             $"{registered.Binding.Alias} / {Session.Target}" : Session.Target;
         internal TerminalFileWorkspace Files { get; } = new();
+        internal Guid CredentialPaneId { get; } = Guid.NewGuid();
+        internal TerminalCredentialActions CredentialActions { get; } = new();
+        internal TerminalCredentialAdapter? CredentialAdapter { get; set; }
         internal string SourceLabel => RegisteredTarget is { } registered ? $"登记「{registered.Binding.Alias}」" : "本机";
         internal string ScopedTargetLabel => IsLocal && !IsShell ? $"{SourceLabel} · {TargetLabel}" : TargetLabel;
         internal string Label => $"{ScopedTargetLabel} · {Number}";
@@ -426,6 +429,7 @@ public sealed partial class MainWindow
     private void SetCurrentPane(TerminalPane? tab)
     {
         if (currentPane == tab) return;
+        InvalidateTerminalCredentialPresentation();
         CloseCommandPanels(false);
         if (currentPane?.Session.Vt is { } leavingVt)
         {

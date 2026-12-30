@@ -2,6 +2,9 @@
 //! Only the original WebSocket bytes go to the PTY. Interpreting CR and LF even
 //! inside a paste preserves the existing line-by-line approval policy.
 
+#[path = "terminal_credential.rs"]
+pub(super) mod credentials;
+
 use regex::bytes::Regex;
 use std::collections::VecDeque;
 use std::sync::LazyLock;

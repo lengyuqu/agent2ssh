@@ -35,6 +35,11 @@ internal sealed class TerminalSurface : Grid, IDisposable
         Margin = new Thickness(24), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
         Foreground = new SolidColorBrush(Color.FromArgb(255, 255, 161, 139)), Visibility = Visibility.Collapsed
     };
+    internal readonly InfoBar CredentialNotice = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+        IsIconVisible = false, MaxWidth = 400, Margin = new Thickness(18, 6, 28, 6)
+    };
     internal readonly Button Select = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     internal readonly TextBlock SelectLabel = new() { TextTrimming = TextTrimming.CharacterEllipsis };
     internal readonly Button Close = new() { Content = "×" };
@@ -66,11 +71,15 @@ internal sealed class TerminalSurface : Grid, IDisposable
         SetRow(Gutter, 1);
         SetRow(History, 1);
         SetRow(Error, 1);
+        SetRow(CredentialNotice, 1);
+        AutomationProperties.SetAutomationId(CredentialNotice, "TerminalCredentialNotice");
+        AutomationProperties.SetLiveSetting(CredentialNotice, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         Children.Add(Header);
         Children.Add(Surface);
         Children.Add(Gutter);
         Children.Add(History);
         Children.Add(Error);
+        Children.Add(CredentialNotice);
         SetRowSpan(ActiveOutline, 2);
         Children.Add(ActiveOutline);
     }
