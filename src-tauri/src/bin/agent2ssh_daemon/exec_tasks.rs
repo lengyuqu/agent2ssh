@@ -10,6 +10,9 @@ use std::collections::VecDeque;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
+#[path = "exec_tasks/managed.rs"]
+pub(super) mod managed;
+
 const STREAM_LIMIT: usize = 1024 * 1024;
 const PAGE_LIMIT: usize = 64 * 1024;
 const TASK_LIMIT: usize = 64;
@@ -94,6 +97,7 @@ struct JobState {
     result: Option<ExecResult>,
     error: Option<Value>,
     finished_at: Option<Instant>,
+    managed: Option<managed::ManagedState>,
 }
 
 pub(super) struct Task {
@@ -134,11 +138,33 @@ impl Task {
             .is_ok()
     }
     fn metadata(&self, state: &JobState) -> Value {
-        serde_json::json!({"task_id":self.id,"host":self.host,"source":self.source,
+        let mut value = serde_json::json!({"task_id":self.id,"host":self.host,"source":self.source,
             "request_id":self.request_id,"batch_request_id":self.batch_request_id,"command":state.command,"status":state.status,
             "created_at":self.created_at,"finished":state.status.finished(),"dispatched":state.dispatched,
             "outcome_unknown":matches!(state.status,TaskState::Unknown|TaskState::TimedOut),
-            "stdout_bytes":state.stdout.total,"stderr_bytes":state.stderr.total})
+            "stdout_bytes":state.stdout.total,"stderr_bytes":state.stderr.total});
+        if let Some(managed) = &state.managed {
+            managed.project(self, state, &mut value);
+        }
+        value
+    }
+    fn result_payload(&self, state: &JobState) -> Result<Value, HttpError> {
+        let mut value = self.metadata(state);
+        value["result"] = serde_json::to_value(&state.result)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        value["error"] = serde_json::to_value(&state.error)
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        Ok(value)
+    }
+    async fn stop(&self) {
+        {
+            let mut state = self.lock();
+            if state.status.finished() {
+                return;
+            }
+            state.status = TaskState::Cancelling;
+        }
+        self.cancel.cancel().await;
     }
     fn finish(&self, status: TaskState, result: Option<ExecResult>, error: Option<Value>) {
         let mut state = self.lock();
@@ -158,7 +184,10 @@ impl Task {
 impl ExecObserver for Task {
     fn begin_dispatch(&self) -> bool {
         let mut state = self.lock();
-        if state.status == TaskState::Cancelling || self.cancel.is_cancelled_now() {
+        if state.managed.is_some()
+            || state.status == TaskState::Cancelling
+            || self.cancel.is_cancelled_now()
+        {
             return false;
         }
         state.status = TaskState::Running;
@@ -181,6 +210,17 @@ impl ExecObserver for Task {
     }
 }
 
+fn validate_request_id(id: &str) -> Result<(), HttpError> {
+    if id.trim().is_empty() || id.len() > 128 {
+        Err(err(
+            StatusCode::BAD_REQUEST,
+            "request_id must be 1–128 bytes",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Retain a small dispatch receipt longer than output, including across a
 /// daemon restart. A retry cannot turn an unknown command outcome into another
 /// execution. The receipt contains hashes and identifiers, never command/input.
@@ -192,6 +232,16 @@ struct Receipt {
     fingerprint: [u8; 32],
     task_id: String,
     created_at: chrono::DateTime<Utc>,
+}
+
+struct Reservation {
+    host: String,
+    command: String,
+    source: String,
+    request_id: Option<String>,
+    batch_request_id: Option<String>,
+    fingerprint: [u8; 32],
+    managed: Option<managed::ManagedState>,
 }
 
 pub(super) struct Registry {
@@ -313,8 +363,34 @@ impl Registry {
             None => serde_json::to_vec(request),
         }
         .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
-        let fingerprint: [u8; 32] = Sha256::digest(bytes).into();
-        let source = request.source.as_deref().unwrap_or("daemon");
+        self.reserve(
+            auth,
+            Reservation {
+                host: request.host.clone(),
+                command: request.command.clone(),
+                source: request.source.clone().unwrap_or_else(|| "daemon".into()),
+                request_id,
+                batch_request_id,
+                fingerprint: Sha256::digest(bytes).into(),
+                managed: None,
+            },
+        )
+    }
+
+    fn reserve(
+        &self,
+        auth: &AuthContext,
+        reservation: Reservation,
+    ) -> Result<(Arc<Task>, bool), HttpError> {
+        let Reservation {
+            host,
+            command,
+            source,
+            request_id,
+            batch_request_id,
+            fingerprint,
+            managed,
+        } = reservation;
         // Insertion is serialized across the durable reservation and the live
         // registry. Persist before publishing a job which could dispatch.
         let mut receipt_state = self.receipts.lock().unwrap_or_else(|e| e.into_inner());
@@ -346,18 +422,33 @@ impl Registry {
                     && receipt.request_id == *key
             }) {
                 if receipt.fingerprint != fingerprint {
-                    return Err((
-                        StatusCode::CONFLICT,
-                        Json(ErrorBody::coded(
+                    let (code, message) = if managed.is_some() {
+                        (
+                            "request_id_conflict",
+                            "request_id already identifies a different plan",
+                        )
+                    } else {
+                        (
                             "task_request_conflict",
                             "request_id already identifies a different command",
-                        )),
-                    ));
+                        )
+                    };
+                    return Err((StatusCode::CONFLICT, Json(ErrorBody::coded(code, message))));
                 }
                 let existing = tasks.get(&receipt.task_id).cloned();
                 drop(tasks);
                 if let Some(task) = existing.filter(|task| task.visible(auth)) {
                     return Ok((task, false));
+                }
+                if managed.is_some() {
+                    let mut error = ErrorBody::coded(
+                        "remote_outcome_unknown",
+                        "request_id already reserved a task whose result is unavailable; only query the original task",
+                    );
+                    error.details = Some(Box::new(serde_json::json!({
+                        "task_id": receipt.task_id, "outcome_unknown": true,
+                    })));
+                    return Err((StatusCode::CONFLICT, Json(error)));
                 }
                 let code = if receipt.task_id.starts_with(&format!("{}.", self.epoch)) {
                     "task_expired_or_unknown"
@@ -376,7 +467,7 @@ impl Registry {
             let id = format!("{}.{}", self.epoch, Uuid::new_v4());
             retained.push(Receipt {
                 owner: auth.principal,
-                source: source.into(),
+                source: source.clone(),
                 request_id: key.clone(),
                 fingerprint,
                 task_id: id,
@@ -428,21 +519,22 @@ impl Registry {
         let task = Arc::new(Task {
             id: id.clone(),
             owner: auth.principal,
-            host: request.host.clone(),
-            source: request.source.clone().unwrap_or_else(|| "daemon".into()),
+            host,
+            source,
             request_id,
             batch_request_id,
             created_at: Utc::now(),
             cancel: ShutdownToken::new(),
             state: StdMutex::new(JobState {
                 status: TaskState::Queued,
-                command: request.command.clone(),
+                command,
                 dispatched: false,
                 stdout: Stream::default(),
                 stderr: Stream::default(),
                 result: None,
                 error: None,
                 finished_at: None,
+                managed,
             }),
         });
         tasks.insert(id, task.clone());
@@ -480,15 +572,8 @@ pub(super) async fn start_task(
         &request.command,
     )
     .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
-    if body
-        .request_id
-        .as_ref()
-        .is_some_and(|id| id.trim().is_empty() || id.len() > 128)
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "request_id must be 1–128 bytes",
-        ));
+    if let Some(id) = &body.request_id {
+        validate_request_id(id)?;
     }
     request.max_output_bytes = Some(
         request
@@ -806,12 +891,7 @@ pub(super) async fn task_result(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpError> {
     let task = state.tasks.get(&id, &auth)?;
-    let inner = task.lock();
-    let mut result = task.metadata(&inner);
-    result["result"] = serde_json::to_value(&inner.result)
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    result["error"] = serde_json::to_value(&inner.error)
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let result = task.result_payload(&task.lock())?;
     Ok(Json(result))
 }
 
@@ -821,18 +901,7 @@ pub(super) async fn stop_task(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpError> {
     let task = state.tasks.get(&id, &auth)?;
-    let stopping = {
-        let mut inner = task.lock();
-        if inner.status.finished() {
-            false
-        } else {
-            inner.status = TaskState::Cancelling;
-            true
-        }
-    };
-    if stopping {
-        task.cancel.cancel().await;
-    }
+    task.stop().await;
     let status = task.metadata(&task.lock());
     Ok(Json(status))
 }
