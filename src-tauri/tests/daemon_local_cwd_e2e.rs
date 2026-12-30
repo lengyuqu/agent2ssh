@@ -69,6 +69,15 @@ fn physical_path(path: &str) -> String {
     normalized(absolute.to_str().unwrap())
 }
 
+// The CLI expands "." in the caller. Unix getcwd resolves symlinks such as
+// macOS /tmp, while explicit absolute requests must preserve their spelling.
+fn cli_dot_directory(path: &Path) -> PathBuf {
+    #[cfg(unix)]
+    return path.canonicalize().unwrap();
+    #[cfg(not(unix))]
+    path.to_owned()
+}
+
 fn assert_project(result: &Value, path: &Path, marker: &str) {
     assert_eq!(result["exit_code"], 0, "{result}");
     let stdout = result["stdout"].as_str().unwrap();
@@ -111,8 +120,8 @@ fn parallel_local_exec_uses_each_project_and_overrides_the_configured_directory(
     );
     assert_eq!(default["startup_directory"]["source"], "environment");
     assert_eq!(
-        normalized(default["stdout"].as_str().unwrap().trim()),
-        normalized(configured.to_str().unwrap())
+        physical_path(default["stdout"].as_str().unwrap().trim()),
+        physical_path(configured.to_str().unwrap())
     );
 
     // Removal of a configured directory cannot invalidate a usable override.
@@ -228,7 +237,8 @@ fn cli_relative_cwd_and_mcp_resident_open_use_the_requested_directory() {
             probe_project(),
         ],
     ));
-    assert_project(&result, &alpha, "alpha");
+    let caller = cli_dot_directory(&alpha);
+    assert_project(&result, &caller, "alpha");
     let cli_session = cli_json(cli(
         &daemon.dir,
         &daemon.addr,
@@ -247,7 +257,7 @@ fn cli_relative_cwd_and_mcp_resident_open_use_the_requested_directory() {
     let cli_id = cli_session["id"].as_str().unwrap();
     assert_eq!(
         cli_session["startup_directory"]["path"],
-        alpha.to_str().unwrap()
+        caller.to_str().unwrap()
     );
     let result = cli_json(cli(
         &daemon.dir,
@@ -328,6 +338,39 @@ fn cli_relative_cwd_and_mcp_resident_open_use_the_requested_directory() {
     mcp_result(&reply);
 }
 
+#[cfg(unix)]
+#[test]
+fn explicit_symlink_is_preserved_but_cli_dot_uses_the_physical_project() {
+    let daemon = TestDaemon::start("cwd-alias");
+    let project = create_project(&daemon.dir, "项目 [&]", "linked");
+    let alias = daemon.dir.join("link");
+    std::os::unix::fs::symlink(&project, &alias).unwrap();
+    let explicit = decode(
+        daemon.post_local_exec(json!({
+            "host":environment(), "cwd":alias, "command":probe_project(), "force":true
+        })),
+        200,
+    );
+    assert_project(&explicit, &alias, "linked");
+    let relative = cli_json(cli(
+        &daemon.dir,
+        &daemon.addr,
+        &alias,
+        &[
+            "local",
+            "exec",
+            "-H",
+            environment(),
+            "--cwd",
+            ".",
+            "--force",
+            "--json",
+            probe_project(),
+        ],
+    ));
+    assert_project(&relative, &cli_dot_directory(&project), "linked");
+}
+
 #[test]
 fn cli_passes_a_remote_alias_directory_to_the_target_machine_without_expanding_it() {
     let daemon = TestDaemon::start("remote-client-cwd");
@@ -392,7 +435,7 @@ fn cli_and_mcp_fallback_preserve_cwd_when_the_daemon_cannot_be_reached() {
             probe_project(),
         ],
     ));
-    assert_project(&result, &path, "offline");
+    assert_project(&result, &cli_dot_directory(&path), "offline");
 
     let mut mcp = McpSession::start_in(config.path(), &addr);
     let reply = mcp_call(
@@ -559,8 +602,8 @@ fn launch_directory_metadata_is_distinct_from_the_location_after_prelude() {
         initial.to_str().unwrap()
     );
     assert_eq!(
-        normalized(outcome["stdout"].as_str().unwrap().trim()),
-        normalized(effective.to_str().unwrap()),
+        physical_path(outcome["stdout"].as_str().unwrap().trim()),
+        physical_path(effective.to_str().unwrap()),
         "{outcome}"
     );
 }

@@ -1169,9 +1169,9 @@ cwd = "relative"
         assert_eq!(row(&listing(), "local:project")["available"], false);
     }
 
-    #[test]
+    #[tokio::test]
     #[serial_test::serial]
-    fn exact_platform_targets_and_default_override() {
+    async fn exact_platform_targets_and_default_override() {
         let env = IsolatedEnv::new("terminal-ids");
         let default = resolve_interactive_plan("local").unwrap();
         assert_eq!(default.program, PathBuf::from(TEST_SHELL));
@@ -1208,22 +1208,39 @@ cwd = "relative"
             assert!(entry.get("terminal_problem").is_none());
         }
 
-        // The exec path matches by basename, but the terminal must honor an
-        // exact operator override even when a different /bin/sh is installed.
+        // Both surfaces must honor an absolute override even when a different
+        // executable with the same basename is on PATH.
         define_environments(&env, "[[environment]]\nid='mine'\n");
         std::env::set_var(LOCAL_EXEC_SHELL_ENV, env.marker("sh"));
+        let marker = env.marker("must-not-run");
         let entries = listing();
         for id in ["local", "local:mine"] {
             let entry = row(&entries, id);
-            assert_eq!(entry["available"], true);
+            assert_eq!(entry["available"], false);
+            assert!(entry["program"].is_null());
+            assert!(entry["availability_problem"]
+                .as_str()
+                .unwrap()
+                .contains("unavailable"));
             assert_eq!(entry["terminal_available"], false);
             assert!(entry["terminal_problem"]
                 .as_str()
                 .unwrap()
                 .contains("unavailable"));
             assert!(resolve_interactive_plan(id).is_err());
+            let mut request = local_request(&format!("echo wrong > '{}'", marker.display()));
+            request.host = id.into();
+            let error = exec_local_core(request).await.unwrap_err();
+            assert!(error.to_string().contains("unavailable"), "{error}");
+            assert!(!marker.exists());
         }
         assert!(resolve_interactive_plan("local:sh").is_ok());
+        let mut named = local_request("echo explicit");
+        named.host = "local:sh".into();
+        assert_eq!(
+            exec_local_core(named).await.unwrap().stdout.trim(),
+            "explicit"
+        );
     }
 
     #[test]

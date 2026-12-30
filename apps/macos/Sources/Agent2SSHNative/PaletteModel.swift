@@ -1167,7 +1167,10 @@ enum PaletteModel {
         case .topology: return .openTopology
         case .openExecution: return .openExecution(host: nil)
         case .executionForm(let mode):
-            return .executionForm(mode, host: tool == "local_exec" ? "local" : mode == .single ? host : nil)
+            if tool == "local_exec" || tool == "local_environment_inspect" {
+                return .executionForm(mode, host: "local")
+            }
+            return .executionForm(mode, host: mode == .single ? host : nil)
         case .openPlaybooks: return .openPlaybooks
         case .newHost: return .newHost
         case .newTunnel: return .newTunnel(host: nil)

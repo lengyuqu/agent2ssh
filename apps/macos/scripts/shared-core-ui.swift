@@ -307,6 +307,14 @@ if arguments.count == 4 {
         let frame = terminalFrame()
         clickTerminal(at: CGPoint(x: frame.minX + frame.width * 0.24, y: frame.minY + frame.height * 0.55))
     }
+    func openCommandBlocks() {
+        // Toolbar mode puts command blocks in the terminal actions menu.
+        let id = "open-terminal-command-blocks"
+        if first(app, matching: { string($0, kAXIdentifierAttribute) == id }) == nil {
+            press(byID("terminal-list"))
+        }
+        press(byID(id))
+    }
     func clickTopFoldMarker() {
         let frame = terminalFrame()
         clickTerminal(at: CGPoint(x: frame.minX + 11, y: frame.minY + 15))
@@ -331,7 +339,7 @@ if arguments.count == 4 {
     waitForFiles([receipt])
     waitForTerminal("output and returned prompt") { $0.contains("UI_BLOCK_OUTPUT") && $0.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("poc>") }
     guard (try? Data(contentsOf: receipt)) == Data("x".utf8) else { exit(1) }
-    press(byID("open-terminal-command-blocks"))
+    openCommandBlocks()
     screenshot("app-command-panel-open")
     _ = byID("terminal-command-search")
     setValue("terminal-command-search", "UI_BLOCK_OUTPUT")
@@ -398,7 +406,7 @@ if arguments.count == 4 {
     // this test pass.
     typeTerminal("while [ ! -f release-ui-output ]; do sleep .1; done; printf 'LATE_%s\\n' OUTPUT; while [ ! -f release-ui-finish ]; do sleep .1; done")
     key(36)
-    press(byID("open-terminal-command-blocks"))
+    openCommandBlocks()
     setValue("terminal-command-search", "LATE_OUTPUT")
     Thread.sleep(forTimeInterval: 0.4)
     guard first(app, matching: { string($0, kAXIdentifierAttribute) == "terminal-command-block" }) == nil else {
@@ -421,7 +429,7 @@ if arguments.count == 4 {
     typeTerminal("printf 'AFTER_%s\\n' FOLD_MARK; seq 61 120")
     key(36)
     waitForPrompt()
-    press(byID("open-terminal-command-blocks"))
+    openCommandBlocks()
     setValue("terminal-command-search", "FOLD_BODY_A")
     press(byID("terminal-command-block"))
     press(enabledID("terminal-command-fold"))

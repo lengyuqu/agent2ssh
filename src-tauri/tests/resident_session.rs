@@ -154,6 +154,14 @@ async fn a_timed_out_command_kills_the_session() {
     unlock_session_cap();
     let session = open_session().await;
 
+    #[cfg(unix)]
+    let shell_pid: libc::pid_t = exec(&session, "echo $$")
+        .await
+        .stdout
+        .trim()
+        .parse()
+        .unwrap();
+
     let command = if cfg!(windows) {
         "Start-Sleep -Seconds 30"
     } else {
@@ -180,6 +188,17 @@ async fn a_timed_out_command_kills_the_session() {
         message.contains("killed"),
         "the caller must learn the session was killed, got: {message}"
     );
+
+    // A zombie still responds to signal 0. Check before another session API
+    // or the periodic sweep can accidentally do the missing wait for us.
+    #[cfg(unix)]
+    {
+        assert!(shell_pid > 0);
+        let result = unsafe { libc::kill(shell_pid, 0) };
+        let error = std::io::Error::last_os_error();
+        assert_eq!(result, -1, "timed-out shell {shell_pid} was not reaped");
+        assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+    }
 
     let error = resident_exec_core(
         session.id,
