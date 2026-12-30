@@ -46,6 +46,7 @@ $fullAlias = 'b19-peer'
 $limitedAlias = 'b19-limited'
 $app = $main = $activity = $failure = $null
 
+. "$PSScriptRoot/registered-selection.ps1"
 function Check($condition, [string]$message) { if (!$condition) { throw $message } }
 function Pass([string]$message) { $checks.Add($message); Write-Host "PASS $message" }
 function Await([scriptblock]$condition, [string]$message, [int]$seconds = 24) {
@@ -242,8 +243,9 @@ function Open-Activity {
     $script:app = Run-Process $appPath @() $broker
     $null = Await { $app.Refresh(); !$app.HasExited -and $app.MainWindowHandle -ne [IntPtr]::Zero } 'WinUI did not start.'
     $script:main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-    $null = Await { Find $main 'PageMenu' } 'WinUI navigation did not load.'
-    Activate-Control (Await { Find $main 'PageMenu' } 'Main navigation menu unavailable.')
+    $null = Await { Find $main 'TopMenuTools' } 'WinUI navigation did not load.'
+    Activate-Control (Await { Find $main 'TopMenuTools' } 'Main navigation menu unavailable.')
+    Expand-ReviewRegisteredMenu $main
     Activate-Control (Await { Windows | ForEach-Object { Find $_ 'MenuRegisteredActivity' } | Select-Object -First 1 } 'Registered activity menu unavailable.')
     $script:activity = Await { Windows | Where-Object { Find $_ 'RegisteredActivityService' } | Select-Object -First 1 } 'Registered activity window did not open.'
     $null = Await { (Read-Label Status) -like '*请选择登记服务*' } 'The activity window auto-selected a registration.'

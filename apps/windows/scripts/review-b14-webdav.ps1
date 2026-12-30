@@ -167,7 +167,7 @@ function Field([string]$id) {
     (Ui $id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
 }
 function Menu-QuickSync {
-    Click PageMenu
+    Click TopMenuTools
     Click MenuWebDavQuickSync -Popup
 }
 function Palette-QuickSync {

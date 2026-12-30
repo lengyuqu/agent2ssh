@@ -184,7 +184,7 @@ function Start-App {
         if ($app.HasExited) { throw "WinUI exited with code $($app.ExitCode)." }
         if ($app.MainWindowHandle -eq [IntPtr]::Zero) { return $false }
         $script:window = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-        (Ui PageMenu) -and (Ui WorkspaceWelcomeTitle).Current.Name -and
+        (Ui TopMenuTools) -and (Ui WorkspaceWelcomeTitle).Current.Name -and
             @((Relay stats).requests | Where-Object { $_.path -eq '/hosts' }).Count -gt $previousReads
     } 'WinUI did not connect to the isolated daemon.' 35
 }

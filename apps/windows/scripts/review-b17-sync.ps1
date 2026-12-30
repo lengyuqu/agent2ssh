@@ -165,7 +165,8 @@ function Open-Sync {
     $main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
     $null = Await { (Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue) -match
         'event stream client connected' } 'WinUI did not connect to the isolated broker.'
-    Invoke-Control (Await { Find $main 'PageMenu' } 'Main navigation menu unavailable.')
+    Invoke-Control (Await { Find $main 'TopMenuTools' } 'Main navigation menu unavailable.')
+    Expand-ReviewRegisteredMenu $main
     Invoke-Control (Await { Windows | ForEach-Object { Find $_ 'MenuRegisteredSync' } |
         Select-Object -First 1 } 'Registered Sync menu unavailable.')
     $script:window = Await { Windows | Where-Object { Find $_ 'RegisteredSyncService' } |

@@ -26,7 +26,7 @@ function Test-WuxWorkbenchNavigation {
         Invoke-Button TerminalTab
         Invoke-Button ActivityTab
         Wait-Review { (Wux-Visible TaskBatchId) -and (FilePathValue TaskBatchId) -ceq 'wux-navigation-draft' } 'Activity did not resume the jobs pane'
-        Invoke-Button PageMenu
+        Invoke-Button TopMenuNav
         Invoke-Button MenuActivityEvents
         Wait-Review { Wux-Visible ActivityFilter } 'Explicit navigation did not open Events'
         Write-Host 'PASS WUX-24 audit filter, jobs query, explicit event destination'

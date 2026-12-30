@@ -321,7 +321,8 @@ function Set-Text([string]$id, [string]$text) {
     $item.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($text)
 }
 function Show-ServiceWindow([string]$name) {
-    Click PageMenu
+    Click TopMenuTools
+    Expand-ReviewRegisteredMenu $main
     Click "MenuRegistered$name"
     $null = Await { Control "Registered${name}Service" } "Registered $name did not open."
 }

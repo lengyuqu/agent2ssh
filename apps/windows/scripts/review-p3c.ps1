@@ -1,7 +1,7 @@
 #requires -Version 7.3
 <#
   P3 batch 2 rectification regressions (2026-12-22):
-    - Settings global reachability (PageMenu mouse + Ctrl+,) across layouts
+    - Settings global reachability (TopMenuTools mouse + Ctrl+,) across layouts
     - Settings navigation and Agent integration at default and narrow window sizes
     - O1 playbook 409 reload/notice/stale-reply/deleted/reload-fail/lost-run checks
     - O3 management dialog waiting feedback / stop-wait / timeout / double click /
@@ -84,10 +84,15 @@ function Wait-Until([scriptblock]$Cond, [string]$Case, [int]$Seconds = 15) {
     $pidText = if ($script:app -and $script:app.Process) { "targetPid=$($script:app.Process.Id) hwnd=$($script:hw)" } else { 'targetPid=?' }
     throw "TIMEOUT [$($script:step)]: $Case ($pidText, ${Seconds}s)$(if ($last) { " lastError=$last" })"
 }
+. "$PSScriptRoot/review-settings-navigation.ps1"
 function Get-Ctl($window, [string]$Id) {
     if (!$window) { return $null }
     $c = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
-    $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+    $found = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+    if ($found) { return $found }
+    if ($settings = Get-ReviewSettingsWindow $window) {
+        $settings.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
+    }
 }
 function Get-WindowLabel($window) {
     if (!$window) { return '<none>' }
@@ -360,7 +365,7 @@ function Open-Settings([string]$Category = 'configSync') {
         catch {
             # Keyboard focus can be lost if the desktop foreground changed during startup;
             # the visible menu remains a real fallback path.
-            Open-SettingsViaPageMenu
+            Open-SettingsViaTopMenuTools
         }
     }
     Select-Category $Category
@@ -390,10 +395,7 @@ function Select-Category([string]$Title) {
     }
 }
 function Close-Settings {
-    if (Get-Ctl $script:app.Window 'SettingsClose') {
-        Invoke-Ctl $script:app.Window 'SettingsClose'
-        Wait-Until { !(Get-Ctl $script:app.Window 'SettingsSearch') } 'settings overlay closed' 8
-    }
+    Close-ReviewSettings $script:app.Window
 }
 function Open-Palette {
     Focus-App
@@ -429,23 +431,23 @@ function Settings-Visible {
 function Wait-SettingsVisible([string]$Case) {
     Wait-Until { Settings-Visible } $Case 8
 }
-function Open-SettingsViaPageMenu {
+function Open-SettingsViaTopMenuTools {
     if (Settings-Visible) { return }
     for ($menuAttempt = 1; $menuAttempt -le 3; $menuAttempt++) {
         if (!(Test-AppForeground)) { Focus-App }
         Wait-Until {
-            $p = Get-Ctl $script:app.Window 'PageMenu'
+            $p = Get-Ctl $script:app.Window 'TopMenuTools'
             $p -and !$p.Current.IsOffscreen -and $p.Current.BoundingRectangle.Width -ge 5 -and $p.Current.BoundingRectangle.Height -ge 5
-        } 'PageMenu visible' 4
-        $pm = Wait-Ctl $script:app.Window 'PageMenu'
+        } 'TopMenuTools visible' 4
+        $pm = Wait-Ctl $script:app.Window 'TopMenuTools'
         $pmRect = $pm.Current.BoundingRectangle
-        Log "PageMenu rect=$([int]$pmRect.Width)x$([int]$pmRect.Height) at $([int]$pmRect.X),$([int]$pmRect.Y) off=$($pm.Current.IsOffscreen) attempt=$menuAttempt"
+        Log "TopMenuTools rect=$([int]$pmRect.Width)x$([int]$pmRect.Height) at $([int]$pmRect.X),$([int]$pmRect.Y) off=$($pm.Current.IsOffscreen) attempt=$menuAttempt"
         Click-Rect-NoFocus $pmRect
         # Wait for the flyout item owned by this app process, then wait until its rect is stable
         # so a rebuilding flyout never gets clicked at a stale coordinate.
         $item = Get-AppDesktopElement 'MenuSettings' 4
         if (!$item) {
-            Log "menu not found after PageMenu click: fg=$(Get-ForegroundLabel) hwnd=$($script:hw) mouse=$([int]($pmRect.X + $pmRect.Width/2)),$([int]($pmRect.Y + $pmRect.Height/2))"
+            Log "menu not found after TopMenuTools click: fg=$(Get-ForegroundLabel) hwnd=$($script:hw) mouse=$([int]($pmRect.X + $pmRect.Width/2)),$([int]($pmRect.Y + $pmRect.Height/2))"
             continue
         }
         $stable = $null; $prev = $null
@@ -458,9 +460,9 @@ function Open-SettingsViaPageMenu {
             $prev = $key
             Start-Sleep -Milliseconds 80
         }
-        if (!$stable) { Log 'MenuSettings rect did not stabilize; reopening PageMenu'; continue }
+        if (!$stable) { Log 'MenuSettings rect did not stabilize; reopening TopMenuTools'; continue }
         Log "MenuSettings rect=$([int]$stable.Width)x$([int]$stable.Height) at $([int]$stable.X),$([int]$stable.Y)"
-        if (!(Test-AppForeground)) { Log "foreground changed before MenuSettings click: fg=$(Get-ForegroundLabel); reopening PageMenu"; continue }
+        if (!(Test-AppForeground)) { Log "foreground changed before MenuSettings click: fg=$(Get-ForegroundLabel); reopening TopMenuTools"; continue }
         # Click the flyout item without re-focusing the main window: SetForegroundWindow on the
         # owner closes an open flyout before the mouse click lands. Re-locate the item before each
         # click; a popup that only takes activation on the first click gets a second real click.
@@ -476,10 +478,10 @@ function Open-SettingsViaPageMenu {
         }
         $ov = Get-Ctl $script:app.Window 'SettingsOverlay'
         $ovInfo = if ($ov) { try { "off=$($ov.Current.IsOffscreen) rect=$($ov.Current.BoundingRectangle)" } catch { '<stale>' } } else { '<none>' }
-        Log "PageMenu -> MenuSettings click did not open settings (attempt $menuAttempt, fg=$(Get-ForegroundLabel), overlay=$ovInfo)"
+        Log "TopMenuTools -> MenuSettings click did not open settings (attempt $menuAttempt, fg=$(Get-ForegroundLabel), overlay=$ovInfo)"
         if ($menuAttempt -eq 1) { Snap (Join-Path $shots 'debug-settings-menu.png') }
     }
-    Wait-SettingsVisible 'settings overlay via PageMenu'
+    Wait-SettingsVisible 'settings overlay via TopMenuTools'
 }
 function Wait-WindowByName([string]$Name, [int]$Seconds = 12) {
     $wanted = if ($script:app -and $script:app.Process) { $script:app.Process.Id } else { -1 }
@@ -830,7 +832,7 @@ try {
     $script:app = @{ Process = $appProc; Window = $win; Hwnd = $script:hw; Name = 'main' }
     [void][P3CProbe]::SetWindowPos($script:hw, [IntPtr](-1), 0, 0, 0, 0, 0x0001 -bor 0x0002)
     Focus-App
-    Invoke-Ctl $win 'PageMenu'
+    Invoke-Ctl $win 'TopMenuTerminal'
     Invoke-Ctl $win 'OpenOfflineDemo'
     Wait-Until { Get-Ctl $win 'CloseOfflineDemo' } 'open demo before testing terminal focus'
     Focus-TerminalInput
@@ -852,12 +854,12 @@ try {
         Wait-Until { (Get-CtlText $win 'FocusLabel') -like '*终端已聚焦*' } 'terminal focus restored after settings' 6
         Log "Settings standard Ctrl+, from terminal opened + closed, focus restored ($([int]$tFirst.ElapsedMilliseconds) ms)"
 
-        # Standard: real mouse PageMenu -> MenuSettings
-        Open-SettingsViaPageMenu
+        # Standard: real mouse TopMenuTools -> MenuSettings
+        Open-SettingsViaTopMenuTools
         Snap (Join-Path $shots '09b-settings-standard-pagemenu.png')
         Close-Settings
-        Wait-Until { (Get-CtlText $win 'FocusLabel') -like '*终端已聚焦*' } 'terminal focus restored after PageMenu settings' 6
-        Log 'Settings standard real mouse PageMenu -> MenuSettings opened'
+        Wait-Until { (Get-CtlText $win 'FocusLabel') -like '*终端已聚焦*' } 'terminal focus restored after TopMenuTools settings' 6
+        Log 'Settings standard real mouse TopMenuTools -> MenuSettings opened'
 
         # Activity page via palette, Ctrl+,
         Open-Palette; Palette-Go '活动'
@@ -873,28 +875,28 @@ try {
         Start-Sleep -Milliseconds 300
         Send-Keys '^+2'
         Wait-Until { (Get-CtlText $win 'ModeName') -like '*紧凑*' } 'compact layout' 6
-        if ((Get-Ctl $win 'PageMenu').Current.IsOffscreen) { throw 'PageMenu hidden in compact mode' }
+        if ((Get-Ctl $win 'TopMenuTools').Current.IsOffscreen) { throw 'TopMenuTools hidden in compact mode' }
         Send-Keys '^,'
         Wait-SettingsVisible 'Ctrl+, compact'
         Snap (Join-Path $shots '11-settings-compact-ctrl.png')
         Close-Settings
-        Open-SettingsViaPageMenu
+        Open-SettingsViaTopMenuTools
         Snap (Join-Path $shots '11b-settings-compact-menu.png')
         Close-Settings
-        Log 'Settings compact: Ctrl+, and real-mouse PageMenu -> MenuSettings both reachable'
+        Log 'Settings compact: Ctrl+, and real-mouse TopMenuTools -> MenuSettings both reachable'
 
         # Focus layout
         Send-Keys '^+3'
         Wait-Until { (Get-CtlText $win 'ModeName') -like '*专注*' } 'focus layout' 6
-        if ((Get-Ctl $win 'PageMenu').Current.IsOffscreen) { throw 'PageMenu hidden in focus mode' }
+        if ((Get-Ctl $win 'TopMenuTools').Current.IsOffscreen) { throw 'TopMenuTools hidden in focus mode' }
         Send-Keys '^,'
         Wait-SettingsVisible 'Ctrl+, focus'
         Snap (Join-Path $shots '12-settings-focus-ctrl.png')
         Close-Settings
-        Open-SettingsViaPageMenu
+        Open-SettingsViaTopMenuTools
         Snap (Join-Path $shots '12b-settings-focus-menu.png')
         Close-Settings
-        Log 'Settings focus: Ctrl+, and real-mouse PageMenu -> MenuSettings both reachable'
+        Log 'Settings focus: Ctrl+, and real-mouse TopMenuTools -> MenuSettings both reachable'
 
         # Standard + sidebar collapsed
         Send-Keys '^+1'
@@ -902,12 +904,12 @@ try {
         Send-Keys '^+h'
         Start-Sleep -Milliseconds 300
         Snap (Join-Path $shots '12c-layout-collapsed.png')
-        Open-SettingsViaPageMenu
+        Open-SettingsViaTopMenuTools
         Snap (Join-Path $shots '12d-settings-collapsed-menu.png')
         Close-Settings
         Send-Keys '^+h'
         Start-Sleep -Milliseconds 300
-        Log 'Settings standard with sidebar collapsed: real-mouse PageMenu -> MenuSettings reachable'
+        Log 'Settings standard with sidebar collapsed: real-mouse TopMenuTools -> MenuSettings reachable'
 
         # Credentials is a rail destination and the gear remains available on that page.
         Click-Ctl $win 'CredentialsTab'
@@ -2108,8 +2110,8 @@ try {
             Send-Keys '^,'
             try { Wait-SettingsVisible 'V3 settings overlay' 3 }
             catch {
-                Log "V3 Ctrl+, did not open settings after restart (fg=$(Get-ForegroundLabel)); using visible PageMenu fallback"
-                Open-SettingsViaPageMenu
+                Log "V3 Ctrl+, did not open settings after restart (fg=$(Get-ForegroundLabel)); using visible TopMenuTools fallback"
+                Open-SettingsViaTopMenuTools
             }
         }
         Select-Category '配置与同步'

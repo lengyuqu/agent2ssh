@@ -84,7 +84,7 @@ internal sealed partial class RegisteredManagementWindow : Window
         Title = "登记服务管理 · Agent2SSH";
         AppWindow.ResizeClient(new SizeInt32(900, 740));
         Row(root, UiTheme.SourceBar(services, refreshServices));
-        Row(root, sourceText);
+        Row(root, UiTheme.SourceDetails(sourceText));
         Row(root, status);
         Row(root, result);
         Row(root, new ScrollViewer { Content = BuildBody(), VerticalScrollBarVisibility = ScrollBarVisibility.Auto },

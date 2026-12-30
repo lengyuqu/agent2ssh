@@ -6,6 +6,7 @@ if (!($B14Cross -or $B15Cross -or $B16Cross -or $B16Catalog) -or !$app -or !$win
 . "$PSScriptRoot/review-navigation-helpers.ps1"
 . "$PSScriptRoot/review-window-helpers.ps1"
 
+. "$PSScriptRoot/registered-selection.ps1"
 function Peer-Daemon([string]$action) {
     $start = [Diagnostics.ProcessStartInfo]::new($cli)
     $start.UseShellExecute = $false
@@ -89,7 +90,8 @@ function Is-PeerTarget {
 }
 function Tool-Menu([string]$id) {
     Foreground
-    Invoke-Ui PageMenu
+    Invoke-Ui TopMenuTools
+    if ($id -like 'MenuRegistered*') { Expand-ReviewRegisteredMenu $window }
     Invoke-Ui $id
     Wait-Until { !(Visible $id) } "Menu $id did not close"
 }

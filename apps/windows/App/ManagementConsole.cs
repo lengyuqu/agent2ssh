@@ -233,6 +233,7 @@ public sealed partial class MainWindow
         KeyGenerate.IsEnabled = KeyImport.IsEnabled = ready && Supports("keys.manage");
         var key = KeyList.SelectedItem as ManagedKey;
         KeyDelete.IsEnabled = ready && Supports("keys.delete") && key != null;
+        KeyDetails.Visibility = key == null ? Visibility.Collapsed : Visibility.Visible;
         KeyDetails.Text = key == null ? "" : $"{key.PrivatePath}\n{key.PublicKey}";
         GroupCreate.IsEnabled = ready && Supports("host-groups.write");
         GroupEdit.IsEnabled = GroupCreate.IsEnabled && GroupList.SelectedItem is HostGroup;

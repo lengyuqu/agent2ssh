@@ -38,12 +38,9 @@ internal sealed class PtySession : IDisposable
     internal string? LocalEnvironmentBase { get; private set; }
     internal string? LocalEnvironmentId => Kind == TerminalKind.LocalShell ? Alias : null;
     internal string Target => Kind == TerminalKind.LocalShell
-        ? LocalTargetLabel(Alias, Shell)
+        ? LocalTerminalCatalog.LocalTargetLabel(Alias, Shell)
         : Alias is "local" or "本机" || Alias.StartsWith("local:", StringComparison.Ordinal) ? $"SSH · {Alias}" : Alias;
 
-    internal static string LocalTargetLabel(string id, string? shell) => id == "local"
-        ? $"本机 · {shell ?? "默认 Shell"}"
-        : shell == null ? $"本机 · {id}" : $"本机 · {id} · {shell}";
     internal Guid? Id { get; private set; }
     internal PtyState State => state;
     internal bool Writable => state is PtyState.Connected or PtyState.Streaming;

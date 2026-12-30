@@ -105,7 +105,7 @@
                         <StackPanel Orientation="Horizontal" Spacing="8">
                             <FontIcon Glyph="&#xE756;" FontSize="14"/>
                             <TextBlock Text="本机" FontWeight="SemiBold"/>
-                            <TextBlock Text="默认 Shell" Foreground="{StaticResource Text2Brush}"/>
+                            <TextBlock x:Name="ShellCaption" Text="默认 Shell" Foreground="{StaticResource Text2Brush}"/>
                         </StackPanel>
                     </ToggleButton>
                     <Button Grid.Column="1" x:Name="LocalShellEnvironmentButton" x:FieldModifier="internal"
@@ -222,7 +222,11 @@
                         </Button>
                     </Grid>
                 </Border>
-                <Grid ColumnSpacing="5">
+                <Grid ColumnSpacing="5" RowSpacing="4" SizeChanged="LayoutHostActions">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>

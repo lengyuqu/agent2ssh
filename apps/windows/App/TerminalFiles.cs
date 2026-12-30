@@ -311,7 +311,7 @@ public sealed partial class MainWindow
             var view = TerminalFilesViewHost;
             view.FileLocalBack.IsEnabled = files.Local.Reading == null && !files.Working && files.Local.BackPath != null;
             view.FileLocalRefresh.IsEnabled = !files.Working && files.Local.Reading == null;
-            view.FileLocalEdit.IsEnabled = local && localPreviewable;
+            view.FileLocalPreview.IsEnabled = view.FileLocalEdit.IsEnabled = local && localPreviewable;
             PaintLocalShellPeer(tab, view.LocalShellPeerPicker, view.LocalShellPeerBody, ref hasPeer,
                 files.Local.SelectionRevision, files.Local.ListingRevision);
         }

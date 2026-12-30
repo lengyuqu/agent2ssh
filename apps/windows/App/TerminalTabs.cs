@@ -525,7 +525,8 @@ public sealed partial class MainWindow
         string title = TabTitle(group, activePane, count);
         if (unread) title += " •";
         if (!Equals(group.Item.Header, title)) group.Item.Header = title;
-        string endpoint = $"{activePane.ScopedTargetLabel} · {activePane.Address}";
+        string endpoint = activePane.IsShell ? activePane.ScopedTargetLabel :
+            $"{activePane.ScopedTargetLabel} · {activePane.Address}";
         AutomationProperties.SetName(group.Item, title);
         AutomationProperties.SetHelpText(group.Item, endpoint);
         ToolTipService.SetToolTip(group.Item, tabNames.TryGetValue(group, out var named) && named.Length > 0

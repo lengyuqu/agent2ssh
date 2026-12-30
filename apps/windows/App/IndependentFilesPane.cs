@@ -122,7 +122,16 @@ internal sealed partial class IndependentFilesPane
         Add(FilePathControls());
         Add(FileFilterControls());
         Add(ActionControls());
-        Root.SizeChanged += (_, e) => LayoutActions(e.NewSize.Width);
+        Root.SizeChanged += (_, e) =>
+        {
+            LayoutActions(e.NewSize.Width);
+            bool tight = e.NewSize.Height < 475;
+            Root.RowSpacing = tight ? 3 : 7;
+            Root.Padding = new Thickness(tight ? 5 : 10);
+            if (tight == compactRows) return;
+            compactRows = tight;
+            foreach (ListViewItem item in rows.Items) SetRowDensity(item);
+        };
         Add(status);
         Add(FileRowCells(null));
         Add(rows, fills: true);
@@ -208,6 +217,14 @@ internal sealed partial class IndependentFilesPane
         lookup.Click += async (_, _) => await CheckReceipt();
     }
 
+    private bool compactRows;
+
+    private void SetRowDensity(ListViewItem item)
+    {
+        item.MinHeight = compactRows ? 26 : 32;
+        item.Padding = new Thickness(8, compactRows ? 2 : 5, 8, compactRows ? 2 : 5);
+    }
+
     private Grid EndpointControls(string heading)
     {
         var controls = new Grid { ColumnSpacing = 5 };
@@ -217,6 +234,14 @@ internal sealed partial class IndependentFilesPane
         controls.Children.Add(new TextBlock { Text = heading, VerticalAlignment = VerticalAlignment.Center });
         Grid.SetColumn(endpoint, 1);
         controls.Children.Add(endpoint);
+        void ShowAddress()
+        {
+            bool show = active.Endpoint.IsRemote || !string.Equals(active.DisplayLabel, address.Text, StringComparison.Ordinal);
+            address.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            controls.ColumnDefinitions[2].Width = show ? new GridLength(2, GridUnitType.Star) : new GridLength(0);
+        }
+        address.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => ShowAddress());
+        ShowAddress();
         Grid.SetColumn(address, 2);
         controls.Children.Add(address);
         return controls;
@@ -439,6 +464,7 @@ internal sealed partial class IndependentFilesPane
             var cells = FileRowCells(entry);
             var item = Id(new ListViewItem { Content = cells, Tag = entry }, "Entry:" + entry.Name);
             AutomationProperties.SetName(item, entry.Name);
+            SetRowDensity(item);
             BindDragRow(cells, item, entry);
             rows.Items.Add(item);
             if (selected.Contains(entry)) rows.SelectedItems.Add(item);

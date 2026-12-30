@@ -94,7 +94,11 @@ public sealed partial class MainWindow
 
         private sealed record PeerRow(TerminalFileEntry Entry)
         {
-            public override string ToString() => $"{Entry.Name}    {Entry.Detail}";
+            public string FileGlyph => Entry.FileGlyph;
+            public string Name => Entry.Name;
+            public string Detail => Entry.Detail;
+            public string Modified => Entry.ModifiedDisplay;
+            public override string ToString() => $"{Name}    {Detail}";
         }
 
         private static Button Button(string title, string id)
@@ -126,6 +130,9 @@ public sealed partial class MainWindow
             AutomationProperties.SetAutomationId(caption, "LocalPeerTarget");
             AutomationProperties.SetAutomationId(list, "LocalPeerList");
             AutomationProperties.SetName(list, "已连接的 SSH 目录");
+            list.ItemTemplate = (DataTemplate)Application.Current.Resources["RegisteredFileTemplate"];
+            list.ItemContainerStyle = (Style)Application.Current.Resources["FileListItemStyle"];
+            UiTheme.ToolLists(list);
             foreach (var row in new FrameworkElement[] { Bar(path, up, go), list, Bar(caption, upload, download) })
             {
                 body.RowDefinitions.Add(new RowDefinition { Height = row == list ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });

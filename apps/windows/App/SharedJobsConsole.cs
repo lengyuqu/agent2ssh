@@ -515,9 +515,14 @@ public sealed partial class MainWindow
         }
         var row = selectedSharedTaskId is { } selected
             ? sharedTasks.FirstOrDefault(item => item.TaskId == selected) : null;
+        ActivityPageViewHost.ExecTaskListFrame.Visibility = sharedTasks.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        SharedTaskStop.Visibility = SharedTaskOutput.Visibility = row == null ? Visibility.Collapsed : Visibility.Visible;
         if (row == null)
         {
-            SharedTaskHeading.Text = "选择一条后台任务查看进度与输出";
+            SharedTaskHeading.Text = client == null ? "连接本机服务后可查看后台任务。" :
+                !Supports("exec.tasks") ? "当前服务不支持后台执行。" :
+                sharedTasks.Length == 0 ? jobsNotice ?? "暂无后台任务。在执行窗口选择“后台执行”，或输入批次请求 ID 查询。" :
+                "选择一条后台任务查看进度与输出";
             SharedTaskMeta.Text = "";
             SharedTaskOutput.Text = "";
             SharedTaskResultNote.Text = "";

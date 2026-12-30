@@ -263,7 +263,8 @@ function Run-WinUI {
     $main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
     $null = Await { (Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue) -match
         'event stream client connected' } 'WinUI did not connect to the isolated Windows broker.'
-    Invoke-Control (Await { Find $main 'PageMenu' } 'Main navigation menu unavailable.')
+    Invoke-Control (Await { Find $main 'TopMenuTools' } 'Main navigation menu unavailable.')
+    Expand-ReviewRegisteredMenu $main
     Invoke-Control (Await { Windows | ForEach-Object { Find $_ 'MenuRegisteredTeam' } | Select-Object -First 1 } 'Registered team menu unavailable.')
     $script:teamWindow = Await { Windows | Where-Object { Find $_ 'RegisteredTeamService' } | Select-Object -First 1 } 'Registered team window did not open.'
     $null = Await { (Text Status) -like '*请选择登记服务*' } 'A service was implicitly selected.'

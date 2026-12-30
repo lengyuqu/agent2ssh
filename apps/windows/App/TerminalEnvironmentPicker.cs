@@ -12,6 +12,7 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
+    private StackPanel? welcomeActions;
     private Button welcomeShell = null!, welcomeEnvironments = null!, reopenEnvironment = null!;
     private LocalShellBookmark? previousShell;
     private string ShellBookmarkPath => Path.Combine(layoutStore.Directory, "recent-local-shell.json");
@@ -39,7 +40,8 @@ public sealed partial class MainWindow
             welcomeShell.Click += (_, _) => OpenLocalShell(false);
             welcomeEnvironments = Action("WelcomeLocalEnvironment", "选择环境…");
             welcomeEnvironments.Click += async (_, _) => await ChooseEnvironment(client);
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var actions = welcomeActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            UiTheme.ToolActions(quiet: [welcomeEnvironments]);
             actions.Children.Add(welcomeShell);
             actions.Children.Add(welcomeEnvironments);
             welcome.Children.Add(actions);
@@ -94,6 +96,14 @@ public sealed partial class MainWindow
         return item;
     }
 
+    private void SyncWelcomeActions()
+    {
+        if (welcomeActions == null) return;
+        // Keep local entry accessible on first use, even without any SSH profiles.
+        welcomeActions.Visibility = sidebarOpen && inventory?.Hosts.Length > 0
+            ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void SyncEnvironmentPicker()
     {
         var button = HostSidebarViewHost.LocalShellEnvironmentButton;
@@ -101,6 +111,7 @@ public sealed partial class MainWindow
         AutomationProperties.SetHelpText(button, EnvironmentHint());
         ToolTipService.SetToolTip(button, EnvironmentHint());
         if (welcomeShell == null) return;
+        SyncWelcomeActions();
         welcomeShell.IsEnabled = client != null && CanOpenNewTerminal();
         welcomeEnvironments.IsEnabled = CanChooseEnvironment;
         ToolTipService.SetToolTip(welcomeEnvironments, EnvironmentHint());
@@ -131,7 +142,9 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(notice, "TerminalEnvironmentNotice");
         var refresh = new Button { Content = "刷新环境" };
         AutomationProperties.SetAutomationId(refresh, "RefreshTerminalEnvironments");
-        var body = new StackPanel { Spacing = 10, MinWidth = 290 };
+        var body = new StackPanel { Spacing = 10, MinWidth = 340, MaxWidth = 450 };
+        UiTheme.ToolLists(rows);
+        UiTheme.ToolStatus(notice);
         body.Children.Add(notice);
         body.Children.Add(rows);
         body.Children.Add(refresh);
@@ -156,19 +169,31 @@ public sealed partial class MainWindow
                 if (lifetime.IsCancellationRequested) return;
                 if (!Current()) { notice.Text = "服务或原窗格已变化，请关闭后重新选择。"; return; }
                 int diagnostic = 0;
-                foreach (var entry in catalog)
+                string Group(LocalEnvironment item) =>
+                    item.Id == "local:wsl" || item.Id.StartsWith("local:wsl:", StringComparison.Ordinal) ? "WSL" :
+                    item.Id is "local:pwsh" or "local:cmd" or "local:gitbash" or "local:vs" ? "Windows" : "自定义";
+                foreach (var group in catalog.GroupBy(Group))
+                foreach (var entry in group)
                 {
                     var problem = entry.TerminalDisabledReason;
                     var label = string.IsNullOrWhiteSpace(entry.Description) || entry.Description == entry.Id
                         ? entry.Id : $"{entry.Id} · {entry.Description}";
-                    var item = new ListViewItem
+                    var copy = new StackPanel { Spacing = 2 };
+                    copy.Children.Add(new TextBlock
                     {
-                        Tag = entry, IsEnabled = problem == null,
-                        Content = new TextBlock
-                        {
-                            Text = problem == null ? label : $"{label}\n不可用 · {problem}", TextWrapping = TextWrapping.Wrap
-                        }
-                    };
+                        Text = string.IsNullOrWhiteSpace(entry.Description) ? entry.Id : entry.Description,
+                        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap
+                    });
+                    copy.Children.Add(new TextBlock
+                    {
+                        Text = $"{group.Key}  ·  {entry.Id}", FontSize = 12, Foreground = UiTheme.Text2Brush,
+                        TextWrapping = TextWrapping.Wrap
+                    });
+                    if (problem != null)
+                        copy.Children.Add(new TextBlock { Text = $"不可用 · {problem}", FontSize = 12,
+                            Foreground = UiTheme.RiskMediumBrush, TextWrapping = TextWrapping.Wrap });
+                    var item = new ListViewItem { Tag = entry, IsEnabled = problem == null, Content = copy,
+                        HorizontalContentAlignment = HorizontalAlignment.Stretch };
                     AutomationProperties.SetAutomationId(item, entry.Valid ? "TerminalEnvironment-" + entry.Id :
                         $"TerminalEnvironmentDiagnostic-{++diagnostic}");
                     AutomationProperties.SetName(item, label);

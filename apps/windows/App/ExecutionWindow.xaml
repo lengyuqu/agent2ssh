@@ -43,6 +43,8 @@
                 </DataTemplate>
             </Pivot.HeaderTemplate>
             <PivotItem x:Name="SinglePane" Header="单机">
+                <ScrollViewer x:Name="SingleOptionsViewport" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch">
                 <Grid Margin="0,8,0,0" RowSpacing="8">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -54,17 +56,17 @@
                             <Grid ColumnSpacing="10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="1.2*"/>
                                     <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <CheckBox x:Name="LocalMode" Content="本机执行" Checked="ToggleLocal" Unchecked="ToggleLocal"
                                           VerticalAlignment="Bottom" Margin="0,0,0,2"
                                           AutomationProperties.Name="本机执行" AutomationProperties.AutomationId="ExecutionLocalMode"/>
-                                <ComboBox x:Name="SingleTarget" Grid.Column="1" Header="SSH 主机" MinWidth="240"
+                                <ComboBox x:Name="SingleTarget" Grid.Column="1" Header="SSH 主机" MinWidth="0"
                                           HorizontalAlignment="Stretch"
                                           SelectionChanged="TargetChanged" AutomationProperties.Name="单机目标主机"/>
-                                <ComboBox x:Name="LocalTarget" Grid.Column="2" Header="本机环境" MinWidth="150"
+                                <ComboBox x:Name="LocalTarget" Grid.Column="2" Header="本机环境" HorizontalAlignment="Stretch" MinWidth="0"
                                           AutomationProperties.AutomationId="LocalTarget"
                                           AutomationProperties.Name="本机环境"/>
                                 <Button Grid.Column="3" Content="读取策略" Click="LoadPolicy" VerticalAlignment="Bottom"
@@ -145,9 +147,12 @@
                         </ScrollViewer>
                     </Expander>
                 </Grid>
+                </ScrollViewer>
             </PivotItem>
 
             <PivotItem x:Name="BatchPane" Header="批量与对比">
+                <ScrollViewer x:Name="BatchOptionsViewport" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch">
                 <Border Margin="0,8,0,0" Style="{StaticResource SettingsCardStyle}" Padding="14,12">
                     <Grid RowSpacing="8">
                         <Grid.RowDefinitions>
@@ -210,9 +215,12 @@
                         </StackPanel>
                     </Grid>
                 </Border>
+                </ScrollViewer>
             </PivotItem>
 
             <PivotItem x:Name="PingPane" Header="Ping">
+                <ScrollViewer x:Name="PingOptionsViewport" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollMode="Disabled" HorizontalContentAlignment="Stretch">
                 <Border Margin="0,8,0,0" Style="{StaticResource SettingsCardStyle}" Padding="14,12">
                     <Grid RowSpacing="8">
                         <Grid.RowDefinitions>
@@ -253,11 +261,12 @@
                         </StackPanel>
                     </Grid>
                 </Border>
+                </ScrollViewer>
             </PivotItem>
         </Pivot>
 
         <!-- One command box for both modes: the batch sends the same text to every target. -->
-        <Border Grid.Row="2" Margin="16,8,16,0" Style="{StaticResource SettingsCardStyle}" Padding="14,12">
+        <Border x:Name="CommandCard" Grid.Row="2" Margin="16,6,16,0" Style="{StaticResource SettingsCardStyle}" Padding="12,8">
             <Grid ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -283,8 +292,10 @@
             </Grid>
         </Border>
 
-        <TextBlock Grid.Row="3" x:Name="RiskNotice" TextWrapping="Wrap" Margin="16,6,16,0" Foreground="{StaticResource RiskMediumBrush}" FontSize="12"
+        <ScrollViewer Grid.Row="3" x:Name="RiskViewport" MaxHeight="44" Margin="16,0" VerticalScrollBarVisibility="Auto">
+            <TextBlock x:Name="RiskNotice" TextWrapping="Wrap" Foreground="{StaticResource RiskMediumBrush}" FontSize="12"
                    AutomationProperties.AutomationId="RiskNotice"/>
+        </ScrollViewer>
 
         <!-- Results: single target on the left of the pivot, batch list and comparison side by side. -->
         <Grid Grid.Row="4" Margin="16,8,16,8" RowSpacing="6">
@@ -298,10 +309,12 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="ResultStatus" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" VerticalAlignment="Center"
+                <ScrollViewer x:Name="ResultViewport" MaxHeight="44" VerticalScrollBarVisibility="Auto" VerticalAlignment="Center">
+                    <TextBlock x:Name="ResultStatus" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" VerticalAlignment="Center"
                            AutomationProperties.LiveSetting="Polite"
                            AutomationProperties.AutomationId="ResultStatus"/>
-                <Button Grid.Column="1" Content="复制当前结果" Click="CopyResult"
+                </ScrollViewer>
+                <Button x:Name="CopyResultButton" Grid.Column="1" Content="复制当前结果" Click="CopyResult"
                         AutomationProperties.AutomationId="CopyResult"/>
                 <Button Grid.Column="2" Content="关闭" Click="CloseWindow" AutomationProperties.AutomationId="CloseExecution"/>
             </Grid>
@@ -337,7 +350,7 @@
                                 </StackPanel>
                             </Border>
                             <TextBox Grid.Row="1" x:Name="OutputBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-                                     BorderThickness="0" Background="Transparent" Padding="12,10"
+                                     BorderThickness="0" Background="Transparent" Padding="10,6" ScrollViewer.VerticalScrollBarVisibility="Auto"
                                      FontFamily="Cascadia Mono" AutomationProperties.Name="标准输出"
                                      AutomationProperties.AutomationId="OutputBox"/>
                         </Grid>
@@ -355,7 +368,7 @@
                                 </StackPanel>
                             </Border>
                             <TextBox Grid.Row="1" x:Name="ErrorBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-                                     BorderThickness="0" Background="Transparent" Padding="12,10"
+                                     BorderThickness="0" Background="Transparent" Padding="10,6" ScrollViewer.VerticalScrollBarVisibility="Auto"
                                      FontFamily="Cascadia Mono" AutomationProperties.Name="标准错误"
                                      AutomationProperties.AutomationId="ErrorBox"/>
                         </Grid>
@@ -401,7 +414,7 @@
             </Grid>
         </Grid>
 
-        <TextBlock Grid.Row="5" x:Name="PingStatus" Margin="16,0,16,8" Foreground="{StaticResource Text2Brush}"
+        <TextBlock Grid.Row="5" x:Name="PingStatus" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" Margin="16,0,16,6" Foreground="{StaticResource Text2Brush}"
                    AutomationProperties.AutomationId="PingStatus"/>
     </Grid>
 </Window>

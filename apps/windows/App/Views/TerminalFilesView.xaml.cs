@@ -90,7 +90,7 @@ public sealed partial class TerminalFilesView : UserControl
         hasPeer = shell && peer;
         if (!shell) LocalShellPeerBody.Content = LocalShellPeerPicker.Content = null;
         LocalShellPeerPicker.Visibility = shell && LocalShellPeerPicker.Content != null ? Visibility.Visible : Visibility.Collapsed;
-        FileLocalBack.Visibility = FileLocalTerminalDirectory.Visibility =
+        FileLocalPreview.Visibility = FileLocalBack.Visibility = FileLocalTerminalDirectory.Visibility =
             FileLocalEdit.Visibility = FileLocalRefresh.Visibility = shell ? Visibility.Visible : Visibility.Collapsed;
         FileUpload.Visibility = FileDownload.Visibility = ParallelSettings.Visibility =
             SshOperations.Visibility = FileMergeUpload.Visibility = InsertRemotePath.Visibility =

@@ -52,6 +52,7 @@ $hostAlias = 'stage-worker'
 $keyName = 'b15-directory-key'
 $app = $editor = $local = $east = $west = $failure = $null
 
+. "$PSScriptRoot/registered-selection.ps1"
 function Check($condition, [string]$message) { if (!$condition) { throw $message } }
 function Await([scriptblock]$condition, [string]$message, [int]$seconds = 25) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -338,7 +339,8 @@ function Exact-Target($service) {
 }
 function Open-Menu([string]$id, [string]$windowControl) {
     Focus-Window $main
-    Invoke-Node (Await { Find $main (Property id 'PageMenu') } 'Main menu unavailable.')
+    Invoke-Node (Await { Find $main (Property id 'TopMenuTools') } 'Main menu unavailable.')
+    Expand-ReviewRegisteredMenu $main
     Invoke-Node (Await {
         App-Windows | ForEach-Object { Find $_ (Property id $id) } | Select-Object -First 1
     } "Missing $id.")

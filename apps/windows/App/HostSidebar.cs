@@ -59,6 +59,7 @@ public sealed partial class MainWindow
     {
         if (HostSidebar == null) return;
         bool open = sidebarOpen;
+        SyncWelcomeActions();
         HostsTab.Background = open ? UiTheme.Canvas3Brush : UiTheme.TransparentBrush;
         HostsTab.Foreground = open ? UiTheme.Text1Brush : UiTheme.Text2Brush;
         ToolTipService.SetToolTip(HostsTab, open ? "收起主机侧栏 · Ctrl+Shift+H" : "显示主机侧栏 · Ctrl+Shift+H");

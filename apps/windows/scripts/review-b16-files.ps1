@@ -21,6 +21,10 @@ $PSNativeCommandUseErrorActionPreference = $false
 if (!$FixtureOnly) {
     if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'Use pwsh -STA for WinUI checks.' }
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    Add-Type -Name RegisteredFilesDpi -Namespace Review -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern uint GetDpiForWindow(System.IntPtr window);
+"@
 }
 $packageRoot = (Resolve-Path -LiteralPath $Package).Path
 $appPath = Join-Path $packageRoot 'Agent2SSHNative.exe'
@@ -213,7 +217,8 @@ function Select-Files([string]$side, [string[]]$prefixes) {
     }
 }
 function Open-Files {
-    Invoke-Control (Await { Find $main 'id' 'PageMenu' } 'Main navigation is unavailable.')
+    Invoke-Control (Await { Find $main 'id' 'TopMenuTools' } 'Main navigation is unavailable.')
+    Expand-ReviewRegisteredMenu $main
     Invoke-Control (Await { Windows | ForEach-Object { Find $_ 'id' 'MenuRegisteredFiles' } | Select-Object -First 1 } 'Registered files menu unavailable.')
     $script:window = Await { Windows | Where-Object { Find $_ 'id' 'RegisteredFilesService' } | Select-Object -First 1 } 'Registered files did not open.'
 }
@@ -294,6 +299,26 @@ allowed_hosts = ["$hostAlias"]
         Open-Files
         $null = Await { (Read-Label QueueStatus) -like '*文件 3/3*' } 'Reopened WinUI did not show completed queue.' 120
         Pass 'WinUI upload, three-file parallel queue, close and reopen.'
+        # A non-empty list must have a complete visible row after the toolbar wraps.
+        $transform = $window.GetCurrentPattern([Windows.Automation.TransformPattern]::Pattern)
+        $originalSize = $window.Current.BoundingRectangle
+        $scale = [Review.RegisteredFilesDpi]::GetDpiForWindow($window.Current.NativeWindowHandle) / 96.0
+        Check ($scale -gt 0) 'Could not determine window scale.'
+        $transform.Resize([Math]::Round(780 * $scale), [Math]::Round(570 * $scale))
+        $null = Await {
+            $bounds = $window.Current.BoundingRectangle
+            $queue = Control QueueRows
+            if (!$queue -or [Math]::Abs($bounds.Width / $scale - 780) -gt 2 -or
+                [Math]::Abs($bounds.Height / $scale - 570) -gt 2) { return $false }
+            $visible = $queue.FindAll([Windows.Automation.TreeScope]::Descendants,
+                [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [Windows.Automation.ControlType]::ListItem)) |
+                Where-Object { !$_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Height -ge 24 * $scale -and
+                    $queue.Current.BoundingRectangle.Contains($_.Current.BoundingRectangle) }
+            $queue.Current.BoundingRectangle.Height -ge 42 * $scale -and @($visible).Count -gt 0
+        } 'Non-empty queue has no readable row at 780 x 570.'
+        Pass "Queue viewport at 780 x 570: $((Control QueueRows).Current.BoundingRectangle.Height) px at scale $scale"
+        $transform.Resize($originalSize.Width, $originalSize.Height)
 
         Select-Combo Service 'b16-peer'
         $null = Await { (Read-Label Status) -like '*请选择 SSH 主机*' } 'Peer inventory did not reload.'
@@ -316,6 +341,7 @@ allowed_hosts = ["$hostAlias"]
         Click Batch
         if ($B19Operations) { Select-Combo BatchItem0 '校验 SHA-256' }
         Confirm '执行所选操作'
+        Click QueueMore
         Click BatchReport
         $null = Await { Find $window 'name' '查询原批次' } 'Batch receipt lookup was unavailable.'
         if ($B19Operations) {

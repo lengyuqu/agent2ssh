@@ -43,6 +43,7 @@ $hostAlias = 'b14-connection-same'
 $otherAlias = 'b14-other'
 $app = $editor = $local = $peer = $failure = $http = $null
 
+. "$PSScriptRoot/registered-selection.ps1"
 function Check($condition, [string]$message) { if (!$condition) { throw $message } }
 function Await([scriptblock]$condition, [string]$message, [int]$seconds = 25) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -325,7 +326,8 @@ function Open-Desktop {
     $script:main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
     $null = Await { (Find $main (Property name "daemon $($local.health.pid)")) -or
         @((Requests $local) | Where-Object { $_.method -ceq 'GET' -and $_.path -ceq '/connections' }).Count -gt 0 } 'Main WinUI did not connect to the isolated daemon.'
-    Invoke-Node (Await { Find $main (Property id 'PageMenu') } 'Main menu unavailable.')
+    Invoke-Node (Await { Find $main (Property id 'TopMenuTools') } 'Main menu unavailable.')
+    Expand-ReviewRegisteredMenu $main
     Invoke-Node (Await {
         App-Windows | ForEach-Object { Find $_ (Property id 'MenuRegisteredConnections') } | Select-Object -First 1
     } 'Registered connection menu item unavailable.')

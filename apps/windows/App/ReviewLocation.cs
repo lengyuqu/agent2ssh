@@ -79,6 +79,7 @@ public sealed partial class MainWindow
         if ((id ?? locatedApprovalId) is not { } target) return;
         bool related = connection.Events.Any(line => line.Event?.ApprovalId == target);
         ApprovalRelated.IsEnabled = related;
+        ApprovalRelated.Visibility = related ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetHelpText(ApprovalRelated, related ? "按请求 ID 查看相关事件" : "本次连接未收到关联事件");
     }
 

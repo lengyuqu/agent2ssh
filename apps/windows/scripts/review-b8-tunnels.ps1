@@ -213,7 +213,7 @@ function Close-Editor($window) {
     Await { $null -eq (Editor) } 'Batch editor did not close.'
 }
 function Open-TunnelPage {
-    Click PageMenu $main
+    Click TopMenuTools $main
     $menu = @{}
     Await {
         $menu.item = Windows-ForApp | ForEach-Object { Ui MenuTunnels $_ } | Select-Object -First 1
@@ -286,7 +286,7 @@ ttl_secs = 100
         $app = Spawn $appPath @() $proxyAddress
         $mainRef = @{}
         Await {
-            $mainRef.window = Windows-ForApp | Where-Object { Ui PageMenu $_ } | Select-Object -First 1
+            $mainRef.window = Windows-ForApp | Where-Object { Ui TopMenuTools $_ } | Select-Object -First 1
             $null -ne $mainRef.window
         } 'WinUI did not start.'
         $main = $mainRef.window

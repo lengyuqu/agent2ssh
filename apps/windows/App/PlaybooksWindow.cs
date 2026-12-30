@@ -374,6 +374,10 @@ public sealed partial class PlaybooksWindow : Window
         bool paramsOk = TryCurrentParams(out _, out _);
         PlaybookDelete.IsEnabled = writable && editing != null && !busy;
         PlaybookSave.IsEnabled = writable && client.Supports("playbooks.documents_checked") && !busy && (!yamlMode || !HasUnappliedYaml);
+        bool applying = yamlMode && HasUnappliedYaml;
+        UiTheme.StyleButton(PlaybookYamlApply, applying ? "PrimaryButtonStyle" : "AppButtonStyle");
+        UiTheme.StyleButton(PlaybookSave, applying ? "AppButtonStyle" : "PrimaryButtonStyle");
+        PlaybookYamlApply.IsEnabled = yamlMode && !busy;
         PlaybookDryRun.IsEnabled = canPreview;
         PlaybookRun.IsEnabled = !daemonInvalid && editing != null && !busy && !HasUnsavedDraft && dryExpected && runExpected && preview != null &&
             BindingMatches(out _) && paramsOk && PlaybookHost.SelectedItem is string;
@@ -526,6 +530,30 @@ public sealed partial class PlaybooksWindow : Window
         return result;
     }
 
+    private bool metadataChosen;
+
+    private void ToggleMetadata(object sender, RoutedEventArgs e)
+    {
+        metadataChosen = true;
+        LayoutPlaybookForm();
+    }
+
+    private void FitPlaybookForm(object sender, SizeChangedEventArgs e)
+    {
+        if (!metadataChosen && MetadataFields is not null &&
+            MetadataFields.Children.Count > 0 && PlaybookDescription.FocusState == FocusState.Unfocused &&
+            PlaybookRisk.FocusState == FocusState.Unfocused && PlaybookTags.FocusState == FocusState.Unfocused)
+            MetadataToggle.IsChecked = e.NewSize.Height >= 410;
+        LayoutPlaybookForm();
+    }
+
+    private void LayoutPlaybookForm()
+    {
+        bool expanded = MetadataToggle.IsChecked == true;
+        MetadataFields.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        PlaybookForm.Height = Math.Max(expanded ? 410 : 330, FormViewport.ActualHeight);
+    }
+
     private void ToggleYaml(object sender, RoutedEventArgs e)
     {
         if (busy) return;
@@ -541,6 +569,8 @@ public sealed partial class PlaybooksWindow : Window
         PlaybookSteps.Visibility = yamlMode ? Visibility.Collapsed : Visibility.Visible;
         PlaybookYamlApply.Visibility = yamlMode ? Visibility.Visible : Visibility.Collapsed;
         PlaybookYamlToggle.Content = yamlMode ? "返回表单" : "编辑 YAML";
+        EditorTitle.Text = yamlMode ? "YAML" : "步骤";
+        PlaybookAdvanced.Visibility = yamlMode ? Visibility.Collapsed : Visibility.Visible;
         Paint();
     }
 

@@ -47,12 +47,21 @@
                           AutomationProperties.Name="命令面板结果">
                     <ListView.ItemTemplate>
                         <DataTemplate>
-                            <StackPanel Spacing="2" Margin="2,2">
+                            <Grid Margin="2,2" ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3">
                                 <TextBlock Text="{Binding Title}" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{StaticResource Text1Brush}" TextTrimming="CharacterEllipsis"/>
                                 <TextBlock Text="{Binding Detail}" FontSize="12"
                                            Foreground="{StaticResource Text2Brush}" TextTrimming="CharacterEllipsis"/>
-                            </StackPanel>
+                                </StackPanel>
+                                <Border Grid.Column="1" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Group}" FontSize="11" Foreground="{StaticResource Text2Brush}"/>
+                                </Border>
+                            </Grid>
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>

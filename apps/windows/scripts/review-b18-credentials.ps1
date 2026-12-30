@@ -391,7 +391,8 @@ token = "$($peer.token)"
         $main = [Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
         $null = Await { (Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue) -match
             'event stream client connected' } 'WinUI did not connect to the isolated broker.'
-        Invoke-Control (Await { Find $main 'PageMenu' } 'Main menu unavailable.')
+        Invoke-Control (Await { Find $main 'TopMenuTools' } 'Main menu unavailable.')
+        Expand-ReviewRegisteredMenu $main
         Invoke-Control (Await { Windows | ForEach-Object { Find $_ 'MenuRegisteredCredentials' } | Select-Object -First 1 } 'Credential menu unavailable.')
         $window = Await { Windows | Where-Object { Find $_ 'RegisteredCredentialsService' } | Select-Object -First 1 } 'Credential window unavailable.'
         $null = Await { (Control-Text Status) -like '*请选择登记服务*' } 'Initial UI selected a service implicitly.'

@@ -63,7 +63,7 @@ public sealed partial class RegisteredHubView : UserControl
             if (registry.Entries.Length == 0)
             {
                 ShowGuide("本机在线 · 暂无登记服务",
-                    "打开配置目录，创建 remotes.toml 并添加首个远端服务，保存后返回此页刷新。");
+                    "登记远端服务后，即可在这里浏览主机、文件与任务。");
                 return;
             }
 

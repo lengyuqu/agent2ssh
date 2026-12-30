@@ -175,13 +175,15 @@ public sealed partial class MainWindow
         SnippetEdit.IsEnabled = ready && chosen != null;
         SnippetDelete.IsEnabled = ready && chosen != null;
         SnippetInsertSelected.IsEnabled = chosen != null && currentPane is { IsLocal: true, Session.Writable: true };
-        SnippetRunSelected.Visibility = Supports("snippets.params") ? Visibility.Visible : Visibility.Collapsed;
+        SnippetRunSelected.Visibility = chosen != null && Supports("snippets.params") ? Visibility.Visible : Visibility.Collapsed;
         SnippetRunSelected.IsEnabled = ready && chosen != null && Supports("snippets.params");
         SnippetRunRegistered.Visibility = Supports("remote.workflow") ? Visibility.Visible : Visibility.Collapsed;
         SnippetRunRegistered.IsEnabled = ready;
+        SnippetInsertHint.Visibility = SnippetInsertSelected.Visibility = SnippetDetails.Visibility =
+            chosen == null ? Visibility.Collapsed : Visibility.Visible;
         SnippetDetails.Text = chosen == null ? "" : chosen.Command;
         SnippetStatus.Text = snippetNotice ?? (snippetsUnavailable ? "当前 daemon 没有命令片段接口" :
-            snippets.Length == 0 ? "暂无片段。新建一条即可在终端工具栏的「片段」中插入。" :
+            snippets.Length == 0 ? "暂无片段。点击“新建”保存常用命令。" :
             query.Length == 0 ? $"{snippets.Length} 条片段" : $"{visible.Length} / {snippets.Length} 条匹配");
         SnippetInsertHint.Text = currentPane is { IsLocal: true, Session.Writable: true } pane
             ? $"插入到「{pane.Label}」的当前窗格，不会自动回车。"

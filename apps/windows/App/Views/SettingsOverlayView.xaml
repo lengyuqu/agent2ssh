@@ -164,9 +164,9 @@
                             <TextBlock Text="团队配置" Style="{StaticResource SettingsSectionTitleStyle}"/>
                             <Border Style="{StaticResource SettingsGroupCardStyle}">
                                 <StackPanel>
-                                    <Grid Padding="16,13" ColumnSpacing="14">
+                                    <Grid Padding="16,13" ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="92"/>
+                                            <ColumnDefinition Width="66"/>
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                             <ColumnDefinition Width="Auto"/>
@@ -189,16 +189,16 @@
                                                 AutomationProperties.AutomationId="ConfigImportPick"/>
                                     </Grid>
                                     <Border Height="1" Background="{StaticResource SettingsDividerBrush}" Margin="16,0"/>
-                                    <Grid Padding="16,13" ColumnSpacing="14">
+                                    <Grid Padding="16,13" ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="92"/>
+                                            <ColumnDefinition Width="66"/>
                                             <ColumnDefinition Width="*"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
                                         <TextBlock Text="导出路径" FontSize="13" FontWeight="Medium"
                                                    Foreground="{StaticResource Text1Brush}" VerticalAlignment="Center"/>
                                         <TextBox Grid.Column="1" x:Name="ConfigExportPath" x:FieldModifier="internal"
-                                                 PlaceholderText="留空则弹出保存对话框（不含私钥与口令）"
+                                                 PlaceholderText="留空时选择保存位置" ToolTipService.ToolTip="导出文件不含私钥与口令"
                                                  Style="{StaticResource SettingsTextInputStyle}"
                                                  AutomationProperties.AutomationId="ConfigExportPath"
                                                  AutomationProperties.Name="团队配置导出文件路径"/>

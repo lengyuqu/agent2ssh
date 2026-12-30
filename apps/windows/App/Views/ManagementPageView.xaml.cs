@@ -15,6 +15,24 @@ public sealed partial class ManagementPageView : UserControl
 
     internal void Bind(MainWindow main) => owner = main;
 
+    private void LayoutShortcuts(object sender, SizeChangedEventArgs args)
+    {
+        var grid = (Grid)sender;
+        int columns = args.NewSize.Width >= 508 ? 2 : 1;
+        int rows = (grid.Children.Count + columns - 1) / columns;
+        while (grid.RowDefinitions.Count < rows)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        while (grid.RowDefinitions.Count > rows) grid.RowDefinitions.RemoveAt(grid.RowDefinitions.Count - 1);
+        grid.ColumnDefinitions[1].Width = columns == 1 ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        grid.ColumnSpacing = columns == 1 ? 0 : 20;
+        for (int i = 0; i < grid.Children.Count; i++)
+        {
+            var cell = (Grid)grid.Children[i];
+            Grid.SetRow(cell, i / columns);
+            Grid.SetColumn(cell, i % columns);
+        }
+    }
+
     private void AgentSectionClick(object sender, RoutedEventArgs e)
     {
         if (sender is ToggleButton { Tag: string target }) owner?.AgentSectionClick(target);

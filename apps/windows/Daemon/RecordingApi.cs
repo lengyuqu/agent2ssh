@@ -32,7 +32,7 @@ internal sealed record RecordingInfo(
 {
     public string Target => !string.IsNullOrWhiteSpace(LocalShell) &&
         (Host == "local" || Host.StartsWith("local:", StringComparison.Ordinal) && Host.Length > 6)
-        ? PtySession.LocalTargetLabel(Host, LocalShell) : Host;
+        ? LocalTerminalCatalog.LocalTargetLabel(Host, LocalShell) : Host;
 
     public string DisplayMeta =>
         $"{CreatedAt.ToLocalTime():MM-dd HH:mm} · {FormatDuration(DurationSeconds)} · " +

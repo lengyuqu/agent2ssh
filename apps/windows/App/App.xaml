@@ -855,7 +855,7 @@
                     <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                     <TextBlock Grid.Column="2" Text="{Binding Detail}" TextAlignment="Right" TextTrimming="CharacterEllipsis"
                                FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                    <TextBlock Grid.Column="3" Text="{Binding Modified}" TextAlignment="Right" TextTrimming="CharacterEllipsis"
+                    <TextBlock Grid.Column="3" Text="{Binding Modified}" ToolTipService.ToolTip="{Binding Modified}" TextAlignment="Right" TextTrimming="CharacterEllipsis"
                                FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
                 </Grid>
             </DataTemplate>

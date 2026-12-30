@@ -2,7 +2,12 @@
 # Exercise a separate unpackaged WinUI instance. Never use the personal daemon or layout.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$OutputDirectory,
-      [string]$Theme='dark', [int]$Width=1180, [int]$Height=770, [switch]$Extended, [switch]$Matrix, [switch]$Tools, [switch]$Empty, [switch]$SettingsPages, [switch]$Keyboard)
+      [string]$Theme='dark', [int]$Width=1180, [int]$Height=770, [switch]$Extended, [switch]$Matrix, [switch]$Tools, [switch]$Empty, [switch]$SettingsPages, [switch]$Keyboard, [switch]$Geometry)
+if($Geometry){
+    if($Empty){throw 'Use a separate first-use run without -Geometry.'}
+    $Tools=$Extended=$SettingsPages=$true
+    . "$PSScriptRoot/review-winui-geometry.ps1"
+}
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing.Common
 . "$PSScriptRoot/review-settings-navigation.ps1"
@@ -127,6 +132,7 @@ function Test-WuiChild([string]$Name,[string[]]$Buttons){
         $editor.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
         Start-Sleep -Milliseconds 500
     }
+    if($Geometry){Test-WuiChildLayout $Name $child}
     $child.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
     Start-Sleep -Milliseconds 500
 }
@@ -137,6 +143,7 @@ try {
     $null=New-Item -ItemType Directory -Path "$cfg\examples\deploy","$cfg\examples\logs","$cfg\examples\shared"
     foreach($file in 'readme.md','appsettings.json','agent.sh','hosts.yaml'){ 'sample' | Set-Content "$cfg\examples\$file" }
     $Theme | Set-Content "$layout/appearance-theme.preference"
+    if($Geometry){'{"Version":1,"Standard":{"SidebarWidth":200}}' | Set-Content "$layout/layout.json"}
     $hosts=foreach($alias in 'build-linux','dev-gateway','app-staging','db-replica','storage'){
         @{name=$alias;host='127.0.0.1';port=2200+$alias.Length;user='developer';tags=@('lab','linux')}
     }
@@ -151,6 +158,10 @@ try {
         if (($peerHealth.config_dir -replace '^\\\\\?\\','') -ne $peer){throw 'Unexpected peer config'}
         $peerOwned=$true
         $fixtureValue=(Get-Content "$peer/daemon.token" -Raw).Trim()
+        if($Geometry){
+            @{schema_version=1;hosts=@($hosts)} | ConvertTo-Json -Depth 6 | Set-Content "$peer/hosts.json"
+            $null=Invoke-RestMethod "http://$peerAddr/config/snapshots" -Method Post -NoProxy -TimeoutSec 10 -MaximumRedirection 0 -Headers @{Authorization="Bearer $fixtureValue"} -ContentType 'application/json' -Body '{"label":"wui-snapshot"}'
+        }
         @('[[remotes]]','alias = "lab-node"', ('url = "http://' + $peerAddr + '"'), ('token = "' + $fixtureValue + '"')) |
             Set-Content "$cfg/remotes.toml"
     }
@@ -184,6 +195,7 @@ try {
         $null=Wait-WuiElement HostList
     }
     Save-WuiFrame '01-workspace'
+    if($Geometry){Assert-WuiBounds $main OpenHost 28 90}
     if($Extended){
         if($Empty){Invoke-WuiButton WorkspaceAddHost}else{Invoke-WuiButton HostCreate;Invoke-WuiButton HostCreateItem}
         $null=Wait-WuiElement HostAliasInput
@@ -206,7 +218,9 @@ try {
         Save-WuiFrame '03-vault'
         $bounds=$main.Current.BoundingRectangle
         $clear=Get-WuiElement $main PassphraseClear
-        if(!$clear -or $clear.Current.BoundingRectangle.Right -gt $bounds.Right){throw 'Clipped vault action'}
+        if(!$clear -or $clear.Current.IsOffscreen -or $clear.Current.BoundingRectangle.IsEmpty -or
+            !$bounds.Contains($clear.Current.BoundingRectangle)){throw 'Clipped vault action'}
+        if($Geometry){Assert-WuiBounds $main PassphraseClear 26 100}
         Invoke-WuiButton TerminalTab
         Test-WuiChild '04-files' @('IndependentFilesTab')
         Test-WuiChild '05-execution' @('TopMenuTools','MenuExecute')
@@ -271,6 +285,10 @@ try {
     $settings=Get-ReviewSettingsWindow $main
     $null=Wait-WuiElement SettingsAppearanceTheme $settings
     Save-WuiFrame '06-settings' $settings
+    if($Geometry){
+        Set-WuiSize $settings 760 520
+        Test-WuiSearchClear $settings
+    }
     if($SettingsPages){
         $titles=[ordered]@{
             lifecycle='窗口与后台'; appearance='外观'; terminal='终端'; notifications='通知'
@@ -285,6 +303,15 @@ try {
             $select.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
             Start-Sleep -Milliseconds 280
             if((Wait-WuiElement SettingsTitle $settings).Current.Name -cne $titles[$page]){throw "Wrong destination $page"}
+            if($Geometry){
+                switch($page){
+                    'snippets' {Assert-WuiBounds $settings SnippetStatus 12 300}
+                    'recordings' {Assert-WuiBounds $settings RecordingStatus 12 300}
+                    'about' {Test-WuiSettingsLayout $settings}
+                    'diagnostics' {Assert-WuiBounds $settings DiagnosticsClear 26 65}
+                }
+                if($page -in 'snippets','recordings','about','diagnostics'){Save-WuiFrame "geometry-$page" $settings}
+            }
             "PASS settings $page"
         }
         Open-ReviewSettingsPage $main '主题' 'Page_appearance'

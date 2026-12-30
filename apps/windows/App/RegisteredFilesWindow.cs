@@ -28,7 +28,7 @@ internal sealed partial class RegisteredFilesWindow : Window
     private readonly MainWindow owner;
     private readonly RegisteredFilesQueue queue;
     private readonly CancellationTokenSource lifetime = new();
-    private readonly Grid root = Id(new Grid { Padding = new Thickness(14), RowSpacing = 8 }, "Root");
+    private readonly Grid root = Id(new Grid { Padding = new Thickness(10), RowSpacing = 6 }, "Root");
     private readonly ComboBox services = Id(new ComboBox { Header = "登记服务", PlaceholderText = "选择登记服务", MinWidth = 165 }, "Service");
     private readonly ComboBox hosts = Id(new ComboBox { Header = "SSH 主机", PlaceholderText = "选择 SSH 主机", MinWidth = 200 }, "Host");
     private readonly Button refresh = Button("刷新登记", "Refresh");
@@ -63,13 +63,17 @@ internal sealed partial class RegisteredFilesWindow : Window
         Title = "登记服务文件 · Agent2SSH";
         var workArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         AppWindow.ResizeClient(new SizeInt32(Math.Min(workArea.Width, 1140), Math.Min(workArea.Height, 820)));
-        Content = root;
+        Content = UiTheme.ToolViewport(root, width => width < 580 ? 780 : width < 730 ? 625 : 520);
+        UiTheme.CompactInfo(destination);
+        UiTheme.CompactInfo(status, 2);
         UiTheme.ApplyWindowChrome(this);
         UiTheme.ToolActions(primary: [connect], quiet: [refresh, close, clearTransferTarget], danger: [cancel, remove]);
         UiTheme.ToolStatus(status);
         var toolbar = UiTheme.SourceBar(services, hosts, refresh, connect);
-        Add(toolbar);
-        Add(destination);
+        var header = new StackPanel { Spacing = 4 };
+        header.Children.Add(toolbar);
+        header.Children.Add(destination);
+        Add(header);
         var panes = new Grid { ColumnSpacing = 12 };
         panes.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         panes.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
@@ -78,9 +82,14 @@ internal sealed partial class RegisteredFilesWindow : Window
         panes.Children.Add(remote.Root);
         Add(panes, new GridLength(2, GridUnitType.Star));
         Add(Bar(upload, download, batch, parallel, sshHome, clearTransferTarget));
-        Add(BuildQueue(), new GridLength(1, GridUnitType.Star));
-        Add(status);
-        Add(Bar(close));
+        Add(BuildQueue(), new GridLength(1.25, GridUnitType.Star));
+        var footer = new Grid { ColumnSpacing = 8 };
+        footer.ColumnDefinitions.Add(new());
+        footer.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        footer.Children.Add(status);
+        Grid.SetColumn(close, 1);
+        footer.Children.Add(close);
+        Add(footer);
 
         services.SelectionChanged += async (_, _) =>
         {

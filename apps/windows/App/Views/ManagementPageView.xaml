@@ -1,6 +1,7 @@
 <UserControl x:Class="Agent2SSHNative.Views.ManagementPageView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:app="using:Agent2SSHNative">
     <Grid>
         <!-- SSH Keys (single cohesive card, no box-in-box) -->
         <Grid x:Name="KeysPane" x:FieldModifier="internal" Visibility="Collapsed">
@@ -322,33 +323,27 @@
                         </ListView>
                         <Border Grid.Row="2" Style="{StaticResource SettingsCardFooterStyle}">
                             <StackPanel Spacing="8">
-                                <TextBlock x:Name="SnippetInsertHint" x:FieldModifier="internal" FontSize="11.5"
+                                <TextBlock x:Name="SnippetInsertHint" TextWrapping="Wrap" x:FieldModifier="internal" FontSize="11.5"
                                            Foreground="{StaticResource Text3Brush}" AutomationProperties.AutomationId="SnippetInsertHint"/>
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="SnippetStatus" x:FieldModifier="internal" FontSize="12"
+                                <TextBlock x:Name="SnippetStatus" x:FieldModifier="internal" FontSize="12"
                                                Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
                                                VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"
                                                AutomationProperties.AutomationId="SnippetStatus"/>
-                                    <Button Grid.Column="1" x:Name="SnippetRunSelected" x:FieldModifier="internal" Content="参数执行…"
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="SnippetRunSelected" x:FieldModifier="internal" Content="参数执行…"
                                             Style="{StaticResource SettingsSecondaryButtonStyle}"
                                             Click="RunSelectedSnippet" IsEnabled="False" Visibility="Collapsed"
                                             AutomationProperties.AutomationId="SnippetRunSelected"
                                             ToolTipService.ToolTip="填写参数、预览绑定后执行；可处理审批"/>
-                                    <Button Grid.Column="2" x:Name="SnippetRunRegistered" x:FieldModifier="internal" Content="登记服务片段…"
+                                    <Button x:Name="SnippetRunRegistered" x:FieldModifier="internal" Content="登记服务片段…"
                                             Style="{StaticResource SettingsSecondaryButtonStyle}"
                                             Click="RunRegisteredSnippet" IsEnabled="False" Visibility="Collapsed"
                                             AutomationProperties.AutomationId="SnippetRunRegistered"/>
-                                    <Button Grid.Column="3" x:Name="SnippetInsertSelected" x:FieldModifier="internal" Content="插入当前窗格"
+                                    <Button x:Name="SnippetInsertSelected" x:FieldModifier="internal" Content="插入当前窗格"
                                             Style="{StaticResource SettingsSecondaryButtonStyle}"
                                             Click="InsertSelectedSnippet" IsEnabled="False"
                                             AutomationProperties.AutomationId="SnippetInsertSelected"/>
-                                </Grid>
+                                </StackPanel>
                                 <TextBox x:Name="SnippetDetails" x:FieldModifier="internal" Header="命令"
                                          IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
                                          MaxHeight="112" Style="{StaticResource SettingsMonoReadOnlyBoxStyle}"/>
@@ -384,11 +379,6 @@
                                                   Toggled="ToggleRecording"
                                                   AutomationProperties.AutomationId="RecordingToggle"
                                                   AutomationProperties.Name="终端录制开关"/>
-                                    <TextBlock Grid.Column="1" x:Name="RecordingStatus" x:FieldModifier="internal"
-                                               VerticalAlignment="Center" FontSize="12"
-                                               Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                               AutomationProperties.AutomationId="RecordingStatus"
-                                               AutomationProperties.LiveSetting="Polite"/>
                                     <Button Grid.Column="2" x:Name="RecordingRefresh" x:FieldModifier="internal" Content="刷新"
                                             Style="{StaticResource SettingsGhostButtonStyle}" Click="RefreshRecordings"
                                             AutomationProperties.AutomationId="RecordingRefresh"/>
@@ -400,6 +390,11 @@
                                             Style="{StaticResource SettingsDangerButtonStyle}" Click="DeleteRecording"
                                             IsEnabled="False" AutomationProperties.AutomationId="RecordingDelete"/>
                                 </Grid>
+                                <TextBlock x:Name="RecordingStatus" x:FieldModifier="internal"
+                                               VerticalAlignment="Center" FontSize="12"
+                                               Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="RecordingStatus"
+                                               AutomationProperties.LiveSetting="Polite"/>
                                 <TextBlock x:Name="RecordingHint" x:FieldModifier="internal" FontSize="11.5" LineHeight="17"
                                            Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
                                            AutomationProperties.AutomationId="RecordingHint"/>
@@ -453,6 +448,7 @@
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
+                <ScrollViewer MaxHeight="270" VerticalScrollBarVisibility="Auto" HorizontalContentAlignment="Stretch">
                 <Border Style="{StaticResource SettingsGroupCardStyle}">
                     <StackPanel>
                         <Border Style="{StaticResource SettingsCardHeaderStyle}">
@@ -480,46 +476,44 @@
                             <TextBlock x:Name="DiagnosticsEndpoint" x:FieldModifier="internal" FontSize="12"
                                        FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"
                                        TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsEndpoint"/>
-                            <TextBlock x:Name="DiagnosticsConfig" x:FieldModifier="internal" FontSize="12"
-                                       FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"
-                                       TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticsConfig"/>
                             <TextBlock x:Name="DiagnosticsState" x:FieldModifier="internal" FontSize="12"
                                        Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
                                        AutomationProperties.AutomationId="DiagnosticsState"/>
-                            <TextBlock x:Name="DiagnosticsCapabilities" x:FieldModifier="internal" FontSize="11.5"
-                                       Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
-                                       AutomationProperties.AutomationId="DiagnosticsCapabilities"/>
+                            <Expander x:Name="DiagnosticDetails" x:FieldModifier="internal" Header="配置目录与服务能力"
+                                      AutomationProperties.AutomationId="DiagnosticDetails">
+                                <StackPanel Spacing="6">
+                                    <TextBlock x:Name="DiagnosticsConfig" x:FieldModifier="internal" FontSize="12"
+                                               FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"
+                                               TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="DiagnosticsConfig"/>
+                                    <TextBlock x:Name="DiagnosticsCapabilities" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="12"
+                                               Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                               AutomationProperties.AutomationId="DiagnosticsCapabilities"/>
+                                </StackPanel>
+                            </Expander>
                         </StackPanel>
                         <Border Style="{StaticResource SettingsCardFooterStyle}">
-                            <Grid ColumnSpacing="6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
+                            <app:ActionRow>
                                 <Button x:Name="RegisteredSettings" x:FieldModifier="internal" Content="登记服务设置…"
                                         Style="{StaticResource SettingsGhostButtonStyle}" Click="OpenRegisteredSettingsClick"
                                         AutomationProperties.AutomationId="OpenRegisteredSettingsButton"/>
-                                <Button Grid.Column="1" Content="服务监控…"
+                                <Button Content="服务监控…"
                                         Style="{StaticResource SettingsGhostButtonStyle}" Click="ShowServiceMonitor"
                                         AutomationProperties.AutomationId="DiagnosticsServiceMonitor"/>
-                                <Button Grid.Column="2" x:Name="DiagnosticsConsole" x:FieldModifier="internal" Content="Web 控制台"
+                                <Button x:Name="DiagnosticsConsole" x:FieldModifier="internal" Content="Web 控制台"
                                         Style="{StaticResource SettingsGhostButtonStyle}" Click="OpenConsole"
                                         AutomationProperties.AutomationId="DiagnosticsConsole"/>
-                                <Button Grid.Column="3" x:Name="DiagnosticsExport" x:FieldModifier="internal" Content="导出日志…"
+                                <Button x:Name="DiagnosticsExport" x:FieldModifier="internal" Content="导出日志…"
                                         Style="{StaticResource SettingsGhostButtonStyle}" Click="ExportDiagnostics"
                                         AutomationProperties.AutomationId="DiagnosticsExport"/>
-                                <Button Grid.Column="5" x:Name="DiagnosticsClear" x:FieldModifier="internal" Content="清空日志…"
+                                <Button x:Name="DiagnosticsClear" x:FieldModifier="internal" Content="清空日志…"
                                         Style="{StaticResource SettingsDangerButtonStyle}" Click="ClearDiagnostics"
                                         AutomationProperties.AutomationId="DiagnosticsClear"/>
-                            </Grid>
+                            </app:ActionRow>
                         </Border>
                     </StackPanel>
                 </Border>
-                <TextBlock Grid.Row="1" x:Name="DiagnosticsNotice" x:FieldModifier="internal" FontSize="12"
+                </ScrollViewer>
+                <TextBlock Grid.Row="1" x:Name="DiagnosticsNotice" x:FieldModifier="internal" FontSize="12" MaxLines="2" TextTrimming="CharacterEllipsis"
                            Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap" Visibility="Collapsed"
                            AutomationProperties.AutomationId="DiagnosticsNotice"
                            AutomationProperties.LiveSetting="Polite"/>
@@ -600,7 +594,7 @@
                     <StackPanel>
                         <TextBlock Text="常用快捷键" Style="{StaticResource SettingsSectionTitleStyle}"/>
                         <Border Style="{StaticResource SettingsCardStyle}">
-                            <Grid ColumnSpacing="24" RowSpacing="11">
+                            <Grid ColumnSpacing="20" RowSpacing="10" SizeChanged="LayoutShortcuts">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="*"/>
@@ -612,63 +606,103 @@
                                     <RowDefinition Height="Auto"/>
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
-                                <Grid>
-                                    <TextBlock Text="主机侧栏" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock TextWrapping="Wrap" Text="主机侧栏" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
                                         <TextBlock Text="Ctrl+Shift+H" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
                                     </Border>
                                 </Grid>
-                                <Grid Grid.Column="1">
-                                    <TextBlock Text="新建标签" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock TextWrapping="Wrap" Text="新建标签" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
                                         <TextBlock Text="Ctrl+Shift+T" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
                                     </Border>
                                 </Grid>
-                                <Grid Grid.Row="1">
-                                    <TextBlock Text="终端分屏" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock TextWrapping="Wrap" Text="终端分屏" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
                                         <TextBlock Text="Ctrl+Shift+D / E" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
                                     </Border>
                                 </Grid>
-                                <Grid Grid.Row="1" Grid.Column="1">
-                                    <TextBlock Text="文件面板" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock TextWrapping="Wrap" Text="文件面板" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
                                         <TextBlock Text="Ctrl+Shift+F" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
                                     </Border>
                                 </Grid>
-                                <Grid Grid.Row="2">
-                                    <TextBlock Text="切换布局" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock TextWrapping="Wrap" Text="切换布局" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
                                         <TextBlock Text="Ctrl+Shift+L" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
                                     </Border>
                                 </Grid>
-                                <Grid Grid.Row="2" Grid.Column="1">
-                                    <TextBlock Text="标准 / 紧凑 / 专注" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock TextWrapping="Wrap" Text="标准 / 紧凑 / 专注" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
                                         <TextBlock Text="Ctrl+Shift+1/2/3" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
                                     </Border>
                                 </Grid>
-                                <Grid Grid.Row="3">
-                                    <TextBlock Text="打开设置" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock TextWrapping="Wrap" Text="打开设置" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
                                         <TextBlock Text="Ctrl+," FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
                                     </Border>
                                 </Grid>
-                                <Grid Grid.Row="3" Grid.Column="1">
-                                    <TextBlock Text="全屏 / 切换焦点" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock TextWrapping="Wrap" Text="全屏 / 切换焦点" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
                                         <TextBlock Text="F11 / F6" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
                                     </Border>
                                 </Grid>
-                                <Grid Grid.Row="4">
-                                    <TextBlock Text="搜索设置" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock TextWrapping="Wrap" Text="搜索设置" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
                                         <TextBlock Text="Ctrl+F" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
                                     </Border>
                                 </Grid>
-                                <Grid Grid.Row="4" Grid.Column="1">
-                                    <TextBlock Text="关闭设置窗口" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
-                                    <Border Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock TextWrapping="Wrap" Text="关闭设置窗口" FontSize="12.5" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                    <Border Grid.Column="1" Style="{StaticResource SettingsKeycapStyle}" HorizontalAlignment="Right">
                                         <TextBlock Text="Ctrl+W / Esc" FontFamily="Cascadia Mono" FontSize="11" Foreground="{StaticResource Text1Brush}"/>
                                     </Border>
                                 </Grid>
@@ -794,8 +828,8 @@
                                                 <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="Medium"
                                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                                 <Border Grid.Column="1" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding StateLabel}" FontSize="11"
-                                                               Foreground="{StaticResource Text2Brush}"/>
+                                                    <TextBlock Text="{Binding StateLabel}" FontSize="11" MaxWidth="162"
+                                                               TextWrapping="Wrap" Foreground="{StaticResource Text2Brush}"/>
                                                 </Border>
                                             </Grid>
                                         </DataTemplate>
@@ -805,30 +839,23 @@
                                     <StackPanel Spacing="10">
                                         <TextBlock x:Name="AgentMcpTarget" x:FieldModifier="internal" FontSize="13"
                                                    FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}" TextWrapping="Wrap"/>
-                                        <Grid ColumnSpacing="6">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Button x:Name="AgentMcpInstall" x:FieldModifier="internal" Content="配置 MCP…"
+                                        <app:ActionRow>
+                                <Button x:Name="AgentMcpInstall" x:FieldModifier="internal" Content="配置 MCP…"
                                                     Style="{StaticResource SettingsPrimaryButtonStyle}" Click="InstallMcp"
                                                     IsEnabled="False" AutomationProperties.AutomationId="AgentMcpInstall"/>
-                                            <Button Grid.Column="1" x:Name="AgentMcpRebind" x:FieldModifier="internal" Content="重新绑定…"
+                                            <Button x:Name="AgentMcpRebind" x:FieldModifier="internal" Content="重新绑定…"
                                                     Style="{StaticResource SettingsSecondaryButtonStyle}"
                                                     Click="RebindMcp" IsEnabled="False" Visibility="Collapsed"
                                                     AutomationProperties.AutomationId="AgentMcpRebind"/>
-                                            <Button Grid.Column="2" x:Name="AgentMcpCopyCommand" x:FieldModifier="internal" Content="复制命令"
+                                            <Button x:Name="AgentMcpCopyCommand" x:FieldModifier="internal" Content="复制命令"
                                                     Style="{StaticResource SettingsGhostButtonStyle}"
                                                     Click="CopyMcpCommandClick" IsEnabled="False"
                                                     AutomationProperties.AutomationId="AgentMcpCopyCommand"
                                                     ToolTipService.ToolTip="复制随包 CLI 的 MCP 注册命令"/>
-                                            <Button Grid.Column="4" x:Name="AgentMcpRemove" x:FieldModifier="internal" Content="移除…"
+                                            <Button x:Name="AgentMcpRemove" x:FieldModifier="internal" Content="移除…"
                                                     Style="{StaticResource SettingsDangerButtonStyle}" Click="RemoveMcp"
                                                     IsEnabled="False" AutomationProperties.AutomationId="AgentMcpRemove"/>
-                                        </Grid>
+                                        </app:ActionRow>
                                         <TextBlock x:Name="AgentMcpDetail" x:FieldModifier="internal"
                                                    FontFamily="Cascadia Mono" FontSize="11.5"
                                                    Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
@@ -940,8 +967,8 @@
                                                 <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="Medium"
                                                            TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
                                                 <Border Grid.Column="1" Style="{StaticResource SettingsBadgeStyle}" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding StateLabel}" FontSize="11"
-                                                               Foreground="{StaticResource Text2Brush}"/>
+                                                    <TextBlock Text="{Binding StateLabel}" FontSize="11" MaxWidth="162"
+                                                               TextWrapping="Wrap" Foreground="{StaticResource Text2Brush}"/>
                                                 </Border>
                                             </Grid>
                                         </DataTemplate>

@@ -74,7 +74,7 @@ internal sealed partial class RegisteredKeysWindow : Window
         var close = Button("关闭", "Close");
         close.HorizontalAlignment = HorizontalAlignment.Right;
         Row(root, bar, GridLength.Auto);
-        Row(root, sourceLabel, GridLength.Auto);
+        Row(root, UiTheme.SourceDetails(sourceLabel), GridLength.Auto);
         Row(root, status, GridLength.Auto);
         Row(root, body, new GridLength(1, GridUnitType.Star));
         Row(root, result, GridLength.Auto);

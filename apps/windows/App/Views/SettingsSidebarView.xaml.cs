@@ -120,17 +120,20 @@ public sealed partial class SettingsSidebarView : UserControl
         });
     }
 
-    private void SearchChanged(object sender, TextChangedEventArgs e)
+    // Use the TextBox template part instead of overlaying a second clear button.
+    private void SearchLoaded(object sender, RoutedEventArgs e)
     {
-        SearchClearButton.Visibility = SearchBox.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        UpdateSearch();
+        SearchBox.ApplyTemplate();
+        if (Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(SearchBox) == 0 ||
+            Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(SearchBox, 0) is not FrameworkElement template ||
+            template.FindName("DeleteButton") is not Button clear) return;
+        AutomationProperties.SetAutomationId(clear, "SettingsSearchClear");
+        AutomationProperties.SetName(clear, "清除搜索");
+        AutomationProperties.SetAccessibilityView(clear, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Content);
+        ToolTipService.SetToolTip(clear, "清除搜索 (Esc)");
     }
 
-    private void ClearSearchClick(object sender, RoutedEventArgs e)
-    {
-        ClearSearch();
-        FocusSearch();
-    }
+    private void SearchChanged(object sender, TextChangedEventArgs e) => UpdateSearch();
 
     private void UpdateSearch()
     {

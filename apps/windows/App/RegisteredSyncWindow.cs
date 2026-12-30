@@ -49,7 +49,7 @@ internal sealed class RegisteredSyncWindow : Window
         Title = "登记服务 SSH 同步与 Doctor · Agent2SSH";
         AppWindow.ResizeClient(new SizeInt32(850, 660));
         Row(root, UiTheme.SourceBar(services, refreshServices));
-        Row(root, sourceText);
+        Row(root, UiTheme.SourceDetails(sourceText));
         Row(root, Bar(sync, doctor, refresh, export));
         Row(root, status);
         Row(root, result);

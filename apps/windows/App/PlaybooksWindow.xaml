@@ -64,24 +64,30 @@
                              AutomationProperties.Name="Playbook 列表状态"/>
                 </Grid>
             </Border>
-            <Grid Grid.Column="1" RowSpacing="10">
+            <ScrollViewer Grid.Column="1" x:Name="FormViewport" HorizontalContentAlignment="Stretch"
+                          VerticalScrollBarVisibility="Auto" SizeChanged="FitPlaybookForm">
+            <Grid x:Name="PlaybookForm" RowSpacing="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
-                <Border Style="{StaticResource SettingsCardStyle}" Padding="14,12">
+                <Border Style="{StaticResource SettingsCardStyle}" Padding="12,8">
                     <StackPanel Spacing="8">
                         <Grid ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="48"/>
                                 <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="名称" FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
                             <TextBox Grid.Column="1" x:Name="PlaybookName" AutomationProperties.AutomationId="PlaybookName"
                                      TextChanged="PlaybookFieldChanged"
                                      AutomationProperties.Name="Playbook 名称"/>
+                            <ToggleButton x:Name="MetadataToggle" Grid.Column="2" Content="详细信息" IsChecked="True"
+                                          Click="ToggleMetadata" AutomationProperties.AutomationId="PlaybookMetadata"/>
                         </Grid>
+                        <StackPanel x:Name="MetadataFields" Spacing="8">
                         <Grid ColumnSpacing="10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="48"/>
@@ -105,6 +111,7 @@
                             <TextBlock Grid.Column="2" Text="风险覆盖" FontSize="12" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
                             <TextBox Grid.Column="3" x:Name="PlaybookRisk" PlaceholderText="low / medium / high" TextChanged="PlaybookFieldChanged" AutomationProperties.AutomationId="PlaybookRisk"/>
                         </Grid>
+                        </StackPanel>
                     </StackPanel>
                 </Border>
                 <Border Grid.Row="1" Style="{StaticResource SettingsGroupCardStyle}">
@@ -113,7 +120,7 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
-                        <Border Style="{StaticResource SettingsCardHeaderStyle}" Padding="14,9">
+                        <Border Style="{StaticResource SettingsCardHeaderStyle}" Padding="12,6">
                             <Grid ColumnSpacing="6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -123,10 +130,10 @@
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="步骤 / 完整 YAML 定义" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="EditorTitle" Text="步骤" TextWrapping="Wrap" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Text2Brush}" VerticalAlignment="Center"/>
                                 <Button Grid.Column="1" x:Name="PlaybookAdvanced" Style="{StaticResource GhostButtonStyle}" Content="高级步骤…" Click="EditAdvanced" AutomationProperties.AutomationId="PlaybookAdvanced"/>
                                 <Button Grid.Column="2" x:Name="PlaybookYamlToggle" Content="编辑 YAML" Click="ToggleYaml" AutomationProperties.AutomationId="PlaybookYamlToggle"/>
-                                <Button Grid.Column="3" x:Name="PlaybookYamlApply" Style="{StaticResource PrimaryButtonStyle}" Content="应用 YAML" Click="ApplyYaml" Visibility="Collapsed" AutomationProperties.AutomationId="PlaybookYamlApply"/>
+                                <Button Grid.Column="3" x:Name="PlaybookYamlApply" Style="{StaticResource AppButtonStyle}" Content="应用到草稿" Click="ApplyYaml" Visibility="Collapsed" AutomationProperties.AutomationId="PlaybookYamlApply"/>
                                 <Button Grid.Column="4" x:Name="PlaybookSave" Content="保存" Style="{StaticResource PrimaryButtonStyle}" Click="SavePlaybook" IsEnabled="False" AutomationProperties.AutomationId="PlaybookSave"/>
                                 <Button Grid.Column="5" x:Name="PlaybookDryRun" Content="预览风险" Click="DryRunPlaybook" IsEnabled="False" AutomationProperties.AutomationId="PlaybookDryRun"/>
                             </Grid>
@@ -168,15 +175,16 @@
                     </StackPanel>
                 </Border>
             </Grid>
+            </ScrollViewer>
         </Grid>
         <Border Grid.Row="2" Background="{StaticResource SidebarBrush}" BorderThickness="0,1,0,0" BorderBrush="{StaticResource LineBrush}" Padding="14,8">
             <StackPanel Spacing="6">
-                <TextBox x:Name="PlaybookBindingStatus" FontSize="{StaticResource CaptionTypeSize}" Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap"
+                <TextBox x:Name="PlaybookBindingStatus" MaxHeight="42" ScrollViewer.VerticalScrollBarVisibility="Auto" FontSize="{StaticResource CaptionTypeSize}" Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap"
                          IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="2,0" MinHeight="20"
                          AutomationProperties.AutomationId="PlaybookBindingStatus"
                          AutomationProperties.Name="Playbook 预览绑定状态"/>
                 <Border Style="{StaticResource SettingsMonoContainerStyle}" Padding="10,6">
-                    <ScrollViewer MaxHeight="116" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer MinHeight="48" MaxHeight="88" VerticalScrollBarVisibility="Auto">
                         <TextBox x:Name="PlaybookResult" FontFamily="Cascadia Mono" FontSize="{StaticResource CaptionTypeSize}" TextWrapping="Wrap"
                                  IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0" MinHeight="20"
                                  AcceptsReturn="True" AutomationProperties.AutomationId="PlaybookResult"

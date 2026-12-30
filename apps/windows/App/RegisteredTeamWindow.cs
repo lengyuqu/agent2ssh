@@ -84,7 +84,7 @@ internal sealed partial class RegisteredTeamWindow : Window
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
         Row(UiTheme.SourceBar(services, refresh));
-        Row(sourceText);
+        Row(UiTheme.SourceDetails(sourceText));
         Row(Bar(team, templates));
         Row(status);
         var body = new StackPanel { Spacing = 16 };

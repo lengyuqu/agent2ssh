@@ -345,13 +345,16 @@
                 <StackPanel Spacing="10">
                     <TextBlock x:Name="HubGuideText" FontSize="13" Foreground="{StaticResource Text1Brush}"
                                TextWrapping="Wrap" AutomationProperties.AutomationId="RegisteredHubGuide"/>
-                    <TextBlock Text="登记示例" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
+                    <TextBlock Text="1　打开配置目录，创建或编辑 remotes.toml。" TextWrapping="Wrap"/>
+                    <TextBlock Text="2　填入服务别名和地址，用环境变量引用令牌。" TextWrapping="Wrap"/>
+                    <Expander Header="查看登记示例" AutomationProperties.AutomationId="RegisteredHubExampleToggle">
                     <Border Style="{StaticResource SettingsMonoContainerStyle}">
                         <TextBlock x:Name="HubRegistrationExample" FontFamily="Cascadia Mono" FontSize="12"
                                    IsTextSelectionEnabled="True" TextWrapping="Wrap"
                                    AutomationProperties.AutomationId="RegisteredHubRegistrationExample"/>
                     </Border>
-                    <TextBlock Text="从远端管理员获取地址和令牌。设置示例中的环境变量后重新启动应用与本机服务。也可用 agent2ssh daemon registry list 查看登记，或用 agent2ssh daemon registry apply 从标准输入提交 JSON 编辑。"
+                    </Expander>
+                    <TextBlock Text="3　保存后刷新服务。若刚设置了环境变量，请先重新启动应用与本机服务。"
                                FontSize="12" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"/>
                     <Button Content="打开登记配置目录" Click="OpenRegistryFolder"
                             AutomationProperties.AutomationId="RegisteredHubOpenConfig"/>

@@ -595,6 +595,9 @@ public sealed partial class MainWindow
     {
         if (ApprovalFilterSummary == null) return;
         bool filtered = ApprovalFilter.Text.Trim().Length > 0;
+        ReviewSidebarViewHost.ApprovalSearchRow.Visibility = total > 0 || ApprovalFilter.Text.Length > 0 ||
+            ApprovalFilter.FocusState != FocusState.Unfocused ? Visibility.Visible : Visibility.Collapsed;
+        RejectVisible.Visibility = ApprovalKeyboardList.Visibility = shown > 0 ? Visibility.Visible : Visibility.Collapsed;
         ApprovalFilterSummary.Text = !filtered ? "" : shown == 0
             ? $"筛选无匹配 · 仍有 {total} 项待审批"
             : $"显示 {shown} / {total} 项待审批";
@@ -608,6 +611,7 @@ public sealed partial class MainWindow
         locatedApprovalId = null;
         ApprovalLocateStatus.Text = "";
         ApprovalRelated.IsEnabled = false;
+        ApprovalRelated.Visibility = Visibility.Collapsed;
         if (review?.Snapshot is { } snapshot) RenderCards(snapshot.Approvals);
         else UpdateApprovalFilter(0, 0);
     }

@@ -65,7 +65,7 @@ function Set-Region([string]$id, [bool]$on) {
 }
 function Open-Layout { if (!(Get-Control LayoutStandard)) { Invoke-Button LayoutButton; Wait-Ui 600 } }
 function Open-Menu {
-    if (!(Get-Control MenuTerminal)) { Invoke-Button PageMenu; Wait-Ui 600 }
+    if (!(Get-Control MenuTerminal)) { Invoke-Button TopMenuNav; Wait-Ui 600 }
     if (!(Get-Control MenuTerminal)) { throw 'The title menu did not open' }
 }
 function Close-Layout { Invoke-Button LayoutDone; Wait-Ui 500 }

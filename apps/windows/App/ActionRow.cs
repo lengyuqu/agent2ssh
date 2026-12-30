@@ -6,7 +6,7 @@ using Windows.Foundation;
 namespace Agent2SSHNative;
 
 /// <summary>Wrap tool actions in reading order without reparenting focused controls.</summary>
-internal sealed class ActionRow : Panel
+public sealed partial class ActionRow : Panel
 {
     internal static ActionRow Create(params UIElement[] elements)
     {

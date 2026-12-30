@@ -243,7 +243,7 @@ function Confirm-Stop {
     Await { (Text ManagementDialogBody $main) -like '*所选 2 条可见规则*' } 'Batch confirmation did not name the two visible rules.'
 }
 function Ready-TunnelPage {
-    Menu PageMenu MenuTunnels
+    Menu TopMenuTools MenuTunnels
     Await { Count-Is 3 3 } 'The tunnel list did not load three rules.'
 }
 
@@ -308,7 +308,7 @@ try {
         $app = Spawn $appPath @() $proxyAddress
         $mainRef = @{}
         Await {
-            $mainRef.window = Windows-ForApp | Where-Object { Ui PageMenu $_ } | Select-Object -First 1
+            $mainRef.window = Windows-ForApp | Where-Object { Ui TopMenuTools $_ } | Select-Object -First 1
             $null -ne $mainRef.window -and @(Visits '/hosts').Count -gt 0
         } 'WinUI did not load local inventory.'
         $main = $mainRef.window
@@ -330,13 +330,13 @@ try {
                 (Text TunnelNotice $main) -like '*已在侧栏定位*'
         } 'Locate did not reach the exact, locally configured host.'
         Check (Count-Is 2 3) 'Locate changed the tunnel filter.'
-        Menu PageMenu MenuActivity
+        Menu TopMenuNav MenuActivity
         # Wait for WinUI to detach the previous flyout and switch the Pivot before reopening it.
         Await {
             $filter = Ui TunnelHostFilter $main
             $null -eq (Popup MenuActivity) -and (!$filter -or $filter.Current.IsOffscreen)
         } 'Activity navigation did not leave the tunnel page.'
-        Menu PageMenu MenuTunnels
+        Menu TopMenuTools MenuTunnels
         Await { Count-Is 2 3 } 'Returning to tunnels lost the filter.'
         Click TunnelClearHostFilter $main
         Await { (Count-Is 3 3) -and @(Current-Selection TunnelList).Count -eq 1 } 'Clearing the filter restored hidden selection or lost the visible row.'

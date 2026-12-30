@@ -8,7 +8,7 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="60"/>
-                        <ColumnDefinition Width="98"/>
+                        <ColumnDefinition Width="108"/>
                     </Grid.ColumnDefinitions>
                     <FontIcon Glyph="{Binding FileGlyph}" FontSize="13" HorizontalAlignment="Left"
                               Foreground="{StaticResource ActionTextBrush}" AutomationProperties.AccessibilityView="Raw"/>
@@ -16,7 +16,7 @@
                         AutomationProperties.AutomationId="FileRowName"/>
                     <TextBlock Grid.Column="1" Text="{Binding Detail}" Foreground="{StaticResource Text2Brush}"
                         VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
-                    <TextBlock Grid.Column="2" Text="{Binding ModifiedDisplay}" Foreground="{StaticResource Text2Brush}"
+                    <TextBlock Grid.Column="2" Text="{Binding ModifiedDisplay}" ToolTipService.ToolTip="{Binding ModifiedDisplay}" Foreground="{StaticResource Text2Brush}"
                         FontSize="11.5" VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis"/>
                 </Grid>
             </DataTemplate>
@@ -161,7 +161,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="60"/>
-                    <ColumnDefinition Width="98"/>
+                    <ColumnDefinition Width="108"/>
                 </Grid.ColumnDefinitions>
                 <Button x:Name="FileLocalSortName" x:FieldModifier="internal" Tag="local-name" Click="FileSortClick" Style="{StaticResource GhostButtonStyle}"
                     MinHeight="24" Padding="4,1" FontSize="11.5"
@@ -226,7 +226,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="60"/>
-                    <ColumnDefinition Width="98"/>
+                    <ColumnDefinition Width="108"/>
                 </Grid.ColumnDefinitions>
                 <Button x:Name="FileRemoteSortName" x:FieldModifier="internal" Tag="remote-name" Click="FileSortClick" Style="{StaticResource GhostButtonStyle}"
                     MinHeight="24" Padding="4,1" FontSize="11.5"
@@ -279,9 +279,13 @@
                     Style="{StaticResource PrimaryButtonStyle}" MinHeight="28" Padding="9,3"/>
                 <Button x:Name="FileLocalRefresh" x:FieldModifier="internal" Content="刷新" Visibility="Collapsed"
                         MinHeight="28" Padding="8,3" Click="LocalRefresh" AutomationProperties.AutomationId="FileLocalRefresh"/>
-                <Button x:Name="FileLocalEdit" x:FieldModifier="internal" Grid.Column="1" Content="编辑文本…" Visibility="Collapsed"
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                    <Button x:Name="FileLocalPreview" x:FieldModifier="internal" Content="预览" Visibility="Collapsed"
+                            MinHeight="28" Padding="8,3" Click="PreviewFile" AutomationProperties.AutomationId="FileLocalPreview"/>
+                <Button x:Name="FileLocalEdit" x:FieldModifier="internal" Content="编辑文本…" Visibility="Collapsed"
                         MinHeight="28" Padding="8,3" Click="LocalEdit" ToolTipService.ToolTip="编辑所选本机 UTF-8 文本文件"
                         AutomationProperties.AutomationId="FileLocalEdit"/>
+                </StackPanel>
                 <Button x:Name="FileQueueButton" Grid.Column="2" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
                     Padding="6,3" FontSize="12" Visibility="Collapsed"
                     AutomationProperties.AutomationId="FileQueueButton">

@@ -460,7 +460,7 @@ function Test-P1Differences {
     Wait-Ui 300
     # The title menu is the entry that exists in every layout mode, including the one where the
     # rail is collapsed, so it is what a user has when the tab strip is all they see.
-    Invoke-Button PageMenu
+    Invoke-Button TopMenuTerminal
     Wait-Ui 500
     Invoke-Button MenuRenameTab
     Wait-Ui 800
@@ -748,7 +748,7 @@ function Test-P2Surfaces {
     P1-Snapshot '07-approval-filter'
 
     # The rail resumes the last activity section, which can be Tunnels here.
-    Invoke-Button PageMenu
+    Invoke-Button TopMenuNav
     Invoke-Button MenuActivityEvents
     Wait-Review { $null -ne (Get-Control ActivityFilter) } 'PW09: activity filter row'
     P1-SetText $window 'ActivityFilter' '审批'

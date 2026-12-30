@@ -324,7 +324,7 @@ function Click-Notice([string]$id, [string]$expected) {
     $null = Await { (Read-Control $center RegisteredNotificationsStatus) -like "*$expected*" } 'Notification did not report the expected locator result.'
 }
 function Open-Activity($main) {
-    Invoke-Control $main PageMenu
+    Invoke-Control $main TopMenuTools
     $entry = Await {
         if ($item = Windows | ForEach-Object { Find $_ MenuRegisteredActivity } | Select-Object -First 1) { $item }
         else { Windows | ForEach-Object { Find $_ MenuRegisteredActions } | Select-Object -First 1 }
@@ -373,7 +373,7 @@ try {
         $layout = [IO.Directory]::CreateDirectory((Join-Path $broker.config 'layout')).FullName
         if ($SystemDelivery) { 'enabled' | Set-Content -LiteralPath (Join-Path $layout 'approval-notifications.txt') -Encoding utf8NoBOM }
         $app = Spawn $appPath @() $broker
-        $main = Await { Windows | Where-Object { Find $_ PageMenu } | Select-Object -First 1 } 'WinUI main window did not appear.'
+        $main = Await { Windows | Where-Object { Find $_ TopMenuTools } | Select-Object -First 1 } 'WinUI main window did not appear.'
         $null = Await {
             (Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue) -match 'event stream client connected'
         } 'WinUI did not connect to the isolated broker.'

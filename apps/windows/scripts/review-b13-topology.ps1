@@ -309,10 +309,10 @@ try {
 
     $app = Spawn $appPath @() "127.0.0.1:$relayPort"
     Await {
-        $script:main = App-Windows | Where-Object { Ui $_ PageMenu } | Select-Object -First 1
+        $script:main = App-Windows | Where-Object { Ui $_ TopMenuTools } | Select-Object -First 1
         $main -and @((Relay stats).requests | Where-Object path -eq '/hosts').Count -gt 0
     } 'WinUI did not load isolated local inventory.'
-    Menu PageMenu MenuTunnels
+    Menu TopMenuTools MenuTunnels
     Await { Count-Is 4 4 } 'WinUI did not show the four seeded rules.'
     Select-Filter $alpha
     Await { Count-Is 3 4 } 'The original alpha host filter did not apply.'
@@ -362,9 +362,9 @@ try {
         Check ("TunnelRule-$($rule.id)" -cin $selectedIds) "Visible rule $($rule.id) was absent from selection."
     }
     Check ("TunnelRule-$($other.id)" -cnotin $selectedIds) 'The hidden same-host rule entered selection.'
-    Menu PageMenu MenuActivity
+    Menu TopMenuNav MenuActivity
     Await { (Shown $main OverviewEvents) -and !(Popup MenuActivity) } 'The activity page menu did not settle.'
-    Menu PageMenu MenuTunnels
+    Menu TopMenuTools MenuTunnels
     Await { Scope-Is 3 } 'Returning to the tunnel page lost the endpoint scope.'
     Click $main TunnelClearTopologyScope
     Await { !(Shown $main TunnelTopologyScope) -and (Count-Is 3 4) } 'Clear did not restore the original host filter.'

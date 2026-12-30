@@ -17,7 +17,7 @@ internal sealed partial class RegisteredSettingsWindow : Window
 {
     private readonly MainWindow owner;
     private readonly CancellationTokenSource lifetime = new();
-    private readonly Grid root = new() { Padding = new Thickness(16), RowSpacing = 10 };
+    private readonly Grid root = new() { Padding = new Thickness(12), RowSpacing = 6 };
     private readonly ComboBox services = Id(new ComboBox { Header = "登记服务", MinWidth = 230,
         PlaceholderText = "选择登记服务" }, "Service");
     private readonly Button refreshServices = Button("刷新服务", "RefreshServices");
@@ -31,8 +31,8 @@ internal sealed partial class RegisteredSettingsWindow : Window
     private readonly TextBlock status = Text("Status");
     private readonly TextBlock result = Text("Result");
     private readonly TextBlock detail = Text("Detail");
-    private readonly Grid snapshotsPane = new() { RowSpacing = 10 };
-    private readonly Grid recordingsPane = new() { RowSpacing = 10 };
+    private readonly Grid snapshotsPane = new() { RowSpacing = 6 };
+    private readonly Grid recordingsPane = new() { RowSpacing = 6 };
     private readonly TextBox snapshotLabel = Id(new TextBox { PlaceholderText = "快照标签（可选）", MinWidth = 210 }, "SnapshotLabel");
     private readonly Button snapshotCreate = Button("创建快照…", "SnapshotCreate");
     private readonly Button snapshotRestore = Button("恢复所选快照…", "SnapshotRestore");
@@ -75,25 +75,35 @@ internal sealed partial class RegisteredSettingsWindow : Window
         AutomationProperties.SetName(snapshotList, "配置快照列表");
         AutomationProperties.SetName(recordingList, "终端录制列表");
 
-        Row(root, UiTheme.SourceBar(services, refreshServices), GridLength.Auto);
-        Row(root, registryStatus, GridLength.Auto);
-        Row(root, sourceLabel, GridLength.Auto);
-        Row(root, Bar(snapshotTab, recordingTab, refresh), GridLength.Auto);
-        Row(root, status, GridLength.Auto);
-        Row(root, result, GridLength.Auto);
+        var header = new StackPanel { Spacing = 5 };
+        header.Children.Add(UiTheme.SourceBar(services, refreshServices));
+        header.Children.Add(registryStatus);
+        header.Children.Add(UiTheme.SourceDetails(sourceLabel));
+        header.Children.Add(Bar(snapshotTab, recordingTab, refresh));
+        header.Children.Add(status);
+        header.Children.Add(result);
+        // A receipt or an unknown-outcome notice can add two lines after selection.
+        // Reserve the action rows, a full list item, the footer and the surrounding gaps.
+        header.SizeChanged += (_, args) => root.MinHeight = args.NewSize.Height + 220;
+        Row(root, header, GridLength.Auto);
         var body = new Grid();
         body.Children.Add(snapshotsPane);
         body.Children.Add(recordingsPane);
         Row(root, body, new GridLength(1, GridUnitType.Star));
-        Row(root, detail, GridLength.Auto);
-        Row(root, Bar(review, close), GridLength.Auto);
+        var footer = new StackPanel { Spacing = 4 };
+        footer.Children.Add(detail);
+        footer.Children.Add(Bar(review, close));
+        Row(root, footer, GridLength.Auto);
         Row(snapshotsPane, Bar(snapshotLabel, snapshotCreate), GridLength.Auto);
         Row(snapshotsPane, snapshotList, new GridLength(1, GridUnitType.Star));
         Row(snapshotsPane, Bar(snapshotRestore, snapshotDelete), GridLength.Auto);
         Row(recordingsPane, recordingState, GridLength.Auto);
         Row(recordingsPane, Bar(recordingToggle, recordingReplay, recordingDelete), GridLength.Auto);
         Row(recordingsPane, recordingList, new GridLength(1, GridUnitType.Star));
-        Content = root;
+        foreach (var text in new[] { registryStatus, detail, status, recordingState })
+            UiTheme.CompactInfo(text);
+        UiTheme.CompactInfo(result, 2);
+        Content = UiTheme.ToolViewport(root, width => width < 500 ? 555 : 396);
         UiTheme.ApplyWindowChrome(this);
         UiTheme.ToolActions(primary: [snapshotCreate, recordingReplay], quiet: [refreshServices, close], danger: [snapshotDelete, recordingDelete]);
         UiTheme.ToolStatus(status, sourceLabel);

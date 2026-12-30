@@ -25,6 +25,32 @@ function Expand-RegisteredActions($submenu) {
         $pattern.Expand()
         return
     }
+    Add-Type -AssemblyName System.Windows.Forms
     $submenu.SetFocus()
+    if ([Windows.Automation.AutomationElement]::FocusedElement.Current.ProcessId -ne $submenu.Current.ProcessId) {
+        throw 'Registered submenu did not receive focus in the fixture.'
+    }
     [System.Windows.Forms.SendKeys]::SendWait('{RIGHT}')
+}
+
+# Open the nested flyout only in the process that owns the test window.
+function Expand-ReviewRegisteredMenu($mainWindow) {
+    $sameProcess = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty, $mainWindow.Current.ProcessId)
+    $menuId = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'MenuRegisteredActions')
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll(
+            [Windows.Automation.TreeScope]::Children, $sameProcess)
+        foreach ($top in $windows) {
+            $sub = $top.FindFirst([Windows.Automation.TreeScope]::Descendants, $menuId)
+            if ($sub -and !$sub.Current.IsOffscreen) {
+                Expand-RegisteredActions $sub
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 80
+    } while ($watch.Elapsed.TotalSeconds -lt 6)
+    throw 'Registered service submenu is unavailable in the fixture.'
 }

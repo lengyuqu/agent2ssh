@@ -145,7 +145,21 @@ internal sealed partial class RegisteredFilesWindow
         panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new() { Height = GridLength.Auto });
         panel.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
-        var controls = Bar(runPicker, pause, resume, cancel, readback, review, remove, batchReport);
+        // Keep receipt recovery visible. The less frequent commands keep their own instances
+        // and enabled-state bindings in a single flyout, even across a window resize.
+        var more = Button("更多…", "QueueMore");
+        var extra = new StackPanel { Spacing = 6, MinWidth = 168 };
+        var flyout = new Flyout { Content = extra };
+        foreach (var action in new[] { review, remove, batchReport })
+        {
+            action.HorizontalAlignment = HorizontalAlignment.Stretch;
+            action.Click += (_, _) => flyout.Hide();
+            extra.Children.Add(action);
+        }
+        more.Flyout = flyout;
+        var controls = Bar(runPicker, pause, resume, cancel, readback, more);
+        UiTheme.CompactInfo(queueStatus, 2);
+        UiTheme.ToolLists(queueRows);
         panel.Children.Add(controls);
         Grid.SetRow(queueStatus, 1);
         panel.Children.Add(queueStatus);

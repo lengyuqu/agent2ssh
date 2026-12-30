@@ -52,16 +52,21 @@ public sealed partial class MainWindow
                   $"凭据库 {(health.SecretsAvailable ? "可用" : "不可用")}"
                 : "daemon 报告自身不健康";
             AutomationProperties.SetHelpText(DiagnosticsState, DiagnosticsState.Text);
+            ManagementPageViewHost.DiagnosticDetails.Header = $"配置目录与服务能力（{health.Capabilities.Length}）";
             DiagnosticsCapabilities.Text = health.Capabilities.Length == 0
                 ? "能力：未声明"
-                : $"能力（{health.Capabilities.Length}）：{string.Join("、", health.Capabilities)}";
+                : $"能力（{health.Capabilities.Length}）：{string.Join(Environment.NewLine, health.Capabilities.OrderBy(name => name, StringComparer.Ordinal))}";
             AutomationProperties.SetHelpText(DiagnosticsCapabilities, DiagnosticsCapabilities.Text);
             LoadLogTail(health.ConfigDir);
             PaintDiagnostics();
         }
         catch (Exception ex)
         {
-            if (closed) return;
+            if (closed || client != source) return;
+            ManagementPageViewHost.DiagnosticDetails.Header = "配置目录与服务能力（读取失败）";
+            DiagnosticsCapabilities.Text = DiagnosticsConfig.Text = DiagnosticsEndpoint.Text = DiagnosticsState.Text = "";
+            foreach (var field in new[] { DiagnosticsCapabilities, DiagnosticsConfig, DiagnosticsEndpoint, DiagnosticsState })
+                AutomationProperties.SetHelpText(field, "");
             diagnosticsNotice = $"读取诊断失败 · {ex.Message}";
             DiagnosticsVersion.Text = $"{WindowsVersion} · daemon 版本读取失败";
             AutomationProperties.SetHelpText(DiagnosticsVersion, DiagnosticsVersion.Text);
@@ -98,6 +103,7 @@ public sealed partial class MainWindow
     {
         if (DiagnosticsLog == null) return;
         DiagnosticsNotice.Text = diagnosticsNotice ?? "";
+        ToolTipService.SetToolTip(DiagnosticsNotice, diagnosticsNotice);
         DiagnosticsNotice.Visibility = string.IsNullOrEmpty(diagnosticsNotice) ? Visibility.Collapsed : Visibility.Visible;
         bool ready = client != null;
         DiagnosticsRefresh.IsEnabled = ready;

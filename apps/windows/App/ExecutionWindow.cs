@@ -94,7 +94,12 @@ public sealed partial class ExecutionWindow : Window
             pingNavigation?.Cancel();
             if (ReferenceEquals(Open, this)) Open = null;
         };
-        Root.Loaded += (_, _) => CommandInput.Focus(FocusState.Programmatic);
+        Root.SizeChanged += (_, _) => FitOptions();
+        Root.Loaded += (_, _) =>
+        {
+            FitOptions();
+            if (ModeTabs.SelectedIndex != 2) CommandInput.Focus(FocusState.Programmatic);
+        };
     }
 
     /// <summary>Single-host targets, then the local environments this build knows, then batch.</summary>
@@ -451,6 +456,16 @@ public sealed partial class ExecutionWindow : Window
     }
 
     /// <summary>Paints availability from the current draft and in-flight operation.</summary>
+    private void FitOptions()
+    {
+        if (Root.ActualHeight <= 0) return;
+        // Keep the title, mode picker, command, status, and at least two lines of output
+        // outside the options scroller. Only the form scrolls when advanced input grows.
+        double limit = Math.Max(54, Root.ActualHeight - 400);
+        SingleOptionsViewport.MaxHeight = BatchOptionsViewport.MaxHeight = limit;
+        PingOptionsViewport.MaxHeight = Math.Max(90, Root.ActualHeight - 275);
+    }
+
     private void UpdateMode()
     {
         if (closed || !ready) return;
@@ -469,6 +484,9 @@ public sealed partial class ExecutionWindow : Window
         bool container = local && captureSelection != null;
         PaintExecutionInput(container);
         bool inputValid = SingleInputProblem(container) == null;
+        CommandCard.Visibility = RiskViewport.Visibility = ResultViewport.Visibility =
+            CopyResultButton.Visibility = ping ? Visibility.Collapsed : Visibility.Visible;
+        PingStatus.Visibility = ping ? Visibility.Visible : Visibility.Collapsed;
         CommandInput.IsEnabled = draftEditable && !ping;
         BatchTargets.IsEnabled = BatchTag.IsEnabled = BatchGroup.IsEnabled =
             SelectFilteredButton.IsEnabled = ClearBatchSelectionButton.IsEnabled = draftEditable;
@@ -510,7 +528,7 @@ public sealed partial class ExecutionWindow : Window
     private void ClearPreview()
     {
         previewShown = false;
-        RiskBadge.Text = "风险未知 · 预览后显示";
+        RiskBadge.Text = "当前草稿尚未预览";
         RiskNotice.Text = "";
         PolicyText.Text = "";
     }
@@ -529,7 +547,7 @@ public sealed partial class ExecutionWindow : Window
         string command = CommandInput.Text;
         if (command.Trim().Length == 0)
         {
-            RiskBadge.Text = "风险未知 · 输入命令后预览";
+            RiskBadge.Text = "输入命令后可预览";
             return;
         }
         previewing = true;
@@ -565,7 +583,7 @@ public sealed partial class ExecutionWindow : Window
                     ? await client.CheckRisk(command, host == "local" ? null : host, CancellationToken.None)
                     : await client.CheckRemoteContainerRisk(service, command, host, CancellationToken.None);
                 if (closed || changingDraft || generation != previewGeneration) return;
-                RiskBadge.Text = ExecutionModel.RiskLabel(check.RiskLevel);
+                RiskBadge.Text = "预览 · " + ExecutionModel.RiskLabel(check.RiskLevel);
                 var (_, reason) = ExecutionModel.CanRun(check.RiskLevel, service == null && ForceToggle.IsChecked == true);
                 RiskNotice.Text = reason ?? "";
             }
@@ -778,7 +796,7 @@ public sealed partial class ExecutionWindow : Window
 
     private void RenderResult(ExecResult result)
     {
-        ResultStatus.Text = $"{result.Host} · {result.Outcome} · {result.DurationMs} ms · " +
+        ResultStatus.Text = $"本次执行 · {result.Host} · {result.Outcome} · {result.DurationMs} ms · " +
             ExecutionModel.RiskLabel(result.RiskLevel) +
             (result.Truncated ? $" · 输出已截断（丢弃 {result.DroppedBytes:N0} 字节）" : "") +
             (result.RiskUnclassified ? " · 命令语言未经风险分类" : "");

@@ -74,7 +74,7 @@ internal sealed class RegisteredCredentialsWindow : Window
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
         Row(UiTheme.SourceBar(services, registryRefresh));
-        Row(sourceLabel);
+        Row(UiTheme.SourceDetails(sourceLabel));
         Row(Bar(credentialsTab, promptsTab, refresh));
         Row(status);
         Add(credentialPane, credentialStatus, recovery, cacheNote, hosts, route, passphrase, Bar(remember, forget, clear));

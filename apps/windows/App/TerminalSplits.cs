@@ -280,11 +280,14 @@ public sealed partial class MainWindow
         if (pane.Session.State == PtyState.Closed) title += "（已关闭）";
         if (!Equals(view.SelectLabel.Text, title)) view.SelectLabel.Text = title;
         AutomationProperties.SetName(view.Select, title);
-        ToolTipService.SetToolTip(view.Select, $"{pane.Address} · {TabStatus(pane)}");
+        string context = pane.IsShell
+            ? pane.Session.Writable && pane.Warning == null ? "进程运行中" : TabStatus(pane)
+            : $"{pane.Address} · {TabStatus(pane)}";
+        ToolTipService.SetToolTip(view.Select, $"{pane.Label} · {context}");
         view.History.IsHitTestVisible = selected;
         if (selected && SinglePaneHeader.Visibility == Visibility.Visible)
         {
-            PaneHeaderTarget.Text = $"{pane.Label}   ·   {pane.Address}   ·   {TabStatus(pane)}";
+            PaneHeaderTarget.Text = $"{pane.Label}   ·   {context}";
             ToolTipService.SetToolTip(SinglePaneHeader, PaneHeaderTarget.Text);
         }
     }

@@ -63,6 +63,10 @@ internal sealed record LocalShellBookmark(string ConfigDirectory, Guid Instance,
 
 internal static class LocalTerminalCatalog
 {
+    internal static string LocalTargetLabel(string id, string? shell) => id == "local"
+        ? $"本机 · {shell ?? "默认 Shell"}"
+        : shell == null ? $"本机 · {id}" : $"本机 · {id} · {shell}";
+
     // Match Windows built-ins, user definition IDs and exact daemon-provided
     // WSL distribution IDs. Never turn an exec-only container into a shell.
     internal static bool IsNamedId(string? id)

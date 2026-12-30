@@ -322,7 +322,7 @@ function Set-Text([string]$id, [string]$text) {
     $item.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($text)
 }
 function Show-ServiceWindow([string]$name) {
-    Click PageMenu
+    Click TopMenuTools
     $entry = Await { if ($item = Control "MenuRegistered$name") { $item } else { Control MenuRegisteredActions } } 'Registered service menu unavailable.'
     if ($entry.Current.AutomationId -eq 'MenuRegisteredActions') { Expand-RegisteredActions $entry }
     Click "MenuRegistered$name"
@@ -467,7 +467,7 @@ public static class B18TerminalDesktop
         $null = Await {
             (Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue) -match 'event stream client connected'
         } 'WinUI did not connect to the isolated broker.'
-        Click PageMenu
+        Click TopMenuNav
         Click MenuRegisteredHub
         foreach ($card in @('Connections', 'Palette', 'Files', 'Activity', 'Credentials', 'Notifications',
                 'Keys', 'Tunnels', 'Management', 'Team', 'Sync', 'Settings')) {

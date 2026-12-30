@@ -139,7 +139,11 @@ public sealed partial class MainWindow
         controls.Toggle.Visibility = controls.Scroll.Visibility = Visibility.Collapsed;
         if (referenceResource == null)
         {
-            controls.Status.Text = referencePane == KeysPane ? "请选择受管密钥。" : "请选择代理。";
+            bool keys = referencePane == KeysPane;
+            bool empty = (keys ? KeyList : ProxyList).Items.Count == 0;
+            controls.Status.Text = referenceSnapshot == null ? referenceUnavailable ?? ReferencesReadFailed :
+                empty ? (keys ? "还没有密钥。可生成新密钥或导入已有密钥。" : "还没有代理。点击“新建代理”添加。") :
+                keys ? "请选择受管密钥。" : "请选择代理。";
             return;
         }
         if (referenceSnapshot == null)

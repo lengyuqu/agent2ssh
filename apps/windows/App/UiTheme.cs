@@ -669,6 +669,63 @@ internal static class UiTheme
         foreach (var button in danger ?? []) StyleButton(button, "DangerButtonStyle");
     }
 
+    // Bound the outer scroll extent, so star-sized lists keep virtualization. At small
+    // sizes the whole form can scroll, rather than clipping a row of actions.
+    internal static ScrollViewer ToolViewport(Grid body, Func<double, double> minimumHeight)
+    {
+        ApplySurface(body);
+        var viewport = new ScrollViewer
+        {
+            Content = body, HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        viewport.SizeChanged += (_, e) =>
+            body.Height = Math.Max(minimumHeight(e.NewSize.Width), e.NewSize.Height);
+        return viewport;
+    }
+
+    internal static void CompactInfo(TextBlock block, int lines = 1)
+    {
+        block.MaxLines = lines;
+        block.TextTrimming = TextTrimming.CharacterEllipsis;
+        block.IsTextSelectionEnabled = true;
+        void Sync()
+        {
+            block.Visibility = string.IsNullOrWhiteSpace(block.Text) ? Visibility.Collapsed : Visibility.Visible;
+            ToolTipService.SetToolTip(block, block.Text);
+        }
+        block.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Sync());
+        Sync();
+    }
+
+    internal static Grid SourceDetails(TextBlock source)
+    {
+        // The live source remains in its original text block for selection and automation.
+        // The flyout is refreshed from it, so switching services cannot leave stale detail.
+        CompactInfo(source);
+        source.VerticalAlignment = VerticalAlignment.Center;
+        var full = new TextBlock { MaxWidth = 520, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap };
+        var popup = new Flyout { Content = full };
+        var show = StyleButton(new Button { Content = "来源详情", Flyout = popup,
+            MinHeight = 26, Padding = new Thickness(8, 2, 8, 2), FontSize = 12 }, "GhostButtonStyle");
+        var line = new Grid { ColumnSpacing = 8 };
+        line.ColumnDefinitions.Add(new());
+        line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        line.Children.Add(source);
+        Grid.SetColumn(show, 1);
+        line.Children.Add(show);
+        void Update()
+        {
+            full.Text = source.Text;
+            line.Visibility = string.IsNullOrWhiteSpace(source.Text) ? Visibility.Collapsed : Visibility.Visible;
+            if (line.Visibility == Visibility.Collapsed) popup.Hide();
+        }
+        source.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Update());
+        Update();
+        return line;
+    }
+
     internal static Border SourceBar(ComboBox selector, params FrameworkElement[] actions)
     {
         var row = new ActionRow();

@@ -190,6 +190,10 @@ public sealed partial class MainWindow
             sessions.Length == 0 && residents.Length == 0 ? "daemon 中没有持久会话或常驻 shell"
             : $"{sessions.Length} 个持久会话 · {residents.Length} 个常驻 shell"
               + $"（存活 {residents.Count(item => item.Alive)}）");
+        ActivityPageViewHost.SessionPickers.Visibility = sessions.Length + residents.Length == 0
+            ? Visibility.Collapsed : Visibility.Visible;
+        SessionReadOnce.Visibility = SessionClose.Visibility = sessions.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ResidentClose.Visibility = residents.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         SessionTail.Text = TailText();
         AutomationProperties.SetHelpText(SessionTail, SessionTail.Text);
         PaintSessionSide();
@@ -213,6 +217,9 @@ public sealed partial class MainWindow
                  + "持久会话没有非消费式读取接口：点击「读取一次」会取走缓冲，"
                  + "其他客户端此后读不到这些字节。";
         }
+        if (client == null) return "连接本机服务后可查看会话。";
+        if (sessions.Length + residents.Length == 0)
+            return sessionNotice ?? "暂无会话。创建持久会话或常驻 Shell 后，点击刷新查看输出。";
         return "选择上面的会话查看内容";
     }
 

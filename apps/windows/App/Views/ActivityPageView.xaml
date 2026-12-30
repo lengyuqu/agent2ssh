@@ -406,7 +406,7 @@
                                     <Button Grid.Column="3" x:Name="SessionClose" x:FieldModifier="internal" Content="关闭会话…" Style="{StaticResource DangerButtonStyle}" Click="CloseDaemonSession"
                                             IsEnabled="False" AutomationProperties.AutomationId="SessionClose"/>
                                 </Grid>
-                                <Grid Grid.Row="1" ColumnSpacing="10" MaxHeight="180">
+                                <Grid Grid.Row="1" x:Name="SessionPickers" x:FieldModifier="internal" ColumnSpacing="10" MaxHeight="180">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="*"/>
@@ -694,7 +694,7 @@
                                     <Button Grid.Column="1" Content="只读查询" Click="LookupTaskBatchClick" AutomationProperties.AutomationId="TaskBatchLookup"/>
                                   </Grid>
                                   <TextBox Grid.Row="1" x:Name="TaskBatchResult" x:FieldModifier="internal" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" MaxHeight="130" AutomationProperties.AutomationId="TaskBatchResult"/>
-                                <Border Grid.Row="2" Style="{StaticResource SettingsListContainerStyle}">
+                                <Border Grid.Row="2" x:Name="ExecTaskListFrame" x:FieldModifier="internal" Style="{StaticResource SettingsListContainerStyle}">
                                     <ListView x:Name="SharedTaskList" x:FieldModifier="internal" SelectionMode="Single"
                                               ItemContainerStyle="{StaticResource SettingsDataRowStyle}"
                                               SelectionChanged="SharedTaskSelectionChanged"

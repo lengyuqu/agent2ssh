@@ -249,7 +249,8 @@ function Open-Palette {
         $info = Get-Content -LiteralPath (Join-Path $broker.config 'app.log') -Tail 100 -ErrorAction SilentlyContinue
         $info -match 'event stream client connected'
     } 'WinUI did not connect to the isolated broker.'
-    Activate-Control (Await { Find $main 'PageMenu' } 'Main navigation menu unavailable.')
+    Activate-Control (Await { Find $main 'TopMenuTools' } 'Main navigation menu unavailable.')
+    Expand-ReviewRegisteredMenu $main
     Activate-Control (Await { Windows | ForEach-Object { Find $_ 'MenuRegisteredPalette' } | Select-Object -First 1 } 'Registered palette menu unavailable.')
     $script:palette = Await { Windows | Where-Object { Find $_ 'RegisteredPaletteService' } | Select-Object -First 1 } 'Registered palette window did not open.'
 }

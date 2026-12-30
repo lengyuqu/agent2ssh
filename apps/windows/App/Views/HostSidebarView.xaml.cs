@@ -13,6 +13,19 @@ public sealed partial class HostSidebarView : UserControl
 
     internal void Bind(MainWindow main) => owner = main;
 
+    private void LayoutHostActions(object sender, SizeChangedEventArgs args)
+    {
+        bool compact = args.NewSize.Width < 206;
+        ShellCaption.Text = compact ? "Shell" : "默认 Shell";
+        Search.PlaceholderText = compact ? "搜索主机…" : "搜索主机、分组或标签…";
+        Grid.SetColumnSpan(OpenHost, compact ? 3 : 1);
+        Grid.SetColumn(OpenHostNewTab, compact ? 0 : 1);
+        Grid.SetColumnSpan(OpenHostNewTab, compact ? 2 : 1);
+        Grid.SetRow(OpenHostNewTab, compact ? 1 : 0);
+        Grid.SetRow(OpenHostSplit, compact ? 1 : 0);
+        OpenHostNewTab.HorizontalAlignment = HorizontalAlignment.Stretch;
+    }
+
     private void BrowseRegisteredHosts(object sender, RoutedEventArgs e) => owner?.OpenRegisteredConnections();
     private void OpenRegisteredHub(object sender, RoutedEventArgs e) => owner?.ShowRegisteredHub();
     private void BindHostSortRefresh(object sender, RoutedEventArgs e) => owner?.BindHostSortRefresh(sender, e);
