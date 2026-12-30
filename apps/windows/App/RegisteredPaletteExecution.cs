@@ -47,6 +47,9 @@ internal sealed partial class RegisteredPaletteOperation
                     }), ct, hosts);
                 });
                 return true;
+            case "local_environment_inspect":
+                ReadAction("local-environments", "读取环境目录");
+                return true;
             case "local_exec":
                 EnvironmentForm(resident: false);
                 return true;

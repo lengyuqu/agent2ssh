@@ -86,6 +86,7 @@ internal static class RegisteredPaletteModel
         new("ssh_snippet_save", "新增或编辑命令片段", "ops", RegisteredPaletteAccess.NonFile, RegisteredPaletteArgument.Name),
         new("ssh_snippet_delete", "删除命令片段", "ops", RegisteredPaletteAccess.NonFile, RegisteredPaletteArgument.Name),
         new("containers_start_service", "启动服务端容器运行时", "ops", RegisteredPaletteAccess.Container, RegisteredPaletteArgument.Name, "containers.discover"),
+        new("local_environment_inspect", "读取所选服务的环境目录", "admin", RegisteredPaletteAccess.Advanced, Capabilities: "local-environments.list"),
         new("ssh_list_daemons", "登记服务列表", "admin"),
         new("ssh_import_config", "导入服务端 OpenSSH 配置", "admin", RegisteredPaletteAccess.Management, RegisteredPaletteArgument.Path, "hosts.import_path"),
         new("ssh_remove_host", "移除 SSH 主机", "admin", RegisteredPaletteAccess.Management, RegisteredPaletteArgument.Host, "hosts.remove_by_name"),

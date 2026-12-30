@@ -4,16 +4,16 @@ import Testing
 
 @Suite @MainActor
 struct M1504RemoteMCPTests {
-    @Test func registrationCatalogAccountsForAllNinetySixTools() throws {
+    @Test func registrationCatalogAccountsForAllTools() throws {
         let workspace = makeWorkspace()
         let catalog = Set(McpPaletteDirectory.entries.map(\.tool))
         let excluded = RemotePaletteModel.excludedTools
         let availableEntries = RemotePaletteModel.mcpCommands(query: ">", workspace: workspace)
         let mapped = Set(availableEntries.map { String($0.id.dropFirst("mcp:".count)) })
 
-        #expect(catalog.count == 96)
+        #expect(catalog.count == 97)
         #expect(mapped.count == 94)
-        #expect(excluded.count == 2)
+        #expect(excluded.count == 3)
         #expect(mapped.isDisjoint(with: excluded.keys))
         #expect(mapped.union(excluded.keys) == catalog)
         for (tool, reason) in excluded {

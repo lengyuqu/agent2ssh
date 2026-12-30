@@ -69,7 +69,7 @@ internal static class CommandPaletteModel
     /// <summary>The complete shared Rust MCP catalog, independent of the current MCP profile.</summary>
     internal static readonly string[] ToolNames =
     [
-        "containers_start_service", "local_exec", "resident_session_close", "resident_session_exec",
+        "containers_start_service", "local_environment_inspect", "local_exec", "resident_session_close", "resident_session_exec",
         "resident_session_open", "ssh_add_host", "ssh_algo_prefs_clear", "ssh_algo_prefs_get",
         "ssh_algo_prefs_set", "ssh_approval_check", "ssh_approval_list", "ssh_approval_policies_list",
         "ssh_approval_respond", "ssh_audit", "ssh_audit_export", "ssh_config_export",
@@ -221,6 +221,7 @@ internal static class CommandPaletteModel
         };
         if (description != null) return description;
         if (name == "containers_start_service") return "启动本地容器运行时服务（需要明确确认）";
+        if (name == "local_environment_inspect") return "查看本机 Shell 程序与环境";
         if (name == "local_exec") return "在本机执行命令";
         if (name == "resident_session_open" || name == "resident_session_exec" || name == "resident_session_close")
             return "常驻会话开启、执行与关闭";
@@ -269,6 +270,7 @@ internal static class CommandPaletteModel
     {
         PaletteToolRoute? direct = name switch
         {
+            "local_environment_inspect" => new("nav-environments", "执行环境"),
             "local_exec" => new("open-execution-local", "本机执行工作台"),
             "ssh_exec_multi" or "ssh_exec_compare" => new("open-execution-batch", "批量执行工作台"),
             "ssh_ping" => new("open-execution-ping", "连通性探测工作台"),
