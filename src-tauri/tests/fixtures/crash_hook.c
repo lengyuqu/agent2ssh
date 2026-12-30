@@ -20,7 +20,8 @@
  *   before-restore-secrets  immediately before rename(tmp, secrets.enc) during
  *                           an explicit paired restore, i.e. hosts.json has
  *                           already been rolled back (CNB #26, C7)
- *   fail-host-permissions   fail chmod(hosts.json) after the hosts rename, once
+ *   fail-host-permissions   preserve an existing hosts.json modification time
+ *                           across its rename, then fail chmod once
  *
  * The replacement functions call the equivalent *at() entry points rather
  * than resolving the interposed symbols with dlsym: RTLD_NEXT is NULL for an
@@ -64,7 +65,16 @@ int a2s_rename(const char *from, const char *to) {
         fire_if_selected("before-pair-index");
     else if (strcmp(base, "secrets.enc") == 0)
         fire_if_selected("before-restore-secrets");
-    return renameat(AT_FDCWD, from, AT_FDCWD, to);
+    const char *stage = getenv("A2S_HOOK_STAGE");
+    struct stat previous;
+    int preserve_time = stage && strcmp(stage, "fail-host-permissions") == 0
+        && strcmp(base, "hosts.json") == 0 && stat(to, &previous) == 0;
+    int result = renameat(AT_FDCWD, from, AT_FDCWD, to);
+    if (result == 0 && preserve_time) {
+        struct timespec times[2] = {previous.st_atimespec, previous.st_mtimespec};
+        (void)utimensat(AT_FDCWD, to, times, 0);
+    }
+    return result;
 }
 
 int a2s_unlink(const char *path) {

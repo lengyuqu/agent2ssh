@@ -670,8 +670,7 @@ fn cli_and_mcp_report_protocol_available_but_unsupported_methods() {
 }
 
 #[cfg(target_os = "macos")]
-#[test]
-fn a_real_post_commit_error_requires_reconciliation() {
+fn host_write_error_hook() -> (tempfile::TempDir, std::path::PathBuf) {
     let hook = tempfile::tempdir().unwrap();
     let dylib = hook.path().join("host-write-error.dylib");
     let built = Command::new("clang")
@@ -681,6 +680,13 @@ fn a_real_post_commit_error_requires_reconciliation() {
         .status()
         .unwrap();
     assert!(built.success(), "compile the macOS write fault fixture");
+    (hook, dylib)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_real_post_commit_error_requires_reconciliation() {
+    let (_hook, dylib) = host_write_error_hook();
     let daemon = TestDaemon::start_configured("auth13-write-error", None, true, |command, dir| {
         secret_env(command, dir);
         command
@@ -715,4 +721,47 @@ fn a_real_post_commit_error_requires_reconciliation() {
     let (host_file, secrets_file) = files(&daemon);
     assert_private(&host_file);
     assert_private(&secrets_file);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_committed_write_with_unchanged_file_metadata_refreshes_the_inventory() {
+    let (_hook, dylib) = host_write_error_hook();
+    let mut daemon = start();
+    let one = send(
+        request(&daemon, Method::PUT, "/hosts").json(
+            &json!({"intent":"create","host":{"name":HOST,"host":"127.0.0.1","tags":["one"]}}),
+        ),
+        StatusCode::OK,
+    );
+    let path = daemon.dir.join("hosts.json");
+    let before = fs::metadata(&path).unwrap();
+    let addr = daemon.addr.clone();
+    daemon.restart_with(&addr, |command, dir| {
+        secret_env(command, dir);
+        command
+            .env("DYLD_INSERT_LIBRARIES", &dylib)
+            .env("A2S_HOOK_STAGE", "fail-host-permissions");
+    });
+    assert_eq!(read(&daemon, "/hosts"), json!([one]));
+    let health = read(&daemon, "/health");
+    let current = instance(&health);
+    let revision = state(&daemon, current, HOST, StatusCode::OK);
+    let mut two = one.clone();
+    two["tags"] = json!(["two"]);
+    let failure = send(
+        write_request(
+            &daemon,
+            current,
+            &update(&one, &revision["revision"], &two, "keep", None),
+        ),
+        StatusCode::INTERNAL_SERVER_ERROR,
+    );
+    assert_eq!(failure["code"], "host_write_outcome_unknown");
+    let after = fs::metadata(&path).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk["hosts"][0]["tags"], json!(["two"]));
+    assert_eq!(read(&daemon, "/hosts"), json!([two]));
 }
