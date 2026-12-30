@@ -136,8 +136,6 @@ use agent2ssh_daemon_auth::{auth_middleware, AuthContext};
 #[cfg(test)]
 use agent2ssh_daemon_auth::{bearer_token, check_auth, is_public_path, query_token, token_matches};
 use agent2ssh_daemon_trace::{trace_id_middleware, DiagnosticBridgeLayer};
-#[cfg(test)]
-use axum::http::HeaderMap;
 
 // ── Metrics counters ─────────────────────────────────────────────────────────
 
