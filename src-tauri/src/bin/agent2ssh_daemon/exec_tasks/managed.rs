@@ -760,7 +760,7 @@ where
         let reserved = tokio::task::spawn_blocking(move || {
             // A hint must never alter the execution fingerprint or admission.
             // Only the newly reserved worker can publish an observation.
-            let profile_target = LocalProfiles.target(&input.plan.host).ok();
+            let profile_target = LocalProfiles::default().target(&input.plan.host).ok();
             ManagedState::reserve(&registry, &reservation_auth, input)
                 .map(|(task, created)| (task, created, profile_target))
         })
@@ -790,7 +790,7 @@ where
                     let observation = profile_target.and_then(|target| audit.profile_event(target));
                     audit.append();
                     if let Some(event) = observation {
-                        if let Err(error) = LocalProfiles.record_managed_result(event) {
+                        if let Err(error) = LocalProfiles::default().record_managed_result(event) {
                             tracing::debug!(%error,"managed profile observation skipped");
                         }
                     }

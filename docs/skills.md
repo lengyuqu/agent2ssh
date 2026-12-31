@@ -68,81 +68,81 @@ the `mcp_tools_match_skills_md_documentation` integration test.
 | 27 | `ssh_sftp_batch` | Submit up to 32 ordered file operations with independent status/result/error. A batch ID binds the exact ordered request; query it without items after reconnect. |
 | 28 | `ssh_sftp_read` | Read a byte range directly. Base64, offset, next_offset, truncated, size, modified_unix and range SHA-256; max 5 MiB. |
 | 29 | `ssh_sftp_write` | Create a file exclusively, or replace a regular file with its expected full-content SHA-256. Base64, max 5 MiB; replacement preserves known ownership and permission bits. |
-| 30 | `ssh_sftp_file` | Resolve remote home/path, chmod, readlink, exclusive verified copy, checksum or bounded filename search. |
-| 31 | `ssh_sftp_ls` | List a remote directory via embedded SFTP. Text rows include available symlink targets. JSON entries also report dangling links. |
-| 32 | `ssh_sftp_stat` | Inspect the entry itself via SFTP, including a symlink and its target even when dangling. |
-| 33 | `ssh_sftp_mkdir` | Create a remote directory recursively via embedded SFTP. |
-| 34 | `ssh_sftp_rename` | Rename or move a remote file or directory via embedded SFTP. Rated medium risk. |
-| 35 | `ssh_sftp_rm` | Delete a single remote file via embedded SFTP. Rated low risk, but host approval policies may still require approval. |
-| 36 | `ssh_sftp_rmdir` | Remove an empty remote directory via embedded SFTP. Fails when the directory is not empty; use `ssh_sftp_rm_rf` for a recursive delete. Rated low risk. |
-| 37 | `ssh_sftp_rm_rf` | Recursively delete a remote directory tree (the remote `rm -rf`). Rated high risk, and blocked outright when the target is `/`, `/*` or `/.`. This cannot be undone. |
-| 38 | `ssh_sftp_upload` | Upload via SFTP. Omit `timeout_secs` when using `managed: true`. |
-| 39 | `ssh_sftp_download` | Download via SFTP. Omit `timeout_secs` and `max_mb` when using `managed: true`. |
-| 40 | `ssh_session_usage` | Inspect daemon session occupancy, configured limits and idle time. |
-| 41 | `ssh_session_open` | Open a persistent interactive PTY session. Returns a `session_id` for subsequent write/read/close calls. |
-| 42 | `ssh_session_write` | Send input to an open PTY session (e.g. a command followed by `\n`). |
-| 43 | `ssh_session_read` | Read buffered output from a PTY session. Returns whatever arrived since the last read. |
-| 44 | `ssh_session_close` | Close and terminate a PTY session. |
-| 45 | `ssh_session_list` | List open PTY sessions, merging the local daemon registry with MCP process-local fallback sessions. Every row carries `backend`: `daemon` for a session the daemon owns (it outlives this MCP process), `process` for one living in this process and dying with it — the same distinction `durable` draws for forwards, and the only signal that tells the two kinds apart. |
-| 46 | `ssh_forward_control` | Inspect rule/listener/target status and save, batch start, stop, restart, remove or probe rules. |
-| 47 | `ssh_forward_add` | Start an SSH port forward tunnel (`-L` local or `-R` remote). Returns a `forward_id`. |
-| 48 | `ssh_forward_list` | List active SSH port forward tunnels. Each entry carries `durable`: `true` when the daemon owns it (it outlives this client), `false` when it lives in the MCP server's own process and ends with it. |
-| 49 | `ssh_forward_remove` | Stop and remove an SSH port forward by ID. |
-| 50 | `ssh_risk_check` | Check the risk level of a command using built-in rules plus user rules. Those user rules come from `policy.toml` (or `policy.json`) when either exists, and only otherwise from the legacy `risk_rules.toml`: a policy file present at all means `risk_rules.toml` is never read, so that is the file to edit when you have one. |
-| 51 | `ssh_gate_status` | Read the local daemon execution gate status. When paused, non-desktop daemon execution is rejected until resumed from CLI or desktop. |
-| 52 | `ssh_approval_list` | List all pending and recent approval requests (for high-risk command authorization). |
-| 53 | `ssh_approval_respond` | Approve or reject a pending approval request by ID. |
-| 54 | `ssh_playbook_list` | List all configured playbooks from `~/.agent2ssh/playbooks.toml`. |
-| 55 | `ssh_playbook_run` | Run a named playbook (sequence of SSH commands) against a target host. Steps execute sequentially; halts on first failure. Supports template parameters via the `params` object. |
-| 56 | `ssh_playbook_status` | Read incremental step audit and final result of a daemon-owned background playbook run. |
-| 57 | `ssh_playbook_dry_run` | Preview a playbook without executing. Resolves template parameters and returns the commands that would be run. |
-| 58 | `ssh_playbook_save` | Create or edit a playbook definition including advanced steps. |
-| 59 | `ssh_playbook_delete` | Delete a named playbook. |
-| 60 | `ssh_snippet_run` | Preview or execute a parameterized snippet over one or more hosts. |
-| 61 | `ssh_snippet_list` | List reusable command snippets from `~/.agent2ssh/snippets.json`. |
-| 62 | `ssh_snippet_save` | Create or replace a reusable command snippet without executing it. |
-| 63 | `ssh_snippet_delete` | Delete a reusable command snippet by name without executing it. |
-| 64 | `ssh_connection_status` | List current embedded SSH connection status. Combine `host`, `ip`, `group` and `keyword` to filter results. |
-| 65 | `ssh_connect` | Manually establish and retain an embedded SSH connection to a specific host. |
-| 66 | `ssh_disconnect` | Manually close a retained embedded SSH connection to a specific host. |
-| 67 | `ssh_webhook_config` | Get or set webhook notification configuration. Use `action: "get"` to retrieve current config, or `action: "set"` with `url`/`events`/`secret` to update. |
-| 68 | `ssh_config_export` | Export team configuration (hosts without private key paths, risk rules, and playbooks). Returns a JSON object suitable for sharing within a team. |
-| 69 | `ssh_config_import` | Import team configuration from a JSON object. Merges hosts (skips duplicates by name), and overwrites risk rules and playbooks if provided. |
-| 70 | `ssh_config_import_preview` | Preview what a team config import will change without actually importing. Shows hosts to add, skip, update, and risk rules/playbook changes. |
-| 71 | `ssh_doctor` | Run diagnostic checks on the agent2ssh environment: embedded SSH/keygen capability, config directory, `hosts.json`, daemon token permissions, daemon health, optional config files, and audit log size. |
-| 72 | `ssh_metrics` | Retrieve basic metrics from the local agent2ssh daemon (requests, execs, blocked commands, durations, approvals). Reads from `GET /metrics` on the local daemon — see [Daemon address](#daemon-address). |
-| 73 | `ssh_preview_exec` | Preview what an execution will do before running it. Returns target hosts, commands, risk levels, warnings, and whether approval is required. Supports single-host and multi-host preview. Fails when a multi-host selection matches no configured host, matching `ssh_exec_multi`. The `requires_approval` field answers the risk question alone — `true` only for a high-risk command — and never consults approval policies, so `false` does not mean `/exec` will run without an approval. |
-| 74 | `ssh_approval_policies_list` | List all configured approval policies. Each policy specifies when approval is required based on host, tags, risk level, and command pattern. |
-| 75 | `ssh_approval_check` | Check whether running a command on a specific host requires approval based on configured policies. Returns the matching policy name and whether approval is needed. `false` means no policy demands an approval, not that `/exec` will run unapproved: a high-risk command still needs `force` or an approval, and this check takes no `force` to account for it. |
-| 76 | `ssh_health_snapshot` | Collect a health snapshot (uptime, disk, memory, load, SSH latency) for configured hosts. Returns per-host data collected concurrently via SSH. |
-| 77 | `ssh_daemon_diagnose` | Run connection diagnostics on a remote daemon: TCP connectivity, TLS handshake, token configuration, authentication, version compatibility, latency. Returns a detailed report. |
-| 78 | `ssh_daemon_version_check` | Check version compatibility between this build and a remote daemon. Returns local version, remote version, compatibility status, and a human-readable message. |
-| 79 | `ssh_daemons_view` | Get a unified view of all daemons (localhost + remotes) with their health, metrics, and host counts. |
-| 80 | `ssh_metrics_trend` | Show execution metrics trends: volume, failure rate, risk distribution, top hosts, hourly breakdown. Supports `24h` / `7d` / `30d` / `all` period selection. |
-| 81 | `ssh_events_subscribe` | Subscribe to the event bus. Returns an `events` array that is empty in practice: the call creates a fresh `broadcast` receiver and drains it a few statements later in the same synchronous call, so the only events it can see are those published inside that window — a new receiver gets no backlog. Use the daemon's SSE endpoint `GET /events/stream` for actual events. |
-| 82 | `ssh_sync_diff` | Compare Agent2SSH hosts with `~/.ssh/config`. Shows hosts only on one side and conflicts. |
-| 83 | `ssh_sync_export` | Export Agent2SSH hosts to SSH config format file (default `~/.ssh/config.d/agent2ssh.conf`). MCP explicit paths must stay directly inside `~/.ssh/config.d/`. |
-| 84 | `ssh_redact_rule_list` | List the sensitive-data redaction rules this instance applies before it writes an audit record, webhook notification, playbook result or diagnostic export. Each rule is marked when it is one of the built-in defaults. Read-only. |
-| 85 | `ssh_redact_rule_add` | Add a redaction rule. A rule's pattern is its identity, so adding a pattern that is already present fails instead of overwriting it, and an invalid regex is rejected before anything is written. The replacement is literal. |
-| 86 | `ssh_redact_rule_update` | Replace the redaction rule identified by `pattern`. Omit `new_pattern` to keep the current pattern, which is the usual case of changing only the replacement. |
-| 87 | `ssh_redact_rule_remove` | Remove a redaction rule. Requires `force: true`, because it stops that class of secret being redacted everywhere this instance writes; a call without it is rejected and changes nothing. `ssh_redact_rule_reset` restores the built-in set. |
-| 88 | `ssh_redact_rule_reset` | Restore the built-in redaction rule set, discarding every edit. This is the way back from a removal, because it only ever adds rules back. |
-| 89 | `ssh_highlight_rule_list` | List the terminal highlight rules the UI paints matches with. Read-only. |
-| 90 | `ssh_highlight_rule_add` | Add a terminal highlight rule. A rule's keyword is its identity, so a duplicate fails instead of overwriting. Rules are stored as regular expressions: pass `literal: true` to escape the keyword first so it matches as plain text. |
-| 91 | `ssh_highlight_rule_update` | Replace the terminal highlight rule identified by `keyword`. Every field you omit keeps its current value. `literal` escapes `new_keyword` and is meaningful only together with it. Changes only what the terminal paints, never what the app writes. |
-| 92 | `ssh_highlight_rule_remove` | Remove a terminal highlight rule. Requires `force: true` so a mistyped keyword cannot quietly drop a rule you meant to keep. `ssh_highlight_rule_reset` restores the built-in set. |
-| 93 | `ssh_highlight_rule_reset` | Restore the built-in terminal highlight rules, discarding every edit. |
-| 94 | `ssh_algo_prefs_get` | Show the SSH algorithm preferences in effect for the next handshake, whether they are an override or the built-in defaults, and the defaults they would fall back to. Read-only. |
-| 95 | `ssh_algo_prefs_set` | Replace one or more SSH algorithm lists; the ones you leave out keep their current value. Each list is checked before it is stored, so a list that could not complete a handshake is rejected rather than written. Takes effect on the next handshake. |
-| 96 | `ssh_algo_prefs_clear` | Drop the SSH algorithm overrides and go back to the built-in safe defaults. |
-| 97 | `local_exec` | Run one command on the machine the daemon runs on, in a one-shot terminal environment: `local`, `local:<environment>` for a named shell of this machine's OS (Windows: `local:pwsh`, `local:cmd`, `local:gitbash`, `local:vs`, `local:wsl[:<distribution>]`; macOS: `local:zsh`, `local:bash`, `local:sh`, `local:pwsh`; Linux: `local:bash`, `local:sh`, `local:dash`, `local:zsh`, `local:pwsh`; or an id you defined in `environments.toml`) or `local:<runtime>:<container-id>` (`local:docker:abc123`). Forwards to the daemon, so the same gate chain as SSH exec applies (scope, risk, approval). Pass the project path in `cwd` or a distribution path in `wsl_cwd`. Use `program` to choose a candidate and `expected_program` to check the resolved path. |
-| 98 | `resident_session_open` | Open a resident session: one shell for a `local:<id>` environment (a built-in id, or one you defined in `environments.toml`) that stays alive across commands, so cwd and exported variables persist. Use `cwd` or `wsl_cwd` to set the startup directory. With `reuse_key`, the MCP process can reuse the same shell in this project. Add `expected_session_id` to require the original state. Omit the key for a fresh shell. Forwards to the daemon; the open is authorized like an exec keyed on the environment's host id. Containers are refused (one-shot targets). |
-| 99 | `resident_session_exec` | Run one command inside a resident session opened by `resident_session_open`. Authorized against the session's own host id, so it pays the same gate chain as a one-shot exec. Read `command_status` for the last statement. PowerShell cmdlets can succeed or fail with a null native `exit_code`. Output is bounded by the session's rolling window. A command that outlives its timeout kills the session — use `local_task` to poll independent background commands. |
-| 100 | `containers_start_service` | Start the local container runtime's background service — the step a stopped runtime needs before discovery or exec can work. Apple container is the runtime with one; Docker and wslc have none and are refused rather than silently accepted. Reports `started`: `false` means the service was already up, so nothing was spawned. Local to the caller, like the CLI command: the service it starts is on this machine, so it does not need a daemon. |
-| 101 | `resident_session_close` | Close a resident session and kill its shell. Authorized as `resident-session close` against the session's own host through scope, execution gate, limits, risk and approval. Closing an already-dead session still reclaims it. To read a session's buffered output without running a command, use `GET /resident-sessions/{id}` on the daemon, authorized as `resident-session read`. |
-| 102 | `ssh_sftp_chmod` | Set permissions via SFTP with `host`, `path` and an octal string such as `"600"` or `"0755"`. Returns updated metadata. |
-| 103 | `local_environment_inspect` | Inspect the launch plan for a local shell. Use `probe_version` to query its version and `program` to select an installed candidate. Requires admin access. |
-| 104 | `local_task` | Manage a local background shell task. Use `start` with a unique `request_id`, `lookup` after a lost reply, or `list`, `status`, `poll`, `result` and `stop`. Read stdout and stderr with separate byte offsets. An unavailable receipt cannot establish whether execution occurred. |
+| 30 | `ssh_sftp_chmod` | Set permissions via SFTP with `host`, `path` and an octal string such as `"600"` or `"0755"`. Returns updated metadata. |
+| 31 | `ssh_sftp_file` | Resolve remote home/path, chmod, readlink, exclusive verified copy, checksum or bounded filename search. |
+| 32 | `ssh_sftp_ls` | List a remote directory via embedded SFTP. Text rows include available symlink targets. JSON entries also report dangling links. |
+| 33 | `ssh_sftp_stat` | Inspect the entry itself via SFTP, including a symlink and its target even when dangling. |
+| 34 | `ssh_sftp_mkdir` | Create a remote directory recursively via embedded SFTP. |
+| 35 | `ssh_sftp_rename` | Rename or move a remote file or directory via embedded SFTP. Rated medium risk. |
+| 36 | `ssh_sftp_rm` | Delete a single remote file via embedded SFTP. Rated low risk, but host approval policies may still require approval. |
+| 37 | `ssh_sftp_rmdir` | Remove an empty remote directory via embedded SFTP. Fails when the directory is not empty; use `ssh_sftp_rm_rf` for a recursive delete. Rated low risk. |
+| 38 | `ssh_sftp_rm_rf` | Recursively delete a remote directory tree (the remote `rm -rf`). Rated high risk, and blocked outright when the target is `/`, `/*` or `/.`. This cannot be undone. |
+| 39 | `ssh_sftp_upload` | Upload via SFTP. Omit `timeout_secs` when using `managed: true`. |
+| 40 | `ssh_sftp_download` | Download via SFTP. Omit `timeout_secs` and `max_mb` when using `managed: true`. |
+| 41 | `ssh_session_usage` | Inspect daemon session occupancy, configured limits and idle time. |
+| 42 | `ssh_session_open` | Open a persistent interactive PTY session. Returns a `session_id` for subsequent write/read/close calls. |
+| 43 | `ssh_session_write` | Send input to an open PTY session (e.g. a command followed by `\n`). |
+| 44 | `ssh_session_read` | Read buffered output from a PTY session. Returns whatever arrived since the last read. |
+| 45 | `ssh_session_close` | Close and terminate a PTY session. |
+| 46 | `ssh_session_list` | List open PTY sessions, merging the local daemon registry with MCP process-local fallback sessions. Every row carries `backend`: `daemon` for a session the daemon owns (it outlives this MCP process), `process` for one living in this process and dying with it — the same distinction `durable` draws for forwards, and the only signal that tells the two kinds apart. |
+| 47 | `ssh_forward_control` | Inspect rule/listener/target status and save, batch start, stop, restart, remove or probe rules. |
+| 48 | `ssh_forward_add` | Start an SSH port forward tunnel (`-L` local or `-R` remote). Returns a `forward_id`. |
+| 49 | `ssh_forward_list` | List active SSH port forward tunnels. Each entry carries `durable`: `true` when the daemon owns it (it outlives this client), `false` when it lives in the MCP server's own process and ends with it. |
+| 50 | `ssh_forward_remove` | Stop and remove an SSH port forward by ID. |
+| 51 | `ssh_risk_check` | Check the risk level of a command using built-in rules plus user rules. Those user rules come from `policy.toml` (or `policy.json`) when either exists, and only otherwise from the legacy `risk_rules.toml`: a policy file present at all means `risk_rules.toml` is never read, so that is the file to edit when you have one. |
+| 52 | `ssh_gate_status` | Read the local daemon execution gate status. When paused, non-desktop daemon execution is rejected until resumed from CLI or desktop. |
+| 53 | `ssh_approval_list` | List all pending and recent approval requests (for high-risk command authorization). |
+| 54 | `ssh_approval_respond` | Approve or reject a pending approval request by ID. |
+| 55 | `ssh_playbook_list` | List all configured playbooks from `~/.agent2ssh/playbooks.toml`. |
+| 56 | `ssh_playbook_run` | Run a named playbook (sequence of SSH commands) against a target host. Steps execute sequentially; halts on first failure. Supports template parameters via the `params` object. |
+| 57 | `ssh_playbook_status` | Read incremental step audit and final result of a daemon-owned background playbook run. |
+| 58 | `ssh_playbook_dry_run` | Preview a playbook without executing. Resolves template parameters and returns the commands that would be run. |
+| 59 | `ssh_playbook_save` | Create or edit a playbook definition including advanced steps. |
+| 60 | `ssh_playbook_delete` | Delete a named playbook. |
+| 61 | `ssh_snippet_run` | Preview or execute a parameterized snippet over one or more hosts. |
+| 62 | `ssh_snippet_list` | List reusable command snippets from `~/.agent2ssh/snippets.json`. |
+| 63 | `ssh_snippet_save` | Create or replace a reusable command snippet without executing it. |
+| 64 | `ssh_snippet_delete` | Delete a reusable command snippet by name without executing it. |
+| 65 | `ssh_connection_status` | List current embedded SSH connection status. Combine `host`, `ip`, `group` and `keyword` to filter results. |
+| 66 | `ssh_connect` | Manually establish and retain an embedded SSH connection to a specific host. |
+| 67 | `ssh_disconnect` | Manually close a retained embedded SSH connection to a specific host. |
+| 68 | `ssh_webhook_config` | Get or set webhook notification configuration. Use `action: "get"` to retrieve current config, or `action: "set"` with `url`/`events`/`secret` to update. |
+| 69 | `ssh_config_export` | Export team configuration (hosts without private key paths, risk rules, and playbooks). Returns a JSON object suitable for sharing within a team. |
+| 70 | `ssh_config_import` | Import team configuration from a JSON object. Merges hosts (skips duplicates by name), and overwrites risk rules and playbooks if provided. |
+| 71 | `ssh_config_import_preview` | Preview what a team config import will change without actually importing. Shows hosts to add, skip, update, and risk rules/playbook changes. |
+| 72 | `ssh_doctor` | Run diagnostic checks on the agent2ssh environment: embedded SSH/keygen capability, config directory, `hosts.json`, daemon token permissions, daemon health, optional config files, and audit log size. |
+| 73 | `ssh_metrics` | Retrieve basic metrics from the local agent2ssh daemon (requests, execs, blocked commands, durations, approvals). Reads from `GET /metrics` on the local daemon — see [Daemon address](#daemon-address). |
+| 74 | `ssh_preview_exec` | Preview what an execution will do before running it. Returns target hosts, commands, risk levels, warnings, and whether approval is required. Supports single-host and multi-host preview. Fails when a multi-host selection matches no configured host, matching `ssh_exec_multi`. The `requires_approval` field answers the risk question alone — `true` only for a high-risk command — and never consults approval policies, so `false` does not mean `/exec` will run without an approval. |
+| 75 | `ssh_approval_policies_list` | List all configured approval policies. Each policy specifies when approval is required based on host, tags, risk level, and command pattern. |
+| 76 | `ssh_approval_check` | Check whether running a command on a specific host requires approval based on configured policies. Returns the matching policy name and whether approval is needed. `false` means no policy demands an approval, not that `/exec` will run unapproved: a high-risk command still needs `force` or an approval, and this check takes no `force` to account for it. |
+| 77 | `ssh_health_snapshot` | Collect a health snapshot (uptime, disk, memory, load, SSH latency) for configured hosts. Returns per-host data collected concurrently via SSH. |
+| 78 | `ssh_daemon_diagnose` | Run connection diagnostics on a remote daemon: TCP connectivity, TLS handshake, token configuration, authentication, version compatibility, latency. Returns a detailed report. |
+| 79 | `ssh_daemon_version_check` | Check version compatibility between this build and a remote daemon. Returns local version, remote version, compatibility status, and a human-readable message. |
+| 80 | `ssh_daemons_view` | Get a unified view of all daemons (localhost + remotes) with their health, metrics, and host counts. |
+| 81 | `ssh_metrics_trend` | Show execution metrics trends: volume, failure rate, risk distribution, top hosts, hourly breakdown. Supports `24h` / `7d` / `30d` / `all` period selection. |
+| 82 | `ssh_events_subscribe` | Subscribe to the event bus. Returns an `events` array that is empty in practice: the call creates a fresh `broadcast` receiver and drains it a few statements later in the same synchronous call, so the only events it can see are those published inside that window — a new receiver gets no backlog. Use the daemon's SSE endpoint `GET /events/stream` for actual events. |
+| 83 | `ssh_sync_diff` | Compare Agent2SSH hosts with `~/.ssh/config`. Shows hosts only on one side and conflicts. |
+| 84 | `ssh_sync_export` | Export Agent2SSH hosts to SSH config format file (default `~/.ssh/config.d/agent2ssh.conf`). MCP explicit paths must stay directly inside `~/.ssh/config.d/`. |
+| 85 | `ssh_redact_rule_list` | List the sensitive-data redaction rules this instance applies before it writes an audit record, webhook notification, playbook result or diagnostic export. Each rule is marked when it is one of the built-in defaults. Read-only. |
+| 86 | `ssh_redact_rule_add` | Add a redaction rule. A rule's pattern is its identity, so adding a pattern that is already present fails instead of overwriting it, and an invalid regex is rejected before anything is written. The replacement is literal. |
+| 87 | `ssh_redact_rule_update` | Replace the redaction rule identified by `pattern`. Omit `new_pattern` to keep the current pattern, which is the usual case of changing only the replacement. |
+| 88 | `ssh_redact_rule_remove` | Remove a redaction rule. Requires `force: true`, because it stops that class of secret being redacted everywhere this instance writes; a call without it is rejected and changes nothing. `ssh_redact_rule_reset` restores the built-in set. |
+| 89 | `ssh_redact_rule_reset` | Restore the built-in redaction rule set, discarding every edit. This is the way back from a removal, because it only ever adds rules back. |
+| 90 | `ssh_highlight_rule_list` | List the terminal highlight rules the UI paints matches with. Read-only. |
+| 91 | `ssh_highlight_rule_add` | Add a terminal highlight rule. A rule's keyword is its identity, so a duplicate fails instead of overwriting. Rules are stored as regular expressions: pass `literal: true` to escape the keyword first so it matches as plain text. |
+| 92 | `ssh_highlight_rule_update` | Replace the terminal highlight rule identified by `keyword`. Every field you omit keeps its current value. `literal` escapes `new_keyword` and is meaningful only together with it. Changes only what the terminal paints, never what the app writes. |
+| 93 | `ssh_highlight_rule_remove` | Remove a terminal highlight rule. Requires `force: true` so a mistyped keyword cannot quietly drop a rule you meant to keep. `ssh_highlight_rule_reset` restores the built-in set. |
+| 94 | `ssh_highlight_rule_reset` | Restore the built-in terminal highlight rules, discarding every edit. |
+| 95 | `ssh_algo_prefs_get` | Show the SSH algorithm preferences in effect for the next handshake, whether they are an override or the built-in defaults, and the defaults they would fall back to. Read-only. |
+| 96 | `ssh_algo_prefs_set` | Replace one or more SSH algorithm lists; the ones you leave out keep their current value. Each list is checked before it is stored, so a list that could not complete a handshake is rejected rather than written. Takes effect on the next handshake. |
+| 97 | `ssh_algo_prefs_clear` | Drop the SSH algorithm overrides and go back to the built-in safe defaults. |
+| 98 | `local_environment_inspect` | Inspect the launch plan for a local shell. Use `probe_version` to query its version and `program` to select an installed candidate. Requires admin access. |
+| 99 | `local_exec` | Run one command on the machine the daemon runs on, in a one-shot terminal environment: `local`, `local:<environment>` for a named shell of this machine's OS (Windows: `local:pwsh`, `local:cmd`, `local:gitbash`, `local:vs`, `local:wsl[:<distribution>]`; macOS: `local:zsh`, `local:bash`, `local:sh`, `local:pwsh`; Linux: `local:bash`, `local:sh`, `local:dash`, `local:zsh`, `local:pwsh`; or an id you defined in `environments.toml`) or `local:<runtime>:<container-id>` (`local:docker:abc123`). Forwards to the daemon, so the same gate chain as SSH exec applies (scope, risk, approval). Pass the project path in `cwd` or a distribution path in `wsl_cwd`. Use `program` to choose a candidate and `expected_program` to check the resolved path. |
+| 100 | `local_task` | Manage a local background shell task. Use `start` with a unique `request_id`, `lookup` after a lost reply, or `list`, `status`, `poll`, `result` and `stop`. Read stdout and stderr with separate byte offsets. An unavailable receipt cannot establish whether execution occurred. |
+| 101 | `resident_session_open` | Open a resident session: one shell for a `local:<id>` environment (a built-in id, or one you defined in `environments.toml`) that stays alive across commands, so cwd and exported variables persist. Use `cwd` or `wsl_cwd` to set the startup directory. With `reuse_key`, the MCP process can reuse the same shell in this project. Add `expected_session_id` to require the original state. Omit the key for a fresh shell. Forwards to the daemon; the open is authorized like an exec keyed on the environment's host id. Containers are refused (one-shot targets). |
+| 102 | `resident_session_exec` | Run one command inside a resident session opened by `resident_session_open`. Authorized against the session's own host id, so it pays the same gate chain as a one-shot exec. Read `command_status` for the last statement. PowerShell cmdlets can succeed or fail with a null native `exit_code`. Output is bounded by the session's rolling window. A command that outlives its timeout kills the session — use `local_task` to poll independent background commands. |
+| 103 | `containers_start_service` | Start the local container runtime's background service — the step a stopped runtime needs before discovery or exec can work. Apple container is the runtime with one; Docker and wslc have none and are refused rather than silently accepted. Reports `started`: `false` means the service was already up, so nothing was spawned. Local to the caller, like the CLI command: the service it starts is on this machine, so it does not need a daemon. |
+| 104 | `resident_session_close` | Close a resident session and kill its shell. Authorized as `resident-session close` against the session's own host through scope, execution gate, limits, risk and approval. Closing an already-dead session still reclaims it. To read a session's buffered output without running a command, use `GET /resident-sessions/{id}` on the daemon, authorized as `resident-session read`. |
 
 The local-execution tools above wait for the daemon's execution, shell-warmup and approval deadlines, rather than imposing a separate 30-second HTTP timeout. Connecting to the daemon is limited to 10 seconds in every case; command `timeout_secs` still applies. The session, forward and gate tools (`ssh_session_*`, `ssh_forward_*`, `ssh_gate_status`) use a second client that also caps the whole request at 30 seconds, so a daemon which accepts the connection and then stalls fails them at that cap rather than at any command deadline.
 

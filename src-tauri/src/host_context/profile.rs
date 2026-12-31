@@ -133,7 +133,9 @@ impl Profiles {
             return Err(Code::BindingConflict.into());
         }
         let key = receipt_key(subject, &request.request_id)?;
-        let hash = digest(request)?;
+        // Alias changes preserve a binding. Match memory replays by the
+        // canonical edit after the service has rechecked the current alias.
+        let hash = digest(&(&request.expected_revision, request.patch))?;
         if let Some(old) = self.receipts.get(&key) {
             if old.digest != hash
                 || old.connection_id != connection.connection_id
@@ -173,14 +175,15 @@ impl Profiles {
     }
 }
 
-pub struct LocalProfiles;
+#[derive(Default)]
+pub struct LocalProfiles<'a>(pub identity::StoreView<'a>);
 
-impl LocalProfiles {
+impl LocalProfiles<'_> {
     pub fn summaries(
         &self,
         connections: &[ConnectionBinding],
     ) -> HostContextResult<Vec<HostProfileSummary>> {
-        identity::with_current_batch(connections, |root| {
+        self.0.with_current_batch(connections, |root| {
             let data = Profiles::load(root)?;
             Ok(connections
                 .iter()
@@ -197,7 +200,10 @@ impl LocalProfiles {
     }
 
     pub fn target(&self, host: &str) -> HostContextResult<ProfileWriteTarget> {
-        let connection = identity::LocalBindings.resolve_binding(host)?;
+        let connection = match self.0 {
+            identity::StoreView::Locked(view) => view.resolve_binding(host)?,
+            identity::StoreView::Independent => identity::LocalBindings.resolve_binding(host)?,
+        };
         let expected_revision = self.read_profile(&connection)?.revision;
         Ok(ProfileWriteTarget {
             connection,
@@ -206,9 +212,10 @@ impl LocalProfiles {
     }
 }
 
-impl ProfileStore for LocalProfiles {
+impl ProfileStore for LocalProfiles<'_> {
     fn read_profile(&self, c: &ConnectionBinding) -> HostContextResult<HostProfileSnapshot> {
-        identity::with_current(c, None, |root| Ok(Profiles::load(root)?.snapshot(c)))
+        self.0
+            .with_current(c, None, |root| Ok(Profiles::load(root)?.snapshot(c)))
     }
 
     fn merge_profile(
@@ -216,7 +223,7 @@ impl ProfileStore for LocalProfiles {
         t: &ProfileWriteTarget,
         change: ProfileChange,
     ) -> HostContextResult<HostProfileSnapshot> {
-        identity::with_current(&t.connection, None, |root| {
+        self.0.with_current(&t.connection, None, |root| {
             let mut data = Profiles::load(root)?;
             let (profile, outcome) = data.merge(&t.connection, &t.expected_revision, change)?;
             if outcome == WriteOutcome::Applied {
@@ -232,7 +239,7 @@ impl ProfileStore for LocalProfiles {
         c: &ConnectionBinding,
         req: &HostProfilePatchRequest,
     ) -> HostContextResult<HostProfilePatchResponse> {
-        identity::with_current(c, Some(&req.host), |root| {
+        self.0.with_current(c, Some(&req.host), |root| {
             let mut data = Profiles::load(root)?;
             let (reply, save) = data.patch(subject, c, req)?;
             if save {
@@ -243,7 +250,7 @@ impl ProfileStore for LocalProfiles {
     }
 }
 
-impl HostContextEvents for LocalProfiles {
+impl HostContextEvents for LocalProfiles<'_> {
     fn observe_first_connection(&self, event: FirstConnectionObservation) -> HostContextResult<()> {
         self.merge_profile(
             &event.target,
@@ -266,7 +273,7 @@ impl HostContextEvents for LocalProfiles {
     }
 }
 
-impl ReceiptStore for LocalProfiles {
+impl ReceiptStore for LocalProfiles<'_> {
     fn lookup_receipt(
         &self,
         subject: &WriteSubject,
@@ -276,7 +283,7 @@ impl ReceiptStore for LocalProfiles {
         if req.operation != WriteOperation::ProfilePatch {
             return Err(Code::InvalidRequest.into());
         }
-        identity::with_current(c, Some(&req.host), |root| {
+        self.0.with_current(c, Some(&req.host), |root| {
             let data = Profiles::load(root).map_err(|_| Code::ResultUnknown)?;
             let row = data
                 .receipts

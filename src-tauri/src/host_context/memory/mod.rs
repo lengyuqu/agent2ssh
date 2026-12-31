@@ -10,15 +10,15 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::contract::*;
-use super::identity::{with_current, with_current_batch};
+use super::identity;
 use super::ports::*;
 use model::{Content, Entry, RecordedWrite, Revision, State};
 use page::Page;
 
-#[derive(Debug, Default)]
-pub struct LocalMemory;
+#[derive(Default)]
+pub struct LocalMemory<'a>(pub identity::StoreView<'a>);
 
-impl LocalMemory {
+impl LocalMemory<'_> {
     /// Returns active counts for the supplied bindings in input order. Resolve
     /// permissions and visibility before supplying bindings to this method.
     pub fn summaries(
@@ -28,7 +28,7 @@ impl LocalMemory {
         if connections.is_empty() {
             return Ok(Vec::new());
         }
-        with_current_batch(connections, |directory| {
+        self.0.with_current_batch(connections, |directory| {
             let state = State::load(directory)?;
             Ok(connections
                 .iter()
@@ -65,44 +65,45 @@ impl LocalMemory {
     ) -> HostContextResult<MemorySearchResponse> {
         request.validate()?;
         check_binding(connection, &request.binding)?;
-        with_current(connection, Some(&request.host), |directory| {
-            let state = State::load(directory)?;
-            let entries = state.entries(&connection.connection_id);
-            let query = request.query.trim().to_lowercase();
-            let mut tags: Vec<_> = request.tags.iter().map(String::as_str).collect();
-            tags.sort_unstable();
-            tags.dedup();
-            let scope = (
-                "search",
-                subject.map(|subject| subject.0.as_str()),
-                &connection.connection_id,
-                &connection.binding,
-                request.scope,
-                &query,
-                &tags,
-                request.include_archived,
-                request.limit,
-            );
-            let page = Page::new(state.cursor_key, scope, request.limit)?;
-            let (entries, next_cursor) =
-                page.collect(request.cursor.as_deref(), entries.len(), |index| {
-                    let entry = &entries[index];
-                    let revision = entry.current();
-                    if (!request.include_archived && revision.archived)
-                        || !tags
-                            .iter()
-                            .all(|tag| revision.content.tags.iter().any(|value| value == tag))
-                    {
-                        return None;
-                    }
-                    let excerpt = search_excerpt(&revision.content, &query)?;
-                    Some(entry.summarize(revision, excerpt))
-                })?;
-            Ok(MemorySearchResponse {
-                entries,
-                next_cursor,
+        self.0
+            .with_current(connection, Some(&request.host), |directory| {
+                let state = State::load(directory)?;
+                let entries = state.entries(&connection.connection_id);
+                let query = request.query.trim().to_lowercase();
+                let mut tags: Vec<_> = request.tags.iter().map(String::as_str).collect();
+                tags.sort_unstable();
+                tags.dedup();
+                let scope = (
+                    "search",
+                    subject.map(|subject| subject.0.as_str()),
+                    &connection.connection_id,
+                    &connection.binding,
+                    request.scope,
+                    &query,
+                    &tags,
+                    request.include_archived,
+                    request.limit,
+                );
+                let page = Page::new(state.cursor_key, scope, request.limit)?;
+                let (entries, next_cursor) =
+                    page.collect(request.cursor.as_deref(), entries.len(), |index| {
+                        let entry = &entries[index];
+                        let revision = entry.current();
+                        if (!request.include_archived && revision.archived)
+                            || !tags
+                                .iter()
+                                .all(|tag| revision.content.tags.iter().any(|value| value == tag))
+                        {
+                            return None;
+                        }
+                        let excerpt = search_excerpt(&revision.content, &query)?;
+                        Some(entry.summarize(revision, excerpt))
+                    })?;
+                Ok(MemorySearchResponse {
+                    entries,
+                    next_cursor,
+                })
             })
-        })
     }
 
     fn history(
@@ -113,42 +114,44 @@ impl LocalMemory {
     ) -> HostContextResult<MemoryHistoryResponse> {
         request.validate()?;
         check_binding(connection, &request.binding)?;
-        with_current(connection, Some(&request.host), |directory| {
-            let state = State::load(directory)?;
-            let entry = find_entry(state.entries(&connection.connection_id), &request.entry_id)?;
-            let scope = (
-                "history",
-                subject.map(|subject| subject.0.as_str()),
-                &connection.connection_id,
-                &connection.binding,
-                request.scope,
-                &entry.id,
-                request.limit,
-            );
-            let page = Page::new(state.cursor_key, scope, request.limit)?;
-            let (revisions, next_cursor) =
-                page.collect(request.cursor.as_deref(), 1 + entry.later.len(), |index| {
-                    let revision = match index {
-                        0 => &entry.first,
-                        _ => &entry.later[index - 1],
-                    };
-                    Some(entry.summarize(revision, &revision.content.body))
-                })?;
-            Ok(MemoryHistoryResponse {
-                entry_id: entry.id.clone(),
-                revisions,
-                next_cursor,
+        self.0
+            .with_current(connection, Some(&request.host), |directory| {
+                let state = State::load(directory)?;
+                let entry =
+                    find_entry(state.entries(&connection.connection_id), &request.entry_id)?;
+                let scope = (
+                    "history",
+                    subject.map(|subject| subject.0.as_str()),
+                    &connection.connection_id,
+                    &connection.binding,
+                    request.scope,
+                    &entry.id,
+                    request.limit,
+                );
+                let page = Page::new(state.cursor_key, scope, request.limit)?;
+                let (revisions, next_cursor) =
+                    page.collect(request.cursor.as_deref(), 1 + entry.later.len(), |index| {
+                        let revision = match index {
+                            0 => &entry.first,
+                            _ => &entry.later[index - 1],
+                        };
+                        Some(entry.summarize(revision, &revision.content.body))
+                    })?;
+                Ok(MemoryHistoryResponse {
+                    entry_id: entry.id.clone(),
+                    revisions,
+                    next_cursor,
+                })
             })
-        })
     }
 }
 
-impl MemoryStore for LocalMemory {
+impl MemoryStore for LocalMemory<'_> {
     fn memory_summary(
         &self,
         connection: &ConnectionBinding,
     ) -> HostContextResult<HostMemorySummary> {
-        with_current(connection, None, |directory| {
+        self.0.with_current(connection, None, |directory| {
             Ok(summary(&State::load(directory)?, connection))
         })
     }
@@ -171,15 +174,17 @@ impl MemoryStore for LocalMemory {
             require(&[revision])?;
         }
         check_binding(connection, &request.binding)?;
-        with_current(connection, Some(&request.host), |directory| {
-            let state = State::load(directory)?;
-            let entry = find_entry(state.entries(&connection.connection_id), &request.entry_id)?;
-            let revision = match &request.revision {
-                Some(revision) => entry.revision(revision)?,
-                None => entry.current(),
-            };
-            Ok(entry.read(revision))
-        })
+        self.0
+            .with_current(connection, Some(&request.host), |directory| {
+                let state = State::load(directory)?;
+                let entry =
+                    find_entry(state.entries(&connection.connection_id), &request.entry_id)?;
+                let revision = match &request.revision {
+                    Some(revision) => entry.revision(revision)?,
+                    None => entry.current(),
+                };
+                Ok(entry.read(revision))
+            })
     }
 
     fn write_memory(
@@ -199,6 +204,7 @@ impl MemoryStore for LocalMemory {
         fields.remove("request_id");
         let digest = digest(payload)?;
         write(
+            self.0,
             subject,
             connection,
             Some(request.host()),
@@ -266,7 +272,7 @@ impl MemoryStore for LocalMemory {
     }
 }
 
-impl MemoryManagement for LocalMemory {
+impl MemoryManagement for LocalMemory<'_> {
     fn set_memory_pin(
         &self,
         subject: &WriteSubject,
@@ -285,6 +291,7 @@ impl MemoryManagement for LocalMemory {
             change.pinned,
         ))?;
         write(
+            self.0,
             subject,
             connection,
             None,
@@ -302,7 +309,7 @@ impl MemoryManagement for LocalMemory {
     }
 }
 
-impl ReceiptStore for LocalMemory {
+impl ReceiptStore for LocalMemory<'_> {
     fn lookup_receipt(
         &self,
         subject: &WriteSubject,
@@ -313,13 +320,14 @@ impl ReceiptStore for LocalMemory {
         if request.operation != WriteOperation::MemoryWrite {
             return Err(Code::Unsupported.into());
         }
-        with_current(connection, Some(&request.host), |directory| {
-            let state = State::load(directory).map_err(|_| Code::ResultUnknown)?;
-            let recorded = recorded(&state, subject, &request.request_id)
-                .filter(|recorded| same_binding(recorded, connection))
-                .ok_or(Code::ResultUnknown)?;
-            Ok(WriteReceipt::MemoryWrite(recorded.receipt.clone()))
-        })
+        self.0
+            .with_current(connection, Some(&request.host), |directory| {
+                let state = State::load(directory).map_err(|_| Code::ResultUnknown)?;
+                let recorded = recorded(&state, subject, &request.request_id)
+                    .filter(|recorded| same_binding(recorded, connection))
+                    .ok_or(Code::ResultUnknown)?;
+                Ok(WriteReceipt::MemoryWrite(recorded.receipt.clone()))
+            })
     }
 }
 
@@ -455,6 +463,7 @@ fn same_binding(recorded: &RecordedWrite, connection: &ConnectionBinding) -> boo
 }
 
 fn write(
+    view: identity::StoreView<'_>,
     subject: &WriteSubject,
     connection: &ConnectionBinding,
     host: Option<&str>,
@@ -462,7 +471,7 @@ fn write(
     digest: String,
     apply: impl FnOnce(&mut Vec<Entry>) -> HostContextResult<(&Entry, WriteOutcome)>,
 ) -> HostContextResult<MemoryWriteReceipt> {
-    with_current(connection, host, |directory| {
+    view.with_current(connection, host, |directory| {
         let mut state = State::load(directory)?;
         if let Some(prior) = recorded(&state, subject, request_id) {
             return if same_binding(prior, connection) && prior.digest == digest {

@@ -8,6 +8,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 from queue import Empty, Queue
 import socket
@@ -703,7 +704,12 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(calls["POST", HTTP + "/summaries"], 1, calls)
             default = {tool["name"] for tool in client.exchange("tools/list", {})["tools"]}
             all_catalog = self.mcp(self.a, catalog="all")
-            all_names = {tool["name"] for tool in all_catalog.exchange("tools/list", {})["tools"]}
+            listed = [tool["name"] for tool in all_catalog.exchange("tools/list", {})["tools"]]
+            all_names = set(listed)
+            self.assertEqual((len(default), len(all_names), len(listed)), (36, 104, 104))
+            docs = Path(__file__).resolve().parents[2] / "docs" / "skills.md"
+            documented = re.findall(r"^\| \d+ \| `([^`]+)` \|", docs.read_text(encoding="utf-8"), re.M)
+            self.assertEqual(documented, listed)
             context_tools = set(TOOLS.values())
             self.assertTrue(context_tools.isdisjoint(default), default & context_tools)
             self.assertTrue(context_tools <= all_names, context_tools - all_names)

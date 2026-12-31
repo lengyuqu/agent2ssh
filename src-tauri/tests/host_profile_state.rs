@@ -59,7 +59,7 @@ fn request(
 }
 
 fn managed(target: ProfileWriteTarget, outcome: ManagedPrivilegeOutcome) -> HostContextResult<()> {
-    LocalProfiles.record_managed_result(ManagedPrivilegeResult {
+    LocalProfiles::default().record_managed_result(ManagedPrivilegeResult {
         target,
         method: PrivilegeMethodV1::Su,
         outcome,
@@ -71,18 +71,20 @@ fn profile_merge_and_receipts() {
     isolated("profile_merge_and_receipts", |dir| {
         let original = fs::read(dir.join("hosts.json")).unwrap();
         let secrets = fs::read(dir.join("secrets.enc")).ok();
-        let a = LocalProfiles.target("root").unwrap();
-        let b = LocalProfiles.target("other").unwrap();
+        let a = LocalProfiles::default().target("root").unwrap();
+        let b = LocalProfiles::default().target("other").unwrap();
         let c = &a.connection;
         assert_eq!(
-            LocalProfiles.read_profile(c).unwrap().identity,
+            LocalProfiles::default().read_profile(c).unwrap().identity,
             LoginIdentity::Unknown
         );
         managed(a.clone(), ManagedPrivilegeOutcome::Inconclusive).unwrap();
         assert!(!dir.join("host_context/profiles.json").exists());
         let subject = WriteSubject("caller".into());
         let req = request(&a, "first", Unavailable);
-        let first = LocalProfiles.patch_profile(&subject, c, &req).unwrap();
+        let first = LocalProfiles::default()
+            .patch_profile(&subject, c, &req)
+            .unwrap();
         assert_eq!(
             (first.profile.sudo, first.profile.su),
             (Unavailable, Unknown)
@@ -96,13 +98,13 @@ fn profile_merge_and_receipts() {
             .code,
             Code::RevisionConflict
         );
-        let current = LocalProfiles.target("root").unwrap();
-        let same = LocalProfiles
+        let current = LocalProfiles::default().target("root").unwrap();
+        let same = LocalProfiles::default()
             .patch_profile(&subject, c, &request(&current, "same", Unavailable))
             .unwrap();
         assert_eq!(same.profile, first.profile);
         assert_eq!(same.receipt.outcome, WriteOutcome::Unchanged);
-        LocalProfiles
+        LocalProfiles::default()
             .observe_first_connection(FirstConnectionObservation {
                 target: current,
                 effective_uid: Some(1001),
@@ -114,19 +116,23 @@ fn profile_merge_and_receipts() {
             ManagedPrivilegeOutcome::TargetConfirmedAndBusinessStarted,
         )
         .unwrap();
-        let now = LocalProfiles.read_profile(c).unwrap();
+        let now = LocalProfiles::default().read_profile(c).unwrap();
         assert_eq!(
             (now.identity, now.sudo, now.su),
             (LoginIdentity::User, Unavailable, Unknown)
         );
-        let other = LocalProfiles.read_profile(&b.connection).unwrap();
+        let other = LocalProfiles::default()
+            .read_profile(&b.connection)
+            .unwrap();
         assert_eq!((other.su, other.sudo), (Available, Unknown));
-        let replay = LocalProfiles.patch_profile(&subject, c, &req).unwrap();
+        let replay = LocalProfiles::default()
+            .patch_profile(&subject, c, &req)
+            .unwrap();
         assert_eq!(replay.receipt, first.receipt);
         assert_eq!(replay.profile, now);
-        let current = LocalProfiles.target("root").unwrap();
+        let current = LocalProfiles::default().target("root").unwrap();
         assert_eq!(
-            LocalProfiles
+            LocalProfiles::default()
                 .patch_profile(&subject, c, &request(&current, "first", Unknown))
                 .unwrap_err()
                 .code,
@@ -138,17 +144,19 @@ fn profile_merge_and_receipts() {
             request_id: "first".into(),
         };
         assert_eq!(
-            LocalProfiles.lookup_receipt(&subject, c, &lookup).unwrap(),
+            LocalProfiles::default()
+                .lookup_receipt(&subject, c, &lookup)
+                .unwrap(),
             WriteReceipt::ProfilePatch(first.receipt)
         );
         assert_eq!(
-            LocalProfiles
+            LocalProfiles::default()
                 .lookup_receipt(&WriteSubject("another".into()), c, &lookup)
                 .unwrap_err()
                 .code,
             Code::ResultUnknown
         );
-        let reset = LocalProfiles
+        let reset = LocalProfiles::default()
             .patch_profile(&subject, c, &request(&current, "reset", Unknown))
             .unwrap();
         assert_eq!(reset.profile.sudo, Unknown);
@@ -169,11 +177,11 @@ fn profile_merge_and_receipts() {
         assert_eq!(fs::read(dir.join("secrets.enc")).ok(), secrets);
         fs::write(&file, "{").unwrap();
         assert_eq!(
-            LocalProfiles.read_profile(c).unwrap_err().code,
+            LocalProfiles::default().read_profile(c).unwrap_err().code,
             Code::DataUnavailable
         );
         assert_eq!(
-            LocalProfiles
+            LocalProfiles::default()
                 .lookup_receipt(&subject, c, &lookup)
                 .unwrap_err()
                 .code,
@@ -186,11 +194,11 @@ fn profile_merge_and_receipts() {
 #[test]
 fn race_and_recreation() {
     isolated("race_and_recreation", |_| {
-        let a = LocalProfiles.target("root").unwrap();
+        let a = LocalProfiles::default().target("root").unwrap();
         let gate = Barrier::new(2);
         let write = |id: &str, state| {
             gate.wait();
-            LocalProfiles.patch_profile(
+            LocalProfiles::default().patch_profile(
                 &WriteSubject(id.into()),
                 &a.connection,
                 &request(&a, id, state),
@@ -205,10 +213,15 @@ fn race_and_recreation() {
             assert_eq!(conflict.code, Code::RevisionConflict);
             assert_eq!(
                 conflict.current_revision.as_ref(),
-                Some(&LocalProfiles.read_profile(&a.connection).unwrap().revision)
+                Some(
+                    &LocalProfiles::default()
+                        .read_profile(&a.connection)
+                        .unwrap()
+                        .revision
+                )
             );
         });
-        let stale = LocalProfiles.target("root").unwrap();
+        let stale = LocalProfiles::default().target("root").unwrap();
         remove_host_core("root").unwrap();
         add("root");
         assert_eq!(
@@ -217,11 +230,72 @@ fn race_and_recreation() {
                 .code,
             Code::BindingConflict
         );
-        let fresh = LocalProfiles.target("root").unwrap();
+        let fresh = LocalProfiles::default().target("root").unwrap();
         assert_ne!(a.connection, fresh.connection);
         assert_eq!(
-            LocalProfiles.read_profile(&fresh.connection).unwrap().su,
+            LocalProfiles::default()
+                .read_profile(&fresh.connection)
+                .unwrap()
+                .su,
             Unknown
         );
     });
+}
+
+#[test]
+fn permission_snapshot_excludes_host_writes_and_rechecks_next_request() {
+    use agent2ssh::core::update_host_core;
+    use identity::{LockedView, StoreView};
+    isolated(
+        "permission_snapshot_excludes_host_writes_and_rechecks_next_request",
+        |dir| {
+            let mut host = identity::visible_profiles()
+                .unwrap()
+                .into_iter()
+                .find(|h| h.name == "root")
+                .unwrap();
+            host.tags = vec!["visible".into()];
+            host.ai_allowed = true;
+            update_host_core("root", host.clone()).unwrap();
+            let can_view = |name: &str, tags: &[String], ai: bool| {
+                ai && name == "root" && tags.iter().any(|s| s == "visible")
+            };
+            let subject = WriteSubject("blue".into());
+            let view = LockedView::open().unwrap();
+            assert_eq!(view.visible_aliases(can_view).count(), 1);
+            let store = LocalProfiles(StoreView::Locked(&view));
+            let target = store.target("root").unwrap();
+            let mut req = request(&target, "stable", Available);
+            let probe = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(dir.join(".hosts.lock"))
+                .unwrap();
+            // A distinct file descriptor is the same barrier a competing host
+            // save must cross, without any timing-dependent sleeps.
+            assert!(fs2::FileExt::try_lock_exclusive(&probe).is_err());
+            let response = store
+                .patch_profile(&subject, &target.connection, &req)
+                .unwrap();
+            assert!(fs2::FileExt::try_lock_exclusive(&probe).is_err());
+            drop(view);
+            fs2::FileExt::try_lock_exclusive(&probe).unwrap();
+            drop(probe);
+            for (ai, tag) in [(false, "visible"), (true, "excluded")] {
+                host.tags = vec![tag.into()];
+                host.ai_allowed = ai;
+                update_host_core("root", host.clone()).unwrap();
+                let next = LockedView::open().unwrap();
+                assert_eq!(next.resolve_binding("root").unwrap(), target.connection);
+                assert_eq!(next.visible_aliases(can_view).count(), 0);
+            }
+            host.name = "renamed".into();
+            update_host_core("root", host).unwrap();
+            req.host = "renamed".into();
+            let replay = LocalProfiles::default()
+                .patch_profile(&subject, &target.connection, &req)
+                .unwrap();
+            assert_eq!(response, replay);
+        },
+    );
 }

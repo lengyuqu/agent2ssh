@@ -102,7 +102,7 @@ fn replace(
 }
 
 fn lookup(host: &str, binding: &ConnectionBinding, id: &str) -> HostContextResult<WriteReceipt> {
-    LocalMemory.lookup_receipt(
+    LocalMemory::default().lookup_receipt(
         &subject(),
         binding,
         &ReceiptLookupRequest {
@@ -166,21 +166,21 @@ fn markdown_tags_sizes_and_search_cursor() {
     let hosts_before = fs::read(config.join("hosts.json")).unwrap();
     let credentials_before = fs::read(config.join("secrets.enc")).ok();
     let long = format!("{}\n# 服务日志\n第二行", "文".repeat(300));
-    let first = LocalMemory
+    let first = LocalMemory::default()
         .write_memory(
             &subject(),
             &binding,
             &create(HOST, &binding, "first", &long),
         )
         .unwrap();
-    let second = LocalMemory
+    let second = LocalMemory::default()
         .write_memory(
             &subject(),
             &binding,
             &create(HOST, &binding, "second", "第二条\n正文"),
         )
         .unwrap();
-    LocalMemory
+    LocalMemory::default()
         .write_memory(
             &subject(),
             &other,
@@ -189,14 +189,14 @@ fn markdown_tags_sizes_and_search_cursor() {
         .unwrap();
 
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .read_memory(&binding, &read(HOST, &binding, &first))
             .unwrap()
             .body,
         long
     );
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .summaries(&[other.clone(), binding.clone()])
             .unwrap(),
         [
@@ -209,7 +209,7 @@ fn markdown_tags_sizes_and_search_cursor() {
         ..search(HOST, &binding)
     };
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .search_memory(&binding, &by_title)
             .unwrap()
             .entries
@@ -221,13 +221,16 @@ fn markdown_tags_sizes_and_search_cursor() {
         tags: vec!["服务".into(), "first".into()],
         ..search(HOST, &binding)
     };
-    let rows = LocalMemory.search_memory(&binding, &query).unwrap().entries;
+    let rows = LocalMemory::default()
+        .search_memory(&binding, &query)
+        .unwrap()
+        .entries;
     assert_eq!(rows[0].entry_id, first.entry_id);
     assert!(rows[0].summary.contains("服务日志\n第二行"));
     assert!(rows[0].summary.chars().count() <= MAX_SUMMARY_CHARS);
     let by_id = read(OTHER, &other, &first);
     assert_eq!(
-        code(LocalMemory.read_memory(&other, &by_id)),
+        code(LocalMemory::default().read_memory(&other, &by_id)),
         HostContextErrorCode::NotFound
     );
 
@@ -235,19 +238,23 @@ fn markdown_tags_sizes_and_search_cursor() {
         limit: 1,
         ..search(HOST, &binding)
     };
-    let page = LocalMemory
+    let page = LocalMemory::default()
         .search_for_subject(&subject(), &binding, &request)
         .unwrap();
     assert_eq!(page.entries[0].entry_id, second.entry_id);
     request.cursor = page.next_cursor;
-    let next = LocalMemory
+    let next = LocalMemory::default()
         .search_for_subject(&subject(), &binding, &request)
         .unwrap();
     assert_eq!(next.entries[0].entry_id, first.entry_id);
     assert_eq!(next.entries[0].summary.chars().count(), MAX_SUMMARY_CHARS);
     assert!(next.next_cursor.is_none());
     assert_eq!(
-        code(LocalMemory.search_for_subject(&WriteSubject("different".into()), &binding, &request)),
+        code(LocalMemory::default().search_for_subject(
+            &WriteSubject("different".into()),
+            &binding,
+            &request
+        )),
         HostContextErrorCode::InvalidRequest
     );
     let wrong_source = MemorySearchRequest {
@@ -256,7 +263,7 @@ fn markdown_tags_sizes_and_search_cursor() {
         ..request.clone()
     };
     assert_eq!(
-        code(LocalMemory.search_for_subject(&subject(), &other, &wrong_source)),
+        code(LocalMemory::default().search_for_subject(&subject(), &other, &wrong_source)),
         HostContextErrorCode::InvalidRequest
     );
     let wrong_filter = MemorySearchRequest {
@@ -264,23 +271,23 @@ fn markdown_tags_sizes_and_search_cursor() {
         ..request.clone()
     };
     assert_eq!(
-        code(LocalMemory.search_for_subject(&subject(), &binding, &wrong_filter)),
+        code(LocalMemory::default().search_for_subject(&subject(), &binding, &wrong_filter)),
         HostContextErrorCode::InvalidRequest
     );
     request.cursor.as_mut().unwrap().replace_range(..1, "!");
     assert_eq!(
-        code(LocalMemory.search_for_subject(&subject(), &binding, &request)),
+        code(LocalMemory::default().search_for_subject(&subject(), &binding, &request)),
         HostContextErrorCode::InvalidRequest
     );
     request.limit = MAX_PAGE_LIMIT + 1;
     assert_eq!(
-        code(LocalMemory.search_for_subject(&subject(), &binding, &request)),
+        code(LocalMemory::default().search_for_subject(&subject(), &binding, &request)),
         HostContextErrorCode::InvalidRequest
     );
 
     let limit = "界".repeat(MAX_BODY_BYTES / 3) + "xy";
     assert_eq!(limit.len(), MAX_BODY_BYTES);
-    LocalMemory
+    LocalMemory::default()
         .write_memory(
             &subject(),
             &binding,
@@ -289,7 +296,7 @@ fn markdown_tags_sizes_and_search_cursor() {
         .unwrap();
     let oversized = limit + "z";
     assert_eq!(
-        code(LocalMemory.write_memory(
+        code(LocalMemory::default().write_memory(
             &subject(),
             &binding,
             &create(HOST, &binding, "oversized", &oversized)
@@ -321,26 +328,26 @@ fn revisions_pin_archive_and_restore() {
         return;
     }
     let binding = seed(HOST);
-    let original = LocalMemory
+    let original = LocalMemory::default()
         .write_memory(
             &subject(),
             &binding,
             &create(HOST, &binding, "create", "原始正文"),
         )
         .unwrap();
-    let edited = LocalMemory
+    let edited = LocalMemory::default()
         .write_memory(
             &subject(),
             &binding,
             &replace(&binding, &original, "edit", "更新正文"),
         )
         .unwrap();
-    let after_edit = LocalMemory
+    let after_edit = LocalMemory::default()
         .read_memory(&binding, &read(HOST, &binding, &edited))
         .unwrap();
     assert_eq!(after_edit.body, "更新正文");
     assert!(after_edit.category.is_none() && after_edit.tags.is_empty());
-    let unchanged = LocalMemory
+    let unchanged = LocalMemory::default()
         .write_memory(
             &subject(),
             &binding,
@@ -356,7 +363,7 @@ fn revisions_pin_archive_and_restore() {
         request_id: id.into(),
         pinned,
     };
-    let pinned = LocalMemory
+    let pinned = LocalMemory::default()
         .set_memory_pin(&subject(), &binding, &change(&edited, "pin", true))
         .unwrap();
     assert_ne!(pinned.revision, edited.revision);
@@ -365,13 +372,13 @@ fn revisions_pin_archive_and_restore() {
         WriteReceipt::MemoryWrite(pinned.clone())
     );
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .set_memory_pin(&subject(), &binding, &change(&edited, "pin", true))
             .unwrap(),
         pinned
     );
     assert!(
-        LocalMemory
+        LocalMemory::default()
             .read_memory(&binding, &read(HOST, &binding, &pinned))
             .unwrap()
             .pinned
@@ -399,18 +406,24 @@ fn revisions_pin_archive_and_restore() {
         restore(&pinned, "restore"),
     ] {
         assert_eq!(
-            code(LocalMemory.write_memory(&subject(), &binding, &denied)),
+            code(LocalMemory::default().write_memory(&subject(), &binding, &denied)),
             HostContextErrorCode::PinnedEntry
         );
     }
-    let unpinned = LocalMemory
+    let unpinned = LocalMemory::default()
         .set_memory_pin(&subject(), &binding, &change(&pinned, "unpin", false))
         .unwrap();
-    let archived = LocalMemory
+    let archived = LocalMemory::default()
         .write_memory(&subject(), &binding, &archive(&unpinned, "archive"))
         .unwrap();
-    assert_eq!(LocalMemory.memory_summary(&binding).unwrap().count, 0);
-    assert!(LocalMemory
+    assert_eq!(
+        LocalMemory::default()
+            .memory_summary(&binding)
+            .unwrap()
+            .count,
+        0
+    );
+    assert!(LocalMemory::default()
         .search_memory(&binding, &search(HOST, &binding))
         .unwrap()
         .entries
@@ -419,12 +432,18 @@ fn revisions_pin_archive_and_restore() {
         include_archived: true,
         ..search(HOST, &binding)
     };
-    assert!(LocalMemory.search_memory(&binding, &all).unwrap().entries[0].archived);
+    assert!(
+        LocalMemory::default()
+            .search_memory(&binding, &all)
+            .unwrap()
+            .entries[0]
+            .archived
+    );
 
-    let restored = LocalMemory
+    let restored = LocalMemory::default()
         .write_memory(&subject(), &binding, &restore(&archived, "restore"))
         .unwrap();
-    let now = LocalMemory
+    let now = LocalMemory::default()
         .read_memory(&binding, &read(HOST, &binding, &restored))
         .unwrap();
     assert_eq!(now.body, "原始正文");
@@ -436,14 +455,17 @@ fn revisions_pin_archive_and_restore() {
         revision: Some(edited.revision.clone()),
         ..read(HOST, &binding, &edited)
     };
-    assert_eq!(LocalMemory.read_memory(&binding, &old).unwrap(), after_edit);
+    assert_eq!(
+        LocalMemory::default().read_memory(&binding, &old).unwrap(),
+        after_edit
+    );
 
     let mut request = MemoryHistoryRequest {
         limit: 2,
         ..history(&binding, &original)
     };
     let history_page = |request: &MemoryHistoryRequest| {
-        LocalMemory
+        LocalMemory::default()
             .history_for_subject(&subject(), &binding, request)
             .unwrap()
     };
@@ -452,7 +474,11 @@ fn revisions_pin_archive_and_restore() {
     assert_eq!(first.revisions[1].revision, archived.revision);
     request.cursor = first.next_cursor;
     assert_eq!(
-        code(LocalMemory.history_for_subject(&WriteSubject("another".into()), &binding, &request)),
+        code(LocalMemory::default().history_for_subject(
+            &WriteSubject("another".into()),
+            &binding,
+            &request
+        )),
         HostContextErrorCode::InvalidRequest
     );
     let second = history_page(&request);
@@ -474,10 +500,10 @@ fn receipts_survive_restart_and_renames_but_follow_exact_binding() {
     let old = seed(HOST);
     let other = seed(OTHER);
     let first_request = create(HOST, &old, "lost", "只写一次");
-    let first = LocalMemory
+    let first = LocalMemory::default()
         .write_memory(&subject(), &old, &first_request)
         .unwrap();
-    let newer = LocalMemory
+    let newer = LocalMemory::default()
         .write_memory(
             &subject(),
             &old,
@@ -489,13 +515,13 @@ fn receipts_survive_restart_and_renames_but_follow_exact_binding() {
         WriteReceipt::MemoryWrite(first.clone())
     );
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .write_memory(&subject(), &old, &first_request)
             .unwrap(),
         first
     );
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .read_memory(&old, &read(HOST, &old, &first))
             .unwrap()
             .revision,
@@ -504,7 +530,7 @@ fn receipts_survive_restart_and_renames_but_follow_exact_binding() {
 
     let conflict = create(HOST, &old, "lost", "不同内容");
     assert_eq!(
-        code(LocalMemory.write_memory(&subject(), &old, &conflict)),
+        code(LocalMemory::default().write_memory(&subject(), &old, &conflict)),
         HostContextErrorCode::RequestIdConflict
     );
     assert_eq!(
@@ -513,10 +539,13 @@ fn receipts_survive_restart_and_renames_but_follow_exact_binding() {
     );
     let other_conflict = create(OTHER, &other, "lost", "另一个连接");
     assert_eq!(
-        code(LocalMemory.write_memory(&subject(), &other, &other_conflict)),
+        code(LocalMemory::default().write_memory(&subject(), &other, &other_conflict)),
         HostContextErrorCode::RequestIdConflict
     );
-    assert_eq!(LocalMemory.memory_summary(&other).unwrap().count, 0);
+    assert_eq!(
+        LocalMemory::default().memory_summary(&other).unwrap().count,
+        0
+    );
     let wrong_subject = WriteSubject("different-agent".into());
     let lookup_request = ReceiptLookupRequest {
         host: HOST.into(),
@@ -524,11 +553,11 @@ fn receipts_survive_restart_and_renames_but_follow_exact_binding() {
         request_id: "lost".into(),
     };
     assert_eq!(
-        code(LocalMemory.lookup_receipt(&wrong_subject, &old, &lookup_request)),
+        code(LocalMemory::default().lookup_receipt(&wrong_subject, &old, &lookup_request)),
         HostContextErrorCode::ResultUnknown
     );
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .write_memory(&wrong_subject, &other, &other_conflict)
             .unwrap()
             .outcome,
@@ -544,20 +573,20 @@ fn receipts_survive_restart_and_renames_but_follow_exact_binding() {
     );
     let renamed_request = create(RENAMED, &old, "lost", "只写一次");
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .write_memory(&subject(), &old, &renamed_request)
             .unwrap(),
         first
     );
     assert_eq!(
-        code(LocalMemory.write_memory(&subject(), &old, &first_request)),
+        code(LocalMemory::default().write_memory(&subject(), &old, &first_request)),
         HostContextErrorCode::BindingConflict
     );
     remove_host_core(RENAMED).unwrap();
     let new = seed(HOST);
     assert_ne!(new, old);
     assert_eq!(
-        code(LocalMemory.write_memory(&subject(), &old, &first_request)),
+        code(LocalMemory::default().write_memory(&subject(), &old, &first_request)),
         HostContextErrorCode::BindingConflict
     );
     assert_eq!(
@@ -565,16 +594,23 @@ fn receipts_survive_restart_and_renames_but_follow_exact_binding() {
         HostContextErrorCode::ResultUnknown
     );
     assert_eq!(
-        code(LocalMemory.write_memory(&subject(), &new, &create(HOST, &new, "lost", "另一个绑定"))),
+        code(LocalMemory::default().write_memory(
+            &subject(),
+            &new,
+            &create(HOST, &new, "lost", "另一个绑定")
+        )),
         HostContextErrorCode::RequestIdConflict
     );
     assert_eq!(
-        code(LocalMemory.read_memory(&new, &read(HOST, &new, &first))),
+        code(LocalMemory::default().read_memory(&new, &read(HOST, &new, &first))),
         HostContextErrorCode::NotFound
     );
-    assert_eq!(LocalMemory.memory_summary(&new).unwrap().count, 0);
     assert_eq!(
-        code(LocalMemory.summaries(&[new, old])),
+        LocalMemory::default().memory_summary(&new).unwrap().count,
+        0
+    );
+    assert_eq!(
+        code(LocalMemory::default().summaries(&[new, old])),
         HostContextErrorCode::BindingConflict
     );
 
@@ -611,14 +647,14 @@ fn independent_processes_preserve_distinct_edits_and_reject_same_revision() {
     }
     let config = agent2ssh::store::config_dir().unwrap();
     let binding = seed(HOST);
-    let a = LocalMemory
+    let a = LocalMemory::default()
         .write_memory(
             &subject(),
             &binding,
             &create(HOST, &binding, "first", "alpha"),
         )
         .unwrap();
-    let b = LocalMemory
+    let b = LocalMemory::default()
         .write_memory(
             &subject(),
             &binding,
@@ -648,14 +684,14 @@ fn independent_processes_preserve_distinct_edits_and_reject_same_revision() {
         panic!("memory receipt")
     };
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .read_memory(&binding, &read(HOST, &binding, &a))
             .unwrap()
             .revision,
         a_new.revision
     );
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .read_memory(&binding, &read(HOST, &binding, &b))
             .unwrap()
             .revision,
@@ -691,7 +727,7 @@ fn independent_processes_preserve_distinct_edits_and_reject_same_revision() {
         Some(winner.revision.as_str())
     );
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .memory_history(&binding, &history(&binding, &a))
             .unwrap()
             .revisions
@@ -708,14 +744,20 @@ fn corrupt_file_never_becomes_empty_or_gets_overwritten() {
     let config = agent2ssh::store::config_dir().unwrap();
     let binding = seed(HOST);
     let request = create(HOST, &binding, "known", "需完整保留");
-    let prior = LocalMemory
+    let prior = LocalMemory::default()
         .write_memory(&subject(), &binding, &request)
         .unwrap();
     let path = config.join(STORE);
     let original = fs::read(&path).unwrap();
     // A killed writer can leave a partial temporary file beside the snapshot.
     fs::write(path.with_file_name(".memory-v1.json.tmp-abandoned"), b"{").unwrap();
-    assert_eq!(LocalMemory.memory_summary(&binding).unwrap().count, 1);
+    assert_eq!(
+        LocalMemory::default()
+            .memory_summary(&binding)
+            .unwrap()
+            .count,
+        1
+    );
     assert_eq!(
         lookup(HOST, &binding, "known").unwrap(),
         WriteReceipt::MemoryWrite(prior)
@@ -725,11 +767,11 @@ fn corrupt_file_never_becomes_empty_or_gets_overwritten() {
     let broken = b"{\"receipts\":";
     fs::write(&path, broken).unwrap();
     assert_eq!(
-        code(LocalMemory.memory_summary(&binding)),
+        code(LocalMemory::default().memory_summary(&binding)),
         HostContextErrorCode::DataUnavailable
     );
     assert_eq!(
-        code(LocalMemory.write_memory(&subject(), &binding, &request)),
+        code(LocalMemory::default().write_memory(&subject(), &binding, &request)),
         HostContextErrorCode::DataUnavailable
     );
     assert_eq!(
@@ -738,7 +780,13 @@ fn corrupt_file_never_becomes_empty_or_gets_overwritten() {
     );
     assert_eq!(fs::read(&path).unwrap(), broken);
     fs::write(&path, original).unwrap();
-    assert_eq!(LocalMemory.memory_summary(&binding).unwrap().count, 1);
+    assert_eq!(
+        LocalMemory::default()
+            .memory_summary(&binding)
+            .unwrap()
+            .count,
+        1
+    );
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -848,7 +896,7 @@ fn memory_worker() {
             if let Some(gate) = std::env::var_os("A2S_HM04_GATE") {
                 wait_for_file(Path::new(&gate));
             }
-            LocalMemory
+            LocalMemory::default()
                 .write_memory(&subject(), &binding, &request)
                 .map(WriteReceipt::MemoryWrite)
         }
@@ -866,7 +914,7 @@ fn memory_worker() {
         }
         WorkerAction::Create { host, id, body } => {
             let binding = LocalBindings.resolve_binding(&host).unwrap();
-            LocalMemory
+            LocalMemory::default()
                 .write_memory(&subject(), &binding, &create(&host, &binding, &id, &body))
                 .map(WriteReceipt::MemoryWrite)
         }
@@ -894,7 +942,7 @@ fn killing_writer_at_publication_keeps_revision_and_receipt_together() {
         .unwrap()
         .success());
     let binding = seed(HOST);
-    let original = LocalMemory
+    let original = LocalMemory::default()
         .write_memory(
             &subject(),
             &binding,
@@ -915,7 +963,7 @@ fn killing_writer_at_publication_keeps_revision_and_receipt_together() {
         assert!(!worker.child.wait().unwrap().success());
         assert!(!worker.exchange.path().join("answer").exists());
         let receipt = spawn_lookup(&config, HOST, "killed", false).finish();
-        let visible = LocalMemory
+        let visible = LocalMemory::default()
             .read_memory(&binding, &read(HOST, &binding, &original))
             .unwrap();
         if stage == "before" {
@@ -929,7 +977,7 @@ fn killing_writer_at_publication_keeps_revision_and_receipt_together() {
             assert_eq!(visible.revision, receipt.revision);
             assert_eq!(visible.body, "新正文");
             assert_eq!(
-                LocalMemory
+                LocalMemory::default()
                     .write_memory(&subject(), &binding, &change)
                     .unwrap(),
                 receipt
@@ -937,7 +985,7 @@ fn killing_writer_at_publication_keeps_revision_and_receipt_together() {
         }
     }
     assert_eq!(
-        LocalMemory
+        LocalMemory::default()
             .memory_history(&binding, &history(&binding, &original))
             .unwrap()
             .revisions

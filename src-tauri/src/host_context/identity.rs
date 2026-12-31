@@ -701,40 +701,156 @@ impl BindingResolver for LocalBindings {
     }
 }
 
-/// Hold both cross-process locks until resource access completes. The closure
-/// must not acquire either lock or call another identity entry point.
+/// A service request holds this snapshot from host filtering until the last
+/// resource read or write. Tags and ai_allowed do not change the public binding,
+/// so checking only the binding after an unlocked permission check is insufficient.
+pub struct LockedView {
+    snapshot: Snapshot,
+    _trust: FileLockGuard,
+    _hosts: FileLockGuard,
+}
+
+impl LockedView {
+    pub fn open() -> HostContextResult<Self> {
+        Self::under_lock(store::lock_config_file(".hosts.lock").map_err(unavailable)?)
+    }
+
+    pub fn for_route_confirmation() -> HostContextResult<Self> {
+        Self::under_lock(store::hosts_file_lock().map_err(unavailable)?)
+    }
+
+    fn under_lock(hosts: FileLockGuard) -> HostContextResult<Self> {
+        let trust = store::lock_config_file(".known_hosts.lock").map_err(unavailable)?;
+        let snapshot = Snapshot::load().map_err(unavailable)?;
+        Ok(Self {
+            snapshot,
+            _trust: trust,
+            _hosts: hosts,
+        })
+    }
+
+    pub fn visible_aliases<'a>(
+        &'a self,
+        permitted: impl Fn(&str, &[String], bool) -> bool + 'a,
+    ) -> impl Iterator<Item = String> + 'a {
+        self.snapshot
+            .disk
+            .config
+            .hosts
+            .iter()
+            .filter(move |h| permitted(&h.name, &h.tags, h.ai_allowed))
+            .map(|h| h.name.clone())
+    }
+
+    pub fn resolve_many(&self, hosts: &[String]) -> Vec<HostContextResult<ConnectionBinding>> {
+        let index = RouteIndex::new(&self.snapshot.disk.config);
+        hosts
+            .iter()
+            .map(|alias| {
+                self.snapshot
+                    .record(&index, alias)
+                    .map(ConnectionBinding::from)
+            })
+            .collect()
+    }
+
+    fn checked<'a, T>(
+        &self,
+        connections: impl IntoIterator<Item = (&'a ConnectionBinding, Option<&'a str>)>,
+        f: impl FnOnce(&Path) -> HostContextResult<T>,
+    ) -> HostContextResult<T> {
+        let index = RouteIndex::new(&self.snapshot.disk.config);
+        for (connection, alias) in connections {
+            self.snapshot.check(&index, connection, alias)?;
+        }
+        let directory = self.snapshot.root.join(DIRECTORY);
+        if !directory.is_dir() {
+            return Err(Code::DataUnavailable.into());
+        }
+        f(&directory)
+    }
+
+    pub fn review_route(&self, host: &str) -> HostContextResult<(String, ExpectedRoute)> {
+        review_locked(&self.snapshot, host)
+    }
+
+    pub fn confirm_route(
+        &mut self,
+        host: &str,
+        review_token: &str,
+    ) -> HostContextResult<ConnectionBinding> {
+        confirm_locked(&mut self.snapshot, host, review_token)
+    }
+}
+
+impl BindingResolver for LockedView {
+    fn resolve_binding(&self, host: &str) -> HostContextResult<ConnectionBinding> {
+        let index = RouteIndex::new(&self.snapshot.disk.config);
+        self.snapshot
+            .record(&index, host)
+            .map(ConnectionBinding::from)
+    }
+    fn resolve_bound(
+        &self,
+        host: &str,
+        expected_binding: &str,
+    ) -> HostContextResult<ConnectionBinding> {
+        match self.resolve_binding(host) {
+            Ok(binding) if binding.binding == expected_binding => Ok(binding),
+            _ => Err(Code::BindingConflict.into()),
+        }
+    }
+}
+
+/// Internal event writers acquire a new view. HTTP callers always reuse the
+/// transaction in which the daemon checked the caller's permissions.
+#[derive(Clone, Copy, Default)]
+pub enum StoreView<'a> {
+    #[default]
+    Independent,
+    Locked(&'a LockedView),
+}
+
+impl StoreView<'_> {
+    fn checked<'a, T>(
+        &self,
+        connections: impl IntoIterator<Item = (&'a ConnectionBinding, Option<&'a str>)>,
+        f: impl FnOnce(&Path) -> HostContextResult<T>,
+    ) -> HostContextResult<T> {
+        match self {
+            Self::Locked(view) => view.checked(connections, f),
+            Self::Independent => LockedView::open()?.checked(connections, f),
+        }
+    }
+    pub(crate) fn with_current<T>(
+        &self,
+        connection: &ConnectionBinding,
+        host: Option<&str>,
+        f: impl FnOnce(&Path) -> HostContextResult<T>,
+    ) -> HostContextResult<T> {
+        self.checked([(connection, host)], f)
+    }
+    pub(crate) fn with_current_batch<T>(
+        &self,
+        connections: &[ConnectionBinding],
+        f: impl FnOnce(&Path) -> HostContextResult<T>,
+    ) -> HostContextResult<T> {
+        self.checked(connections.iter().map(|connection| (connection, None)), f)
+    }
+}
+
 pub fn with_current<T>(
     connection: &ConnectionBinding,
     host: Option<&str>,
     f: impl FnOnce(&Path) -> HostContextResult<T>,
 ) -> HostContextResult<T> {
-    with_checked_connections([(connection, host)], f)
+    StoreView::default().with_current(connection, host, f)
 }
-
-/// A single snapshot and lock pair for every binding used by the read.
 pub fn with_current_batch<T>(
     connections: &[ConnectionBinding],
     f: impl FnOnce(&Path) -> HostContextResult<T>,
 ) -> HostContextResult<T> {
-    with_checked_connections(connections.iter().map(|connection| (connection, None)), f)
-}
-
-fn with_checked_connections<'a, T>(
-    connections: impl IntoIterator<Item = (&'a ConnectionBinding, Option<&'a str>)>,
-    f: impl FnOnce(&Path) -> HostContextResult<T>,
-) -> HostContextResult<T> {
-    let _hosts = store::lock_config_file(".hosts.lock").map_err(unavailable)?;
-    let _trust = store::lock_config_file(".known_hosts.lock").map_err(unavailable)?;
-    let snapshot = Snapshot::load().map_err(unavailable)?;
-    let index = RouteIndex::new(&snapshot.disk.config);
-    for (connection, alias) in connections {
-        snapshot.check(&index, connection, alias)?;
-    }
-    let directory = snapshot.root.join(DIRECTORY);
-    if !directory.is_dir() {
-        return Err(Code::DataUnavailable.into());
-    }
-    f(&directory)
+    StoreView::default().with_current_batch(connections, f)
 }
 
 impl Snapshot {
@@ -765,6 +881,10 @@ pub fn review_route(host: &str) -> HostContextResult<(String, ExpectedRoute)> {
     let _hosts = store::lock_config_file_shared(".hosts.lock").map_err(unavailable)?;
     let _trust = store::lock_config_file_shared(".known_hosts.lock").map_err(unavailable)?;
     let snapshot = Snapshot::load().map_err(unavailable)?;
+    review_locked(&snapshot, host)
+}
+
+fn review_locked(snapshot: &Snapshot, host: &str) -> HostContextResult<(String, ExpectedRoute)> {
     let (_, _, token) = snapshot.review(host)?;
     let index = RouteIndex::new(&snapshot.disk.config);
     let mut expected = route_from_lookup(host, |alias| index.host(alias), |id| index.proxy(id))
@@ -786,6 +906,14 @@ pub fn confirm_route(host: &str, review_token: &str) -> HostContextResult<Connec
     let _hosts = store::store_write_lock().map_err(unavailable)?;
     let _trust = store::lock_config_file(".known_hosts.lock").map_err(unavailable)?;
     let mut snapshot = Snapshot::load().map_err(unavailable)?;
+    confirm_locked(&mut snapshot, host, review_token)
+}
+
+fn confirm_locked(
+    snapshot: &mut Snapshot,
+    host: &str,
+    review_token: &str,
+) -> HostContextResult<ConnectionBinding> {
     let (record, route, current_token) = snapshot.review(host)?;
     if current_token != review_token {
         return Err(Code::BindingConflict.into());

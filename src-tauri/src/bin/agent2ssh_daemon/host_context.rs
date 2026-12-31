@@ -5,13 +5,12 @@ use super::{
 };
 use agent2ssh::{
     host_context::{
-        identity::{self, LocalBindings},
+        identity::{LockedView, StoreView},
         memory::LocalMemory,
         profile::LocalProfiles,
         HostContextErrorCode as Code, *,
     },
     remote::check_daemon_scope,
-    types::HostProfile,
 };
 use axum::{
     extract::{rejection::JsonRejection, Extension},
@@ -49,10 +48,18 @@ fn nonempty(values: &[&str]) -> HostContextResult<()> {
 }
 
 struct Access {
+    view: LockedView,
     subject: WriteSubject,
     visible: HashSet<String>,
 }
 impl Access {
+    fn profiles(&self) -> LocalProfiles<'_> {
+        LocalProfiles(StoreView::Locked(&self.view))
+    }
+    fn memory(&self) -> LocalMemory<'_> {
+        LocalMemory(StoreView::Locked(&self.view))
+    }
+
     fn check(&self, host: &str) -> HostContextResult<()> {
         nonempty(&[host])?;
         if !self.visible.contains(host) {
@@ -63,7 +70,7 @@ impl Access {
     fn bound(&self, host: &str, binding: &str) -> HostContextResult<ConnectionBinding> {
         self.check(host)?;
         nonempty(&[binding])?;
-        LocalBindings.resolve_bound(host, binding)
+        self.view.resolve_bound(host, binding)
     }
 }
 
@@ -99,16 +106,22 @@ async fn perform<T: Send + 'static>(
     tokio::task::spawn_blocking(move || {
         let subject = WriteSubject(hex::encode(auth.principal));
         let permission = format!("host-context {operation}");
-        let can_view = move |host: &HostProfile| {
-            (desktop || host.ai_allowed)
-                && check_daemon_scope(&auth.scope, &host.name, &host.tags, &permission).is_ok()
+        let view = if operation == "route_confirm" {
+            LockedView::for_route_confirmation()?
+        } else {
+            LockedView::open()?
         };
-        let visible = identity::visible_profiles()?
-            .into_iter()
-            .filter(&can_view)
-            .map(|host| host.name)
+        let visible = view
+            .visible_aliases(|name, tags, ai_allowed| {
+                (desktop || ai_allowed)
+                    && check_daemon_scope(&auth.scope, name, tags, &permission).is_ok()
+            })
             .collect();
-        run(Access { subject, visible })
+        run(Access {
+            view,
+            subject,
+            visible,
+        })
     })
     .await
     .map_err(|_| reject(Code::DataUnavailable.into()))?
@@ -125,13 +138,13 @@ fn batch(hosts: Vec<String>, access: Access) -> HostContextResult<HostSummariesR
     if hosts.is_empty() {
         return Ok(HostSummariesResponse { hosts: vec![] });
     }
-    let bindings = identity::resolve_many(&hosts)?;
+    let bindings = access.view.resolve_many(&hosts);
     let active: Vec<_> = bindings
         .iter()
         .filter_map(|b| b.as_ref().ok().cloned())
         .collect();
-    let profiles = LocalProfiles.summaries(&active);
-    let memories = LocalMemory.summaries(&active);
+    let profiles = access.profiles().summaries(&active);
+    let memories = access.memory().summaries(&active);
     let mut index = 0;
     let mut rows = Vec::with_capacity(hosts.len());
     for (host, binding) in hosts.into_iter().zip(bindings) {
@@ -194,9 +207,9 @@ pub(super) async fn host_info(
     let Json(body) = redacted_json(body, "invalid host context request").map_err(bad_body)?;
     perform(local, auth, headers, "host_info", move |access| {
         access.check(&body.host)?;
-        let connection = LocalBindings.resolve_binding(&body.host)?;
-        let profile = LocalProfiles.read_profile(&connection);
-        let memory = LocalMemory.memory_summary(&connection);
+        let connection = access.view.resolve_binding(&body.host)?;
+        let profile = access.profiles().read_profile(&connection);
+        let memory = access.memory().memory_summary(&connection);
         let (profile, profile_error) = match profile {
             Ok(p) => (Some(p), None),
             Err(e) => (None, Some(e)),
@@ -223,7 +236,7 @@ pub(super) async fn profile_patch(
     perform(local, auth, headers, "profile_patch", move |access| {
         body.validate()?;
         let c = access.bound(&body.host, &body.binding)?;
-        LocalProfiles.patch_profile(&access.subject, &c, &body)
+        access.profiles().patch_profile(&access.subject, &c, &body)
     })
     .await
 }
@@ -238,7 +251,9 @@ pub(super) async fn memory_search(
     perform(local, auth, headers, "memory_search", move |access| {
         body.validate()?;
         let c = access.bound(&body.host, &body.binding)?;
-        LocalMemory.search_for_subject(&access.subject, &c, &body)
+        access
+            .memory()
+            .search_for_subject(&access.subject, &c, &body)
     })
     .await
 }
@@ -256,7 +271,7 @@ pub(super) async fn memory_read(
             nonempty(&[revision])?;
         }
         let c = access.bound(&body.host, &body.binding)?;
-        LocalMemory.read_memory(&c, &body)
+        access.memory().read_memory(&c, &body)
     })
     .await
 }
@@ -271,7 +286,7 @@ pub(super) async fn memory_write(
     perform(local, auth, headers, "memory_write", move |access| {
         body.validate()?;
         let c = access.bound(body.host(), body.binding())?;
-        LocalMemory.write_memory(&access.subject, &c, &body)
+        access.memory().write_memory(&access.subject, &c, &body)
     })
     .await
 }
@@ -286,7 +301,9 @@ pub(super) async fn memory_history(
     perform(local, auth, headers, "memory_history", move |access| {
         body.validate()?;
         let c = access.bound(&body.host, &body.binding)?;
-        LocalMemory.history_for_subject(&access.subject, &c, &body)
+        access
+            .memory()
+            .history_for_subject(&access.subject, &c, &body)
     })
     .await
 }
@@ -301,12 +318,14 @@ pub(super) async fn receipt_lookup(
     perform(local, auth, headers, "receipt_lookup", move |access| {
         access.check(&body.host)?;
         nonempty(&[&body.request_id])?;
-        let c = LocalBindings.resolve_binding(&body.host)?;
+        let c = access.view.resolve_binding(&body.host)?;
         match body.operation {
             WriteOperation::ProfilePatch => {
-                LocalProfiles.lookup_receipt(&access.subject, &c, &body)
+                access.profiles().lookup_receipt(&access.subject, &c, &body)
             }
-            WriteOperation::MemoryWrite => LocalMemory.lookup_receipt(&access.subject, &c, &body),
+            WriteOperation::MemoryWrite => {
+                access.memory().lookup_receipt(&access.subject, &c, &body)
+            }
         }
     })
     .await
@@ -322,7 +341,7 @@ pub(super) async fn pin(
     perform(local, auth, headers, "pin", move |access| {
         nonempty(&[&body.entry_id, &body.request_id, &body.expected_revision])?;
         let c = access.bound(&body.host, &body.binding)?;
-        LocalMemory.set_memory_pin(
+        access.memory().set_memory_pin(
             &access.subject,
             &c,
             &MemoryPinChange {
@@ -352,7 +371,7 @@ pub(super) async fn route_review(
     let Json(body) = redacted_json(body, "invalid route review").map_err(bad_body)?;
     perform(local, auth, headers, "route_review", move |access| {
         access.check(&body.host)?;
-        let (review_token, route) = identity::review_route(&body.host)?;
+        let (review_token, route) = access.view.review_route(&body.host)?;
         Ok(serde_json::json!({"host":body.host,"review_token":review_token,"route":route}))
     })
     .await
@@ -365,10 +384,10 @@ pub(super) async fn route_confirm(
     body: Result<Json<ConfirmRequest>, JsonRejection>,
 ) -> Reply<serde_json::Value> {
     let Json(body) = redacted_json(body, "invalid route confirmation").map_err(bad_body)?;
-    perform(local, auth, headers, "route_confirm", move |access| {
+    perform(local, auth, headers, "route_confirm", move |mut access| {
         access.check(&body.host)?;
         nonempty(&[&body.review_token])?;
-        let c = identity::confirm_route(&body.host, &body.review_token)?;
+        let c = access.view.confirm_route(&body.host, &body.review_token)?;
         Ok(serde_json::json!({"host":body.host,"binding":c.binding}))
     })
     .await
