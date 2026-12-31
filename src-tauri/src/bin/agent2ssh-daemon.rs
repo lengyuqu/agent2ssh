@@ -10631,6 +10631,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/host-context/memory/history",post(host_context::memory_history))
         .route("/host-context/receipts/lookup",post(host_context::receipt_lookup))
         .route("/desktop/host-context/memory/pin",post(host_context::pin))
+        .route("/desktop/host-context/route/review", post(host_context::route_review))
+        .route("/desktop/host-context/route/confirm", post(host_context::route_confirm))
         .route("/host-groups", get(list_host_groups).post(save_host_group))
         .route("/host-groups/{id}", delete(delete_host_group))
         .route("/keys", get(list_managed_keys))

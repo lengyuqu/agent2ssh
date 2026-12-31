@@ -995,14 +995,14 @@ async fn http_hosts_list_returns_valid_json_array() {
 // Part 3: MCP tool enumeration test (P4-1)
 // ============================================================================
 
-/// Meta-test: verify the MCP binary declares exactly 98 tools by parsing
+/// Meta-test: verify the MCP binary declares exactly 104 tools by parsing
 /// the schema-driven tool registry and counting `"name":` entries.
 ///
 /// This avoids the need to run the MCP server over stdio JSON-RPC, which
 /// requires a full process lifecycle. Instead we treat the source as the
 /// canonical tool registry and assert on its structure.
 #[test]
-fn mcp_tool_list_contains_exactly_98_tools() {
+fn mcp_tool_list_contains_exactly_104_tools() {
     let registry = include_str!("../src/bin/agent2ssh_mcp/tools.rs");
     // Every tool entry carries a top-level `"name": "..."`; nothing else in the
     // file uses that exact shape (property schemas name their fields without
@@ -1010,8 +1010,8 @@ fn mcp_tool_list_contains_exactly_98_tools() {
     let tool_count = registry.matches("\"name\": \"").count();
 
     assert_eq!(
-        tool_count, 98,
-        "Expected exactly 98 MCP tools, found {tool_count}. \
+        tool_count, 104,
+        "Expected exactly 104 MCP tools, found {tool_count}. \
          If you added or removed a tool, update this count and the expected list below."
     );
 }
@@ -1023,6 +1023,12 @@ fn mcp_tool_list_contains_all_expected_names() {
 
     let expected_tools = [
         "ssh_list_hosts",
+        "ssh_host_info",
+        "ssh_host_update",
+        "ssh_memory_search",
+        "ssh_memory_read",
+        "ssh_memory_write",
+        "ssh_memory_history",
         "ssh_list_daemons",
         "ssh_import_config",
         "ssh_add_host",
@@ -1138,6 +1144,12 @@ fn mcp_call_tool_handler_covers_all_tools() {
 
     let expected_tools = [
         "ssh_list_hosts",
+        "ssh_host_info",
+        "ssh_host_update",
+        "ssh_memory_search",
+        "ssh_memory_read",
+        "ssh_memory_write",
+        "ssh_memory_history",
         "ssh_list_daemons",
         "ssh_import_config",
         "ssh_add_host",
@@ -1832,6 +1844,12 @@ fn mcp_tools_match_skills_md_documentation() {
 
     let expected_tools = vec![
         "ssh_list_hosts",
+        "ssh_host_info",
+        "ssh_host_update",
+        "ssh_memory_search",
+        "ssh_memory_read",
+        "ssh_memory_write",
+        "ssh_memory_history",
         "ssh_list_daemons",
         "ssh_import_config",
         "ssh_add_host",
@@ -2029,13 +2047,17 @@ fn risk_tiers_match_mcp_tool_registry() {
     // The published read-only tier. `ssh_webhook_config` is the only tool that
     // also appears in `WRITE`, because it exposes both a `(get)` and a `(set)`
     // form.
-    const READ_ONLY: [&str; 41] = [
+    const READ_ONLY: [&str; 45] = [
         "ssh_task_poll",
         "ssh_task_status",
         "ssh_task_list",
         "ssh_task_result",
         "ssh_sftp_read",
         "ssh_list_hosts",
+        "ssh_host_info",
+        "ssh_memory_search",
+        "ssh_memory_read",
+        "ssh_memory_history",
         "ssh_list_daemons",
         "ssh_ping",
         "ssh_audit",
@@ -2074,7 +2096,7 @@ fn risk_tiers_match_mcp_tool_registry() {
     ];
 
     // The published write tier.
-    const WRITE: [&str; 51] = [
+    const WRITE: [&str; 53] = [
         "ssh_load_tools",
         "ssh_task_start",
         "ssh_task_start_multi",
@@ -2104,6 +2126,8 @@ fn risk_tiers_match_mcp_tool_registry() {
         "ssh_sftp_rm_rf",
         "ssh_forward_remove",
         "ssh_add_host",
+        "ssh_host_update",
+        "ssh_memory_write",
         "ssh_remove_host",
         "ssh_import_config",
         "ssh_connect",

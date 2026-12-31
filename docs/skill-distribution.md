@@ -6,7 +6,7 @@
 
 ## Skill 概述
 
-Agent2SSH 以 `agent2ssh-mcp` 二进制形式暴露 MCP stdio 服务器，将 SSH 操作能力（主机管理、命令片段、命令执行、SFTP、会话、端口转发、Playbook、审计、审批、健康检查、指标、execution gate、remote daemon、本地执行与常驻会话，以及脱敏/高亮/算法三类本地配置）封装为 98 个 MCP 工具，供任何支持 MCP 协议的 AI 客户端（Claude Desktop、Cursor、Codex 等）直接调用。
+Agent2SSH 以 `agent2ssh-mcp` 二进制形式暴露 MCP stdio 服务器，将 SSH 操作能力（主机管理、命令片段、命令执行、SFTP、会话、端口转发、Playbook、审计、审批、健康检查、指标、execution gate、remote daemon、本地执行与常驻会话，以及脱敏/高亮/算法三类本地配置）封装为 104 个 MCP 工具，供任何支持 MCP 协议的 AI 客户端（Claude Desktop、Cursor、Codex 等）直接调用。
 
 **工作原理**：
 
@@ -91,7 +91,7 @@ CLI、MCP server 和 daemon 共用 Rust 包版本。原生应用使用独立的[
 
 ## 最小权限建议
 
-在授予 AI 客户端 Agent2SSH 访问权限时，需了解不同工具的副作用范围。完整 98 个工具定义见 [MCP Tools Reference](skills.md)，以下按风险级别分类：
+在授予 AI 客户端 Agent2SSH 访问权限时，需了解不同工具的副作用范围。完整 104 个工具定义见 [MCP Tools Reference](skills.md)，以下按风险级别分类：
 
 ### 只读类（Read-only）
 
@@ -99,6 +99,8 @@ CLI、MCP server 和 daemon 共用 Rust 包版本。原生应用使用独立的[
 
 ```
 ssh_list_hosts          ssh_list_daemons
+ssh_host_info           ssh_memory_read
+ssh_memory_search       ssh_memory_history
 ssh_ping                ssh_audit
 ssh_audit_export        ssh_sftp_ls
 ssh_sftp_read
@@ -136,6 +138,7 @@ ssh_sftp_mkdir          ssh_forward_add
 ssh_sftp_rename         ssh_sftp_rm
 ssh_sftp_rmdir          ssh_sftp_rm_rf
 ssh_forward_remove      ssh_add_host
+ssh_host_update         ssh_memory_write
 ssh_remove_host         ssh_import_config
 ssh_connect             ssh_disconnect
 ssh_approval_respond    ssh_playbook_run

@@ -76,7 +76,7 @@ async fn perform<T: Send + 'static>(
         return Err(reject(Code::Unsupported.into()));
     }
     let desktop = headers.contains_key(remote_workflow::INSTANCE_HEADER);
-    if desktop || operation == "pin" {
+    if desktop || matches!(operation, "pin" | "route_review" | "route_confirm") {
         remote_workflow::service_management::require_bound_admin(&auth, &headers).map_err(
             |(status, _)| {
                 (
@@ -331,4 +331,40 @@ pub(super) async fn pin(
         )
     })
     .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ConfirmRequest {
+    host: String,
+    review_token: String,
+}
+
+pub(super) async fn route_review(
+    Extension(local): Extension<LocalManagement>,
+    Extension(auth): Extension<AuthContext>,
+    headers:HeaderMap,
+    body: Result<Json<HostInfoRequest>,JsonRejection>,
+)->Reply<serde_json::Value>{
+    let Json(body)=redacted_json(body,"invalid route review").map_err(bad_body)?;
+    perform(local,auth,headers,"route_review",move |access|{
+        access.check(&body.host)?;
+        let (review_token,route)=identity::review_route(&body.host)?;
+        Ok(serde_json::json!({"host":body.host,"review_token":review_token,"route":route}))
+    }).await
+}
+
+pub(super) async fn route_confirm(
+    Extension(local): Extension<LocalManagement>,
+    Extension(auth): Extension<AuthContext>,
+    headers:HeaderMap,
+    body: Result<Json<ConfirmRequest>,JsonRejection>,
+)->Reply<serde_json::Value>{
+    let Json(body)=redacted_json(body,"invalid route confirmation").map_err(bad_body)?;
+    perform(local,auth,headers,"route_confirm",move |access|{
+        access.check(&body.host)?;
+        nonempty(&[&body.review_token])?;
+        let c=identity::confirm_route(&body.host,&body.review_token)?;
+        Ok(serde_json::json!({"host":body.host,"binding":c.binding}))
+    }).await
 }
