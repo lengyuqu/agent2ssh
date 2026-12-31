@@ -67,6 +67,8 @@
     <Content Remove="../.build/ghostty-vt-1.1.0-x86_64-windows-gnu/bin/ghostty-vt.dll" Condition="'$(PortablePrivilegeTests)' == 'true'" />
     <Content Include="../../../src-tauri/tests/fixtures/privilege-v1.json" Link="Fixtures/privilege-v1.json"
              CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../../src-tauri/tests/fixtures/host-context-v1.json" Link="Fixtures/host-context-v1.json"
+             CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../Fixtures/*.json" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

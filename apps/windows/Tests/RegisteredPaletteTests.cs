@@ -10,7 +10,13 @@ internal static class RegisteredPaletteTests
     {
         var names = RegisteredPaletteModel.Tools.Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal);
         var mcp = CommandPaletteModel.ToolNames.ToHashSet(StringComparer.Ordinal);
-        Check(RegisteredPaletteModel.Tools.Length == 98 && names.SetEquals(mcp), "one classification per tool");
+        Check(RegisteredPaletteModel.Tools.Length == 104 && names.SetEquals(mcp), "one classification per tool");
+        var local = RegisteredPaletteModel.Tools.Skip(1).Take(6).ToArray();
+        Check(local.Select(tool => tool.Name).SequenceEqual(new[]
+        {
+            "ssh_host_info", "ssh_host_update", "ssh_memory_search", "ssh_memory_read", "ssh_memory_write", "ssh_memory_history"
+        }) && local.All(tool => tool.Group == "ops" && tool.Access == RegisteredPaletteAccess.LocalOnly &&
+            tool.Surface == RegisteredPaletteSurface.LocalOnly), "local-only ops follow the existing host directory");
         var protocol = RegisteredPaletteModel.Tools.Where(tool => tool.Surface == RegisteredPaletteSurface.Protocol)
             .Select(tool => tool.Name).ToHashSet(StringComparer.Ordinal);
         Check(protocol.SetEquals(["ssh_load_tools", "ssh_events_subscribe"]), "the two negotiated protocol descriptions");

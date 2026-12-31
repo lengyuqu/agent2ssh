@@ -12,6 +12,18 @@ try
         await DesktopPrivilegeTests.Verify();
         return 0;
     }
+    if (args is ["--host-context-live", var hostContextDaemon])
+    {
+        await HostContextLiveTests.Verify(hostContextDaemon);
+        return 0;
+    }
+    if (args is ["--host-context-contract"])
+    {
+        await HostContextTests.Verify();
+        ThirdBatchPaletteTests.Run();
+        RegisteredPaletteTests.Verify();
+        return 0;
+    }
     if (args is ["--host-privilege-live"])
     {
         await HostPrivilegeLiveTests.Verify();

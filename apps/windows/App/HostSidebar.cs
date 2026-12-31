@@ -467,6 +467,8 @@ public sealed partial class MainWindow
         var files = new MenuFlyoutItem { Text = "查看文件" };
         var ping = new MenuFlyoutItem { Text = "检查连通性…" };
         var edit = new MenuFlyoutItem { Text = "编辑主机" };
+        var context = new MenuFlyoutItem { Text = "连接档案与共享记忆…" };
+        AutomationProperties.SetAutomationId(context, "SidebarHostContext");
         var retain = new MenuFlyoutItem { Text = "保持连接" };
         var fingerprint = new MenuFlyoutItem { Text = "核对指纹" };
         var trust = new MenuFlyoutItem { Text = "移除 OpenSSH 信任记录…" };
@@ -497,6 +499,7 @@ public sealed partial class MainWindow
         menu.Items.Add(files);
         menu.Items.Add(ping);
         menu.Items.Add(new MenuFlyoutSeparator());
+        if (original?.HasHostContext() == true) menu.Items.Add(context);
         menu.Items.Add(edit);
         menu.Items.Add(retain);
         menu.Items.Add(fingerprint);
@@ -522,6 +525,7 @@ public sealed partial class MainWindow
                 item.Host.Name is not ("." or "..");
             bool canWrite = live && Supports("hosts.write");
             edit.IsEnabled = canWrite;
+            context.IsEnabled = live && original?.HasHostContext() == true;
             remove.IsEnabled = canWrite && item.Host.Name is not ("." or ".." or "import");
             trust.IsEnabled = live && original!.Endpoint.IsLoopback &&
                 Supports("known-hosts.system-forget") && MayOpenServiceTools;
@@ -544,6 +548,11 @@ public sealed partial class MainWindow
         {
             if (original != null && original == client && !managementBusy && !batchMode)
                 ShowHostPing(item.Host);
+        };
+        context.Click += async (_, _) =>
+        {
+            if (original == client && original?.HasHostContext() == true && !managementBusy)
+                await OpenHostContext(item.Host);
         };
         edit.Click += async (_, _) =>
         {

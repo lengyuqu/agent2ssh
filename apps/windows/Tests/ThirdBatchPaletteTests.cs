@@ -27,14 +27,24 @@ internal static class ThirdBatchPaletteTests
         string mac = File.ReadAllText(Path.Combine(root.FullName, "apps/macos/Sources/Agent2SSHNative/PaletteModel.swift"));
         var expected = Regex.Matches(rust, """^\s*\("([a-z0-9_]+)", (?:Core|Ops|Admin|Rules|Diagnostics),""", RegexOptions.Multiline)
             .Select(match => match.Groups[1].Value).ToArray();
-        Check(expected.Length == 98 && expected.Distinct(StringComparer.Ordinal).Count() == expected.Length,
-            "Rust MCP catalog must have 98 distinct tools for this release");
+        int defaults = Regex.Matches(rust, """^\s*\("[a-z0-9_]+", Core,""", RegexOptions.Multiline).Count;
+        Check(defaults == 36 && expected.Distinct(StringComparer.Ordinal).Count() == expected.Length,
+            "Rust default MCP catalog has 36 distinct core tools");
+        using var fixture = JsonDocument.Parse(File.ReadAllText(Path.Combine(root.FullName,
+            "src-tauri/tests/fixtures/host-context-v1.json")));
+        var added = fixture.RootElement.GetProperty("tools").EnumerateArray()
+            .Select(tool => tool.GetProperty("mcp").GetString()!).ToArray();
+        bool frozenBaseline = expected.Length == 98 && !expected.Intersect(added).Any();
+        var full = frozenBaseline ? expected.Take(1).Concat(added).Concat(expected.Skip(1)).ToArray() : expected;
+        Check(full.Length == 104, "complete MCP catalog has 104 tools");
         string[] macNames = Regex.Matches(mac, """\bhost\("([a-z0-9_]+)", """)
             .Select(match => match.Groups[1].Value).ToArray();
         string[] windowsNames = CommandPaletteModel.BuiltIn.Where(row => row.Group == CommandPaletteModel.ToolsGroup)
             .Select(row => row.Title).ToArray();
         SameCatalog("Mac", expected, macNames);
-        SameCatalog("Windows", expected, windowsNames);
+        SameCatalog("Windows", full, windowsNames);
+        Check(CommandPaletteModel.ToolNames.Skip(Array.IndexOf(CommandPaletteModel.ToolNames, "ssh_list_hosts") + 1)
+            .Take(6).SequenceEqual(added), "six G1 operations follow ssh_list_hosts in the Windows catalog");
     }
 
     private static void SameCatalog(string surface, string[] expected, string[] actual)
@@ -57,7 +67,10 @@ internal static class ThirdBatchPaletteTests
             ("ssh_sftp_write", ""), ("ssh_sftp_file", "nav-file-batch"), ("ssh_sftp_chmod", ""), ("ssh_sftp_batch", "nav-file-batch"),
             ("ssh_transfer", "nav-transfers"), ("ssh_forward_control", "nav-tunnels"), ("ssh_session_usage", "nav-occupancy"),
             ("ssh_snippet_run", "nav-snippets"), ("ssh_playbook_save", "open-playbooks"), ("ssh_playbook_delete", "open-playbooks"),
-            ("ssh_playbook_status", "nav-playbook-runs"), ("ssh_load_tools", "nav-agent")
+            ("ssh_playbook_status", "nav-playbook-runs"), ("ssh_load_tools", "nav-agent"),
+            ("ssh_host_info", "nav-host-context"), ("ssh_host_update", "nav-host-context"),
+            ("ssh_memory_search", "nav-host-context"), ("ssh_memory_read", "nav-host-context"),
+            ("ssh_memory_write", "nav-host-context"), ("ssh_memory_history", "nav-host-context")
         ];
         foreach (var (tool, destination) in added)
         {
