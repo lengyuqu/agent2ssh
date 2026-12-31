@@ -191,6 +191,7 @@ enum WebDavDatasetKind: String, Codable, Sendable {
 
 enum WebDavDatasetAction: String, Codable, Sendable {
     case join, sync, createBackup = "create_backup", restoreMerge = "restore_merge"
+    case restoreReplaceScope = "restore_replace_scope"
 
     var title: String {
         switch self {
@@ -198,10 +199,12 @@ enum WebDavDatasetAction: String, Codable, Sendable {
         case .sync: L("双向同步")
         case .createBackup: L("创建版本备份")
         case .restoreMerge: L("合并恢复")
+        case .restoreReplaceScope: L("替换恢复选定范围")
         }
     }
 
     var isSync: Bool { self == .join || self == .sync }
+    var isRestore: Bool { self == .restoreMerge || self == .restoreReplaceScope }
 }
 
 struct WebDavDatasetObject: Codable, Hashable, Sendable {

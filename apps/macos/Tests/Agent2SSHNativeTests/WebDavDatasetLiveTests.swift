@@ -131,6 +131,32 @@ struct WebDavDatasetLiveTests {
         await peer.confirmUndo(confirm)
         #expect(peer.pending == nil)
         #expect(try await b.context.info("portable").memory?.count == 1)
+
+        let localEditor = HostContextModel(host: "portable", api: b.context)
+        await localEditor.load(.memory)
+        localEditor.newEntry()
+        localEditor.draft?.content = .init(title: "Peer-only", body: "Synthetic after the backup")
+        await localEditor.writeMemory(.create)
+        try #require(localEditor.changeCount == 1)
+        await peer.prepare(.restoreReplaceScope, replacementScope: [.memory])
+        let offered = peer.preview
+        let replacement = try #require(offered, "\(peer.error ?? "")")
+        #expect(replacement.plan.scope == [.memory])
+        let deletion = try #require(replacement.plan.conflicts.first(where: { $0.object.kind == .memory }))
+        let useBackup = try #require(deletion.decisions.first(where: { $0.type == .useRemote }))
+        peer.choose(useBackup, for: deletion, planId: replacement.id)
+        await peer.applyPreview(replacement.id)
+        #expect(peer.receipt?.status == .completed)
+        let updated = try await b.context.info("portable")
+        let restored = try await b.context.search("portable", binding: updated.binding, query: "", archived: false, cursor: nil)
+        #expect(updated.profile?.sudo == .available)
+        #expect(restored.entries.contains(where: { $0.title == "History-only" }))
+        #expect(!restored.entries.contains(where: { $0.title == "Peer-only" }))
+        peer.prepareUndo()
+        await peer.confirmUndo(try #require(peer.undoConfirmation))
+        let undone = try await b.context.search("portable", binding: updated.binding, query: "", archived: false, cursor: nil)
+        #expect(!undone.entries.contains(where: { $0.title == "History-only" }))
+        #expect(undone.entries.contains(where: { $0.title == "Peer-only" }))
     }
 
     @Test func restartedDaemonReportsItsLockWithoutWriting() async throws {
@@ -140,9 +166,12 @@ struct WebDavDatasetLiveTests {
         let status = try await endpoint.service.datasetStatus()
         #expect(status.state == "locked")
         let config = try await endpoint.service.datasetConfig()
-        await #expect(throws: DaemonError.self) {
+        do {
             _ = try await endpoint.service.datasetPlan(.init(operation: .join, expectedTarget: config.expectedTarget,
                                                             scope: WebDavDatasetKind.scope(credentials: true)))
+            Issue.record("A locked daemon returned a plan")
+        } catch let failure as DaemonError {
+            #expect(failure.status == 423 && failure.code == "locked")
         }
     }
 }
