@@ -14,6 +14,7 @@ pub(super) enum Operation {
     WebDavPull,
     WebDavRestore,
     DatasetConfig,
+    DatasetRotate,
     DatasetPlan,
     DatasetApply,
     DatasetStatus,
@@ -67,6 +68,9 @@ impl Operation {
                 }
                 (&Method::POST, "webdav", Some("v2"), Some("plan"), None, None) => {
                     Self::DatasetPlan
+                }
+                (&Method::POST, "webdav", Some("v2"), Some("rotate"), None, None) => {
+                    Self::DatasetRotate
                 }
                 (&Method::POST, "webdav", Some("v2"), Some("apply"), None, None) => {
                     Self::DatasetApply
@@ -182,6 +186,7 @@ impl Operation {
         matches!(
             self,
             Self::DatasetConfig
+                | Self::DatasetRotate
                 | Self::DatasetPlan
                 | Self::DatasetApply
                 | Self::DatasetStatus
@@ -264,11 +269,13 @@ pub(super) async fn dispatch(
 ) -> Result<Response, Failure> {
     let target = registration.target()?;
     non_file::require_unrestricted(&target.scope)?;
-    if operation == Operation::DatasetConfig && method == Method::PUT {
+    if operation == Operation::DatasetRotate
+        || operation == Operation::DatasetConfig && method == Method::PUT
+    {
         return Err(coded(
             StatusCode::FORBIDDEN,
             "access_denied",
-            "Save WebDAV V2 credentials through the selected daemon's local management interface.",
+            "Manage WebDAV V2 credentials through the selected daemon's local management interface.",
         ));
     }
     if operation.requires_trusted_transport() && !service_management::trusted_transport(&target) {
