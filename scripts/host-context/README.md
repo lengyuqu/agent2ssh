@@ -99,3 +99,5 @@ python3 -B scripts/host-context/compat.py --helpers /path/to/candidate --baselin
 ## WebDAV 备份与自动同步
 
 在构建三件套后运行 `python3 -B scripts/host-context/webdav.py --helpers src-tauri/target/debug`。使用 Python 3.11+、两个独立配置、真实 daemon 和 CLI、只监听 127.0.0.1 的内存 WebDAV 服务。测试仅在本地子进程显式允许回环 HTTP。覆盖密文上传、下载与恢复、撤销、状态合并、历史、配置隔离、同条分叉、ETag 竞争、无 ETag 回查、短写及中途本地编辑。不会访问已配置的 WebDAV 目标。
+
+顺序回归使用特意打乱 UUID 排序的记忆序列，逐页比较备份前后的搜索结果。自动合并沿用云端已发布的顺序，再按本机追加顺序加入尚未发布的条目。搜索从最新追加的条目开始，编辑已有条目不会移动它。合并改变已有位置时，旧分页游标会失效，需重新从第一页查询。旧备份若只留下 UUID 排序，无法单凭备份还原更早的写入顺序。

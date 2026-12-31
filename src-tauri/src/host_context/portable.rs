@@ -86,8 +86,9 @@ pub(crate) fn export() -> Result<Option<Document>> {
             "host context no longer matches the configured account"
         );
         let key = id.to_string();
-        let mut entries = memory.connections.remove(&key).unwrap_or_default();
-        entries.sort_by(|a, b| a.id.cmp(&b.id));
+        // Search pages walk the append sequence backwards. UUIDs are random,
+        // so the stored sequence is part of the portable data.
+        let entries = memory.connections.remove(&key).unwrap_or_default();
         connections.insert(
             *id,
             Connection {
@@ -205,6 +206,7 @@ pub(crate) fn apply(doc: &Document, restore: bool) -> Result<()> {
     let storage = root.join(DIRECTORY);
     let mut profiles = Profiles::load(&storage)?;
     let mut memory = State::load(&storage)?;
+    let mut reset_cursors = restore;
     for (id, data) in &doc.connections {
         let host = index
             .host(&data.alias)
@@ -242,9 +244,17 @@ pub(crate) fn apply(doc: &Document, restore: bool) -> Result<()> {
                 profiles.profiles.remove(&key);
             }
         }
+        // A concurrent publish may insert entries before our local tail.
+        // Invalidate positional cursors only if existing offsets changed.
+        let previous = memory.entries(&key);
+        reset_cursors |= previous.len() > data.entries.len()
+            || previous
+                .iter()
+                .zip(&data.entries)
+                .any(|(a, b)| a.id != b.id);
         memory.connections.insert(key, data.entries.clone());
     }
-    if restore {
+    if reset_cursors {
         memory.cursor_key = Uuid::new_v4();
     }
     // Retain unrelated local data and local receipt keys. A receipt is usable
@@ -462,10 +472,7 @@ impl Document {
                 "sync conflict: connection requires route review"
             );
             row.profile = merge_profile(&row.profile, &peer.profile, base.profiles.get(id))?;
-            let mut entries: BTreeMap<_, _> = std::mem::take(&mut row.entries)
-                .into_iter()
-                .map(|e| (e.id.clone(), e))
-                .collect();
+            let mut entries: HashMap<_, _> = row.entries.iter().map(|e| (&e.id, e)).collect();
             if let Some(prior) = base.entries.get(id) {
                 let other: HashMap<_, _> = peer.entries.iter().map(|e| (&e.id, e)).collect();
                 for (entry_id, revision) in prior {
@@ -495,9 +502,16 @@ impl Document {
                         incoming.id
                     );
                 }
-                entries.insert(incoming.id.clone(), incoming.clone());
+                entries.insert(&incoming.id, incoming);
             }
-            row.entries = entries.into_values().collect();
+            // Keep the published sequence, then append unpublished entries
+            // in their local order. Editing a revision never moves its entry.
+            row.entries = peer
+                .entries
+                .iter()
+                .chain(&row.entries)
+                .filter_map(|e| entries.remove(&e.id).cloned())
+                .collect();
         }
         Ok(merged)
     }
