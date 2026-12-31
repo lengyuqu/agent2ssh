@@ -1382,11 +1382,11 @@ agent2ssh webdav v2 download backup "$BACKUP_ID" --json
 agent2ssh webdav v2 restore --download-id "$DOWNLOAD_ID" --json > restore-plan.json
 ```
 
-历史恢复默认为合并。`--replace-scope --scope connection,memory` 会预览指定范围内的替换，需单独审核删除和冲突决定。提交 `restore-plan.json` 时使用上面的 `apply` 流程和新的请求号。`undo --request-id "$RESTORE_REQUEST_ID"` 在符合条件时撤销这笔本地应用。云端头的更改需要另行规划提交。
+历史恢复默认为合并。`--replace-scope --scope connection,memory` 会预览指定范围内的替换，需单独审核删除和冲突决定。提交 `restore-plan.json` 时使用上面的 `apply` 流程和新的请求号。`undo --request-id "$RESTORE_REQUEST_ID"` 在符合条件时撤销这笔本地应用。撤销的回应丢失时，可带原请求号再次执行 `undo` 查询回执。云端头的更改需要另行规划提交。
 
 **旧档迁移**。V2 可以从已有的桌面 V1 下载记录 `download legacy-desktop "$LEGACY_DOWNLOAD_ID"`，或从所选 daemon 已配置的 V1 CLI 地址 `download legacy-cli --url "$LEGACY_CLI_URL"` 读取完整旧版本。桌面原库可用时，可显式指定 `--use-paired-source` 及可选 `--accounts-file`（账户关联 JSON）。缺少原始认证材料时，下载或恢复结果会报告待补项。后续同样使用下载返回的 `download_id` 预览并应用。
 
-**换口令**。用新请求号运行 `rotate --request-id "$REQUEST_ID" --new-sync-password-env NEW_WEBDAV_SYNC_PASSPHRASE`。回执不确定时，用同一个请求号再次运行 `rotate`，省略 `--new-sync-password-env`。已能读取当前云端头的设备通过 `rotate` 变更口令。其他设备的旧口令读不出轮换后的云端头时，可以在服务设备的 CLI 上用 `configure --sync-password-env` 重新接入。daemon 会用新口令验证当前头并核对数据集身份。
+**换口令**。用新请求号运行 `rotate --request-id "$REQUEST_ID" --new-sync-password-env NEW_WEBDAV_SYNC_PASSPHRASE`。回执不确定时，用同一个请求号再次运行 `rotate`，省略 `--new-sync-password-env`。已能读取当前云端头的设备通过 `rotate` 变更口令。其他设备的旧口令读不出轮换后的云端头时，可以在服务设备的 CLI 上用 `configure` 重新接入，沿用原 URL、用户名和远端头路径，并用 `--sync-password-env` 提供新口令。daemon 会用新口令验证当前头并核对数据集身份。
 
 真实 CLI 联测使用两套独立临时凭据库和回环 WebDAV。先构建 G4 的 `agent2ssh` 和 `agent2ssh-daemon`，再用 Python 3.11 或更新版本运行 `scripts/host-context/webdav_v2_cli.py --helpers src-tauri/target/debug`。CLI 和 daemon 分开构建时，用 `--cli <path>` 指定 CLI。
 

@@ -8,13 +8,12 @@ use clap::{Args, Subcommand};
 use reqwest::{Method, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, io::Read, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, io::BufReader, path::PathBuf, time::Duration};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const INSTANCE_HEADER: &str = "x-agent2ssh-workflow-instance";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_INPUT_BYTES: u64 = 64 * 1024;
 
 type Result<T> = std::result::Result<T, Failure>;
 
@@ -640,22 +639,18 @@ fn read_optional_json<T: Default + DeserializeOwned>(file: Option<PathBuf>) -> R
     let Some(file) = file else {
         return Ok(T::default());
     };
-    let invalid = || {
+    let input = std::fs::File::open(file).map_err(|_| {
         Failure::new(
             "invalid_request",
-            "Provide a valid JSON input file of at most 64 KiB.",
+            "Could not read the selected JSON input file.",
         )
-    };
-    let mut bytes = Vec::new();
-    std::fs::File::open(file)
-        .map_err(|_| invalid())?
-        .take(MAX_INPUT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| invalid())?;
-    if bytes.len() as u64 > MAX_INPUT_BYTES {
-        return Err(invalid());
-    }
-    serde_json::from_slice(&bytes).map_err(|_| invalid())
+    })?;
+    serde_json::from_reader(BufReader::new(input)).map_err(|_| {
+        Failure::new(
+            "invalid_request",
+            "The selected JSON input file is invalid.",
+        )
+    })
 }
 
 #[derive(Debug, thiserror::Error, Serialize)]
@@ -699,7 +694,11 @@ impl Failure {
     }
 
     fn unknown(id: OperationId) -> Self {
-        Self::contract(ContractError::OutcomeUnknown).with_operation(Some(id))
+        Self::new(
+            "outcome_unknown",
+            "The WebDAV V2 outcome is unknown. Check the original request on the same daemon.",
+        )
+        .with_operation(Some(id))
     }
 
     fn with_operation(mut self, operation: Option<OperationId>) -> Self {
