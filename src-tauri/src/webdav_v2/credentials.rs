@@ -44,6 +44,7 @@ pub(crate) struct CredentialBinding {
     purpose: CredentialPurpose,
     slots: Vec<Slot>,
     key_path: Option<PathBuf>,
+    explicitly_cleared: bool,
 }
 
 impl CredentialBinding {
@@ -54,6 +55,7 @@ impl CredentialBinding {
             purpose: CredentialPurpose::SshLogin {},
             slots: vec![Slot::Login(alias)],
             key_path: None,
+            explicitly_cleared: false,
         }
     }
 
@@ -69,6 +71,7 @@ impl CredentialBinding {
             purpose: CredentialPurpose::Su { target_account },
             slots: vec![Slot::Su(alias)],
             key_path: None,
+            explicitly_cleared: false,
         }
     }
 
@@ -79,6 +82,7 @@ impl CredentialBinding {
             purpose: CredentialPurpose::ProxyPassword {},
             slots: vec![Slot::Proxy(proxy_id)],
             key_path: None,
+            explicitly_cleared: false,
         }
     }
 
@@ -96,7 +100,13 @@ impl CredentialBinding {
             purpose: CredentialPurpose::PrivateKeyPassphrase {},
             slots: borrowers.into_iter().map(Slot::Passphrase).collect(),
             key_path: Some(verified_key_path),
+            explicitly_cleared: false,
         }
+    }
+
+    pub(super) fn with_explicit_clear(mut self, verified: bool) -> Self {
+        self.explicitly_cleared = verified;
+        self
     }
 
     fn validate(&self) -> Result<()> {
@@ -625,7 +635,7 @@ fn read_binding(
     let mut first: Option<Zeroizing<String>> = None;
     let mut cleared = false;
     for slot in &binding.slots {
-        match read_slot(slot, disk, store) {
+        match read_slot(slot, disk, store, binding.explicitly_cleared) {
             Reading::Value(value) => {
                 if first
                     .as_ref()
@@ -653,6 +663,7 @@ fn read_slot(
     slot: &Slot,
     disk: &DiskConfig,
     store: &Result<Option<PortableSecretStore>>,
+    explicitly_cleared: bool,
 ) -> Reading {
     let Ok(reference) = slot.reference(disk) else {
         return Reading::Unreadable;
@@ -672,6 +683,7 @@ fn read_slot(
             .map_or(Reading::Unreadable, Reading::Value),
         (Reference::Tagged(_), None) => Reading::Unreadable,
         (_, Some(store)) if store.contains(slot) => Reading::Unreadable,
+        (Reference::Missing, _) if explicitly_cleared => Reading::Cleared,
         (Reference::Cleared, _) => Reading::Cleared,
         (Reference::Missing, _) => Reading::Missing,
     }

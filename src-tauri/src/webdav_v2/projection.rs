@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     host_context::identity::portable,
-    store,
+    store::{self, password_clear},
     types::{AppConfig, HostGroup, ProxyProfile},
 };
 use serde::{de::DeserializeOwned, Serialize};
@@ -543,6 +543,7 @@ fn seal(
     root: &Path,
     commit: &LocalCommit<'_>,
     output: &mut HostProjection,
+    catalog: &catalog::CatalogState,
     rows: &Rows,
     names: &Names,
     materials: &BTreeMap<ObjectRef, SecretMaterial>,
@@ -617,10 +618,38 @@ fn seal(
     )?;
     staged.validate_preimage_under_locks(commit.view.config_space_id)?;
     output.raw = serde_json::from_slice(&staged.hosts).map_err(|_| Bad)?;
+    for edit in &edits {
+        let (owner, purpose, state) = credential(edit.revision).ok_or(Bad)?;
+        let (collection, key) = match purpose {
+            CredentialPurpose::SshLogin {} => ("hosts", "name"),
+            CredentialPurpose::ProxyPassword {} => ("proxies", "id"),
+            _ => continue,
+        };
+        let name = names.get(&owner).ok_or(Bad)?;
+        let row = output.raw[collection]
+            .as_array_mut()
+            .and_then(|rows| rows.iter_mut().find(|row| row[key] == *name))
+            .ok_or(Bad)?;
+        let binding = if state == MaterialState::Cleared {
+            Some(match purpose {
+                CredentialPurpose::SshLogin {} => password_clear::Binding::Login(
+                    catalog.connection_binding(owner.id.as_uuid()).ok_or(Need)?,
+                ),
+                CredentialPurpose::ProxyPassword {} => {
+                    let proxy = parse::<ProxyProfile>(row.clone())?;
+                    password_clear::Binding::proxy(&proxy).ok_or(Need)?
+                }
+                _ => return Err(Bad),
+            })
+        } else {
+            None
+        };
+        password_clear::write(row, binding);
+    }
     if let Some(cipher) = staged.ciphertext {
         writes.replace("secrets.enc", cipher)?;
     }
-    writes.replace("hosts.json", staged.hosts)?;
+    writes.replace("hosts.json", encode(&output.raw)?)?;
     writes.replace("host_context/bindings.json", output.bindings.clone())?;
     Ok(())
 }
@@ -779,7 +808,16 @@ pub(super) fn stage(
             root,
         )?;
         replica.catalog.record_bindings(&output.bindings)?;
-        seal(root, commit, &mut output, &rows, &names, &materials, writes)?;
+        seal(
+            root,
+            commit,
+            &mut output,
+            &replica.catalog,
+            &rows,
+            &names,
+            &materials,
+            writes,
+        )?;
         for row in rows
             .values()
             .filter(|r| r.object.kind == ObjectKind::Credential)

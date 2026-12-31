@@ -157,12 +157,15 @@ impl LocalStore {
         )?;
         let mut bindings = Vec::new();
         let mut requested = BTreeMap::new();
-        let mut add = |owner: ObjectRef, purpose: CredentialPurpose| -> Result<ObjectRef> {
-            let existing = replica.materials.iter().find(|row| {
+        let existing_slot = |owner: ObjectRef, purpose: &CredentialPurpose| {
+            replica.materials.iter().find(|row| {
                 matches!(&row.state,RevisionState::Live {
                 payload:ObjectPayload::Credential { owner:o,purpose:p,.. }, ..
-            } if *o==owner && *p==purpose)
-            });
+            } if *o == owner && p == purpose)
+            })
+        };
+        let mut add = |owner: ObjectRef, purpose: CredentialPurpose| -> Result<ObjectRef> {
+            let existing = existing_slot(owner, &purpose);
             let object = existing.map(|r| r.object).unwrap_or(ObjectRef {
                 kind: ObjectKind::Credential,
                 id: ObjectId::try_from(stable_id(
@@ -184,12 +187,23 @@ impl LocalStore {
                         .iter()
                         .find(|h| h.name == *name)
                         .ok_or(Error::PlanStale)?;
-                    if host.password.is_some() {
-                        bindings.push(CredentialBinding::login(
-                            add(owner.object, CredentialPurpose::SshLogin {})?,
-                            owner.object,
-                            name.clone(),
-                        ));
+                    let login = CredentialPurpose::SshLogin {};
+                    let cleared = local
+                        .next_state
+                        .connection_binding(owner.object.id.as_uuid())
+                        .is_some_and(|binding| disk.password_clears.login(name, binding));
+                    if host.password.is_some()
+                        || cleared
+                        || existing_slot(owner.object, &login).is_some()
+                    {
+                        bindings.push(
+                            CredentialBinding::login(
+                                add(owner.object, login)?,
+                                owner.object,
+                                name.clone(),
+                            )
+                            .with_explicit_clear(cleared),
+                        );
                     }
                     if disk
                         .portable_su_reference(host)
@@ -221,18 +235,28 @@ impl LocalStore {
                         }
                     }
                 }
-                ObjectKind::Proxy
-                    if disk
+                ObjectKind::Proxy => {
+                    let proxy = disk
                         .config
                         .proxies
                         .iter()
-                        .any(|p| p.id == *name && p.password.is_some()) =>
-                {
-                    bindings.push(CredentialBinding::proxy(
-                        add(owner.object, CredentialPurpose::ProxyPassword {})?,
-                        owner.object,
-                        name.clone(),
-                    ));
+                        .find(|proxy| proxy.id == *name)
+                        .ok_or(Error::PlanStale)?;
+                    let purpose = CredentialPurpose::ProxyPassword {};
+                    let cleared = disk.password_clears.proxy(proxy);
+                    if proxy.password.is_some()
+                        || cleared
+                        || existing_slot(owner.object, &purpose).is_some()
+                    {
+                        bindings.push(
+                            CredentialBinding::proxy(
+                                add(owner.object, purpose)?,
+                                owner.object,
+                                name.clone(),
+                            )
+                            .with_explicit_clear(cleared),
+                        );
+                    }
                 }
                 _ => {}
             }

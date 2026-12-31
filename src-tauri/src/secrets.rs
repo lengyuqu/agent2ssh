@@ -317,7 +317,7 @@ fn activate_thread_local_key() {
 
 // ── Test backend ──────────────────────────────────────────────────────────────
 
-fn backend_is_memory() -> bool {
+pub(crate) fn backend_is_memory() -> bool {
     // Thread-local override takes priority (used by tests).
     #[cfg(test)]
     if let Some(val) = THREAD_BACKEND.with(|b| *b.borrow()) {
@@ -1933,6 +1933,39 @@ impl HostSuStore {
             None => {}
         }
         Ok(())
+    }
+
+    pub(crate) fn clear_password(
+        &mut self,
+        account: &str,
+        reference: Option<&str>,
+        generation: u64,
+    ) -> Result<bool> {
+        match reference.and_then(parse_secret_ref) {
+            Some(SecretRef::Tagged(_)) => {
+                let entry = bound_password_entry(
+                    &self.store,
+                    account,
+                    reference.expect("tagged reference"),
+                    generation,
+                )?;
+                decrypt_v2_secret(&self.key, account, entry)?;
+            }
+            Some(SecretRef::Bare) => {
+                let entry = self
+                    .store
+                    .entries
+                    .get(account)
+                    .context("missing saved password")?;
+                decrypt_v2_secret(&self.key, account, entry)?;
+            }
+            Some(_) => anyhow::bail!("invalid saved password reference"),
+            None if self.store.entries.contains_key(account) => {
+                anyhow::bail!("unexpected saved password without a matching reference");
+            }
+            None => {}
+        }
+        Ok(self.store.entries.remove(account).is_some())
     }
 
     pub(crate) fn seal_host_or_proxy(&mut self, account: &str, password: &str) -> Result<String> {
