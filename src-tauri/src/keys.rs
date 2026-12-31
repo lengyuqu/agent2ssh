@@ -214,6 +214,71 @@ fn validate_managed_key_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Keep generated names usable on either platform and out of the companion
+/// namespace. Existing locally managed files retain their original names.
+pub(crate) fn is_portable_managed_key_name(name: &str) -> bool {
+    if validate_managed_key_name(name).is_err()
+        || name.len() > 64
+        || name.ends_with('.')
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(&byte))
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_digit())
+        })
+}
+
+pub(crate) fn key_path_is_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+/// Open only a regular managed key file. Check the opened object too, so a
+/// file replaced between inspection and open cannot redirect the key read.
+pub(crate) fn open_regular_key(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::io::{Error, ErrorKind};
+
+    let check = |metadata: std::fs::Metadata| {
+        if key_path_is_link(&metadata) || !metadata.is_file() {
+            return Err(Error::from(ErrorKind::InvalidInput));
+        }
+        Ok(())
+    };
+    check(path.symlink_metadata()?)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    check(file.metadata()?)?;
+    Ok(file)
+}
+
 /// Stage both files in the managed directory. Publish the private file last
 /// so a reader never sees a new private key paired with an older public file.
 fn publish_key_pair(
@@ -270,6 +335,26 @@ pub(crate) fn publish_imported_key_locked(
         &public_path,
         |file| file.write_all(private.as_bytes()),
         public.unwrap_or_default().trim(),
+    )
+}
+
+/// Publish an already validated V2 pair under the managed keys lock. New key
+/// files use the same permissions and exclusive publication as normal import.
+pub(crate) fn publish_v2_key_pair_locked(
+    dir: &Path,
+    name: &str,
+    private: &str,
+    public: &str,
+) -> Result<()> {
+    if !is_portable_managed_key_name(name) {
+        return Err(anyhow!("invalid portable key name"));
+    }
+    publish_key_pair(
+        name,
+        &dir.join(name),
+        &dir.join(format!("{name}.pub")),
+        |file| file.write_all(private.as_bytes()),
+        public,
     )
 }
 
