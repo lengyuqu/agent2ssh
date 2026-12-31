@@ -313,12 +313,21 @@ struct HostPrivilegeLiveTests {
         await model.writeMemory(.replace)
         #expect(model.issue?.code == "revision_conflict")
         #expect(model.draft?.content.body == draftBody)
-        await model.loadCurrentEntry()
+        await model.refresh(.memory)
         #expect(model.currentEntry?.category == "service-update")
+        #expect(model.draft?.content.body == draftBody)
         model.adoptEntryRevision()
         #expect(model.draft?.content.category == "service-update")
         await model.writeMemory(.replace)
         #expect(model.draft?.entry?.body == draftBody)
+        let saved = try #require(model.draft?.entry)
+        let remotelyUpdated = try await b.write(.init(action: .replace, host: names[0], binding: binding,
+            requestId: "mac-refresh-clean-memory", entry: saved,
+            content: .init(title: saved.title, body: draftBody, category: "clean-refresh", tags: saved.tags)))
+        await model.refresh(.memory)
+        #expect(model.draft?.entry?.revision == remotelyUpdated.revision)
+        #expect(model.draft?.content.category == "clean-refresh")
+        #expect(model.draft?.dirty == false)
 
         await model.togglePin()
         #expect(model.draft?.entry?.pinned == true)

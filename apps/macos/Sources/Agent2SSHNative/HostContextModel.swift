@@ -106,9 +106,22 @@ final class HostContextModel {
     }
 
     func refresh(_ tab: HostContextTab) async {
+        guard pending == nil else { return }
         await perform {
             try await reloadInfo()
-            if tab == .memory { try await searchPage(cursor: nil) }
+            if tab == .memory {
+                try await searchPage(cursor: nil)
+                if let binding, let entry = draft?.entry {
+                    let latest = try await latestEntry(entry.entryId, binding: binding)
+                    if latest.revision == entry.revision {
+                        currentEntry = nil
+                    } else if draft?.dirty == true {
+                        currentEntry = latest
+                    } else {
+                        setDraft(.init(latest))
+                    }
+                }
+            }
         }
     }
 
@@ -185,9 +198,7 @@ final class HostContextModel {
     func open(_ entryId: String) async {
         guard draft?.dirty != true, let binding else { return }
         await perform {
-            let entry = try await api.read(host, binding: binding, entryId: entryId)
-            try Task.checkCancellation()
-            guard entry.entryId == entryId else { throw HostContextIssue(code: "data_unavailable") }
+            let entry = try await latestEntry(entryId, binding: binding)
             setDraft(.init(entry))
         }
     }
@@ -212,8 +223,15 @@ final class HostContextModel {
     func loadCurrentEntry() async {
         guard let binding, let entry = draft?.entry else { return }
         await perform {
-            currentEntry = try await api.read(host, binding: binding, entryId: entry.entryId)
+            currentEntry = try await latestEntry(entry.entryId, binding: binding)
         }
+    }
+
+    private func latestEntry(_ entryId: String, binding: String) async throws -> HostContextEntry {
+        let entry = try await api.read(host, binding: binding, entryId: entryId)
+        try Task.checkCancellation()
+        guard entry.entryId == entryId else { throw HostContextIssue(code: "data_unavailable") }
+        return entry
     }
 
     func adoptEntryRevision() {
@@ -280,8 +298,7 @@ final class HostContextModel {
         setDraft(nil)
         do {
             if let entryId = receipt.entryId {
-                let entry = try await api.read(host, binding: binding, entryId: entryId)
-                guard entry.entryId == entryId else { throw HostContextIssue(code: "data_unavailable") }
+                let entry = try await latestEntry(entryId, binding: binding)
                 setDraft(.init(entry))
             }
             try await searchPage(cursor: nil)
