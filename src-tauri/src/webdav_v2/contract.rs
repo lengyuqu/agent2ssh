@@ -317,10 +317,19 @@ impl Dataset {
             return Err(InvalidPackage);
         }
 
+        Self::validate_graph(&self.objects, &self.memory_order)
+    }
+
+    fn validate_graph(
+        rows: &[Revision],
+        memory_order: &[MemoryOrder],
+    ) -> Result<(), ContractError> {
+        use ContractError::InvalidPackage;
+
         let mut live = BTreeMap::new();
         let mut objects = BTreeSet::new();
         let mut revisions = BTreeSet::new();
-        for revision in &self.objects {
+        for revision in rows {
             revision.validate()?;
             if !objects.insert(revision.object) || !revisions.insert(revision.revision) {
                 return Err(InvalidPackage);
@@ -377,7 +386,7 @@ impl Dataset {
         }
 
         let mut orders = BTreeSet::new();
-        for order in &self.memory_order {
+        for order in memory_order {
             let connection = ObjectRef {
                 kind: ObjectKind::Connection,
                 id: order.connection_id,
@@ -480,11 +489,7 @@ impl Revision {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "WDV-05 wires the envelope reader")
-    )]
-    fn material_state(&self) -> Option<MaterialState> {
+    pub(super) fn material_state(&self) -> Option<MaterialState> {
         match &self.state {
             RevisionState::Live {
                 payload:
@@ -624,6 +629,44 @@ pub struct LocalView {
     pub objects: Vec<Revision>,
     pub memory_order: Vec<MemoryOrder>,
     pub materials: BTreeMap<ObjectRef, LocalMaterial>,
+}
+
+impl LocalView {
+    /// A local snapshot has no published commit yet. Validate its graph
+    /// without inventing one. A locked or unreadable slot is a temporary
+    /// observation, never evidence that the user cleared a credential.
+    pub fn validate(&self) -> Result<(), ContractError> {
+        Dataset::validate_graph(&self.objects, &self.memory_order)?;
+        let mut slots = 0;
+        let mut handles = BTreeSet::new();
+        for row in &self.objects {
+            let Some(state) = row.material_state() else {
+                continue;
+            };
+            slots += 1;
+            let Some(material) = self.materials.get(&row.object) else {
+                return Err(ContractError::InvalidPackage);
+            };
+            let consistent = match material {
+                LocalMaterial::Available(handle) => {
+                    state == MaterialState::Present && handles.insert(*handle)
+                }
+                LocalMaterial::Cleared => state == MaterialState::Cleared,
+                LocalMaterial::Missing => state == MaterialState::Missing,
+                LocalMaterial::LocalOnly => state == MaterialState::LocalOnly,
+                LocalMaterial::Locked | LocalMaterial::Unreadable => {
+                    matches!(state, MaterialState::Present | MaterialState::Missing)
+                }
+            };
+            if !consistent {
+                return Err(ContractError::InvalidPackage);
+            }
+        }
+        if self.materials.len() != slots {
+            return Err(ContractError::InvalidPackage);
+        }
+        Ok(())
+    }
 }
 
 // Service capabilities and client DTOs. These carry references, aggregate
@@ -1316,6 +1359,60 @@ mod tests {
             });
         }
         assert_eq!(dataset.validate(), Err(ContractError::InvalidPackage));
+    }
+
+    #[test]
+    fn local_capture_requires_one_consistent_slot_per_material() {
+        let remote = fixture(PARTIAL).remote;
+        let credential = remote.objects[2].object;
+        let mut local = LocalView {
+            config_space_id: ConfigSpaceId::new(),
+            local_generation: 1,
+            credential_generation: 1,
+            objects: remote.objects,
+            memory_order: remote.memory_order,
+            materials: BTreeMap::new(),
+        };
+        let invalid = Err(ContractError::InvalidPackage);
+        assert_eq!(local.validate(), invalid);
+        local.materials.insert(credential, LocalMaterial::Locked);
+        local.validate().unwrap();
+        local.materials.insert(credential, LocalMaterial::Cleared);
+        assert_eq!(local.validate(), invalid);
+
+        let handle = SecretHandle::new();
+        local
+            .materials
+            .insert(credential, LocalMaterial::Available(handle));
+        local.validate().unwrap();
+        let mut other = local.objects[2].clone();
+        other.object.id = ObjectId::new();
+        other.revision = RevisionId::new();
+        let RevisionState::Live {
+            payload: ObjectPayload::Credential { owner, .. },
+            ..
+        } = &mut other.state
+        else {
+            panic!("expected credential")
+        };
+        *owner = local
+            .objects
+            .iter()
+            .map(|r| r.object)
+            .find(|r| r.kind == ObjectKind::Connection && r != owner)
+            .unwrap();
+        let key = other.object;
+        local
+            .materials
+            .insert(key, LocalMaterial::Available(handle));
+        local.objects.push(other);
+        assert_eq!(local.validate(), invalid);
+        local
+            .materials
+            .insert(key, LocalMaterial::Available(SecretHandle::new()));
+        local.validate().unwrap();
+        local.objects.pop();
+        assert_eq!(local.validate(), invalid);
     }
 
     #[test]
