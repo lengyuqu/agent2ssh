@@ -11052,6 +11052,7 @@ async fn main() -> anyhow::Result<()> {
             get(webdav_dataset::config).put(webdav_dataset::save_config),
         )
         .route("/webdav/v2/download", post(webdav_dataset::download))
+        .route("/webdav/v2/rotate", post(webdav_dataset::rotate))
         .route("/secrets/status", get(get_secrets_status))
         .route("/secrets/unlock", post(post_secrets_unlock))
         .route("/secrets/change-password", post(post_change_password))

@@ -3,7 +3,9 @@ use super::{
     APPROVAL_INSTANCE,
 };
 use agent2ssh::{
-    desktop_webdav::{self, DatasetConfigUpdate, DatasetConfigView},
+    desktop_webdav::{
+        self, DatasetConfigUpdate, DatasetConfigView, DatasetRotation, DatasetRotationReceipt,
+    },
     webdav_v2::{
         contract::{
             ApplyRequest, CommitReceipt, ContractError, OperationId, Plan, PlanRequest,
@@ -61,6 +63,18 @@ fn authorize(auth: &AuthContext, headers: &HeaderMap) -> Result<ServiceInstanceI
     }
     remote_workflow::service_management::require_bound_admin(auth, headers)?;
     ServiceInstanceId::try_from(*APPROVAL_INSTANCE).map_err(failure)
+}
+
+fn authorize_local(
+    auth: &AuthContext,
+    headers: &HeaderMap,
+    local: LocalManagement,
+) -> Result<ServiceInstanceId, Failure> {
+    let instance = authorize(auth, headers)?;
+    if !local.0 {
+        return Err(failure(ContractError::AccessDenied));
+    }
+    Ok(instance)
 }
 
 fn service(auth: &AuthContext, headers: &HeaderMap) -> Result<impl DatasetService, Failure> {
@@ -131,11 +145,25 @@ pub(super) async fn save_config(
     headers: HeaderMap,
     body: Result<Json<DatasetConfigUpdate>, JsonRejection>,
 ) -> Reply<DatasetConfigView> {
-    let instance = authorize(&auth, &headers)?;
-    if !local.0 {
-        return Err(failure(ContractError::AccessDenied));
-    }
+    let instance = authorize_local(&auth, &headers, local)?;
     desktop_webdav::save_dataset_config(
+        SERVICE_ID,
+        instance,
+        redacted_json(body, INVALID_REQUEST)?.0,
+    )
+    .await
+    .map(Json)
+    .map_err(failure)
+}
+
+pub(super) async fn rotate(
+    Extension(auth): Extension<AuthContext>,
+    Extension(local): Extension<LocalManagement>,
+    headers: HeaderMap,
+    body: Result<Json<DatasetRotation>, JsonRejection>,
+) -> Reply<DatasetRotationReceipt> {
+    let instance = authorize_local(&auth, &headers, local)?;
+    desktop_webdav::rotate_dataset_passphrase(
         SERVICE_ID,
         instance,
         redacted_json(body, INVALID_REQUEST)?.0,

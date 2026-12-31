@@ -125,6 +125,7 @@ fn direct_routes_bind_the_instance_keep_legacy_config_and_redact_errors() {
         (Method::POST, "/webdav/v2/plan", Some(json!({}))),
         (Method::POST, "/webdav/v2/apply", Some(json!({}))),
         (Method::POST, "/webdav/v2/download", Some(json!({}))),
+        (Method::POST, "/webdav/v2/rotate", Some(json!({}))),
         (Method::GET, "/webdav/v2/status", None),
         (Method::GET, &operation, None),
     ] {
@@ -191,6 +192,18 @@ fn direct_routes_bind_the_instance_keep_legacy_config_and_redact_errors() {
     );
     assert_eq!(current_old, old);
     let target = &saved["expected_target"];
+    expect(
+        admin(
+            Method::POST,
+            "/webdav/v2/rotate",
+            Some(json!({
+                "expected_target": target, "operation_id": Uuid::new_v4(),
+                "new_sync_password": {"invalid": SYNC_PASSWORD},
+            })),
+        ),
+        422,
+        None,
+    );
     expect(
         admin(
             Method::POST,
@@ -387,6 +400,15 @@ fn registered_routes_keep_the_peer_selected_and_require_peer_capability() {
             Method::PUT,
             &format!("{bound}/config"),
             Some(config(&local_url, "blocked")),
+        ),
+        403,
+        Some("access_denied"),
+    );
+    expect(
+        proxy(
+            Method::POST,
+            &format!("{bound}/rotate"),
+            Some(json!({"new_sync_password": SYNC_PASSWORD})),
         ),
         403,
         Some("access_denied"),
