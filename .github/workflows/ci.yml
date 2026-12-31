@@ -49,7 +49,7 @@ jobs:
           cargo test --locked --no-default-features --lib
           cargo test --locked --no-default-features --features daemon --bin agent2ssh-daemon
           cargo test --locked --no-default-features --features daemon \
-            --test daemon_integration --test native_p3_contract --test m1603_service_doctor \
+            --test daemon_integration --test daemon_webdav_v2_clear_e2e --test native_p3_contract --test m1603_service_doctor \
             --test daemon_identity_macos_client_e2e --test daemon_identity_macos_e2e \
             --test daemon_macos_conservative_e2e --test daemon_macos_start_e2e \
             --test daemon_local_exec_e2e --test daemon_resident_session_e2e \

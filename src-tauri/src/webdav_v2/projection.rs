@@ -539,17 +539,30 @@ fn ref_tags(raw: &Value, rows: &Rows, names: &Names, row: &Revision) -> Result<V
     Ok(refs)
 }
 
+/// The accepted graph and both sides of the locator mapping are needed
+/// together: retiring a proxy uses its old local ID, while clearing or
+/// replacing a value uses the newly projected owner.
+struct ProjectedOwners<'a> {
+    catalog: &'a catalog::CatalogState,
+    rows: &'a Rows,
+    names: &'a Names,
+    old: &'a Names,
+}
+
 fn seal(
     root: &Path,
     commit: &LocalCommit<'_>,
     output: &mut HostProjection,
-    catalog: &catalog::CatalogState,
-    rows: &Rows,
-    names: &Names,
+    owners: ProjectedOwners<'_>,
     materials: &BTreeMap<ObjectRef, SecretMaterial>,
     writes: &mut WriteSet,
-    retired_proxies: &[&str],
 ) -> Result<()> {
+    let ProjectedOwners {
+        catalog,
+        rows,
+        names,
+        old,
+    } = owners;
     let mut bindings = vec![];
     let mut edits = vec![];
     for row in &commit.operations.upsert_objects {
@@ -611,12 +624,22 @@ fn seal(
         bytes.as_deref(),
         bindings,
     )?;
+    let retired_proxies: Vec<_> = commit
+        .operations
+        .upsert_objects
+        .iter()
+        .filter(|row| {
+            row.object.kind == ObjectKind::Proxy
+                && matches!(row.state, RevisionState::Tombstone { .. })
+        })
+        .filter_map(|row| old.get(&row.object).map(String::as_str))
+        .collect();
     let staged = inventory.stage_under_locks(
         commit.view.config_space_id,
         &encode(&output.raw)?,
         &edits,
         commit.operations,
-        retired_proxies,
+        &retired_proxies,
     )?;
     staged.validate_preimage_under_locks(commit.view.config_space_id)?;
     output.raw = serde_json::from_slice(&staged.hosts).map_err(|_| Bad)?;
@@ -810,25 +833,18 @@ pub(super) fn stage(
             root,
         )?;
         replica.catalog.record_bindings(&output.bindings)?;
-        let retired_proxies: Vec<_> = ops
-            .upsert_objects
-            .iter()
-            .filter(|row| {
-                row.object.kind == ObjectKind::Proxy
-                    && matches!(row.state, RevisionState::Tombstone { .. })
-            })
-            .filter_map(|row| old.get(&row.object).map(String::as_str))
-            .collect();
         seal(
             root,
             commit,
             &mut output,
-            &replica.catalog,
-            &rows,
-            &names,
+            ProjectedOwners {
+                catalog: &replica.catalog,
+                rows: &rows,
+                names: &names,
+                old: &old,
+            },
             &materials,
             writes,
-            &retired_proxies,
         )?;
         for row in rows
             .values()

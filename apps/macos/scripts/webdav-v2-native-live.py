@@ -23,9 +23,16 @@ def main():
     sys.path.insert(0, str(repo.resolve() / "scripts" / "host-context"))
 
     import live
-    from webdav_v2_daemon import Exchange, HOST
+    from webdav_v2_daemon import Exchange, HOST, Server
 
     live.TIMEOUT = 45
+
+    class DropFirstReadback(Server):
+        def do_GET(self):
+            if self.server.fail_read:
+                self.server.fail_read = False
+                return self.respond(503)
+            super().do_GET()
 
     class NativeExchange(Exchange):
         daemon = "agent2ssh-daemon"
@@ -39,6 +46,16 @@ def main():
             })
             subprocess.run(["swift", "test", "--package-path", str(macos), "--skip-build",
                             "--filter", "WebDavDatasetLiveTests"], check=True, env=environ, timeout=180)
+
+        def peer_rotation(self):
+            for device in self.a, self.b:
+                self.apply(device, self.plan(device, "join"))
+            memo = self.add(self.a, "pending before peer rotation")
+            self.dav.RequestHandlerClass = DropFirstReadback
+            self.dav.lose_readback = True
+            self.native("peer-rotation")
+            self.assertEqual(self.writes(), 3, "join, original publication and rotation only")
+            self.assertEqual(self.read(self.a, memo)["body"], "pending before peer rotation")
 
         def exercise_native(self):
             self.a.put_host({"name": HOST, "host": "192.0.2.14", "user": "synthetic",
@@ -57,7 +74,7 @@ def main():
             self.assertEqual(self.writes(), 2, "the restarted locked peer made no HEAD writes")
 
     NativeExchange.helpers = helpers
-    result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([NativeExchange("exercise_native")]))
+    result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite([NativeExchange("exercise_native"), NativeExchange("peer_rotation")]))
     return 0 if result.wasSuccessful() else 1
 
 

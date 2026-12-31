@@ -53,6 +53,121 @@ class Regressions(Exchange):
         self.assertTrue(self.hosts(a)[HOST].get("password"))
         self.stable()
 
+    def groups(self, svc):
+        return {row["name"]: row["id"] for row in svc.call("/host-groups")}
+
+    def set_group(self, svc, group):
+        svc.put_host({**PROFILE, "group": group}, original=HOST)
+
+    def test_group_concurrent_member_move(self):
+        a, b = self.a, self.b
+        for name in "original", "retarget":
+            a.call(
+                "/host-groups",
+                {"id": name, "name": name, "color": "#ABCDEF", "sort_order": 2},
+            )
+        self.set_group(a, "original")
+        self.join()
+        self.assertEqual(self.hosts(b)[HOST]["group"], self.groups(b)["original"])
+        a.call("/host-groups/original", method="DELETE")
+        self.assertEqual(self.hosts(a)[HOST]["group"], "default")
+        self.set_group(b, self.groups(b)["retarget"])
+        self.apply(b, self.plan(b))
+        plan = self.plan(a)
+        conflict = next(
+            c for c in plan["conflicts"] if c["reason"] == "concurrent_edit"
+        )
+        self.assertEqual(conflict["object"]["kind"], "connection")
+        self.apply(a, plan, status="partial")
+        self.assertEqual(self.hosts(a)[HOST]["group"], "default")
+        self.assertEqual(self.hosts(b)[HOST]["group"], self.groups(b)["retarget"])
+        retry = self.plan(a)
+        conflict = next(
+            c for c in retry["conflicts"] if c["reason"] == "concurrent_edit"
+        )
+        self.apply(
+            a,
+            retry,
+            [
+                {
+                    "conflict_id": conflict["conflict_id"],
+                    "choice": {"type": "use_remote"},
+                }
+            ],
+        )
+        self.apply(b, self.plan(b))
+        self.assertEqual(self.hosts(a)[HOST]["group"], self.groups(a)["retarget"])
+        for svc in a, b:
+            self.assertNotIn("original", self.groups(svc))
+
+    def test_proxy_credential_retirement_and_recreate(self):
+        a, b = self.a, self.b
+        proxy = {
+            "id": "relay",
+            "name": "Relay",
+            "protocol": "http",
+            "host": "192.0.2.24",
+            "port": 8080,
+            "username": "fixture",
+        }
+        a.call("/proxies", {**proxy, "password": uuid4().hex})
+        self.join()
+        old_id = b.call("/proxies")[0]["id"]
+        self.assertTrue("proxy:relay" in self.vault(a)["entries"])
+        self.assertTrue("proxy:" + old_id in self.vault(b)["entries"])
+        a.call("/proxies/relay", method="DELETE")
+        self.assertFalse("proxy:relay" in self.vault(a)["entries"])
+        a.call("/proxies", {**proxy, "name": "Relay new", "password": uuid4().hex})
+        self.reconnect(a)
+        before = self.writes()
+        plan = self.plan(a)
+        self.assertEqual(plan["changes"]["deletions"], 2)
+        self.apply(a, plan)
+        self.apply(b, self.plan(b))
+        self.assertEqual(self.writes(), before + 1)
+        for svc in a, b:
+            self.reconnect(svc)
+        self.assertFalse("proxy:" + old_id in self.vault(b)["entries"])
+        rows = b.call("/proxies")
+        self.assertEqual([r["name"] for r in rows], ["Relay new"])
+        new_id = rows[0]["id"]
+        self.assertNotEqual(old_id, new_id)
+        self.assertTrue("proxy:" + new_id in self.vault(b)["entries"])
+        self.assertTrue("proxy:relay" in self.vault(a)["entries"])
+        for svc in a, b:
+            self.assertEqual(
+                self.apply(svc, self.plan(svc))["sync_effect"], "unchanged"
+            )
+        self.assertEqual(self.writes(), before + 1)
+
+    @unittest.skipUnless(
+        os.name == "posix" and os.geteuid() != 0, "requires POSIX permissions"
+    )
+    def test_definition_write_failure_and_retry(self):
+        a, b = self.a, self.b
+        a.call("/snippets", {"name": "fixture", "command": "echo before"})
+        self.join()
+        snapshot = (a.directory / "snippets.json").read_bytes()
+        folder = a.directory / "webdav-v2/local"
+        original_mode = folder.stat().st_mode & 0o777
+        folder.chmod(0o500)
+        try:
+            code, _ = live.request(
+                a.port, "/snippets/fixture", method="DELETE", token=a.token
+            )
+        finally:
+            folder.chmod(original_mode)
+        self.assertGreaterEqual(code, 400)
+        self.assertEqual((a.directory / "snippets.json").read_bytes(), snapshot)
+        self.reconnect(a)
+        self.assertEqual(self.plan(a)["changes"]["deletions"], 0)
+        self.assertTrue(a.call("/snippets/fixture", method="DELETE"))
+        self.reconnect(a)
+        self.assertEqual(self.plan(a)["changes"]["deletions"], 1)
+        self.apply(a, self.plan(a))
+        self.apply(b, self.plan(b))
+        self.assertEqual(b.call("/snippets"), [])
+
     def test_delete_definitions_is_not_an_import(self):
         a, b = self.a, self.b
         group = a.call(

@@ -810,6 +810,10 @@ pub fn save_proxy_core(proxy: ProxyProfile) -> Result<ProxyProfile> {
             .iter()
             .find(|item| item.id == proxy.id)
             .and_then(|item| item.password.clone());
+        let mut saved = save_proxy_locked(config, proxy, false)?;
+        // Preserving a masked field does not authorize reading back its value.
+        saved.password = None;
+        return Ok(saved);
     }
     save_proxy_locked(config, proxy, false)
 }
@@ -6976,6 +6980,32 @@ mod tests {
         assert_eq!(export.hosts[0].key_path, None);
         assert_eq!(export.hosts[0].password, None);
         assert_eq!(export.hosts[0].passphrase, None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn masked_proxy_edit_retains_the_slot_without_returning_it() {
+        let _dir = crate::store::TestConfigDir::new("proxy-masked-edit");
+        crate::secrets::set_up_bound_password_test_store();
+        let mut proxy = ProxyProfile {
+            id: "fixture".into(),
+            name: "before".into(),
+            protocol: crate::types::ProxyProtocol::Http,
+            host: "192.0.2.4".into(),
+            port: 8080,
+            username: None,
+            password: Some("synthetic".into()),
+        };
+        save_proxy_core(proxy.clone()).unwrap();
+        proxy.password = None;
+        proxy.name = "after".into();
+        let saved = save_proxy_core(proxy.clone()).unwrap();
+        assert!(saved.password.is_none());
+        assert!(load_config().unwrap().proxies[0].password.as_deref() == Some("synthetic"));
+        proxy.password = Some(String::new());
+        save_proxy_core(proxy).unwrap();
+        assert!(load_config().unwrap().proxies[0].password.is_none());
+        crate::secrets::clear_bound_password_test_store();
     }
 
     #[test]

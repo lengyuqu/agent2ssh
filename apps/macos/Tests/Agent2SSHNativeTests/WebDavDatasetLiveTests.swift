@@ -159,6 +159,49 @@ struct WebDavDatasetLiveTests {
         #expect(undone.entries.contains(where: { $0.title == "Peer-only" }))
     }
 
+    @Test func peerRotationResolvesOnlyTheOriginalUploadAndRequiresPreview() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["WDV16_LIVE_PHASE"] == "peer-rotation" else { return }
+        let suite = "wdv16.rotation." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = try await endpoint("A", env)
+        let b = try await endpoint("B", env)
+        let source = await store(a, id: "a", defaults: defaults)
+        await source.prepare(.join)
+        let preview = try #require(source.preview?.id)
+        await source.applyPreview(preview)
+        let original = try #require(source.pending?.id)
+        #expect(source.receipt?.status == .outcomeUnknown)
+
+        struct Rotation: Encodable, Sendable {
+            let expectedTarget: WebDavDatasetTarget
+            let operationId: UUID
+            let newSyncPassword: String
+        }
+        struct Result: Decodable, Sendable { let status: String }
+        let password = UUID().uuidString
+        let config = try await b.service.datasetConfig()
+        let reply = try await b.daemon.webDavDatasetSend(
+            Result.self, "rotate", method: "POST",
+            body: Rotation(expectedTarget: config.expectedTarget, operationId: UUID(), newSyncPassword: password),
+            revision: b.revision, timeout: 90)
+        try #require(reply.status == "completed")
+
+        let rebound = await store(a, id: "a", defaults: defaults)
+        #expect(rebound.pending?.id == original)
+        rebound.edit(\.syncPassword, password)
+        try #require(rebound.canSave)
+        await rebound.save()
+        #expect(rebound.receipt?.operationId == original)
+        #expect(rebound.receipt?.remote.status == "verified_head")
+        #expect(rebound.pending == nil)
+        #expect(!rebound.autoEnabled)
+        try await apply(.join, using: rebound)
+        #expect(rebound.joined)
+        #expect(try await a.service.datasetStatus().state == "in_sync")
+    }
+
     @Test func restartedDaemonReportsItsLockWithoutWriting() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["WDV16_LIVE_PHASE"] == "locked" else { return }
