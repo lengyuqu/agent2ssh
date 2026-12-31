@@ -73,6 +73,8 @@ mod host_context_client;
 mod privileged_cli;
 #[path = "agent2ssh/privileged_task_client.rs"]
 mod privileged_task_client;
+#[path = "agent2ssh/webdav_v2_cli.rs"]
+mod webdav_v2_cli;
 
 use agent2ssh_completion::{
     daemon_candidates, forward_candidates, host_candidates, playbook_candidates, session_candidates,
@@ -1237,6 +1239,17 @@ impl WebDavCliOptions {
 
 #[derive(Debug, Subcommand)]
 enum WebDavCommands {
+    /// Plan and apply dataset operations through the selected daemon
+    V2(webdav_v2_cli::DatasetCli),
+    /// Run a versioned V1 sync command or decrypt a V1 backup offline
+    #[command(subcommand)]
+    Legacy(LegacyWebDavCommands),
+    #[command(flatten)]
+    Compatible(LegacyWebDavCommands),
+}
+
+#[derive(Debug, Subcommand)]
+enum LegacyWebDavCommands {
     /// Decrypt a downloaded backup to a new local file without applying it
     Decrypt {
         /// Downloaded encrypted backup
@@ -1247,17 +1260,17 @@ enum WebDavCommands {
         #[arg(long)]
         sync_password_env: Option<String>,
     },
-    /// Upload local syncable config to WebDAV and increment the global version
+    /// Upload V1 syncable config and increment the global version
     Push {
         #[command(flatten)]
         options: WebDavCliOptions,
     },
-    /// Download the latest WebDAV version after creating a local backup
+    /// Download the latest V1 version after creating a local backup
     Pull {
         #[command(flatten)]
         options: WebDavCliOptions,
     },
-    /// Show local and remote sync version markers
+    /// Show local and remote V1 sync version markers
     Status {
         #[command(flatten)]
         options: WebDavCliOptions,
@@ -2604,7 +2617,13 @@ fn main() -> std::process::ExitCode {
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            if let Some(managed) = error.downcast_ref::<privileged_task_client::TaskError>() {
+            if let Some(failure) = error.downcast_ref::<webdav_v2_cli::Failure>() {
+                eprintln!("Error: {failure}");
+                if let Some(id) = failure.operation_id {
+                    eprintln!("Request ID: {}", id.as_uuid());
+                }
+            } else if let Some(managed) = error.downcast_ref::<privileged_task_client::TaskError>()
+            {
                 eprintln!("Error: {managed}");
                 for key in ["task_id", "request_id"] {
                     if let Some(value) =
@@ -2687,6 +2706,9 @@ fn cli_host_suggestions(
 }
 
 fn failure_json(error: &anyhow::Error) -> String {
+    if let Some(failure) = error.downcast_ref::<webdav_v2_cli::Failure>() {
+        return serde_json::json!({"ok": false, "error": failure}).to_string();
+    }
     if let Some(failure) = error.downcast_ref::<agent2ssh::host_context::HostContextError>() {
         return serde_json::json!({"error": failure}).to_string();
     }
@@ -2807,20 +2829,15 @@ async fn async_main() -> Result<()> {
         return Ok(());
     }
 
-    // Offline recovery must also work before the local vault is initialized,
-    // and must not migrate or otherwise modify the current configuration.
-    if let Commands::Webdav {
-        command:
-            WebDavCommands::Decrypt {
-                input,
-                output,
-                sync_password_env,
-            },
-    } = &cli.command
-    {
-        decrypt_webdav_backup(input, output, sync_password_env.as_deref())?;
-        println!("Decrypted backup written to {}", output.display());
-        return Ok(());
+    // V2 uses the selected daemon's store. V1 decryption works entirely
+    // offline, including when the CLI's local store does not yet exist.
+    if let Commands::Webdav { command } = cli.command {
+        return match command {
+            WebDavCommands::V2(options) => options.run(cli.daemon.as_deref()).await,
+            WebDavCommands::Legacy(command) | WebDavCommands::Compatible(command) => {
+                run_legacy_webdav(command, cli.daemon.as_deref()).await
+            }
+        };
     }
 
     if let Commands::LocalEnvironments {
@@ -5099,36 +5116,7 @@ async fn async_main() -> Result<()> {
                 }
             }
         }
-        Commands::Webdav { command } => match command {
-            WebDavCommands::Decrypt { .. } => unreachable!("handled before CLI startup"),
-            WebDavCommands::Push { options } => {
-                let json = options.json;
-                let result = agent2ssh::webdav_push(options.into_sync_options()).await?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&result)?);
-                } else {
-                    print_webdav_result(&result);
-                }
-            }
-            WebDavCommands::Pull { options } => {
-                let json = options.json;
-                let result = agent2ssh::webdav_pull(options.into_sync_options()).await?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&result)?);
-                } else {
-                    print_webdav_result(&result);
-                }
-            }
-            WebDavCommands::Status { options } => {
-                let json = options.json;
-                let status = agent2ssh::webdav_status(options.into_sync_options()).await?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&status)?);
-                } else {
-                    print_webdav_status(&status);
-                }
-            }
-        },
+        Commands::Webdav { .. } => unreachable!("handled before CLI startup"),
         Commands::Doctor {
             json: output_json,
             daemon,
@@ -7506,6 +7494,100 @@ fn print_comparison(comparison: &ExecComparison) {
     println!("\nSummary: {}", comparison.summary);
 }
 
+async fn run_legacy_webdav(command: LegacyWebDavCommands, alias: Option<&str>) -> Result<()> {
+    use LegacyWebDavCommands::*;
+    if alias.is_some_and(|alias| alias != "localhost") {
+        return Err(webdav_v2_cli::Failure::new(
+            "unsupported",
+            "Legacy WebDAV commands operate on the CLI's local configuration. Select localhost or use WebDAV V2 on the registered daemon.",
+        ).into());
+    }
+    if let Decrypt {
+        input,
+        output,
+        sync_password_env,
+    } = command
+    {
+        decrypt_webdav_backup(&input, &output, sync_password_env.as_deref())?;
+        println!("Decrypted backup written to {}", output.display());
+        return Ok(());
+    }
+
+    // Preserve the V1 sync startup migration, but keep its underlying
+    // configuration and credential errors out of CLI diagnostics.
+    if agent2ssh::migrate_plaintext_secrets().is_err() {
+        eprintln!("Warning: local secret migration skipped.");
+    }
+    let push = matches!(command, Push { .. });
+    match command {
+        Push { options } | Pull { options } => {
+            let json = options.json;
+            let options = options.into_sync_options();
+            let result = if push {
+                agent2ssh::webdav_push(options).await
+            } else {
+                agent2ssh::webdav_pull(options).await
+            }
+            .map_err(legacy_webdav_error)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                print_webdav_result(&result);
+            }
+        }
+        Status { options } => {
+            let json = options.json;
+            let mut status = agent2ssh::webdav_status(options.into_sync_options())
+                .await
+                .map_err(legacy_webdav_error)?;
+            if status.metadata_error.is_some() {
+                status.summary = "The V1 synchronization state could not be determined.".into();
+                status.metadata_error = Some("A local or remote V1 marker is invalid.".into());
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else {
+                print_webdav_status(&status);
+            }
+        }
+        Decrypt { .. } => unreachable!("handled before CLI startup"),
+    }
+    Ok(())
+}
+
+fn legacy_webdav_error(error: anyhow::Error) -> webdav_v2_cli::Failure {
+    use webdav_v2_cli::Failure;
+    let message = error.to_string();
+    if message.starts_with("sync conflict:") {
+        Failure::new(
+            "sync_conflict",
+            "V1 sync data changed or diverged. Review WebDAV legacy status before trying again.",
+        )
+    } else if message.starts_with("refusing to push configuration without a sync password") {
+        Failure::new(
+            "needs_credentials",
+            "Set a synchronization password before pushing V1 data.",
+        )
+    } else if message.starts_with("remote sync marker does not exist") {
+        Failure::new(
+            "operation_not_found",
+            "The remote V1 version marker does not exist.",
+        )
+    } else if message.starts_with("WebDAV URL is required") {
+        Failure::new(
+            "invalid_request",
+            "Set the V1 WebDAV URL with --url, AGENT2SSH_WEBDAV_URL or webdav.toml.",
+        )
+    } else {
+        // reqwest errors and TOML diagnostics can embed URLs, response bodies,
+        // and whole lines from a configuration file.
+        Failure::new(
+            "webdav_legacy_error",
+            "V1 WebDAV failed. Check the legacy settings, backup format, and service availability.",
+        )
+    }
+}
+
 fn decrypt_webdav_backup(
     input: &Path,
     output: &Path,
@@ -7522,6 +7604,13 @@ fn decrypt_webdav_backup(
     }
     let encrypted = std::fs::read(input)
         .with_context(|| format!("failed to read encrypted backup {}", input.display()))?;
+    if encrypted.starts_with(agent2ssh::webdav_v2::contract::ENVELOPE_MAGIC) {
+        return Err(webdav_v2_cli::Failure::new(
+            "unsupported",
+            "Dataset V2 magic prefix detected. Use WebDAV V2 download and restore for this backup.",
+        )
+        .into());
+    }
     let plaintext = Zeroizing::new(
         agent2ssh::decrypt_backup(password.as_bytes(), &encrypted)
             .context("failed to decrypt backup")?,

@@ -1362,3 +1362,132 @@ async fn f43_containers_open_preserves_hyphenated_exec_args() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn webdav_v2_refuses_an_offline_service_without_opening_the_legacy_store() {
+    let base = tempfile::tempdir().unwrap();
+    let config = base.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join("daemon.token"), "synthetic-token").unwrap();
+    let legacy = b"synthetic malformed legacy config";
+    std::fs::write(config.join("webdav.toml"), legacy).unwrap();
+    let endpoint = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = endpoint.local_addr().unwrap().port();
+    drop(endpoint);
+    let result = webdav_cli(&config, port)
+        .args(["status", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    let failure: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(failure["error"]["code"], "daemon_unavailable");
+    assert_eq!(std::fs::read(config.join("webdav.toml")).unwrap(), legacy);
+    assert_eq!(std::fs::read_dir(&config).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn webdav_v2_redacts_a_lost_apply_response_and_reports_the_original_request_id() {
+    use serde_json::json;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let config = tempfile::tempdir().unwrap();
+    let token = "synthetic-daemon-token";
+    let marker = "synthetic-private-peer-diagnostic";
+    std::fs::write(config.path().join("daemon.token"), token).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let instance = uuid::Uuid::new_v4();
+    let plan = uuid::Uuid::new_v4();
+    let request = uuid::Uuid::new_v4();
+    let daemon = tokio::spawn(async move {
+        for path in ["GET /health", "POST /webdav/v2/apply"] {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with(path), "expected {path}, got {line:?}");
+            let mut headers = std::collections::HashMap::new();
+            loop {
+                line.clear();
+                let read = stream.read_line(&mut line).await.unwrap();
+                if read == 0 || line == "\r\n" {
+                    break;
+                }
+                let (header, value) = line.split_once(':').unwrap();
+                headers.insert(header.to_ascii_lowercase(), value.trim().to_owned());
+            }
+            let response = if path == "GET /health" {
+                assert!(!headers.contains_key("authorization"));
+                let health =
+                    json!({"instance_id": instance, "capabilities": ["webdav.dataset.v2"]});
+                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{health}", health.to_string().len())
+            } else {
+                assert_eq!(
+                    headers["x-agent2ssh-workflow-instance"],
+                    instance.to_string()
+                );
+                assert_eq!(headers["authorization"], format!("Bearer {token}"));
+                let mut body = vec![0; headers["content-length"].parse().unwrap()];
+                stream.read_exact(&mut body).await.unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                    json!({
+                        "plan_id": plan, "operation_id": request,
+                        "confirmed_scope": ["connection", "credential"], "decisions": []
+                    })
+                );
+                // A proxy sends only part of the application reply after the
+                // complete request arrived. No error text is safe to print.
+                format!("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 1000\r\nConnection: close\r\n\r\n{marker}")
+            };
+            stream
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        }
+    });
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        webdav_cli(config.path(), port)
+            .args([
+                "apply",
+                "--plan-id",
+                &plan.to_string(),
+                "--scope",
+                "connection,credential",
+                "--request-id",
+                &request.to_string(),
+                "--json",
+            ])
+            .output(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    daemon.await.unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    let failure: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(failure["error"]["code"], "outcome_unknown");
+    assert_eq!(failure["error"]["operation_id"], request.to_string());
+    for stream in [&result.stdout, &result.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        assert!(!text.contains(marker));
+        assert!(!text.contains(token));
+    }
+    assert_eq!(std::fs::read_dir(config.path()).unwrap().count(), 1);
+}
+
+fn webdav_cli(config: &std::path::Path, port: u16) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(cli_bin());
+    command
+        .args(["webdav", "v2"])
+        .env(CONFIG_DIR_ENV, config)
+        .env("AGENT2SSH_DAEMON_ADDR", format!("127.0.0.1:{port}"))
+        .env("AGENT2SSH_AUTO_UNLOCK", "0")
+        .env_remove("AGENT2SSH_MASTER_PASSWORD")
+        .env_remove("COMPLETE")
+        .kill_on_drop(true);
+    command
+}

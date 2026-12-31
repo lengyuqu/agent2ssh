@@ -660,6 +660,10 @@ agent2ssh --daemon <alias> host list
 
 ---
 
+## WebDAV 数据集
+
+`agent2ssh webdav v2 plan --json` 通过所选 daemon 预览变更与冲突。审核后用 `webdav v2 apply` 提交，凭原请求号用 `webdav v2 operation` 查询结果。旧版同步与离线解密可用 `webdav legacy`。配置、历史恢复和自动化示例见 [WebDAV V2 CLI 指南](configuration-guide.md#cli-webdav-v2-数据集)。
+
 ## 实用示例
 
 ### 示例 1：初始化工作环境并批量检查服务器状态
