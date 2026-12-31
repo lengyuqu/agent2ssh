@@ -132,7 +132,8 @@ public sealed partial class MainWindow
             System.Net.Http.HttpRequestException or System.Text.Json.JsonException or OperationCanceledException or ObjectDisposedException)
         {
             if (IsCurrentReview(connection) && !cancel.IsCancellationRequested && sidebarOpen &&
-                hostDirectoryContext.Complete(batch, [], "连接档案与共享记忆摘要暂不可用"))
+                hostDirectoryContext.Complete(batch, [], HostContextCopy.L("连接档案与共享记忆摘要暂不可用",
+                    "Connection profile and shared memory summaries are temporarily unavailable")))
                 ApplyHostContextHints();
         }
         finally
@@ -151,7 +152,8 @@ public sealed partial class MainWindow
     private void SetHostContextHint(SelectorItem container, Item item)
     {
         string? context = hostDirectoryContext.Hint(item.Name);
-        AutomationProperties.SetHelpText(container, context == null ? "来源 · 本机" : $"来源 · 本机\n{context}");
+        string source = HostContextCopy.L("来源 · 本机", "Source · Local");
+        AutomationProperties.SetHelpText(container, context == null ? source : $"{source}\n{context}");
         ToolTipService.SetToolTip(container, context == null ? item.Label : $"{item.Label}\n{context}");
     }
 
@@ -547,7 +549,7 @@ public sealed partial class MainWindow
         var files = new MenuFlyoutItem { Text = "查看文件" };
         var ping = new MenuFlyoutItem { Text = "检查连通性…" };
         var edit = new MenuFlyoutItem { Text = "编辑主机" };
-        var context = new MenuFlyoutItem { Text = "连接档案与共享记忆…" };
+        var context = new MenuFlyoutItem { Text = HostContextCopy.ContextLabel + "…" };
         AutomationProperties.SetAutomationId(context, "SidebarHostContext");
         var retain = new MenuFlyoutItem { Text = "保持连接" };
         var fingerprint = new MenuFlyoutItem { Text = "核对指纹" };
