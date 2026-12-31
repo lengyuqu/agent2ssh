@@ -7,8 +7,9 @@ using Agent2SSHNative;
 
 internal static class HostContextLiveTests
 {
-    internal static async Task Verify(string binary)
+    internal static async Task Verify(string binary, bool nativeWindows = false)
     {
+        Check(!nativeWindows || OperatingSystem.IsWindows(), "HM-17 requires native Windows");
         Check(Path.IsPathFullyQualified(binary) && File.Exists(binary), "specify the isolated daemon executable");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         var ct = deadline.Token;
@@ -28,7 +29,7 @@ internal static class HostContextLiveTests
         await File.WriteAllTextAsync(Path.Combine(config, "daemon_tokens.toml"),
             $"[[tokens]]\nname = \"hm11-fixture\"\ntoken = \"{scopedToken}\"\n[tokens.scope]\nallowed_hosts = [\"{jumpAlias}\"]\n", ct);
 
-        async Task Run(Func<Uri, int, Task> test)
+        async Task Run(Func<Uri, int, Guid, Task> test, string? configPath = null)
         {
             using var server = new TcpListener(IPAddress.Loopback, 0);
             server.Start();
@@ -38,7 +39,7 @@ internal static class HostContextLiveTests
             { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             foreach (var key in start.Environment.Keys.Where(x => x.StartsWith("AGENT2SSH_", StringComparison.OrdinalIgnoreCase)).ToArray())
                 start.Environment.Remove(key);
-            start.Environment["AGENT2SSH_CONFIG_DIR"] = config;
+            start.Environment["AGENT2SSH_CONFIG_DIR"] = configPath ?? config;
             start.Environment["AGENT2SSH_DAEMON_ADDR"] = address.Authority;
             start.Environment["AGENT2SSH_AUTO_UNLOCK"] = "0";
             start.Environment["AGENT2SSH_ALLOW_UNBOUND_HTTP_SHUTDOWN"] = "1";
@@ -48,12 +49,21 @@ internal static class HostContextLiveTests
             using var probe = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { BaseAddress = address };
             try
             {
+                Guid instance = Guid.Empty;
                 while (!process.HasExited)
                 {
                     try
                     {
                         var health = await probe.GetFromJsonAsync<JsonElement>("health", ct);
                         Check(health.GetProperty("pid").GetInt32() == process.Id, "unexpected service on fixture port");
+                        if (nativeWindows)
+                        {
+                            Check(StringComparer.OrdinalIgnoreCase.Equals(
+                                Path.GetFullPath(health.GetProperty("config_dir").GetString()!),
+                                config), "health identifies the isolated config");
+                            instance = health.GetProperty("instance_id").GetGuid();
+                            Check(instance != Guid.Empty, "health identifies the isolated daemon instance");
+                        }
                         break;
                     }
                     catch (HttpRequestException ex) when (ex.HttpRequestError == HttpRequestError.ConnectionError) { }
@@ -61,7 +71,7 @@ internal static class HostContextLiveTests
                 }
                 if (process.HasExited)
                     throw new InvalidOperationException($"isolated daemon exited with {process.ExitCode}: {await stderr}");
-                await test(address, process.Id);
+                await test(address, process.Id, instance);
                 using var shutdown = new HttpRequestMessage(HttpMethod.Post, "shutdown")
                 { Content = JsonContent.Create(new { expect_pid = process.Id }) };
                 shutdown.Headers.Authorization = new("Bearer", token);
@@ -81,14 +91,24 @@ internal static class HostContextLiveTests
             DaemonClient.ConnectDiscoveredLocal(address, JsonSerializer.SerializeToElement(new
             { record = new { pid }, config_dir = config, token_path = Path.Combine(config, file) }), "0.7.0", ct);
 
+        string configCase = Path.Combine(path, Path.GetFileName(config).ToUpperInvariant());
         string? entryId = null, activeBinding = null, savedRevision = null;
+        Guid? originalInstance = null;
+        int? originalPid = null;
         try
         {
-            await Run(async (address, pid) =>
+            await Run(async (address, pid, instance) =>
             {
                 using var client = await Connect(address, pid);
                 Check(client.HasHostContext(DaemonClient.HostContextCapability) &&
                     client.HasHostContext(DaemonClient.HostMemoryCapability), "both capabilities advertised");
+                if (nativeWindows)
+                {
+                    originalInstance = instance;
+                    originalPid = pid;
+                    Check(Directory.Exists(configCase) && File.Exists(Path.Combine(configCase, "daemon.token")),
+                        "fixture requires case-insensitive access to the same Windows folder");
+                }
                 var saved = await client.SaveHost(null, host, null, null, ct);
                 await client.SaveHost(null, jump, null, null, ct);
                 var initial = await client.HostContextRead(alias, ct);
@@ -130,6 +150,32 @@ internal static class HostContextLiveTests
                 savedRevision = restore.Revision;
                 Check((await client.HostMemoryRead(alias, initial.Binding, entryId!, null, ct)).Body == draft,
                     "restore returns the original body");
+                if (nativeWindows)
+                {
+                    var statePath = Path.Combine(configCase, "host_context", "memory-v1.json");
+                    byte[] before = File.ReadAllBytes(statePath);
+                    var replace = await client.HostMemoryRead(alias, initial.Binding, entryId!, null, ct);
+                    Task<HostContextReceipt> SaveHeldEntry() => client.HostMemoryWrite(alias, initial.Binding,
+                        "replace", "hm17-windows-sharing-violation", replace, "占用后恢复", draft, "运维", ["部署"], null, ct);
+
+                    // Keep read/write sharing and deny deletion, including atomic replacement,
+                    // the way another Windows reader can hold a JSON file open.
+                    using (File.Open(statePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        await Expect(SaveHeldEntry(), "result_unknown");
+                        await Expect(client.HostContextReceiptLookup(alias, "memory_write",
+                            "hm17-windows-sharing-violation", ct), "result_unknown");
+                        Check(File.ReadAllBytes(statePath).SequenceEqual(before), "locked write left the complete previous file");
+                        Check((await client.HostMemoryRead(alias, initial.Binding, entryId!, null, ct)).Revision == savedRevision,
+                            "locked write did not publish a revision");
+                    }
+
+                    var retried = await SaveHeldEntry();
+                    Check(retried.Revision != savedRevision && (await SaveHeldEntry()) == retried,
+                        "same request succeeds once when the destination is released");
+                    savedRevision = retried.Revision;
+                    Console.WriteLine("PASS HM-17 Windows destination sharing violation, old revision and one retry");
+                }
                 var history = await client.HostMemoryVersions(alias, initial.Binding, entryId!, null, ct, 2);
                 Check(history.Revisions.Length == 2 && history.NextCursor != null, "live history paging");
                 Check(await client.HostContextReceiptLookup(alias, "memory_write", id, ct) == created,
@@ -149,15 +195,21 @@ internal static class HostContextLiveTests
                 Check(activeBinding != initial.Binding, "confirmation provides a new binding generation");
             });
 
-            await Run(async (address, pid) =>
+            await Run(async (address, pid, instance) =>
             {
                 using var client = await Connect(address, pid);
+                if (nativeWindows)
+                {
+                    Check(instance != originalInstance, "restart changed service instance");
+                    Console.WriteLine($"HM-17 daemon PID {originalPid} -> {pid}, instance {originalInstance} -> {instance}");
+                }
                 var info = await client.HostContextRead(alias, ct);
                 Check(info.Binding == activeBinding, "connection binding survives restart");
                 var entry = await client.HostMemoryRead(alias, info.Binding, entryId!, null, ct);
                 Check(entry.Revision == savedRevision && entry.Body == draft, "memory data survives restart");
                 await Expect(client.HostContextReceiptLookup(alias, "memory_write", id, ct), "result_unknown");
-            });
+            }, nativeWindows ? configCase : null);
+            if (nativeWindows) Console.WriteLine("PASS HM-17 Windows case-varied config path and service restart");
         }
         finally { Directory.Delete(config, true); }
 
