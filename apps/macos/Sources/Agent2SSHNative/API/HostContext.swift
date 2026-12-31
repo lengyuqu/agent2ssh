@@ -81,6 +81,7 @@ struct HostContextIssue: Decodable, LocalizedError, Equatable, Sendable {
         case "limit_exceeded": L("记忆正文最多 32 KiB（UTF-8）。")
         case "request_id_conflict": L("请求编号已用于另一项修改。")
         case "result_unknown": L("写入结果待确认。请查找原请求的回执。")
+        case "route_result_unknown": L("路线确认结果待核对。请刷新连接档案。")
         case "invalid_request": L("请检查档案或记忆输入。")
         default: L("暂时无法读取或保存档案与记忆。")
         }
