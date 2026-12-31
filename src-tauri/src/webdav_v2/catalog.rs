@@ -336,7 +336,7 @@ impl CatalogCandidate {
     }
 }
 
-type Source = BTreeMap<&'static str, Vec<u8>>;
+pub(super) type Source = BTreeMap<&'static str, Vec<u8>>;
 
 fn sources(root: &Path) -> Result<Source, ContractError> {
     let mut sources = BTreeMap::new();
@@ -435,6 +435,33 @@ struct Profiles {
 struct Memory {
     #[serde(default)]
     connections: BTreeMap<Uuid, Vec<Entry>>,
+}
+
+/// Only migration supplies this view, after V1 has checked the portable
+/// document against its own archive's hosts and effective accounts.
+#[derive(Default, Deserialize)]
+pub(super) struct HistoricalContext {
+    connections: BTreeMap<Uuid, HistoricalConnection>,
+}
+
+#[derive(Deserialize)]
+struct HistoricalConnection {
+    alias: String,
+    suspended: bool,
+    profile: Option<HostProfileSnapshot>,
+    entries: Vec<Entry>,
+}
+
+impl HistoricalContext {
+    fn row(
+        &self,
+        alias: &str,
+        marks: &BTreeMap<String, Option<Mark>>,
+    ) -> Option<(Mark, &HistoricalConnection)> {
+        let mark = marks.get(alias).copied().flatten()?;
+        let row = self.connections.get(&mark.connection_id)?;
+        (row.alias == alias).then_some((mark, row))
+    }
 }
 
 #[derive(Deserialize)]
@@ -937,7 +964,11 @@ fn add_context(
     Ok(())
 }
 
-fn read_connections(catalog: &mut Catalog<'_>, sources: &Source) -> Result<(), ContractError> {
+fn read_connections(
+    catalog: &mut Catalog<'_>,
+    sources: &Source,
+    historical: Option<&HistoricalContext>,
+) -> Result<(), ContractError> {
     let (mut config, marks) = host_config(sources)?;
     let directory = decode::<BindingDirectory>(sources.get("host_context/bindings.json"))?;
     let profiles = decode::<Profiles>(sources.get("host_context/profiles.json"))?
@@ -969,14 +1000,23 @@ fn read_connections(catalog: &mut Catalog<'_>, sources: &Source) -> Result<(), C
         } else {
             default_group_color()
         };
-        let object = catalog.record(
-            ObjectKind::Group,
-            id.into(),
-            settings::fields(json!({
-                "name": if name.is_empty() { id } else { name },
-                "color": color, "sortOrder": group.sort_order,
-            }))?,
-        )?;
+        let native = (id == "default")
+            .then(|| {
+                ObjectId::try_from(stable_id(
+                    "dataset-default-group",
+                    &catalog.options.dataset_id,
+                ))
+            })
+            .transpose()?;
+        let object = catalog.object(ObjectKind::Group, id, None, native);
+        let mut fields = settings::fields(json!({
+            "name": if name.is_empty() { id } else { name },
+            "color": color, "sortOrder": group.sort_order,
+        }))?;
+        if native.is_some() {
+            fields.insert("isDefault".into(), Value::Bool(true));
+        }
+        catalog.insert(id.into(), None, object, record(fields, vec![]), None)?;
         groups.insert(id, object);
     }
 
@@ -1017,8 +1057,13 @@ fn read_connections(catalog: &mut Catalog<'_>, sources: &Source) -> Result<(), C
     let mut hosts = BTreeMap::new();
     for host in &config.hosts {
         let endpoint = endpoint(host)?;
-        let binding = bindings.get(&host.name).map(|binding| binding.mark);
-        let (name, incarnation, native) = match binding {
+        let mark = bindings
+            .get(&host.name)
+            .map(|binding| binding.mark)
+            .or_else(|| {
+                historical.and_then(|context| context.row(&host.name, &marks).map(|(mark, _)| mark))
+            });
+        let (name, incarnation, native) = match mark {
             Some(mark) => (
                 format!("binding/{}/{}", mark.namespace, mark.connection_id),
                 Some(mark.epoch),
@@ -1031,7 +1076,7 @@ fn read_connections(catalog: &mut Catalog<'_>, sources: &Source) -> Result<(), C
             ),
         };
         let object = catalog.object(ObjectKind::Connection, &name, incarnation, native);
-        hosts.insert(host.name.clone(), (name, incarnation, object, binding));
+        hosts.insert(host.name.clone(), (name, incarnation, object, mark));
     }
 
     let aliases: BTreeMap<_, _> = hosts
@@ -1087,6 +1132,7 @@ fn read_connections(catalog: &mut Catalog<'_>, sources: &Source) -> Result<(), C
             .get(&(ObjectKind::Connection, name.clone()))
             .is_some_and(|previous| !previous.observed);
         let binding = bindings.get(&host.name);
+        let archived = historical.and_then(|context| context.row(&host.name, &marks));
         match binding {
             Some(binding)
                 if !retired
@@ -1112,6 +1158,23 @@ fn read_connections(catalog: &mut Catalog<'_>, sources: &Source) -> Result<(), C
                 )?;
             }
             Some(_) => catalog.issue(*object, CatalogIssueKind::SuspendedContext),
+            None if historical.is_some() => match archived {
+                Some((_, row)) if row.suspended => {
+                    catalog.issue(*object, CatalogIssueKind::SuspendedContext);
+                }
+                row => {
+                    catalog.material_owners.push(MaterialOwner {
+                        object: *object,
+                        locator: host.name.clone(),
+                        connection_epoch: Some(epoch),
+                    });
+                    if let Some((mark, row)) = row {
+                        add_context(catalog, *object, mark, row.profile.as_ref(), &row.entries)?;
+                    } else {
+                        catalog.issue(*object, CatalogIssueKind::NeedsIdentityReview);
+                    }
+                }
+            },
             None => catalog.issue(*object, CatalogIssueKind::NeedsIdentityReview),
         }
 
@@ -1260,6 +1323,22 @@ pub fn capture(
     if options.root.join(".commit.json").exists() {
         return Err(ContractError::LocalRecoveryRequired);
     }
+    capture_files(options, previous, &source, None)
+}
+
+/// Project validated archive members in memory. A historical capture does not
+/// read bindings, follow disk paths, or treat a V1 marker as a local binding.
+pub(super) fn capture_files(
+    options: CaptureOptions<'_>,
+    previous: &CatalogState,
+    source: &Source,
+    historical: Option<&HistoricalContext>,
+) -> Result<CatalogCandidate, ContractError> {
+    if options.config_space_id != previous.config_space_id
+        || options.dataset_id != previous.dataset_id
+    {
+        return Err(ContractError::TargetChanged);
+    }
     let mut catalog = Catalog {
         options,
         previous: previous
@@ -1281,7 +1360,7 @@ pub fn capture(
     {
         return Err(ContractError::InvalidPackage);
     }
-    read_connections(&mut catalog, &source)?;
+    read_connections(&mut catalog, source, historical)?;
 
     let mut objects: Vec<_> = catalog
         .slots
