@@ -154,6 +154,25 @@ fn child() {
     match role.as_str() {
         "seed" => seed(&root),
         "apply" => apply().unwrap(),
+        "remove-bound" => {
+            secrets::unlock_or_init(MASTER).unwrap();
+            crate::core::remove_unreferenced_host_core("probe").unwrap();
+        }
+        "removed" => {
+            recover().unwrap();
+            secrets::unlock_or_init(MASTER).unwrap();
+            assert!(store::load_config().unwrap().hosts.is_empty());
+            assert!(!secrets::secret_exists(&secrets::host_account("probe")));
+            let bindings: Value =
+                serde_json::from_slice(&fs::read(root.join("host_context/bindings.json")).unwrap())
+                    .unwrap();
+            let events: Value = serde_json::from_slice(
+                &fs::read(root.join("webdav-v2/removed-connections.json")).unwrap(),
+            )
+            .unwrap();
+            assert!(bindings["records"].as_object().unwrap().is_empty());
+            assert_eq!(events.as_object().unwrap().len(), 1);
+        }
         "disk-full" | "permission-denied" => assert_eq!(apply(), Err(Error::LocalRecoveryRequired)),
         "old" => observe(&root, false),
         "new" => observe(&root, true),
@@ -367,5 +386,38 @@ fn staged_storage_errors_restore_the_old_pair_and_allow_a_retry() {
         run(root, "old");
         run(root, "apply");
         run(root, "new");
+    }
+}
+
+#[test]
+fn bound_deletion_recovers_credential_host_binding_and_removal_together() {
+    for point in [
+        "published-0",
+        "published-1",
+        "staged-removed-connections.json",
+    ] {
+        let fixture = fixture();
+        let root = fixture.path();
+        // Match a joined installation: the journal key precedes the state directory.
+        local_key(root, true).unwrap();
+        fs::create_dir_all(root.join(state::DIRECTORY)).unwrap();
+        let before: Value =
+            serde_json::from_slice(&read(&root.join("host_context/bindings.json")).unwrap())
+                .unwrap();
+        let (id, record) = before["records"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap();
+        let mut writer = interrupt(root, "remove-bound", point);
+        kill(&mut writer);
+        run(root, "removed");
+        let file = root.join("webdav-v2/removed-connections.json");
+        let once = fs::read(&file).unwrap();
+        let events: Value = serde_json::from_slice(&once).unwrap();
+        assert_eq!(events[id]["binding"], record["binding"]);
+        run(root, "removed");
+        assert_eq!(fs::read(file).unwrap(), once);
     }
 }

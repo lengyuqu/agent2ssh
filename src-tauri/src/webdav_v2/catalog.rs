@@ -1502,28 +1502,3 @@ fn local_generation(
             .expect("fixed UUID length"),
     )
 }
-
-/// Derive the proof from the original installation's matching records while
-/// the host write lock is held. Missing, damaged and foreign markers do not
-/// authorize a remote deletion.
-pub(super) fn bound_identity(root: &Path, name: &str) -> Option<(Uuid, Uuid)> {
-    let directory: BindingDirectory =
-        serde_json::from_slice(&std::fs::read(root.join("host_context/bindings.json")).ok()?)
-            .ok()?;
-    if directory.installation != root.canonicalize().ok()? {
-        return None;
-    }
-    let raw: Value = serde_json::from_slice(&std::fs::read(root.join("hosts.json")).ok()?).ok()?;
-    let host = raw["hosts"]
-        .as_array()?
-        .iter()
-        .find(|row| row["name"] == name)?;
-    let mark: Mark =
-        serde_json::from_value(host[crate::host_context::identity::MARK_FIELD].clone()).ok()?;
-    let record = directory.records.get(&mark.connection_id)?;
-    (record.mark == mark
-        && record.alias == name
-        && mark.namespace == directory.namespace
-        && !record.suspended)
-        .then_some((mark.connection_id, record.binding))
-}

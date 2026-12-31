@@ -1,19 +1,25 @@
 //! A missing row is not proof of deletion. Record only explicit successful
 //! host removals, under the same hosts lock, for already joined datasets.
+use super::transaction;
 use super::{
     contract::*,
     identity::{dependencies, stable_id},
     local::Replica,
 };
-use crate::store;
+use crate::{
+    host_context::identity::portable,
+    secrets::{self, PortableSecretSlot, PortableSecretStore},
+    store,
+};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::Path,
 };
 use uuid::Uuid;
+use ContractError::LocalRecoveryRequired as Storage;
 
 #[derive(Deserialize, Serialize)]
 struct Removal {
@@ -32,37 +38,75 @@ fn load(root: &Path) -> anyhow::Result<Events> {
     }
 }
 
-pub(crate) struct PendingRemoval {
-    path: PathBuf,
-    events: Events,
-}
-
-impl PendingRemoval {
-    pub(crate) fn record(self) -> anyhow::Result<()> {
-        store::write_private_json(&self.path, &self.events)
+/// Called with the host writer lock already held. An unjoined installation
+/// or an unbound host uses the ordinary local save path. For a bound host,
+/// neither a missing credential nor a failed event write can leave half a
+/// deletion visible: recovery replays or rolls back the whole write set.
+pub(crate) fn remove_bound_host(name: &str) -> anyhow::Result<bool> {
+    if !store::config_dir()?
+        .join(super::state::DIRECTORY)
+        .try_exists()?
+    {
+        return Ok(false);
     }
-}
+    Ok(transaction::commit_under_hosts_lock(|root, writes| {
+        let bytes = fs::read(root.join("hosts.json")).map_err(|_| Storage)?;
+        let mut raw: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| Storage)?;
+        let Some(detached) = portable::stage_connection_removal(&raw, name).map_err(|_| Storage)?
+        else {
+            return Ok(false);
+        };
+        let mut events = load(root).map_err(|_| Storage)?;
+        events.insert(
+            detached.connection_id,
+            Removal {
+                binding: detached.binding,
+                at: Utc::now(),
+            },
+        );
+        writes.replace(
+            FILE,
+            serde_json::to_vec_pretty(&events).map_err(|_| Storage)?,
+        )?;
+        writes.replace("host_context/bindings.json", detached.directory)?;
 
-pub(crate) fn prepare(name: &str) -> anyhow::Result<Option<PendingRemoval>> {
-    let root = store::config_dir()?;
-    if !root.join(super::state::DIRECTORY).is_dir() {
-        return Ok(None);
-    }
-    let Some((id, binding)) = super::catalog::bound_identity(&root, name) else {
-        return Ok(None);
-    };
-    let mut events = load(&root)?;
-    events.insert(
-        id,
-        Removal {
-            binding,
-            at: Utc::now(),
-        },
-    );
-    Ok(Some(PendingRemoval {
-        path: root.join(FILE),
-        events,
-    }))
+        // Edit the disk projection directly. Resolved passwords from the
+        // normal configuration cache must never enter the serialized image.
+        let rows = raw["hosts"].as_array_mut().ok_or(Storage)?;
+        let before = rows.len();
+        rows.retain(|row| row["name"] != name);
+        if rows.len() + 1 != before {
+            return Err(ContractError::PlanStale);
+        }
+        if let Some(origins) = raw
+            .get_mut("netcatty_origins")
+            .and_then(|v| v.as_object_mut())
+        {
+            origins.retain(|_, origin| origin["alias"] != name);
+        }
+        if [
+            secrets::host_account(name),
+            secrets::host_passphrase_account(name),
+            secrets::host_su_account(name),
+        ]
+        .iter()
+        .any(|slot| secrets::secret_exists(slot))
+        {
+            let sealed = fs::read(root.join(secrets::SECRETS_FILE)).map_err(|_| Storage)?;
+            let mut vault = PortableSecretStore::open(&sealed)?;
+            vault.remove(&PortableSecretSlot::Login(name.into()));
+            vault.remove(&PortableSecretSlot::Passphrase(name.into()));
+            vault.remove(&PortableSecretSlot::Su(name.into()));
+            let (generation, bytes) = vault.finish()?.ok_or(Storage)?;
+            raw["secrets_generation"] = generation.into();
+            writes.replace(secrets::SECRETS_FILE, bytes)?;
+        }
+        writes.replace(
+            "hosts.json",
+            serde_json::to_vec_pretty(&raw).map_err(|_| Storage)?,
+        )?;
+        Ok(true)
+    })?)
 }
 
 pub(super) fn project(

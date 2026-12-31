@@ -30,6 +30,7 @@ const SECRETS: &str = crate::secrets::SECRETS_FILE;
 const LEAF_LOCKS: &[&str] = &[
     ".keys.lock",
     ".snippets.lock",
+    ".playbooks.lock",
     ".known_hosts.lock",
     ".secrets.lock",
 ];
@@ -99,6 +100,7 @@ fn destination(path: &Path) -> Option<Destination> {
     match names.as_slice() {
         ["keys", name] if !name.starts_with('.') => Some(Destination::Key),
         [HOSTS | SECRETS] => Some(Destination::Pair),
+        ["webdav-v2", "removed-connections.json"] => Some(Destination::Business),
         [".host-context-namespace" | "snippets.json"]
         | ["host_context", "bindings.json" | "profiles.json" | "memory-v1.json"] => {
             Some(Destination::Business)
@@ -231,21 +233,37 @@ fn commit_inner<T>(
     operation: Option<OperationId>,
     prepare: impl FnOnce(&Path, &mut WriteSet) -> Result<T>,
 ) -> Result<T> {
-    with_local_snapshot(|root| {
-        let mut writes = WriteSet::default();
-        let output = prepare(root, &mut writes)?;
-        if !writes.0.is_empty() {
-            let mut control = contract(read_control(root))?;
-            let images = contract(prepare_images(root, writes))?;
-            if images
-                .iter()
-                .any(|image| image.bytes(true) != image.bytes(false))
-            {
-                contract(begin(root, &mut control, &images, operation, false))?;
-            }
+    let _hosts = contract(store::store_write_lock())?;
+    commit_locked(operation, prepare)
+}
+
+/// Local mutations already own the host writer lock. Take the remaining
+/// leaves in the same order as sync and use the same recovery barrier.
+pub(crate) fn commit_under_hosts_lock<T>(
+    prepare: impl FnOnce(&Path, &mut WriteSet) -> Result<T>,
+) -> Result<T> {
+    commit_locked(None, prepare)
+}
+
+fn commit_locked<T>(
+    operation: Option<OperationId>,
+    prepare: impl FnOnce(&Path, &mut WriteSet) -> Result<T>,
+) -> Result<T> {
+    let _leaves = contract(lock_leaves())?;
+    let root = contract(store::config_dir())?;
+    let mut writes = WriteSet::default();
+    let output = prepare(&root, &mut writes)?;
+    if !writes.0.is_empty() {
+        let mut control = contract(read_control(&root))?;
+        let images = contract(prepare_images(&root, writes))?;
+        if images
+            .iter()
+            .any(|image| image.bytes(true) != image.bytes(false))
+        {
+            contract(begin(&root, &mut control, &images, operation, false))?;
         }
-        Ok(output)
-    })
+    }
+    Ok(output)
 }
 
 /// Revert only the latest named local application, with a fresh visibility

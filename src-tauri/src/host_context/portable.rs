@@ -667,3 +667,34 @@ pub(crate) fn stage_dataset_bindings(
     }
     Ok((namespace, serde_json::to_vec_pretty(&next)?))
 }
+
+/// Detach exactly one locally bound connection. The caller holds the host
+/// and trust locks and commits the returned directory with the host pair.
+pub(crate) struct DetachedConnection {
+    pub connection_id: Uuid,
+    pub binding: Uuid,
+    pub directory: Vec<u8>,
+}
+
+pub(crate) fn stage_connection_removal(
+    raw: &Value,
+    name: &str,
+) -> Result<Option<DetachedConnection>> {
+    let Some(mut directory) = Directory::read(&absolute_root()?)? else {
+        return Ok(None);
+    };
+    let Some(record) = directory.matching(&HostMarks::read(raw), name) else {
+        return Ok(None);
+    };
+    if record.suspended {
+        return Ok(None);
+    }
+    let connection_id = record.mark.connection_id;
+    let binding = record.binding;
+    directory.records.remove(&connection_id);
+    Ok(Some(DetachedConnection {
+        connection_id,
+        binding,
+        directory: serde_json::to_vec_pretty(&directory)?,
+    }))
+}
