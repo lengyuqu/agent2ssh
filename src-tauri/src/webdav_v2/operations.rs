@@ -43,7 +43,7 @@ impl StoredPlan {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(super) enum StoredHead {
+pub(crate) enum StoredHead {
     New,
     Present(DatasetId, CommitId, Option<String>),
 }
@@ -64,7 +64,7 @@ impl StoredHead {
         }
     }
 
-    fn read(&self) -> Result<RemoteHead, ContractError> {
+    pub(crate) fn read(&self) -> Result<RemoteHead, ContractError> {
         match self {
             Self::New => Ok(RemoteHead::NewTarget),
             Self::Present(dataset_id, commit_id, tag) => Ok(RemoteHead::Present {

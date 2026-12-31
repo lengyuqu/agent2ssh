@@ -463,3 +463,164 @@ async fn concurrent_conditional_writers_leave_one_verified_head() {
         1
     );
 }
+
+#[tokio::test]
+async fn confirmed_owner_association_compares_the_credential_at_its_canonical_slot() {
+    let server = Dav::start(Behavior::default()).await;
+    let saved = Saved::new(server.target());
+    let target = saved.saved_target().unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let host_a = host("synthetic");
+    let host_b = host("synthetic");
+    let password_a = credential(host_a.object);
+    let password_b = credential(host_b.object);
+    let canonical = password_a.object;
+    let left = Local::new([host_a]);
+    let right = Local::new([host_b]);
+    left.credential(password_a, "synthetic-equal-credential");
+    right.credential(password_b, "synthetic-equal-credential");
+    let first = coordinator(a.path(), saved.clone(), left);
+    let second = coordinator(b.path(), saved, right.clone());
+    let mut request = plan(&target, Operation::Join);
+    request.scope = Scope(vec![ObjectKind::Connection, ObjectKind::Credential]);
+    let initial = first.plan(request.clone()).await.unwrap();
+    assert_eq!(
+        first.apply(apply(&initial)).await.unwrap().status,
+        OperationStatus::Completed
+    );
+
+    let preview = second.plan(request).await.unwrap();
+    let association = preview
+        .conflicts
+        .iter()
+        .find_map(|conflict| {
+            conflict
+                .decisions
+                .iter()
+                .find(|choice| matches!(choice, DecisionChoice::Associate { .. }))
+                .map(|choice| Decision {
+                    conflict_id: conflict.conflict_id,
+                    choice: *choice,
+                })
+        })
+        .expect("same route on independent installs needs the user to confirm");
+    let mut request = apply(&preview);
+    request.decisions.push(association);
+    let joined = second.apply(request).await.unwrap();
+    assert_eq!(joined.status, OperationStatus::Completed);
+    assert_eq!(joined.remaining.conflicts, 0);
+    let locked = right.0.lock().unwrap();
+    assert_eq!(locked.secrets.len(), 1);
+    assert!(locked.secrets.contains_key(&canonical));
+}
+
+#[tokio::test]
+async fn remote_replacement_archives_existing_head_before_publication() {
+    let server = Dav::start(Behavior::default()).await;
+    let saved = Saved::new(server.target());
+    let target = saved.saved_target().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let local = Local::new([group("Original")]);
+    let service = coordinator(root.path(), saved, local.clone());
+    let join = service.plan(plan(&target, Operation::Join)).await.unwrap();
+    service.apply(apply(&join)).await.unwrap();
+    let old_head = decrypt_payload(
+        PASSPHRASE.as_bytes(),
+        &server.head_bytes().unwrap(),
+        PackageKind::SyncHead {},
+        Some(join.dataset_id),
+    )
+    .unwrap();
+    server.drain_calls();
+
+    local.add(group("New"));
+    let replacement = service
+        .plan(plan(&target, Operation::ReplaceRemote))
+        .await
+        .unwrap();
+    let receipt = service.apply(apply(&replacement)).await.unwrap();
+    assert_eq!(receipt.status, OperationStatus::Completed);
+    assert!(matches!(
+        receipt.remote,
+        RemoteProgress::VerifiedHead { .. }
+    ));
+    let new_head = decrypt_payload(
+        PASSPHRASE.as_bytes(),
+        &server.head_bytes().unwrap(),
+        PackageKind::SyncHead {},
+        Some(join.dataset_id),
+    )
+    .unwrap();
+    assert_eq!(
+        new_head.dataset.commit.parent_commit_ids,
+        vec![old_head.dataset.commit.commit_id]
+    );
+    let paths: Vec<_> = server
+        .drain_calls()
+        .into_iter()
+        .filter(|call| {
+            call.method == "PUT" && call.path.ends_with(".a2ssh-v2") && !call.path.contains("probe")
+        })
+        .map(|call| call.path)
+        .collect();
+    assert_eq!(paths.len(), 2);
+    assert!(paths[0].contains("/backups/"));
+    assert!(paths[1].ends_with(HEAD_FILENAME));
+}
+
+#[tokio::test]
+async fn cancelling_preflight_never_sends_a_head() {
+    let server = Dav::start(Behavior::default()).await;
+    let saved = Saved::new(server.target());
+    let target = saved.saved_target().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let local = Local::new([group("Prior")]);
+    let service = coordinator(root.path(), saved, local);
+    let preview = service.plan(plan(&target, Operation::Join)).await.unwrap();
+    let request = apply(&preview);
+    let stored = service.store.plan(preview.plan_id).unwrap();
+    let observation = service
+        .observe(
+            target,
+            None,
+            preview.dataset_id,
+            &preview.scope,
+            preview.operation,
+            None,
+            publication(&stored, stored.preview_id),
+        )
+        .await
+        .unwrap();
+    let work = service.build_work(&stored, &observation, &request).unwrap();
+    // A durable preflight has staged the intent. The business dispatch hook
+    // has not run. Querying after task cancellation must never rerun the PUT.
+    let interrupted = StoredOperation {
+        request: request.clone(),
+        plan: stored,
+        publication: work.publication.map(|item| item.record().clone()),
+        candidate: work.candidate,
+        send_started: false,
+        archive_only: false,
+        verified_archive: None,
+        local_needed: work.local_needed,
+        local_business_changes: work.local_business_changes,
+        observed_head_digest: None,
+        receipt: CommitReceipt {
+            operation_id: request.operation_id,
+            plan_id: request.plan_id,
+            status: OperationStatus::InProgress,
+            sync_effect: SyncEffect::Unchanged,
+            remote: RemoteProgress::Pending {},
+            local: LocalProgress::Pending,
+            remaining: PendingCounts::default(),
+            error: None,
+        },
+    };
+    service.store.save_operation(&interrupted).unwrap();
+    let receipt = service.operation(request.operation_id).await.unwrap();
+    assert_eq!(receipt.status, OperationStatus::Cancelled);
+    assert_eq!(receipt.remote, RemoteProgress::NotCommitted {});
+    assert_eq!(service.apply(request).await.unwrap(), receipt);
+    assert_eq!(server.head_puts(), 0);
+}

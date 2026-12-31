@@ -131,7 +131,7 @@ pub(crate) fn decrypt_payload(
 
 /// Bind the transport's read-back check to the authenticated envelope.
 /// Network code receives only identifiers, never the material table.
-pub(super) fn verifier(
+pub(crate) fn verifier(
     password: &[u8],
 ) -> impl Fn(
     &[u8],
