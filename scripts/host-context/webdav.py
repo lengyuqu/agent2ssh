@@ -174,6 +174,10 @@ class Sync(unittest.TestCase):
         before = self.info(self.b)
         vault = (self.b.directory / "secrets.enc").read_bytes()
         download = self.b.call("/webdav/pull", {"expected_target": self.target})
+        self.assertIn("host-context.v1.json", download["comparison"]["changed"])
+        self.assertEqual(download["comparison"]["memories"], 3)
+        self.assertNotIn("previous", json.dumps(download["comparison"]))
+        self.assertNotIn("private-request", json.dumps(download["comparison"]))
         self.assertEqual(self.info(self.b), before)
         self.dav.objects.clear()
         result = self.b.call("/webdav/restore", {"download_id": download["id"]})
@@ -227,9 +231,9 @@ class Sync(unittest.TestCase):
         right = [self.add(self.b, str(i)) for i in range(2)]
         stable = self.page(self.a, limit=1)["next_cursor"]
         cursor = self.page(self.b, limit=1)["next_cursor"]
-        self.sync(self.a)
-        self.sync(self.b)
-        self.sync(self.a)
+        self.assertEqual(self.sync(self.a)["sync_effect"], "uploaded")
+        self.assertEqual(self.sync(self.b)["sync_effect"], "merged")
+        self.assertEqual(self.sync(self.a)["sync_effect"], "received")
         expected = [e["entry_id"] for e in reversed([first, *left, *right])]
         for s in self.a, self.b:
             self.assertEqual(self.order(s), expected)
@@ -241,9 +245,26 @@ class Sync(unittest.TestCase):
             cursor=cursor), expected=400)
         self.assertEqual(rejected["error"]["code"], "invalid_request")
         writes = len(self.dav.writes)
-        self.sync(self.b)
-        self.sync(self.a)
+        self.assertEqual(self.sync(self.b)["sync_effect"], "unchanged")
+        self.assertEqual(self.sync(self.a)["sync_effect"], "unchanged")
         self.assertEqual(len(self.dav.writes), writes)
+
+    def test_history_cursor_after_remote_insert(self):
+        self.pair()
+        self.add(self.a, "published")
+        right = self.add(self.b, "unpublished")
+        self.edit(self.b, "replace", **entry_target(right), title="edited", body="revision")
+        payload = memory_selection(self.info(self.b)["binding"], HOST, entry_id=right["entry_id"], limit=1)
+        route = "/host-context/memory/history"
+        page = self.b.call(route, payload)
+        self.sync(self.a)
+        self.sync(self.b)
+        stale = self.b.call(route, dict(payload, cursor=page["next_cursor"]), expected=400)
+        self.assertEqual(stale["error"]["code"], "invalid_request")
+        fresh = self.b.call(route, payload)
+        self.assertEqual(fresh["revisions"], page["revisions"])
+        tail = self.b.call(route, dict(payload, cursor=fresh["next_cursor"]))
+        self.assertEqual(len(tail["revisions"]), 1)
 
     def test_merge_and_conflict(self):
         item = self.pair()

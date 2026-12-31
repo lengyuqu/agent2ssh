@@ -30,6 +30,38 @@ struct Connection {
     entries: Vec<Entry>,
 }
 
+// Compare by stable connection and entry identity. Only aggregate counts leave this module.
+pub(crate) fn difference_counts(
+    local: Option<&Document>,
+    remote: Option<&Document>,
+) -> (usize, usize) {
+    let mut connections = HashSet::new();
+    for doc in [local, remote].into_iter().flatten() {
+        connections.extend(doc.connections.keys().copied());
+    }
+    let mut profiles = 0;
+    let mut memories = 0;
+    for id in connections {
+        let left = local.and_then(|doc| doc.connections.get(&id));
+        let right = remote.and_then(|doc| doc.connections.get(&id));
+        if left.and_then(|c| c.profile.as_ref()) != right.and_then(|c| c.profile.as_ref()) {
+            profiles += 1;
+        }
+        let mut entries: HashMap<_, _> = left
+            .into_iter()
+            .flat_map(|c| &c.entries)
+            .map(|e| (&e.id, e))
+            .collect();
+        for entry in right.into_iter().flat_map(|c| &c.entries) {
+            if entries.remove(&entry.id) != Some(entry) {
+                memories += 1;
+            }
+        }
+        memories += entries.len();
+    }
+    (profiles, memories)
+}
+
 // No known-host fingerprint, file path, secret or local service token is transferred.
 fn route_digest(route: &Route) -> Result<String> {
     let mut public = route.clone();

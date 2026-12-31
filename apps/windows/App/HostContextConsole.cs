@@ -14,6 +14,15 @@ namespace Agent2SSHNative;
 
 public sealed partial class MainWindow
 {
+    private Action? refreshSyncedContext;
+
+    private void ContextSyncCompleted(DaemonClient source, DesktopWebDavStatus result)
+    {
+        if (closed || client != source || result.SyncEffect == "unchanged") return;
+        QueueHostContextSummaries(refresh: true);
+        refreshSyncedContext?.Invoke();
+    }
+
     private Task OpenHostContext(HostEntry host, HostContextTab tab = HostContextTab.Memory) =>
         RunManagement(async (source, ct) =>
         {
@@ -31,6 +40,7 @@ public sealed partial class MainWindow
         using var close = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = close.Token;
         bool active = true, running = false, dirty = false, filling = false, fillingProfile = false;
+        bool refreshQueued = false;
         string? binding = null, draftBinding = null, searchCursor = null, historyCursor = null;
         string? submittedQuery = null;
         string[] submittedTags = [];
@@ -56,6 +66,7 @@ public sealed partial class MainWindow
         var sudo = Privilege("sudo");
         var su = Privilege("su");
         var query = new TextBox { Header = L("查询标题和正文", "Search titles and text") };
+        AutomationProperties.SetAutomationId(query, "HostMemoryQuery");
         var tagQuery = new TextBox { Header = L("筛选标签（逗号分隔）", "Filter tags (comma-separated)") };
         var includeArchived = new CheckBox { Content = L("包含归档", "Include archived") };
         var title = new TextBox { Header = L("标题", "Title") };
@@ -137,6 +148,11 @@ public sealed partial class MainWindow
             row.Children.Add(right);
             return row;
         }
+
+        var keep = new Button { Content = L("继续编辑", "Keep editing") };
+        var discard = UiTheme.StyleButton(new Button { Content = L("放弃并关闭", "Discard and close") }, "DangerButtonStyle");
+        var confirmClose = Pair(keep, discard);
+        confirmClose.Visibility = Visibility.Collapsed;
 
         Button Action(string label, Func<Task> action, bool local = false, string? confirm = null)
         {
@@ -227,6 +243,7 @@ public sealed partial class MainWindow
                 if (IsCurrent())
                 {
                     foreach (var input in new[] { title, category, tags, body }) input.IsEnabled = !MemoryReceiptPending();
+                    if (refreshQueued && !pending.HasValue) DispatcherQueue.TryEnqueue(RefreshAfterSync);
                 }
             }
         }
@@ -287,25 +304,47 @@ public sealed partial class MainWindow
                 status.Text = new HostContextError(profileDraft.CanEdit ? "revision_conflict" : "binding_conflict", null).Text;
         }
 
+        void ResetSearchPage()
+        {
+            searchCursor = null;
+            moreSearch.IsEnabled = false;
+            moreSearch.Visibility = Visibility.Collapsed;
+        }
+
+        void ResetHistoryPage()
+        {
+            historyCursor = null;
+            moreHistory.IsEnabled = restore.IsEnabled = false;
+            moreHistory.Visibility = restore.Visibility = Visibility.Collapsed;
+            versions.Clear();
+        }
+
         async Task Search(bool next)
         {
+            if (next && (submittedQuery != query.Text || submittedArchived != (includeArchived.IsChecked == true) ||
+                !submittedTags.SequenceEqual(TagValues(tagQuery.Text)))) next = false;
             if (!next)
             {
                 submittedQuery = query.Text;
                 submittedTags = TagValues(tagQuery.Text);
                 submittedArchived = includeArchived.IsChecked == true;
-                searchCursor = null;
+                ResetSearchPage();
             }
             if (next && searchCursor == null) return;
-            var page = await source.HostMemoryQuery(host.Name, Bound(), submittedQuery ?? "", submittedTags,
-                submittedArchived, searchCursor, token);
+            string expected = Bound();
+            bool restarted = false;
+            var page = await HostContextPages.Read(searchCursor,
+                cursor => source.HostMemoryQuery(host.Name, expected, submittedQuery ?? "", submittedTags,
+                    submittedArchived, cursor, token),
+                () => { RequireCurrent(); ResetSearchPage(); restarted = true; });
             RequireCurrent();
-            if (!next) rows.Clear();
+            if (!next || restarted) rows.Clear();
             foreach (var entry in page.Entries) rows.Add(entry);
             searchCursor = page.NextCursor;
             moreSearch.IsEnabled = searchCursor != null;
             moreSearch.Visibility = searchCursor == null ? Visibility.Collapsed : Visibility.Visible;
             if (rows.Count == 0 && editor.Visibility != Visibility.Visible) status.Text = L("没有匹配的记忆。", "No matching memories.");
+            else if (restarted) status.Text = L("记忆列表已变化，已从第一页重新加载。", "Memory list changed. Reloaded the first page.");
         }
 
         void Populate(HostMemoryEntry? entry)
@@ -484,11 +523,15 @@ public sealed partial class MainWindow
         {
             if (current == null || (next && historyCursor == null)) return;
             CheckDraftBinding();
-            var page = await source.HostMemoryVersions(host.Name, Bound(), current.EntryId,
-                next ? historyCursor : null, token);
+            string expected = Bound(), id = current.EntryId;
+            bool restarted = false;
+            var page = await HostContextPages.Read(next ? historyCursor : null,
+                cursor => source.HostMemoryVersions(host.Name, expected, id, cursor, token),
+                () => { RequireCurrent(); ResetHistoryPage(); restarted = true; });
             RequireCurrent();
             if (page.EntryId != current.EntryId) throw new System.IO.InvalidDataException();
             if (!next) versions.Clear();
+            if (restarted) status.Text = L("历史版本已变化，已从第一页重新加载。", "History changed. Reloaded the first page.");
             foreach (var row in page.Revisions) versions.Add(new HostContextVersion(row, row.Revision == current.Revision));
             historyCursor = page.NextCursor;
             moreHistory.IsEnabled = historyCursor != null;
@@ -577,6 +620,7 @@ public sealed partial class MainWindow
         su.SelectionChanged += (_, _) => ProfileSelectionChanged();
         RenderProfileDraft();
         moreSearch = Action(L("加载更多结果", "Load more results"), () => Search(next: true));
+        AutomationProperties.SetAutomationId(moreSearch, "HostMemoryMore");
         moreSearch.IsEnabled = false;
         var add = Action(L("新增记忆", "New memory"), () => { EnsureClean(); Populate(null); return Task.CompletedTask; });
         UiTheme.StyleButton(add, "PrimaryButtonStyle");
@@ -625,6 +669,8 @@ public sealed partial class MainWindow
         AutomationProperties.SetAutomationId(pin, "HostMemoryPin");
         history = Action(L("查看修订记录", "View revisions"), () => Versions(next: false));
         moreHistory = Action(L("加载更早修订", "Load earlier revisions"), () => Versions(next: true));
+        AutomationProperties.SetAutomationId(history, "HostMemoryHistory");
+        AutomationProperties.SetAutomationId(moreHistory, "HostMemoryEarlier");
         var compareCurrent = Action(L("对照当前版本", "Compare with current revision"), () => Compare(null));
         useCompared = Action(L("基于对照版本继续编辑", "Continue from the compared revision"), () =>
         {
@@ -685,12 +731,8 @@ public sealed partial class MainWindow
         var tools = new Grid { Children = { tabs, refresh } };
         refresh.HorizontalAlignment = HorizontalAlignment.Right;
         layout.Children.Add(tools);
-        var keep = new Button { Content = L("继续编辑", "Keep editing") };
-        var discard = UiTheme.StyleButton(new Button { Content = L("放弃并关闭", "Discard and close") }, "DangerButtonStyle");
         AutomationProperties.SetAutomationId(keep, "HostContextKeepEditing");
         AutomationProperties.SetAutomationId(discard, "HostContextDiscardAndClose");
-        var confirmClose = Pair(keep, discard);
-        confirmClose.Visibility = Visibility.Collapsed;
         var feedback = Form(status, confirmClose);
         Grid.SetRow(feedback, 1);
         layout.Children.Add(feedback);
@@ -718,7 +760,36 @@ public sealed partial class MainWindow
         }
         profileTab.Checked += async (_, _) => await SwitchTo(false);
         memoryTab.Checked += async (_, _) => await SwitchTo(true);
-        dialog.Opened += async (_, _) => await Run(() => Refresh(queryMemory: true));
+        void RefreshAfterSync()
+        {
+            if (!IsCurrent()) return;
+            refreshQueued = true;
+            if (running || pending.HasValue || confirmClose.Visibility == Visibility.Visible) return;
+            refreshQueued = false;
+            _ = Run(async () =>
+            {
+                bool hadHistory = versions.Count > 0;
+                ResetSearchPage();
+                ResetHistoryPage();
+                await Refresh(queryMemory: true);
+                if (!viewingMemory || editor.Visibility != Visibility.Visible) return;
+                if (dirty || current == null || draftBinding != binding)
+                {
+                    status.Text = L("同步后已刷新列表。草稿已保留，请核对当前版本。",
+                        "List refreshed after sync. Your draft is preserved. Check the current version.");
+                    return;
+                }
+                var updated = await source.HostMemoryRead(host.Name, Bound(), current.EntryId, null, token);
+                RequireCurrent();
+                Populate(updated);
+                if (hadHistory) await Versions(next: false);
+            });
+        }
+        dialog.Opened += async (_, _) =>
+        {
+            refreshSyncedContext = RefreshAfterSync;
+            await Run(() => Refresh(queryMemory: true));
+        };
         bool abandonChanges = false;
         void ResumeEditing()
         {
@@ -727,6 +798,7 @@ public sealed partial class MainWindow
             profileTab.IsEnabled = memoryTab.IsEnabled = refresh.IsEnabled = true;
             confirmClose.Visibility = Visibility.Collapsed;
             status.Text = pending is { } write ? L($"写入结果待确认 · {write.Id}", $"Write unconfirmed · {write.Id}") : "";
+            if (refreshQueued) RefreshAfterSync();
         }
         keep.Click += (_, _) => ResumeEditing();
         discard.Click += (_, _) => { abandonChanges = true; dialog.Hide(); };
@@ -747,7 +819,8 @@ public sealed partial class MainWindow
             keep.Focus(FocusState.Programmatic);
         };
         dialog.Closed += (_, _) => { active = false; close.Cancel(); };
-        await dialog.ShowThemedAsync();
+        try { await dialog.ShowThemedAsync(); }
+        finally { if (refreshSyncedContext == RefreshAfterSync) refreshSyncedContext = null; }
     }
 
     private static ComboBox Privilege(string label)

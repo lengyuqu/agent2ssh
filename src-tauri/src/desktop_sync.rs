@@ -18,6 +18,15 @@ pub struct Snapshot {
     files: Vec<SnapshotFile>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupComparison {
+    local_only: Vec<String>,
+    remote_only: Vec<String>,
+    changed: Vec<String>,
+    profiles: usize,
+    memories: usize,
+}
+
 #[derive(Deserialize, Serialize)]
 struct SnapshotFile {
     path: String,
@@ -111,6 +120,33 @@ impl Snapshot {
             });
         }
         crate::webdav_sync::portable_config_digest(&files)
+    }
+
+    pub(crate) fn compare_with(&self, remote: &Snapshot) -> Result<BackupComparison> {
+        let (profiles, memories) =
+            portable::difference_counts(self.context()?.as_ref(), remote.context()?.as_ref());
+        let mut diff = BackupComparison {
+            local_only: vec![],
+            remote_only: vec![],
+            changed: vec![],
+            profiles,
+            memories,
+        };
+        for file in &self.files {
+            match remote.files.iter().find(|other| other.path == file.path) {
+                None => diff.local_only.push(file.path.clone()),
+                Some(other) if file.content != other.content => {
+                    diff.changed.push(file.path.clone())
+                }
+                _ => {}
+            }
+        }
+        for file in &remote.files {
+            if !self.files.iter().any(|other| other.path == file.path) {
+                diff.remote_only.push(file.path.clone());
+            }
+        }
+        Ok(diff)
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -251,6 +287,18 @@ mod tests {
     use super::*;
     fn snapshot(files: &[(&str, &str)]) -> Snapshot {
         serde_json::from_value(serde_json::json!({"version":1,"exportedAt":"2026-10-23T00:00:00Z","files":files.iter().map(|(path, content)|serde_json::json!({"path":path,"content":content,"bytes":content.len()})).collect::<Vec<_>>()})).unwrap()
+    }
+
+    #[test]
+    fn comparison_reports_direction_without_returning_contents() {
+        let local = snapshot(&[("policy.toml", "local-marker"), ("anomaly.toml", "a")]);
+        let remote = snapshot(&[("policy.toml", "peer-marker"), ("playbooks.toml", "b")]);
+        let diff = local.compare_with(&remote).unwrap();
+        assert_eq!(diff.local_only, ["anomaly.toml"]);
+        assert_eq!(diff.remote_only, ["playbooks.toml"]);
+        assert_eq!(diff.changed, ["policy.toml"]);
+        assert!(!serde_json::to_string(&diff).unwrap().contains("marker"));
+        assert!(local.compare_with(&local).unwrap().changed.is_empty());
     }
 
     #[test]

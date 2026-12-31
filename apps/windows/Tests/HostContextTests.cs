@@ -13,6 +13,7 @@ internal static class HostContextTests
 
     internal static async Task Verify()
     {
+        await VerifyCursorRecovery();
         VerifyProfileDraft();
         VerifyLocalization();
         Console.WriteLine("PASS HM-11 profile draft refresh, per-field rebase, binding and bilingual copy");
@@ -145,6 +146,42 @@ internal static class HostContextTests
             catch (HostContextApiException ex) when (ex.Error.Code == code) { return; }
             throw new InvalidOperationException($"Expected profile draft rejection {code}");
         }
+    }
+
+    private static async Task VerifyCursorRecovery()
+    {
+        foreach (var route in new[] { "search", "history" })
+        {
+            var calls = new List<string?>();
+            int resets = 0;
+            Task<string> Read(string? cursor)
+            {
+                calls.Add(cursor);
+                return cursor == null ? Task.FromResult("first") :
+                    Task.FromException<string>(new HostContextApiException(new("invalid_request", null)));
+            }
+            var page = await HostContextPages.Read("expired", Read, () => resets++);
+            Check(page == "first" && resets == 1 && calls.SequenceEqual(["expired", null]), route + " restarts once");
+        }
+        foreach (var (cursor, code, expected) in new[] { ("old", "invalid_request", 2), ("old", "binding_conflict", 1),
+            ((string?)null, "invalid_request", 1), ("old", "data_unavailable", 1) })
+        {
+            int count = 0;
+            try
+            {
+                await HostContextPages.Read<string>(cursor, _ =>
+                {
+                    count++;
+                    throw new HostContextApiException(new(code, null));
+                }, () => { });
+                throw new InvalidOperationException("expected read refusal");
+            }
+            catch (HostContextApiException ex) when (ex.Error.Code == code)
+            {
+                Check(count == expected, "no retry loop or unrelated error retry");
+            }
+        }
+        Console.WriteLine("PASS cursor recovery and single retry bound");
     }
 
     private static void VerifyLocalization()

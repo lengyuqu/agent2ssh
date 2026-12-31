@@ -185,7 +185,7 @@ public sealed partial class MainWindow
             "notifications" => "配置 Webhook 通知和推送事件",
             "terminal" => "高亮规则供支持的客户端使用，Windows 终端保留原始 ANSI 显示",
             "netcatty" => "从其他工具迁移主机和配置",
-            "configSync" => settingsCategory == "webdav" ? "加密备份、下载校验与恢复" : "团队配置、快照与 SSH 配置同步",
+            "configSync" => settingsCategory == "webdav" ? "同步连接档案与记忆，比较和恢复加密备份" : "团队配置、快照与 SSH 配置同步",
             _ => ""
         });
         view.DispatcherQueue.TryEnqueue(HookSettingsComposition);

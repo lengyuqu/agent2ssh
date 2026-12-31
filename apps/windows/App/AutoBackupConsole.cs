@@ -39,7 +39,7 @@ public sealed partial class MainWindow
         autoBackupPanel = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 4) };
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         autoBackupToggle = new Button { IsEnabled = false };
-        autoBackupReview = new Button { Content = "只读回查上传状态", Visibility = Visibility.Collapsed };
+        autoBackupReview = new Button { Content = "只读回查同步状态", Visibility = Visibility.Collapsed };
         autoBackupAcknowledge = new Button { Content = "核对后保持关闭…", Visibility = Visibility.Collapsed };
         autoBackupStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
         AutomationProperties.SetAutomationId(autoBackupPanel, "WebDavAutoBackupPanel");
@@ -54,8 +54,10 @@ public sealed partial class MainWindow
         controls.Children.Add(autoBackupToggle);
         controls.Children.Add(autoBackupReview);
         controls.Children.Add(autoBackupAcknowledge);
-        autoBackupPanel.Children.Add(controls);
-        autoBackupPanel.Children.Add(autoBackupStatus);
+        autoBackupPanel.Children.Add(UiTheme.SettingsSectionTitle("自动备份与同步"));
+        var autoBody = Form(controls, autoBackupStatus);
+        autoBody.Padding = new Thickness(16, 12, 16, 12);
+        autoBackupPanel.Children.Add(UiTheme.SettingsGroup(autoBody));
         var host = WebDavControls.Parent as Panel ?? SettingsWebDavPane;
         int at = host.Children.IndexOf(WebDavControls);
         host.Children.Insert(at >= 0 ? at : host.Children.Count, autoBackupPanel);
@@ -188,7 +190,7 @@ public sealed partial class MainWindow
     private async void AutoBackupTick(DispatcherQueueTimer sender, object args)
     {
         if (closed || exiting || closeDialog) return;
-        if (!WebDavOperationBusy && AutoBackupCanRead && !editDialogOpen && gateDialog == null &&
+        if (!WebDavOperationBusy && AutoBackupCanRead && (!editDialogOpen || refreshSyncedContext != null) && gateDialog == null &&
             !WebDavFormEdited() && !webDavNeedsRefresh && autoSchedule.Take() is { } reason)
         {
             await RunAutoBackup(reason);
@@ -263,7 +265,7 @@ public sealed partial class MainWindow
             Exception? refusal = null;
             try
             {
-                autoBackupNotice = $"正在上传自动加密备份（{reason}）…";
+                autoBackupNotice = $"正在检查云端并同步（{reason}）…";
                 PaintAutoBackup();
                 status = await source.PushWebDav(view.Target, ct, binding.Instance, sending: () =>
                 {
@@ -272,27 +274,30 @@ public sealed partial class MainWindow
                 }, syncContext: binding.Health.Capabilities?.Contains("webdav.host_context.v1") == true);
             }
             catch (Exception error) { refusal = error; }
-            bool uploaded = status != null && WebDavModel.UploadConfirmed(view.Target, status);
             bool targetChanged = refusal is HttpRequestException { StatusCode: HttpStatusCode.PreconditionFailed };
-            bool synchronized = status is { LastAction: "sync", LastSuccess: true }
-                && status.LastRemotePath == view.Target.RemotePath;
-            bool definitive = synchronized || uploaded || Volatile.Read(ref sent) == 0 || AutoBackupWrite.Refused(refusal);
+            bool synchronized = status != null && WebDavModel.SyncConfirmed(view.Target, status);
+            bool definitive = synchronized || Volatile.Read(ref sent) == 0 || AutoBackupWrite.Refused(refusal);
             var outcome = write.Resolve(definitive, targetChanged);
             if (autoBackupProfile == profile)
             {
                 AdoptAutoBackupPreference(outcome);
-                autoBackupNotice = synchronized ? $"连接档案与共享记忆已同步 · {DateTime.Now:g}" : uploaded ? $"已自动上传加密备份 · {DateTime.Now:g} · {status!.LastUploadedBytes} 字节。"
-                    : refusal is DaemonApiException { Code: "webdav_sync_conflict" }
-                        ? "WebDAV 同步冲突。请先下载并核对远端备份。"
+                autoBackupNotice = synchronized ? $"{WebDavModel.Effect(status!)} · {DateTime.Now:g}"
                     : targetChanged || !definitive ? null
+                    : refusal is DaemonApiException error ? WebDavModel.DescribeActionError(error, "自动同步")
                     : "自动备份未上传。请检查本机 daemon、WebDAV 配置与访问权限。";
                 if (AutoBackupCurrent(source, ct))
                 {
                     if (targetChanged) webDavNeedsRefresh = true;
-                    if (uploaded || synchronized)
+                    if (refusal is DaemonApiException { Code: "webdav_sync_conflict" })
+                    {
+                        webDavConflictTarget = view.Target;
+                        await RefreshWebDavAfterAction(source);
+                    }
+                    if (synchronized)
                     {
                         webDavView = view with { Status = status! };
-                        QueueHostContextSummaries(refresh: true);
+                        webDavConflictTarget = null;
+                        ContextSyncCompleted(source, status!);
                     }
                 }
             }
@@ -369,7 +374,7 @@ public sealed partial class MainWindow
                 $"远端路径：{target.RemotePath}\n备份地址：{destination}";
             string extra = previous.Pause == AutoBackupPause.OutcomeUnknown
                 ? "\n请先在原目标核对上次可能已写入的备份。确认后，后续配置变更或周期会安排新的上传。" : "";
-            string body = $"{targetText}\n\n本机便携配置变更后及每十分钟安排加密上传。上传会覆盖该路径的同名备份。{extra}";
+            string body = $"{targetText}\n\n本机便携配置变更后及每十分钟检查一次。上传会更新该路径的同名加密备份。{extra}";
             if (original.Health.Capabilities?.Contains("webdav.host_context.v1") == true)
                 body += "\n自动合并同一连接的档案和共享记忆（含历史）。普通配置需手动恢复。";
             bool enabled = false;
@@ -431,9 +436,7 @@ public sealed partial class MainWindow
             var status = view.Status;
             string readback = AutoBackupProfile.Fingerprint(view.Target) != preference.PendingTarget
                 ? "原目标与当前保存目标不同。请在原目标核对。"
-                : status.LastSyncAt != preference.PreviousStatusAt && WebDavModel.UploadConfirmed(view.Target, status)
-                    ? "该路径有较新的成功记录，当前请求仍缺少可关联的回执。"
-                    : "该路径没有较新的上传成功记录。请在原目标核对。";
+                : WebDavModel.Readback(view.Target, preference.PreviousStatusAt, status);
             autoBackupNotice = "只读回查完成。" + readback + " 核对后可选择保持关闭或重新启用自动备份。";
             autoBackupReviewed = preference;
             if (!WebDavFormEdited())

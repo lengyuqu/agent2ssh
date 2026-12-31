@@ -236,7 +236,7 @@ public sealed partial class MainWindow
 
         if (WebDavQuickSyncUnknown)
             Add(ExitSubject.InflightOrUnknownOperation, "webdav-quick-sync", "WebDAV 立即同步", 1,
-                ExitImpact.ResultUnknown, "本次上传结果待确认，请先核对原 WebDAV 目标的备份状态。");
+                ExitImpact.ResultUnknown, "本次同步结果待确认，请先核对原 WebDAV 目标的备份状态。");
 
         if (RegisteredSettingsUnknown)
             Add(ExitSubject.InflightOrUnknownOperation, "registered-settings-write", "登记服务设置", 1,

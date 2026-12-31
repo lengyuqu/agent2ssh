@@ -48,16 +48,54 @@ internal static class WebDavModel
         status.LastSuccess == true && status.LastAction == "upload" &&
         status.LastRemotePath == target.RemotePath && status.LastUploadedBytes is > 0;
 
+    internal static bool SyncConfirmed(WebDavTarget target, DesktopWebDavStatus status) =>
+        UploadConfirmed(target, status) || status is { LastSuccess: true, LastAction: "sync" } &&
+        status.LastRemotePath == target.RemotePath;
+
+    internal const string ConflictNotice = "同步冲突，已保留两端数据。请先下载并查看差异，再决定保留本机还是恢复云端备份。";
+
+    internal static string Effect(DesktopWebDavStatus status) => status.SyncEffect switch
+    {
+        "unchanged" => "两端一致，无需上传",
+        "received" => "云端 → 本机 · 已接收连接档案和记忆变更",
+        "merged" => "双向合并 · 已更新本机并上传备份",
+        "uploaded" => "本机 → 云端 · 已上传加密备份",
+        _ => status.LastAction switch
+        {
+            "upload" => "本机 → 云端 · 上传备份",
+            "sync" => "已同步连接档案与共享记忆",
+            "download" => "云端 → 本机 · 下载并校验",
+            "restore" => "云端 → 本机 · 恢复备份",
+            "test" => "测试连接",
+            _ => "尚无操作记录"
+        }
+    };
+
+    internal static string State(string? state) => state switch
+    {
+        "in_sync" => "本机与上次同步的备份一致",
+        "local_ahead" => "本机有待同步的更改",
+        "diverged" => "两端存在冲突",
+        "remote_ahead" => "云端有更新",
+        _ => "尚未确认同步状态"
+    };
+
+    internal static string Readback(WebDavTarget target, string? previous, DesktopWebDavStatus status)
+    {
+        if (status.LastSyncAt != null && status.LastSyncAt != previous && status.LastRemotePath == target.RemotePath)
+        {
+            if (SyncConfirmed(target, status))
+                return $"只读核对发现较新的成功记录（{Effect(status)}），当前请求仍缺少可关联的回执。";
+            if (status.LastAction is "sync" or "upload" && status.LastSuccess == false)
+                return status.SyncState == "diverged" ? ConflictNotice : "该路径有较新的失败记录，请核对原目标。";
+        }
+        return "只读核对未发现该路径的新同步结果，请在原目标核对备份。";
+    }
+
     internal static string DescribeUploadReadback(DesktopWebDavConfigView before, DesktopWebDavConfigView after)
     {
         if (!SameUploadConfig(before, after)) return "只读核对发现已保存的配置发生变化，请在原目标核对备份。";
-        var status = after.Status;
-        if (status.LastSyncAt != before.Status.LastSyncAt && UploadConfirmed(before.Target, status))
-            return "只读核对读到该路径有较新的上传成功记录，当前请求仍缺少可关联的回执。";
-        if (status.LastSyncAt != before.Status.LastSyncAt && status.LastAction == "upload" &&
-            status.LastSuccess == false && status.LastRemotePath == before.RemotePath)
-            return "只读核对读到该路径有较新的上传失败记录，请在原目标核对备份。";
-        return "只读核对未发现该路径的新上传结果，请在原目标核对备份。";
+        return Readback(before.Target, before.Status.LastSyncAt, after.Status);
     }
 
     internal static JsonObject BuildUpdate(bool enabled, string url, string username, string remotePath,
@@ -89,27 +127,34 @@ internal static class WebDavModel
         return configured ? "已设置（留空保留，不回显）" : "未设置";
     }
 
-    internal static string DescribeStatus(DesktopWebDavStatus? status)
+    internal static string LastOperation(DesktopWebDavStatus status)
     {
-        if (status == null) return "尚未读取 WebDAV 桌面备份状态";
+        if (status.LastSuccess == null) return "尚无同步记录";
         string result = status.LastSuccess switch
         {
             true => "成功",
             false => "失败",
             null => "尚无记录"
         };
-        string action = string.IsNullOrWhiteSpace(status.LastAction) ? "无" : status.LastAction;
+        string time = DateTimeOffset.TryParse(status.LastSyncAt, CultureInfo.InvariantCulture, DateTimeStyles.None,
+            out var stamp) ? stamp.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") : "—";
+        return $"{Effect(status)} · {result} · {time}";
+    }
+
+    internal static string DescribeStatus(DesktopWebDavStatus? status)
+    {
+        if (status == null) return "尚未读取 WebDAV 桌面备份状态";
         var parts = new List<string>
         {
-            $"上次动作：{action} · {result}",
-            string.IsNullOrWhiteSpace(status.LastSyncAt) ? "时间：—" : $"时间：{status.LastSyncAt}",
-            $"同步状态：{(string.IsNullOrWhiteSpace(status.SyncState) ? "未知" : status.SyncState)}"
+            State(status.SyncState),
+            $"最近操作：{LastOperation(status)}"
         };
         if (status.LastUploadedBytes is { } bytes) parts.Add($"上次上传 {bytes} 字节");
         if (!string.IsNullOrWhiteSpace(status.LastRemotePath)) parts.Add($"远端 {status.LastRemotePath}");
-        string summary = string.IsNullOrWhiteSpace(status.SyncSummary) ? "" : "\n" + status.SyncSummary;
-        string message = string.IsNullOrWhiteSpace(status.LastMessage) ? "" : "\n上次结果说明：" + status.LastMessage;
-        return string.Join(" · ", parts) + summary + message;
+        if (status.SyncState == "diverged") parts.Add(ConflictNotice);
+        else if (status.LastSuccess == false && !string.IsNullOrWhiteSpace(status.LastMessage))
+            parts.Add("失败详情：" + status.LastMessage);
+        return string.Join("\n", parts);
     }
 
     internal static string DescribeConfig(DesktopWebDavConfigView view) =>
@@ -119,6 +164,19 @@ internal static class WebDavModel
     internal static string DescribePull(DesktopWebDavPullResult pull) =>
         $"已下载并校验备份 {pull.Id}：{pull.FileCount} 个配置文件，{pull.Bytes} 字节，来自 {pull.RemotePath}；" +
         $"本地保存于 {pull.Path}。本机配置未被修改。daemon 不提供下载列表接口，仅保留本次会话最近一次下载。";
+
+    internal static string DescribeComparison(WebDavComparison? diff)
+    {
+        if (diff is not { LocalOnly: not null, RemoteOnly: not null, Changed: not null })
+            return "本次下载未提供差异摘要，请先核对备份。";
+        var lines = new List<string>();
+        if (diff.LocalOnly.Length > 0) lines.Add("仅本机有（恢复时移除）：" + string.Join("、", diff.LocalOnly));
+        if (diff.RemoteOnly.Length > 0) lines.Add("仅备份有：" + string.Join("、", diff.RemoteOnly));
+        if (diff.Changed.Length > 0) lines.Add("内容不同：" + string.Join("、", diff.Changed));
+        if (lines.Count == 0) return "下载时两端的便携配置内容一致。";
+        lines.Add($"下载时的差异：连接档案 {diff.Profiles} 个 · 记忆条目 {diff.Memories} 条（含历史和归档）");
+        return string.Join("\n", lines);
+    }
 
     internal static string DescribeRestore(DesktopWebDavRestoreResult result)
     {
@@ -149,8 +207,17 @@ internal static class WebDavModel
 
     internal static string DescribeActionError(Exception error, string action)
     {
+        if (error is DaemonApiException { Code: "webdav_sync_conflict" }) return ConflictNotice;
+        if (error is DaemonApiException { Code: "credential_store_locked" })
+            return $"{action}未执行：凭据库已锁定（409）。请先解锁后重新确认。";
+        if (error is DaemonApiException { Code: "webdav_check_failed" })
+            return "云端预检失败，未上传。请检查网络、地址和访问权限。";
+        if (error is DaemonApiException { Code: "remote_instance_changed" })
+            return "服务实例已切换。请重新连接并核对同步目标。";
+        if (error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.PreconditionFailed })
+            return "WebDAV 目标已变更（412），请刷新配置后重新确认。";
         if (error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.Conflict })
-            return $"{action}未执行：凭据库已锁定（409）。请先在「管理 → 凭据」解锁后重试；本次未保存任何内容。";
+            return $"{action}被拒绝（409）。请刷新并核对服务状态。";
         if (error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.BadGateway })
             return $"{action}失败（远端不可达、认证失败或超时）· {error.Message}";
         if (error is System.Net.Http.HttpRequestException { StatusCode: System.Net.HttpStatusCode.BadRequest })

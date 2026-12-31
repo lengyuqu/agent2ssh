@@ -51,6 +51,11 @@ public sealed partial class MainWindow
                 ReportWebDavQuickSync("本机 daemon 无法绑定 WebDAV 上传目标。请升级 daemon 后再试。", openSettings: true);
                 return;
             }
+            if (Array.IndexOf(health.Capabilities!, "webdav.host_context.v1") < 0)
+            {
+                ReportWebDavQuickSync("当前服务不支持合并同步。请升级服务，或在设置中单独选择覆盖上传。", openSettings: true);
+                return;
+            }
 
             var view = await source.WebDavConfig(instance, lifecycle);
             if (!Current()) return;
@@ -73,7 +78,7 @@ public sealed partial class MainWindow
                 ReportWebDavQuickSync("请先完成当前操作，再打开 WebDAV 立即同步。");
                 return;
             }
-            await ConfirmWebDavQuickUpload(source, health, instance, view, Current, lifecycle);
+            await ConfirmWebDavSync(source, health, instance, view, Current, lifecycle);
         }
         catch (Exception error)
         {
@@ -83,28 +88,27 @@ public sealed partial class MainWindow
         finally
         {
             WebDavQuickSyncBusy = false;
-            if (!closed) PaintWebDav();
+            if (client == source) ShowWebDavResult();
         }
     }
 
-    private async Task ConfirmWebDavQuickUpload(DaemonClient source, MonitorHealth health, Guid instance,
+    private async Task ConfirmWebDavSync(DaemonClient source, MonitorHealth health, Guid instance,
         DesktopWebDavConfigView view, Func<bool> current, CancellationToken lifecycle)
     {
         var target = view.Target;
         if (!WebDavModel.TryUploadDestination(target, out var destination)) return;
         string targetText = $"服务器：{target.Url}\n账号：{(target.Username.Length == 0 ? "（未设置）" : target.Username)}\n" +
             $"远端路径：{target.RemotePath}\n备份地址：{destination}";
-        string body = $"将本机便携配置打包为加密备份并上传。\n{targetText}\n\n" +
-            "上传会覆盖远端同名备份。本机配置保持原样。";
-        if (WebDavQuickSyncUnknown) body += "\n上次上传结果仍未确认，请先在原目标核对备份。";
+        string body = $"{targetText}\n\n先核对云端备份，再合并同一连接的档案和共享记忆（含历史）。" +
+            "本机有更新时会上传加密备份。普通配置不会自动恢复到本机。发生冲突时请先下载并查看差异。";
 
         DesktopWebDavConfigView beforeSend = view;
         DesktopWebDavStatus? uploaded = null;
         string? refusal = null;
         bool stale = false;
         int sent = 0;
-        const string staleNotice = "WebDAV 目标或配置状态已变更，本次未上传。请刷新配置，核对目标后重新确认。";
-        await ConfirmManagement("上传加密备份到 WebDAV？", "上传备份", body, async () =>
+        const string staleNotice = "WebDAV 目标或配置状态已变更，本次未同步。请刷新配置，核对目标后重新确认。";
+        await ConfirmManagement("立即同步 WebDAV？", "确认同步", body, async () =>
         {
             var ct = DaemonClient.DialogCancellation.Value;
             AutoBackupWrite? write = null;
@@ -120,7 +124,8 @@ public sealed partial class MainWindow
                     refusal = WebDavModel.DraftNotice;
                     return;
                 }
-                if (!SupportsWebDavQuickSync(now) || !WebDavModel.SameUploadConfig(view, fresh) ||
+                if (!SupportsWebDavQuickSync(now) || Array.IndexOf(now.Capabilities!, "webdav.host_context.v1") < 0 ||
+                    !WebDavModel.SameUploadConfig(view, fresh) ||
                     WebDavModel.UploadBlock(fresh) != null)
                 {
                     stale = true;
@@ -134,8 +139,8 @@ public sealed partial class MainWindow
                 {
                     ct.ThrowIfCancellationRequested();
                     Interlocked.Exchange(ref sent, 1);
-                });
-                if (WebDavModel.UploadConfirmed(target, result))
+                }, syncContext: true);
+                if (WebDavModel.SyncConfirmed(target, result))
                 {
                     uploaded = result;
                     definitive = true;
@@ -161,9 +166,9 @@ public sealed partial class MainWindow
             catch (HttpRequestException ex) when (AutoBackupWrite.Refused(ex) && ex.StatusCode.HasValue)
             {
                 definitive = true;
-                refusal = ex.StatusCode == HttpStatusCode.Conflict
-                    ? "凭据库已锁定，本次未上传。请解锁后重新确认。"
-                    : $"daemon 拒绝上传（HTTP {(int)ex.StatusCode.GetValueOrDefault()}）。请检查配置和访问权限。";
+                refusal = WebDavModel.DescribeActionError(ex, "同步");
+                if (ex is DaemonApiException { Code: "webdav_sync_conflict" } && current())
+                    webDavConflictTarget = target;
             }
             catch (Exception) { }
             finally
@@ -175,19 +180,26 @@ public sealed partial class MainWindow
 
         if (refusal != null)
         {
-            if (stale && current()) webDavNeedsRefresh = true;
+            if (!current()) return;
+            if (stale) webDavNeedsRefresh = true;
+            else if (webDavConflictTarget == target) await RefreshWebDavAfterAction(source);
+            if (!current()) return;
             ReportWebDavQuickSync(refusal, openSettings: current());
         }
         else if (uploaded != null)
         {
             WebDavQuickSyncUnknown = false;
-            if (current()) webDavView = beforeSend with { Status = uploaded };
-            ReportWebDavQuickSync($"已上传 WebDAV 加密备份（{uploaded.LastUploadedBytes} 字节）至 {destination}。");
+            if (!current()) return;
+            webDavView = beforeSend with { Status = uploaded };
+            webDavConflictTarget = null;
+            autoBackupNotice = null;
+            ContextSyncCompleted(source, uploaded);
+            ReportWebDavQuickSync($"{WebDavModel.Effect(uploaded)} · {destination}");
         }
         else if (Volatile.Read(ref sent) != 0)
         {
             WebDavQuickSyncUnknown = true;
-            const string unknown = "WebDAV 上传结果未知。请求可能已生效，未自动重发。";
+            const string unknown = "WebDAV 同步结果未知。请求可能已生效，未自动重发。";
             ReportWebDavQuickSync(unknown);
             var readback = await ReadWebDavUploadResult(source, health, instance, beforeSend, current, lifecycle);
             ReportWebDavQuickSync(unknown + readback);
@@ -195,8 +207,8 @@ public sealed partial class MainWindow
         else
         {
             ReportWebDavQuickSync(current()
-                ? "已取消 WebDAV 上传。"
-                : "本机 daemon 已变更，本次未上传。请重新连接后核对配置。");
+                ? "已取消 WebDAV 同步。"
+                : "本机 daemon 已变更，本次未同步。请重新连接后核对配置。");
         }
     }
 
@@ -238,6 +250,7 @@ public sealed partial class MainWindow
         webDavNotice = notice;
         if (openSettings) OpenSettings("webdav");
         SetStatusMessage(notice);
+        if (!remotePage && !TerminalContentVisible && !settingsOpen) WorkspaceHostNotice.Text = notice;
         ShowText(WebDavNotice, notice);
         PaintWebDav();
     }

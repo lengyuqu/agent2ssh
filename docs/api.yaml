@@ -2138,6 +2138,10 @@ components:
         portable_digest: { type: string, nullable: true }
         sync_state: { type: string }
         sync_summary: { type: string }
+        sync_effect:
+          type: string
+          enum: [unchanged, received, uploaded, merged]
+          description: Result of a successful desktop push. Received applies remote context without PUT. Merged also publishes the combined snapshot.
 
     DesktopWebDavConfigView:
       type: object
@@ -2177,6 +2181,16 @@ components:
       required: [id, path, bytes, file_count, remote_path]
       properties:
         id: { type: string, description: "Download id accepted by POST /webdav/restore." }
+        comparison:
+          type: object
+          description: Difference from local data at download time. Omitted when local comparison is unavailable. No file contents or notes are included.
+          required: [local_only, remote_only, changed, profiles, memories]
+          properties:
+            local_only: { type: array, items: { type: string } }
+            remote_only: { type: array, items: { type: string } }
+            changed: { type: array, items: { type: string } }
+            profiles: { type: integer, minimum: 0 }
+            memories: { type: integer, minimum: 0 }
         path: { type: string, description: "Absolute path of the saved encrypted backup under the config directory's webdav-downloads folder. Live config files are not modified." }
         bytes: { type: integer }
         file_count: { type: integer }

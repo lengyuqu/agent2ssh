@@ -48,6 +48,28 @@ internal static class WebDavQuickSyncTests
         Check(WebDavModel.DescribeUploadReadback(ready, same).Contains("缺少可关联的回执"), "new status cannot identify a lost response");
         Check(WebDavModel.DescribeUploadReadback(ready, same with { RemotePath = "/other.json" }).Contains("配置发生变化"),
             "readback cannot use a replacement target");
+        var sync = latest with { LastAction = "sync", LastUploadedBytes = null, SyncEffect = "received", SyncState = "in_sync" };
+        Check(!WebDavModel.UploadConfirmed(ready.Target, sync) && WebDavModel.SyncConfirmed(ready.Target, sync),
+            "a successful sync can have no PUT");
+        Check(WebDavModel.DescribeUploadReadback(ready, ready with { Status = sync }).Contains("缺少可关联的回执"),
+            "sync readback does not confirm this request");
+        Check(!WebDavModel.SyncConfirmed(ready.Target, sync with { LastRemotePath = "other" }) &&
+            !WebDavModel.SyncConfirmed(ready.Target, sync with { LastSuccess = false }), "sync requires success and exact target");
+        Check(WebDavModel.Effect(sync).Contains("云端 → 本机") &&
+            WebDavModel.Effect(sync with { SyncEffect = "unchanged" }).Contains("无需上传") &&
+            WebDavModel.Effect(latest with { SyncEffect = "merged" }).Contains("双向合并"), "localized sync directions");
+        foreach (string state in new[] { "in_sync", "local_ahead", "diverged", "unknown" })
+            Check(!WebDavModel.DescribeStatus(sync with { SyncState = state }).Contains(state), "translated state " + state);
+        var conflict = new DaemonApiException("conflict", System.Net.HttpStatusCode.Conflict, "webdav_sync_conflict");
+        var locked = new DaemonApiException("locked", System.Net.HttpStatusCode.Conflict, "credential_store_locked");
+        Check(WebDavModel.DescribeActionError(conflict, "恢复").Contains("同步冲突") &&
+            WebDavModel.DescribeActionError(locked, "恢复").Contains("已锁定") &&
+            AutoBackupWrite.Refused(conflict) && AutoBackupWrite.Refused(locked), "409 conflict and vault lock are definitive");
+        Check(!WebDavModel.DescribeActionError(new DaemonApiException("409", System.Net.HttpStatusCode.Conflict), "恢复")
+            .Contains("已锁定"), "an unknown 409 is not a vault lock");
+        var comparison = WebDavModel.DescribeComparison(new(["policy.toml"], ["hosts.json"], ["host-context.v1.json"], 2, 3));
+        Check(comparison.Contains("仅本机有") && comparison.Contains("仅备份有") && comparison.Contains("档案 2") &&
+            comparison.Contains("条目 3"), "download comparison report");
         Console.WriteLine("PASS WebDAV quick sync draft, target, upload response and read-only reconciliation");
     }
 

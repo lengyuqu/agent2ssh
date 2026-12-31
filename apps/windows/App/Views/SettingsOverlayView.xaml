@@ -942,16 +942,47 @@
                         </StackPanel>
                     </StackPanel>
 
-                    <!-- PW19 / PA10: WebDAV Encrypted Backup (3 clean macOS grouped sections) -->
+                    <!-- Synchronization and destructive replacement are separate operations. -->
                     <StackPanel x:Name="SettingsWebDavPane" x:FieldModifier="internal" Spacing="16" Visibility="Collapsed"
                                 AutomationProperties.AutomationId="SettingsWebDavPane">
                         <TextBlock x:Name="WebDavMissingNote" x:FieldModifier="internal" Visibility="Collapsed" FontSize="12"
                                    Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap"
                                    AutomationProperties.AutomationId="WebDavMissingNote"/>
-                        <TextBlock x:Name="WebDavNotice" x:FieldModifier="internal" FontSize="12" LineHeight="18"
-                                   Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                   AutomationProperties.AutomationId="WebDavNotice"
-                                   AutomationProperties.LiveSetting="Polite"/>
+                        <Border x:Name="WebDavSummary" x:FieldModifier="internal" Style="{StaticResource SettingsGroupCardStyle}">
+                            <StackPanel Padding="16,12" Spacing="10">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Spacing="4">
+                                        <TextBlock x:Name="WebDavState" x:FieldModifier="internal" FontSize="15" FontWeight="SemiBold"
+                                                   TextWrapping="Wrap" AutomationProperties.AutomationId="WebDavState"/>
+                                        <TextBlock x:Name="WebDavLast" x:FieldModifier="internal" TextWrapping="Wrap" FontSize="12"
+                                                   Foreground="{StaticResource Text2Brush}" AutomationProperties.AutomationId="WebDavLast"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" x:Name="WebDavSyncNow" x:FieldModifier="internal" Content="立即同步…"
+                                            Click="SyncWebDavClick" Style="{StaticResource SettingsPrimaryButtonStyle}"
+                                            IsEnabled="False" AutomationProperties.AutomationId="WebDavSyncNow"/>
+                                </Grid>
+                                <TextBlock x:Name="WebDavNotice" x:FieldModifier="internal" FontSize="12" LineHeight="18"
+                                           Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="WebDavNotice" AutomationProperties.LiveSetting="Polite"/>
+                                <TextBlock x:Name="WebDavDiff" x:FieldModifier="internal" FontSize="12" TextWrapping="Wrap"
+                                           IsTextSelectionEnabled="True" Visibility="Collapsed" AutomationProperties.AutomationId="WebDavDiff"/>
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button x:Name="WebDavCompare" x:FieldModifier="internal" Content="下载并查看差异"
+                                            Style="{StaticResource SettingsSecondaryButtonStyle}" Click="PullWebDavClick"
+                                            AutomationProperties.AutomationId="WebDavCompare" IsEnabled="False"/>
+                                    <Button x:Name="WebDavKeepLocal" x:FieldModifier="internal" Content="保留本机…"
+                                            Style="{StaticResource SettingsSecondaryButtonStyle}" Click="PushWebDavClick"
+                                            AutomationProperties.AutomationId="WebDavKeepLocal" Visibility="Collapsed"/>
+                                    <Button x:Name="WebDavUseDownload" x:FieldModifier="internal" Content="恢复下载版…"
+                                            Style="{StaticResource SettingsSecondaryButtonStyle}" Click="RestoreWebDavDownloadClick"
+                                            AutomationProperties.AutomationId="WebDavUseDownload" Visibility="Collapsed"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
 
                         <StackPanel x:Name="WebDavControls" x:FieldModifier="internal" Spacing="20">
                             <!-- Section 1: Server -->
@@ -1065,13 +1096,13 @@
                                                         AutomationProperties.AutomationId="WebDavSave"/>
                                             </StackPanel>
                                         </views:SettingsRowControl>
-                                        <views:SettingsRowControl Title="云端备份" Description="下载仅校验；上传将覆盖远端加密备份。" ShowDivider="True">
+                                        <views:SettingsRowControl Title="手动备份" Description="覆盖上传会替换云端副本，不合并两端变更。" ShowDivider="True">
                                             <StackPanel Orientation="Horizontal" Spacing="6">
                                                 <Button x:Name="WebDavPull" x:FieldModifier="internal" Content="下载并校验"
                                                         Style="{StaticResource SettingsSecondaryButtonStyle}"
                                                         Click="PullWebDavClick" IsEnabled="False"
                                                         AutomationProperties.AutomationId="WebDavPull"/>
-                                                <Button x:Name="WebDavPush" x:FieldModifier="internal" Content="上传备份…"
+                                                <Button x:Name="WebDavPush" x:FieldModifier="internal" Content="覆盖上传…"
                                                         Style="{StaticResource SettingsSecondaryButtonStyle}"
                                                         Click="PushWebDavClick" IsEnabled="False"
                                                         AutomationProperties.AutomationId="WebDavPush"/>

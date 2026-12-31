@@ -100,7 +100,7 @@ internal sealed partial class RegisteredManagementWindow
         davState.Text = WebDavModel.DescribeConfig(view) + "\n" + WebDavModel.DescribeStatus(view.Status) +
             (WebDavEdited ? "\n" + WebDavModel.DraftNotice : "");
         davSavedDownload.Text = downloaded is { } backup && backup.Matches(target.Connection, view.Target)
-            ? $"所下载备份 {backup.Result.Id} · 对端暂存路径 {backup.Result.Path}" : "";
+            ? $"所下载备份 {backup.Result.Id} · 对端暂存路径 {backup.Result.Path}\n{WebDavModel.DescribeComparison(backup.Result.Comparison)}" : "";
     }
 
     private async Task ChangeWebDav(RegisteredWebDavAction action)

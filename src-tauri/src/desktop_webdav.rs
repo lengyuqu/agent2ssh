@@ -88,6 +88,17 @@ pub struct WebDavSyncStatus {
     pub portable_digest: Option<String>,
     pub sync_state: String,
     pub sync_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_effect: Option<SyncEffect>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncEffect {
+    Unchanged,
+    Received,
+    Uploaded,
+    Merged,
 }
 
 // Includes automatic uploads: a restore cannot overlap a desktop upload.
@@ -141,6 +152,7 @@ impl WebDavSyncStatus {
             configured: config.configured(),
             enabled: config.enabled,
             last_action: None,
+            sync_effect: None,
             last_success: None,
             last_message: None,
             last_sync_at: None,
@@ -310,6 +322,7 @@ pub(crate) fn webdav_failure_status(
         configured: config.configured(),
         enabled: config.enabled,
         last_action: Some(action.to_string()),
+        sync_effect: None,
         last_success: Some(false),
         last_message: Some(message),
         last_sync_at: Some(chrono::Utc::now().to_rfc3339()),
@@ -496,6 +509,7 @@ pub(crate) async fn test_webdav_sync_inner(
         configured: config.configured(),
         enabled: config.enabled,
         last_action: Some("test".to_string()),
+        sync_effect: None,
         last_success: Some(true),
         last_message: Some("WebDAV connection test succeeded.".to_string()),
         last_sync_at: Some(chrono::Utc::now().to_rfc3339()),
@@ -531,7 +545,7 @@ async fn upload(config: &WebDavSyncConfig, automatic: bool) -> Result<WebDavSync
         {
             RemoteBackup::Unchanged => {
                 context_sync::check_current(&original).map_err(|e| e.to_string())?;
-                return Ok(synchronized(config));
+                return Ok(synchronized(config, SyncEffect::Unchanged));
             }
             RemoteBackup::Missing => {
                 condition = Some((reqwest::header::IF_NONE_MATCH, String::from("*")))
@@ -544,7 +558,12 @@ async fn upload(config: &WebDavSyncConfig, automatic: bool) -> Result<WebDavSync
                     // No PUT, fresh encryption or upload receipt in that case.
                     context_sync::finish(config, &original, &snapshot, etag)
                         .map_err(|e| e.to_string())?;
-                    return Ok(synchronized(config));
+                    let effect = if original == snapshot.digest(true) {
+                        SyncEffect::Unchanged
+                    } else {
+                        SyncEffect::Received
+                    };
+                    return Ok(synchronized(config, effect));
                 }
                 if let Some(tag) = etag.filter(|s| s.starts_with('"') && s.ends_with('"')) {
                     condition = Some((reqwest::header::IF_MATCH, tag));
@@ -631,6 +650,11 @@ async fn upload(config: &WebDavSyncConfig, automatic: bool) -> Result<WebDavSync
         configured: config.configured(),
         enabled: config.enabled,
         last_action: Some("upload".to_string()),
+        sync_effect: Some(if automatic && original != snapshot.digest(true) {
+            SyncEffect::Merged
+        } else {
+            SyncEffect::Uploaded
+        }),
         last_success: Some(true),
         last_message: Some(format!(
             "Uploaded {file_count} configuration files to WebDAV."
@@ -644,8 +668,9 @@ async fn upload(config: &WebDavSyncConfig, automatic: bool) -> Result<WebDavSync
     })
 }
 
-fn synchronized(config: &WebDavSyncConfig) -> WebDavSyncStatus {
+fn synchronized(config: &WebDavSyncConfig, effect: SyncEffect) -> WebDavSyncStatus {
     let mut status = WebDavSyncStatus::from_config(config);
+    status.sync_effect = Some(effect);
     status.last_action = Some("sync".into());
     status.last_sync_at = Some(Utc::now().to_rfc3339());
     status.last_success = Some(true);
@@ -928,6 +953,8 @@ pub struct DesktopWebDavStatus {
     pub portable_digest: Option<String>,
     pub sync_state: String,
     pub sync_summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync_effect: Option<SyncEffect>,
 }
 
 impl From<WebDavSyncStatus> for DesktopWebDavStatus {
@@ -944,6 +971,7 @@ impl From<WebDavSyncStatus> for DesktopWebDavStatus {
             portable_digest: status.portable_digest,
             sync_state: status.sync_state,
             sync_summary: status.sync_summary,
+            sync_effect: status.sync_effect,
         }
     }
 }
@@ -967,6 +995,8 @@ pub struct DesktopWebDavPullResult {
     pub bytes: u64,
     pub file_count: usize,
     pub remote_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<crate::desktop_sync::BackupComparison>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1381,7 +1411,15 @@ pub async fn desktop_pull(
         }
     };
     let file_count = snapshot.file_count();
-    drop(snapshot);
+    // A failed local read must not prevent downloading a known-good recovery copy.
+    let comparison = tokio::task::spawn_blocking(move || {
+        Snapshot::capture()
+            .and_then(|local| local.compare_with(&snapshot))
+            .ok()
+    })
+    .await
+    .ok()
+    .flatten();
     let dir = downloads_dir()?;
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let id = format!(
@@ -1396,6 +1434,7 @@ pub async fn desktop_pull(
         configured: config.configured(),
         enabled: config.enabled,
         last_action: Some("download".to_string()),
+        sync_effect: None,
         last_success: Some(true),
         last_message: Some(format!(
             "Downloaded {file_count} configuration files from WebDAV (backup {id})."
@@ -1414,6 +1453,7 @@ pub async fn desktop_pull(
         bytes: encrypted.len() as u64,
         file_count,
         remote_path: config.remote_path,
+        comparison,
     })
 }
 
@@ -1497,6 +1537,7 @@ pub async fn desktop_restore(
         configured: config.configured(),
         enabled: config.enabled,
         last_action: Some("restore".to_string()),
+        sync_effect: None,
         last_success: Some(true),
         last_message: Some(format!(
             "Restored {file_count} configuration files from WebDAV ({source})."

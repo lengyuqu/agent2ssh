@@ -57,7 +57,8 @@ internal sealed record DesktopWebDavStatus(
     [property: JsonPropertyName("last_remote_path")] string? LastRemotePath,
     [property: JsonPropertyName("portable_digest")] string? PortableDigest,
     [property: JsonPropertyName("sync_state")] string? SyncState,
-    [property: JsonPropertyName("sync_summary")] string? SyncSummary);
+    [property: JsonPropertyName("sync_summary")] string? SyncSummary,
+    [property: JsonPropertyName("sync_effect")] string? SyncEffect = null);
 
 internal sealed record DesktopWebDavConfigView(
     bool Enabled,
@@ -94,12 +95,18 @@ internal sealed record WebDavTarget(string Url, string Username, string RemotePa
     }
 }
 
+internal sealed record WebDavComparison(
+    [property: JsonPropertyName("local_only")] string[] LocalOnly,
+    [property: JsonPropertyName("remote_only")] string[] RemoteOnly,
+    string[] Changed, int Profiles, int Memories);
+
 internal sealed record DesktopWebDavPullResult(
     string Id,
     string Path,
     long Bytes,
     [property: JsonPropertyName("file_count")] int FileCount,
-    [property: JsonPropertyName("remote_path")] string RemotePath);
+    [property: JsonPropertyName("remote_path")] string RemotePath,
+    WebDavComparison? Comparison = null);
 
 internal sealed record DesktopWebDavRestoreResult(
     [property: JsonPropertyName("backup_id")] string BackupId,
@@ -216,8 +223,8 @@ internal sealed partial class DaemonClient
             workflowInstance: instance, sending: sending);
     }
 
-    internal Task<DesktopWebDavPullResult> PullWebDav(CancellationToken ct) =>
-        Manage<DesktopWebDavPullResult>(HttpMethod.Post, "webdav/pull", new JsonObject(), ct);
+    internal Task<DesktopWebDavPullResult> PullWebDav(WebDavTarget target, CancellationToken ct) =>
+        Manage<DesktopWebDavPullResult>(HttpMethod.Post, "webdav/pull", target.Request(), ct);
 
     /// <summary>With a download id restores that exact pulled backup; with null re-fetches the
     /// current remote backup. Never fall back to the remote backup when an id was selected.</summary>

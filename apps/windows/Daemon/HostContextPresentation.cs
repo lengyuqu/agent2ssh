@@ -1,9 +1,25 @@
 using System;
 using System.Globalization;
+using System.Threading.Tasks;
 
 namespace Agent2SSHNative;
 
 internal enum HostContextTab { Profile, Memory }
+
+internal static class HostContextPages
+{
+    // The server rotates its cursor key after restore or when merging shifts existing offsets.
+    // Only restart a continuation read, once, with the original binding and filters.
+    internal static async Task<T> Read<T>(string? cursor, Func<string?, Task<T>> read, Action reset)
+    {
+        try { return await read(cursor); }
+        catch (HostContextApiException ex) when (cursor != null && ex.Error.Code == "invalid_request")
+        {
+            reset();
+            return await read(null);
+        }
+    }
+}
 
 internal static class HostContextCopy
 {

@@ -105,9 +105,13 @@ class Service:
 
     def start(self):
         log = self.directory / "hm-live-daemon.log"
+        env = child_env(self.directory, self.port)
+        if os.name == "nt":
+            # Only this disposable child accepts shutdown through the loopback fixture.
+            env["AGENT2SSH_ALLOW_UNBOUND_HTTP_SHUTDOWN"] = "1"
         with log.open("wb") as output:
             self.child = subprocess.Popen(
-                [self.binary], env=child_env(self.directory, self.port),
+                [self.binary], env=env,
                 stdin=subprocess.DEVNULL, stdout=output, stderr=output,
             )
         deadline = time.monotonic() + TIMEOUT
@@ -124,12 +128,16 @@ class Service:
 
     def stop(self):
         if self.child is not None and self.child.poll() is None:
-            self.child.terminate()
             try:
-                self.child.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.child.kill()
-                self.child.wait(timeout=5)
+                if os.name == "nt":
+                    self.call("/shutdown", {"expect_pid": self.child.pid})
+                else:
+                    self.child.terminate()
+                self.child.wait(timeout=TIMEOUT)
+            finally:
+                if self.child.poll() is None:
+                    self.child.kill()
+                    self.child.wait(timeout=5)
 
     def call(self, path, body=None, *, expected=200, method=None, token=None, desktop=False):
         extra = {"X-Agent2SSH-Workflow-Instance": self.health["instance_id"]} if desktop else {}
@@ -777,8 +785,12 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(patch["receipt"]["outcome"], "applied")
         audit = self.a.directory / "audit.jsonl"
         audit.write_text('{"fixture": "synthetic audit record"}\n')
+        confirmed = str(self.a.directory.resolve())
+        if os.name == "nt" and not confirmed.startswith("\\\\?\\"):
+            # Match Rust Path::canonicalize, including the Windows extended path prefix.
+            confirmed = "\\\\?\\UNC\\" + confirmed[2:] if confirmed.startswith("\\\\") else "\\\\?\\" + confirmed
         cleared = self.cli(self.a, [
-            "audit-maintenance", "clear", "--expected-config-dir", str(self.a.directory.resolve()),
+            "audit-maintenance", "clear", "--expected-config-dir", confirmed,
             "--confirm", "--json",
         ])
         self.assertEqual(cleared, {"ok": True, "changed": True})
