@@ -11,9 +11,9 @@ struct M1504RemoteMCPTests {
         let availableEntries = RemotePaletteModel.mcpCommands(query: ">", workspace: workspace)
         let mapped = Set(availableEntries.map { String($0.id.dropFirst("mcp:".count)) })
 
-        #expect(catalog.count == 98)
+        #expect(catalog.count == 104)
         #expect(mapped.count == 94)
-        #expect(excluded.count == 4)
+        #expect(excluded.count == 10)
         #expect(mapped.isDisjoint(with: excluded.keys))
         #expect(mapped.union(excluded.keys) == catalog)
         for (tool, reason) in excluded {

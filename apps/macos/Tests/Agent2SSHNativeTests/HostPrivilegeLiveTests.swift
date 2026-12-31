@@ -246,6 +246,79 @@ struct HostPrivilegeLiveTests {
     }
 
     @MainActor
+    @Test(.enabled(if: environment["AGENT2SSH_HM_MAC_LIVE"] == "1", "Requires a host-context daemon"))
+    func hostContextLivePreservesDraftsAndSharesHistoryAcrossClients() async throws {
+        let fixture = try TestDaemon(path: #require(Self.candidate))
+        defer { fixture.close() }
+        try await fixture.start()
+        let setup = try await fixture.workspace()
+        defer { setup.stop() }
+        let privilege = try #require(setup.privilegeHostAdapter)
+        let scope = try #require(setup.privilegeHostScope)
+        for (name, user) in [("shared-a", "fixture-a"), ("shared-b", "fixture-b")] {
+            let host = Host(name: name, host: "fixture.invalid", user: user)
+            try await privilege.write(.init(original: nil, profile: host, password: nil, passphrase: nil),
+                                      plan: .create(.keep), replacement: nil, in: scope)
+        }
+
+        let first = try await fixture.workspace()
+        defer { first.stop() }
+        let second = try await fixture.workspace()
+        defer { second.stop() }
+        let a = try #require(first.hostContextAPI(for: #require(first.hostContextScope)))
+        let b = try #require(second.hostContextAPI(for: #require(second.hostContextScope)))
+        let names = ["shared-a", "shared-b"]
+        let summaries = try await a.summaries(names)
+        #expect(Set(summaries.hosts.map(\.host)) == Set(names))
+        #expect(summaries.hosts.allSatisfy { $0.profile?.sudo == .unknown && $0.memory?.count == 0 })
+
+        let model = HostContextModel(host: names[0], api: a)
+        await model.load(.profile)
+        let base = try #require(model.profileDraft?.base)
+        let binding = try #require(model.binding)
+        model.profileDraft?.su = .available
+        _ = try await b.patch(.init(host: names[0], binding: binding, expectedRevision: base.revision,
+                                    requestId: "mac-competing-profile", patch: .init(sudo: .available, su: nil)))
+        await model.saveProfile()
+        #expect(model.issue?.code == "revision_conflict")
+        #expect(model.profileDraft?.su == .available)
+        await model.refresh(.profile)
+        #expect(model.currentProfile?.sudo == .available)
+        model.adoptProfileRevision()
+        await model.saveProfile()
+        let sharedProfile = try await b.info(names[0])
+        #expect(sharedProfile.profile?.sudo == .available && sharedProfile.profile?.su == .available)
+        let other = try await b.info(names[1])
+        #expect(other.binding != binding)
+        #expect(other.profile?.su == .unknown)
+
+        let body = "# 共享记忆\n\n合成第一行\n合成第二行\n"
+        model.newEntry()
+        model.draft?.content = .init(title: "实测条目", body: body, tags: ["fixture"])
+        await model.writeMemory(.create)
+        let entry = try #require(model.draft?.entry)
+        let crossRead = try await b.read(names[0], binding: binding, entryId: entry.entryId)
+        #expect(crossRead.body == body)
+        let unrelated = try await b.search(names[1], binding: other.binding, query: "", archived: false, cursor: nil)
+        #expect(unrelated.entries.isEmpty)
+
+        await model.togglePin()
+        #expect(model.draft?.entry?.pinned == true)
+        await model.togglePin()
+        #expect(model.draft?.entry?.pinned == false)
+        await model.readHistory()
+        #expect((model.history?.count ?? 0) >= 3)
+        await model.readVersion(entry.revision)
+        #expect(model.historical?.body == body)
+
+        await model.writeMemory(.archive)
+        #expect(model.draft?.entry?.archived == true)
+        await model.readVersion(entry.revision)
+        await model.writeMemory(.restore)
+        let restored = try await b.read(names[0], binding: binding, entryId: entry.entryId)
+        #expect(!restored.archived && restored.body == body && restored.revision != entry.revision)
+    }
+
     private final class TestDaemon {
         struct StoredReferences: Equatable {
             let login: String?

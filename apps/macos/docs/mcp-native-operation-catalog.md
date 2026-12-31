@@ -79,6 +79,12 @@ Base64 走当前服务 SSH 目标的受控 SFTP，要求 `sftp.content` 和 `sft
 | `ssh_snippet_save` | `ops` | 专用 | 设置 → 命令片段，新增或编辑。 |
 | `ssh_snippet_delete` | `ops` | 专用 | 设置 → 命令片段，手动删除。 |
 | `containers_start_service` | `ops` | 专用 | 活动 → 容器，手动启动有对应能力的运行时。 |
+| `ssh_host_info` | `ops` | 专用 | 本机主机栏 → 连接档案。 |
+| `ssh_host_update` | `ops` | 专用 | 本机主机栏 → 连接档案，编辑 sudo 和 su 的记录。 |
+| `ssh_memory_search` | `ops` | 专用 | 本机主机栏 → 共享记忆，搜寻条目。 |
+| `ssh_memory_read` | `ops` | 专用 | 本机主机栏 → 共享记忆，打开条目。 |
+| `ssh_memory_write` | `ops` | 专用 | 本机主机栏 → 共享记忆，编辑、归档或恢复条目。 |
+| `ssh_memory_history` | `ops` | 专用 | 本机主机栏 → 共享记忆 → 查看历史。 |
 | `local_environment_inspect` | `admin` | 仅导航 | 从本机执行表单核对环境。程序版本通过对应机器的 CLI 或 MCP 查询，登记服务面板不代为执行。 |
 | `ssh_list_daemons` | `admin` | 专用 | 设置 → 远程服务，列出本地和已登记服务。 |
 | `ssh_import_config` | `admin` | 专用 | 导入窗口预览 OpenSSH 配置后导入。 |

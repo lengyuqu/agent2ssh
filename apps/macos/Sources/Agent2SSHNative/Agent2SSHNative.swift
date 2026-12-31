@@ -309,6 +309,7 @@ struct MainWindow: View {
                 switch item {
                 case .create: HostEditor(workspace: workspace, original: nil)
                 case let .edit(host): HostEditor(workspace: workspace, original: host)
+                case let .context(host, api, tab): HostContextSheet(workspace: workspace, host: host, api: api, tab: tab)
                 case let .delete(host): HostDeleteSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
                 case .importConfig: HostImportSheet(workspace: workspace, revision: workspace.hostRevision)
                 case .importNetcatty: NetcattyImportSheet(workspace: workspace, revision: workspace.hostRevision)
@@ -1012,6 +1013,14 @@ struct MainWindow: View {
                 return
             }
             workspace.navigateToInspectedHost(host, openTerminal: false)
+        case .hostContext(let host, let tab):
+            guard let scope = workspace.hostContextScope, scope.supports(tab),
+                  let target = workspace.hosts.first(where: { $0.name == host }),
+                  let api = workspace.hostContextAPI(for: scope) else {
+                workspace.noteAction(L("当前服务不支持连接档案或共享记忆。"))
+                return
+            }
+            hostAction = .context(target, api, tab)
         case .selectSession(let id):
             guard let session = workspace.tabs.sessions.first(where: { $0.id == id }),
                   !session.isClosed, workspace.tabs.containing(session) != nil else {
