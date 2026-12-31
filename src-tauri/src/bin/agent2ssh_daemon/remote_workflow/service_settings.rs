@@ -178,7 +178,7 @@ impl Operation {
         )
     }
 
-    fn dataset_v2(self) -> bool {
+    pub(super) fn dataset_v2(self) -> bool {
         matches!(
             self,
             Self::DatasetConfig

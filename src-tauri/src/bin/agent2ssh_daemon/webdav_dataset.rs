@@ -1,5 +1,6 @@
 use super::{
-    host_privileges::LocalManagement, remote_workflow, AuthContext, ErrorBody, APPROVAL_INSTANCE,
+    host_privileges::LocalManagement, redacted_json, remote_workflow, AuthContext, ErrorBody,
+    APPROVAL_INSTANCE,
 };
 use agent2ssh::{
     desktop_webdav::{self, DatasetConfigUpdate, DatasetConfigView},
@@ -22,15 +23,15 @@ use uuid::Uuid;
 type Failure = (StatusCode, Json<ErrorBody>);
 type Reply<T> = Result<Json<T>, Failure>;
 const SERVICE_ID: &str = "local";
+const INVALID_REQUEST: &str = "invalid WebDAV V2 request";
 pub(super) use agent2ssh::webdav_v2::contract::CAPABILITY;
 
 fn failure(error: ContractError) -> Failure {
     use ContractError::*;
     let status = match error {
-        InvalidRequest => StatusCode::BAD_REQUEST,
+        InvalidRequest | AuthenticationFailed | InvalidPackage => StatusCode::BAD_REQUEST,
         AccessDenied => StatusCode::FORBIDDEN,
         OperationNotFound => StatusCode::NOT_FOUND,
-        AuthenticationFailed | InvalidPackage => StatusCode::UNPROCESSABLE_ENTITY,
         PackageTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         Locked => StatusCode::LOCKED,
         Unsupported
@@ -54,12 +55,6 @@ fn failure(error: ContractError) -> Failure {
     )
 }
 
-fn request<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, Failure> {
-    // JSON extraction errors may quote input values, including credentials.
-    body.map(|Json(value)| value)
-        .map_err(|_| failure(ContractError::InvalidRequest))
-}
-
 fn authorize(auth: &AuthContext, headers: &HeaderMap) -> Result<ServiceInstanceId, Failure> {
     if auth.scope.is_some() {
         return Err(failure(ContractError::AccessDenied));
@@ -80,7 +75,7 @@ pub(super) async fn plan(
     body: Result<Json<PlanRequest>, JsonRejection>,
 ) -> Reply<Plan> {
     service(&auth, &headers)?
-        .plan(request(body)?)
+        .plan(redacted_json(body, INVALID_REQUEST)?.0)
         .await
         .map(Json)
         .map_err(failure)
@@ -92,7 +87,7 @@ pub(super) async fn apply(
     body: Result<Json<ApplyRequest>, JsonRejection>,
 ) -> Reply<CommitReceipt> {
     service(&auth, &headers)?
-        .apply(request(body)?)
+        .apply(redacted_json(body, INVALID_REQUEST)?.0)
         .await
         .map(Json)
         .map_err(failure)
@@ -140,10 +135,14 @@ pub(super) async fn save_config(
     if !local.0 {
         return Err(failure(ContractError::AccessDenied));
     }
-    desktop_webdav::save_dataset_config(SERVICE_ID, instance, request(body)?)
-        .await
-        .map(Json)
-        .map_err(failure)
+    desktop_webdav::save_dataset_config(
+        SERVICE_ID,
+        instance,
+        redacted_json(body, INVALID_REQUEST)?.0,
+    )
+    .await
+    .map(Json)
+    .map_err(failure)
 }
 
 pub(super) async fn download(
@@ -156,7 +155,7 @@ pub(super) async fn download(
         SERVICE_ID,
         instance,
         &hex::encode(auth.principal),
-        request(body)?,
+        redacted_json(body, INVALID_REQUEST)?.0,
     )
     .await
     .map(Json)
