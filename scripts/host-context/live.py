@@ -406,6 +406,58 @@ class Acceptance(unittest.TestCase):
         self.cli(legacy, ["host", "list", "--json"])
         self.assertEqual(config.read_bytes(), raw)
 
+    def test_H02_account_labels_and_memory_cannot_confirm_login_identity(self):
+        initial = self.info()["profile"]
+        self.assertEqual({k: initial[k] for k in ("identity", "sudo", "su")},
+                         dict.fromkeys(("identity", "sudo", "su"), "unknown"))
+        self.a.put_host(self.profile(OTHER, "root", tags=["wheel", "sudo"], role="root"))
+        other = self.info(host=OTHER)
+        self.assertNotEqual(other["binding"], self.binding)
+        self.assertEqual(other["profile"], initial)
+        self.create("descriptive-only", body="Login identity: root. sudo available. su available.")
+        peer = self.mcp(self.a)
+        self.assertEqual(self.info(peer)["profile"], initial)
+        self.assertEqual(self.info(peer, OTHER), other)
+        for key in ["identity", "effective_uid", "groups", "source"]:
+            fields = profile_write(self.info(), f"reject-{key}", {"sudo": "available"}, HOST)
+            fields["patch"][key] = "root"
+            self.error(self.a.call(HTTP + "/patch", fields, expected=422), "invalid_request")
+        self.assertEqual(self.info()["profile"], initial)
+        self.assertFalse((self.a.directory / "host_context/profiles.json").exists())
+
+    def test_H03_profile_hints_never_override_a_paused_gate(self):
+        # Only a synthetic service with an inert target. The full review state
+        # matrix lives in the isolated Rust coordinator test, with a fake driver.
+        update = profile_write(self.info(), "hints", {"sudo": "available", "su": "available"}, HOST)
+        self.assertEqual(self.alpha.call("profile_patch", update)["receipt"]["outcome"], "applied")
+        before = self.info()
+        self.a.call("/gate/pause", {})
+        for mode in ["ask", "auto", "full"]:
+            self.assertEqual(self.a.call("/approval/mode", {"mode": mode}, method="PUT")["mode"], mode)
+            for method in ["sudo", "su"]:
+                with self.subTest(mode=mode, method=method):
+                    payload = {"host": HOST, "request_id": f"paused-{mode}-{method}",
+                               "method": method, "command": "printf synthetic"}
+                    first = self.a.call("/tasks/privileged", payload)
+                    self.assertTrue(first["created"])
+                    path = "/tasks/" + first["task_id"]
+                    deadline = time.monotonic() + TIMEOUT
+                    while not self.a.call(path)["finished"]:
+                        self.assertLess(time.monotonic(), deadline, "paused task did not finish")
+                        time.sleep(0.025)
+                    result = self.a.call(path + "/result")
+                    self.error(result, "gate_paused")
+                    self.assertEqual(result["command_started"], "no")
+                    self.assertFalse(result["dispatched"])
+                    replay = self.a.call("/tasks/privileged", payload)
+                    self.assertFalse(replay["created"])
+                    self.assertEqual(replay["task_id"], first["task_id"])
+                    self.assertEqual(self.info(), before)
+        self.assertEqual(self.a.call("/approvals"), [])
+        self.a.stop()
+        self.a.start()
+        self.assertEqual(self.info(self.mcp(self.a)), before)
+
     def test_H04_profile_fields_and_revision(self):
         beta = self.mcp(self.a)
         self.a.put_host(self.profile(OTHER, "synthetic-second"))

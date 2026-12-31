@@ -57,6 +57,7 @@ struct Scenario {
     change_before_release: bool,
     save_fails: bool,
     delay_preparation: bool,
+    stall_business: bool,
 }
 
 impl Default for Scenario {
@@ -75,6 +76,7 @@ impl Default for Scenario {
             change_before_release: false,
             save_fails: false,
             delay_preparation: false,
+            stall_business: false,
         }
     }
 }
@@ -375,6 +377,9 @@ impl Session for FakeSession {
     }
 
     async fn next_business_event(&mut self) -> BusinessEvent {
+        if self.fixtures.scenario.stall_business {
+            return pending().await;
+        }
         self.events += 1;
         match self.events {
             1 => BusinessEvent::Stdout(b"Password: business output".to_vec()),
@@ -493,7 +498,11 @@ impl Rig {
             binding_digest: binding_digest(&context),
             risk: preview.effective_risk,
             setup_timeout: Duration::from_secs(15),
-            business_timeout: Duration::from_secs(5),
+            business_timeout: if self.fixtures.scenario.stall_business {
+                Duration::from_millis(100)
+            } else {
+                Duration::from_secs(5)
+            },
         }
     }
 
@@ -1253,3 +1262,6 @@ fn saved_outcome_keeps_ambiguous_delivery() {
         Err(WorkResult::Failed(Code::AuthenticationFailed))
     ));
 }
+
+#[path = "host_context_tests.rs"]
+mod host_context_tests;

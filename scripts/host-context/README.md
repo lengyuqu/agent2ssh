@@ -47,7 +47,7 @@ python3 -B scripts/host-context/run.py --case H06
 | `memory_history` | `host memory history` | `ssh_memory_history` |
 | `receipt_lookup` | `host info` 带操作及请求号 | `ssh_host_info` 带操作及请求号 |
 
-`Session.send`/`Session.receive` 是离线替身的调用层。真实适配依赖 HM-07/08/09 确认 CLI 参数和 MCP 结构化返回，须保留机器错误码与缺回复的区别。以隔离的真实服务、CLI 和两个 MCP 进程替换本地调用层后，使用相同的动态判定。`fixture_host`、`fixture_pin`、同步屏障和仅提交后断开属于夹具控制，接线时分别使用主机管理入口、用户管理入口和外部测试探针。离线搜索只覆盖正文命中与归档可见性，分页、标签、批量列表、服务发现及标识迁移用矩阵的真实入口验证。
+`Session.send`/`Session.receive` 是离线替身的调用层。live.py 使用独立回环服务、CLI 和两个 MCP 进程运行同一套判定。机器错误码和缺失回复分别检查。`fixture_host`、`fixture_pin`、同步屏障和仅提交后断开属于夹具控制，接线时分别使用主机管理入口、用户管理入口和外部测试探针。离线搜索只覆盖正文命中与归档可见性，分页、标签、批量列表、服务发现及标识迁移用矩阵的真实入口验证。
 
 ## 用真实二进制复跑
 
@@ -61,6 +61,8 @@ python3 -B scripts/host-context/live.py --helpers /path/to/src-tauri/target/debu
 夹具为每个用例创建可清理的服务配置、随机令牌和回环地址，关闭自动解锁，启动真实 daemon 及独立 MCP 进程。连接配置指向会记录意外连接的本地探针。一旦发起连接，测试就会失败。凭据轮换使用随机合成数据。
 
 - H01 验证旧配置的只读列表、启动迁移、合法录入及一次批量摘要。
+- H02 检查登录名、分组标签、角色和 Markdown 均不改变档案。登录事实和来源字段不能通过外部补丁注入。
+- H03 对真实隔离 daemon 设置执行暂停，分别在 Ask、Auto、Full 与两种方法下提交并重复请求。要求拒绝原因相符、无连接、无业务执行、重启后档案不变。此入口不操作用户的审批卡。
 - H04～H05 用 CLI 和两个独立 MCP 进程交替更新、读回并重启真实 daemon，随后验证第二份服务配置隔离。
 - H06 的回环代理等待两个进程都提交请求才放行，覆盖同条与异条修改。
 - H07 调用桌面管理路由固定和解固定记忆，验证 Agent 写入约束、归档和历史恢复。
@@ -70,4 +72,26 @@ python3 -B scripts/host-context/live.py --helpers /path/to/src-tauri/target/debu
 - H11 验证 100 条配置的一次摘要、长正文、多页搜索、体积限制以及默认和完整 MCP 目录。
 - H12 验证审计清空、配置导出、快照及恢复后的绑定和内容独立性。
 
-H02、H03、真实 Harness 桌面交互及 Windows 真机属于后续验收。
+## 首次登录与托管任务的补充回归
+
+从仓库根目录运行下列测试。前两组仅使用合成配置。第三条命令依赖仓库的隔离 OpenSSH 夹具，需要已有的 AGENT2SSH_TEST_SSH_PORT、AGENT2SSH_TEST_SSH_KEY 和 AGENT2SSH_TEST_SSH_USER。缺夹具时应报告未运行。
+
+~~~sh
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --test host_context_observation --test host_profile_state
+cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --bin agent2ssh-daemon managed_results_preserve_unrelated_state
+AGENT2SSH_TEST_REQUIRE_SSH=1 cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --test mcp_exec_via_daemon host_context_does_not_treat_an_ordinary_login_or_output_as_identity -- --test-threads=1
+~~~
+
+H02 对照归一化的 UID、整体拒绝和证据不足样本，普通 SSH 登录没有可信 UID 时保留未知。H03 通过真实授权协调器与档案存储、模拟桌面和传输运行 50 个组合。两种方法分别覆盖三种审批模式下的取消、认证失败、单次业务提交被拒、执行超时、断线、退出 0 和退出 1。另在 Ask 和 Auto 验证拒绝和审批过期。每次检查档案版本、未使用的方法和重复提交。Full 没有审批卡。
+
+## 新旧程序交叉核验
+
+准备两份完整 helper 目录。旧目录应来自加入连接档案之前、具有 36 项默认工具和 98 项完整工具的版本。macOS 应优先对最终签名包解压后的 Contents/Helpers 复跑。
+
+~~~sh
+python3 -B scripts/host-context/compat.py --helpers /path/to/candidate --baseline-helpers /path/to/previous
+~~~
+
+用新 CLI、MCP 访问旧 daemon，再用旧客户端访问已有一条记忆的新服务。普通列表应可用，旧服务不能因读取而生成绑定。比较默认名称集合、全量新增六项及前后程序哈希。输出可保存为 JSON，不含账户或令牌。
+
+以上均不替代两款实际 Harness 的独立会话接力、人工审批与原生窗口验收。
