@@ -51,15 +51,20 @@ struct HostSidebar: View {
     @State private var contextSummaries: [String: HostContextList.Row] = [:]
     @State private var contextBatch: ContextBatch?
 
-    private struct ContextBatch: Hashable {
+    struct ContextBatch: Equatable {
         let scope: HostContextScope
-        let aliases: [String]
+        let hosts: [Host]
         let refresh: UUID
+
+        var aliases: [String] { hosts.map(\.name) }
     }
 
     private func summaryBatch(_ results: HostDirectory) -> ContextBatch? {
         guard let scope = workspace.hostContextScope, !results.matches.isEmpty else { return nil }
-        return .init(scope: scope, aliases: results.matches.map(\.name).sorted(),
+        // The alias can stay the same when the user changes the connection.
+        // Keep the selected host snapshots in the task key so that also reads
+        // a fresh summary, even when the filtered names did not change.
+        return .init(scope: scope, hosts: results.matches.sorted { $0.name < $1.name },
                      refresh: workspace.hostContextRefresh)
     }
 
