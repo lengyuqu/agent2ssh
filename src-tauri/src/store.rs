@@ -16,6 +16,7 @@ use crate::types::{
 };
 
 pub(crate) mod host_privilege;
+pub(crate) mod password_clear;
 
 // Process-local config file write lock, delegated to AppState (P2 #5).
 pub fn hosts_lock() -> &'static Mutex<()> {
@@ -973,11 +974,11 @@ pub fn save_config(config: &AppConfig) -> Result<()> {
 }
 
 pub(crate) fn save_config_unlocked(config: &AppConfig) -> Result<()> {
-    save_config_inner(config, None, SaveIntent::Preserve, || Ok(()))
+    save_config_inner(config, None, None, SaveIntent::Preserve, || Ok(()))
 }
 
 pub(crate) fn save_imported_config_unlocked(config: &AppConfig, replaced: &[String]) -> Result<()> {
-    save_config_inner(config, None, SaveIntent::Replace(replaced), || Ok(()))
+    save_config_inner(config, None, None, SaveIntent::Replace(replaced), || Ok(()))
 }
 
 /// Validate the host write and prepare its binding while both locks are held,
@@ -986,7 +987,7 @@ pub(crate) fn save_after_host_cleanup_unlocked(
     config: &AppConfig,
     cleanup: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    save_config_inner(config, None, SaveIntent::Preserve, cleanup)
+    save_config_inner(config, None, None, SaveIntent::Preserve, cleanup)
 }
 
 /// Startup migration stamps only the private references. The recovered host
@@ -1030,11 +1031,34 @@ pub(crate) fn save_config_with_su_unlocked(
     config: &AppConfig,
     edit: host_privilege::SuEdit<'_>,
 ) -> Result<()> {
+    save_host_edit_unlocked(config, edit, false)
+}
+
+pub(crate) fn save_host_edit_unlocked(
+    config: &AppConfig,
+    edit: host_privilege::SuEdit<'_>,
+    clear_password: bool,
+) -> Result<()> {
+    let from = edit.original_name.unwrap_or(edit.name);
     let intent = SaveIntent::Edit {
-        from: edit.original_name.unwrap_or(edit.name),
+        from,
         to: edit.name,
     };
-    save_config_inner(config, Some(edit), intent, || Ok(()))
+    let clear = clear_password.then_some(password_clear::Edit::Login {
+        from,
+        to: edit.name,
+    });
+    save_config_inner(config, Some(edit), clear, intent, || Ok(()))
+}
+
+pub(crate) fn save_proxy_clear_unlocked(config: &AppConfig, id: &str) -> Result<()> {
+    save_config_inner(
+        config,
+        None,
+        Some(password_clear::Edit::Proxy(id)),
+        SaveIntent::Preserve,
+        || Ok(()),
+    )
 }
 
 /// Removes the prepared temp file on every ordinary exit path except a
@@ -1068,6 +1092,7 @@ impl Drop for TempConfigGuard {
 fn save_config_inner(
     config: &AppConfig,
     edit: Option<host_privilege::SuEdit<'_>>,
+    clear: Option<password_clear::Edit<'_>>,
     intent: SaveIntent<'_>,
     cleanup: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
@@ -1107,6 +1132,26 @@ fn save_config_inner(
         cleanup()?;
         let generation_before = crate::secrets::store_generation();
         let mut su_store = previous.prepare_su(&normalized, edit)?;
+        let mut memory_clear = None;
+        if let Some(clear) = clear {
+            let (account, reference) = clear.slot(&previous.config);
+            if crate::secrets::backend_is_memory() {
+                memory_clear = Some(account);
+            } else if reference.is_some_and(crate::secrets::is_secret_ref)
+                || crate::secrets::secret_exists(&account)
+            {
+                if su_store.is_none() {
+                    su_store =
+                        Some(crate::secrets::HostSuStore::open(false).context(
+                            "unlock the credential store before clearing a saved password",
+                        )?);
+                }
+                su_store
+                    .as_mut()
+                    .expect("prepared credential store")
+                    .clear_password(&account, reference, previous.config.secrets_generation)?;
+            }
+        }
         externalize_secrets(&mut normalized, su_store.as_mut())?;
         let su_store = su_store
             .map(crate::secrets::HostSuStore::prepare)
@@ -1124,7 +1169,7 @@ fn save_config_inner(
         // The prepared host bytes and recovery log must use the marks that
         // survived binding publication.
         identity.publish()?;
-        let raw = previous.encode(&normalized, &identity.marks)?;
+        let raw = previous.encode(&normalized, &identity, clear)?;
         file.write_all(raw.as_bytes())
             .with_context(|| format!("failed to write temp config {}", tmp_path.display()))?;
         file.sync_all()
@@ -1185,6 +1230,9 @@ fn save_config_inner(
         // cannot be confirmed. A subsequent read must observe the rename
         // independently of filesystem mtime granularity.
         HOSTS_CACHE.invalidate();
+        if let Some(account) = memory_clear {
+            crate::secrets::delete_secret(&account)?;
+        }
         // Phase 2 C (CNB #26): record a paired snapshot of the state just
         // committed. Only two-file commits produce a new pair — a hosts-only
         // save leaves secrets.enc untouched. This is best-effort by design:

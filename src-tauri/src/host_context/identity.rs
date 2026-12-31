@@ -469,6 +469,8 @@ pub(crate) struct Publication {
     root: PathBuf,
     directory: Option<Directory>,
     pub(crate) marks: MarksToWrite,
+    password_bindings: BTreeMap<String, Uuid>,
+    edited_alias: Option<(String, String)>,
 }
 
 impl Publication {
@@ -491,6 +493,8 @@ impl Publication {
                 root,
                 directory: None,
                 marks: BTreeMap::new(),
+                password_bindings: BTreeMap::new(),
+                edited_alias: None,
             });
         }
         let trust = context_trust_unlocked().ok();
@@ -528,6 +532,7 @@ impl Publication {
         }
 
         let mut marks = BTreeMap::new();
+        let mut password_bindings = BTreeMap::new();
         for (alias, (connection_id, prior)) in &candidates {
             let host = next_routes
                 .host(alias)
@@ -570,6 +575,9 @@ impl Publication {
                 .filter(|_| !route_changed)
                 .map_or_else(Uuid::new_v4, |record| record.binding);
             marks.insert((*alias).to_owned(), mark);
+            if !suspended {
+                password_bindings.insert((*alias).to_owned(), binding);
+            }
             directory.records.insert(
                 *connection_id,
                 Record {
@@ -594,13 +602,30 @@ impl Publication {
             root,
             directory,
             marks,
+            password_bindings,
+            edited_alias: match intent {
+                SaveIntent::Edit { from, to } if from != to => Some((from.into(), to.into())),
+                _ => None,
+            },
         })
+    }
+
+    pub(crate) fn password_binding(&self, alias: &str) -> Option<Uuid> {
+        self.password_bindings.get(alias).copied()
+    }
+
+    pub(crate) fn previous_alias<'a>(&'a self, alias: &'a str) -> &'a str {
+        self.edited_alias
+            .as_ref()
+            .filter(|(_, to)| to == alias)
+            .map_or(alias, |(from, _)| from.as_str())
     }
 
     pub(crate) fn publish(&mut self) -> Result<()> {
         if let Some(directory) = &self.directory {
             if !directory.publish_or_retire(&self.root)? {
                 self.marks.clear();
+                self.password_bindings.clear();
             }
         }
         Ok(())
