@@ -1838,6 +1838,10 @@ async fn mcp_dynamic_group_load_refreshes_only_its_own_stdio_session() {
         .unwrap()
         .iter()
         .any(|tool| tool["name"] == "ssh_forward_list"));
+    let refreshed_tools = refreshed["result"]["tools"].as_array().unwrap();
+    for tool in agent2ssh::host_context::routes::TOOLS {
+        assert!(refreshed_tools.iter().any(|row| row["name"] == tool.mcp));
+    }
     send(&mut stdin,serde_json::json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ssh_load_tools","arguments":{"groups":["ops"]}}})).await;
     let again = read(&mut lines).await;
     assert_eq!(again["id"], 5);
