@@ -107,14 +107,15 @@ function AddHostForm({
       .split(",")
       .map((t) => t.trim())
       .filter(Boolean);
+    const switchedToKey =
+      editingHost && !editingHost.key_path && form.auth_mode !== "password";
     const hostPayload: HostProfile = {
       name: form.name.trim(),
       host: form.host.trim(),
       user: form.user.trim() || null,
       port: form.port || null,
       key_path: form.auth_mode === "password" ? null : keyPath,
-      password:
-        form.auth_mode === "password" ? form.password || null : editingHost ? "" : null,
+      password: switchedToKey ? "" : form.password || null,
       passphrase:
         form.auth_mode === "password"
           ? editingHost
