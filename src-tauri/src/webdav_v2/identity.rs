@@ -603,6 +603,13 @@ pub fn associations(
 fn discovery_keys(row: &Revision) -> Vec<(ObjectKind, String)> {
     let id = format!("id/{}", row.object.id.as_uuid());
     let mut keys = vec![(row.object.kind, id)];
+    // A connection can have exactly one profile. Independent first edits
+    // may allocate different profile IDs for the same confirmed owner.
+    if row.object.kind == ObjectKind::Profile {
+        if let Some(owner) = link(row, LinkKind::Connection) {
+            keys.push((ObjectKind::Profile, format!("owner/{}", owner.id.as_uuid())));
+        }
+    }
     if let Some(endpoint) = Endpoint::from_revision(row) {
         keys.push((
             row.object.kind,

@@ -27,6 +27,16 @@ class Server(DAV):
             self.server.fail_read = True
         super().commit(data)
 
+    def do_PROPFIND(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.headers.get("Depth") != "1" or not self.path.endswith("/backups/"):
+            return self.respond(403)
+        if getattr(self.server, "no_listing", False):
+            return self.respond(405)
+        files = sorted(path for path in self.server.objects if path.startswith(self.path))
+        body = "".join(f"<D:response><D:href>{path}</D:href></D:response>" for path in files)
+        self.respond(207, f'<D:multistatus xmlns:D="DAV:">{body}</D:multistatus>'.encode())
+
     def do_DELETE(self):
         if "/.a2ssh-v2-probe-" not in self.path:
             return self.respond(403)
@@ -345,6 +355,85 @@ class Exchange(Sync):
         self.assertEqual(self.info(b)["profile"]["sudo"], "unknown")
         self.assertEqual(self.info(b)["memory"]["count"], 0)
         self.assertEqual(self.writes(), 1)
+
+    def test_backup_history_and_local_undo(self):
+        a, b = self.a, self.b
+        for s in a, b:
+            self.apply(s, self.plan(s, "join"))
+        memo = self.add(a, "restore then undo")
+        preview = self.plan(a, "create_backup")
+        created = self.apply(a, preview)["remote"]
+        before = list(self.dav.writes)
+        duplicate = self.action(a, "apply", self.request(preview), expected=409)
+        self.assertEqual(duplicate["code"], "plan_stale")
+        self.assertEqual(self.dav.writes, before)
+        listing = self.action(b, "backups")
+        self.assertEqual(listing["unavailable"], 0)
+        self.assertEqual([r["backup_id"] for r in listing["backups"]], [created["backup_id"]])
+        self.assertEqual(listing["backups"][0]["commit_id"], created["commit_id"])
+        self.dav.no_listing = True
+        self.assertEqual(self.action(b, "backups", expected=412)["code"], "unsupported")
+        download = self.action(b, "download", {"expected_target": self.targets[b],
+                               "backup_id": created["backup_id"]})
+        writes = list(self.dav.writes)
+
+        def restore():
+            plan = self.plan(b, "restore_merge", download_id=download["download_id"])
+            result = self.apply(b, plan)
+            self.assertEqual(self.read(b, memo)["body"], "restore then undo")
+            return {"expected_target": self.targets[b], "operation_id": result["operation_id"]}
+
+        first = restore()
+        self.action(b, "undo", {**first, "expected_target": self.targets[a]}, expected=409)
+        undone = self.action(b, "undo", first)
+        self.assertEqual(undone, {"undone": True, "operation_id": first["operation_id"]})
+        self.reconnect(b)
+        first["expected_target"] = self.targets[b]
+        self.assertEqual(self.action(b, "undo", first), undone)
+        self.assertEqual(self.info(b)["memory"]["count"], 0)
+        second = restore()
+        self.add(b, "newer local edit")
+        self.assertEqual(self.action(b, "undo", second, expected=409)["code"], "plan_stale")
+        self.assertEqual(self.info(b)["memory"]["count"], 2)
+        self.assertEqual(self.dav.writes, writes)
+
+    def test_confirm_independent_matching_slots(self):
+        a, b = self.a, self.b
+        login = uuid4().hex
+        host = {"name": HOST, "host": "192.0.2.14", "user": "synthetic", "password": login}
+        a.put_host(host, original=HOST)
+        b.put_host({**host, "port": 22})
+        tag = self.hosts(a)[HOST]["password"]
+        self.assertTrue(self.hosts(b)[HOST]["password"] != tag)
+        self.apply(b, self.plan(b, "join"))
+        plan = self.plan(a, "join")
+        conflict, = plan["conflicts"]
+        self.assertEqual(conflict["reason"], "association_required")
+        choice, = [d for d in conflict["decisions"] if d["type"] == "associate"]
+        self.apply(a, plan, [{"conflict_id": conflict["conflict_id"], "choice": choice}])
+        self.assertTrue(self.hosts(a)[HOST]["password"] == tag)
+        self.reconnect(a)
+        self.assertEqual(self.apply(a, self.plan(a))["sync_effect"], "unchanged")
+        self.apply(b, self.plan(b))
+        self.assertEqual(self.apply(b, self.plan(b))["sync_effect"], "unchanged")
+
+    def test_explicit_removal_with_context(self):
+        a, b = self.a, self.b
+        a.put_host({"name": HOST, "host": "192.0.2.14", "user": "synthetic",
+                    "password": uuid4().hex}, original=HOST)
+        self.add(a, "local only after explicit deletion")
+        self.patch(a, su="available")
+        for s in a, b:
+            self.apply(s, self.plan(s, "join"))
+        a.call(f"/hosts/{HOST}", method="DELETE")
+        self.reconnect(a)
+        plan = self.plan(a)
+        self.assertGreater(plan["changes"]["deletions"], 0)
+        self.apply(a, plan)
+        self.apply(b, self.plan(b))
+        for s in a, b:
+            self.assertNotIn(HOST, self.hosts(s))
+            self.assertEqual(self.apply(s, self.plan(s))["sync_effect"], "unchanged")
 
     def test_edit_after_preview(self):
         a = self.a

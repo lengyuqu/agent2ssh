@@ -17,7 +17,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body:
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                # Clients reject oversized bodies as soon as the headers arrive.
+                if len(body) <= 20 * 1024 * 1024:
+                    raise
 
     def do_MKCOL(self):
         with self.server.lock:

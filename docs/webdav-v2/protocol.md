@@ -44,6 +44,8 @@ JSON client DTO fields and enumerations use snake_case. Enabling `webdav.dataset
 | Endpoint | Contract |
 | --- | --- |
 | `GET /webdav/v2/config` and `PUT /webdav/v2/config` | Read the saved target and credential presence. Save settings through local management. An existing passphrase change requires rotation. |
+| `GET /webdav/v2/backups` | Discover snapshots with WebDAV Depth 1. Each returned ID, time and commit comes from a verified backup. Enter an ID directly if the server does not implement listing. |
+| `POST /webdav/v2/undo` | Supply the saved target and original operation ID. Undo applies to the selected installation only and requires the latest unchanged transaction. A retry returns the prior result until the next local application. |
 | `POST /webdav/v2/download` | Select a V2 backup ID, a previous desktop download ID or the configured legacy CLI URL. A verified download creates a scoped encrypted copy for a future plan. |
 | `POST /webdav/v2/rotate` | Local management archives the previous commit, publishes the new head conditionally, verifies it, then changes the active vault slot. Query with the same operation ID and current target, omitting the new passphrase. |
 | `POST /webdav/v2/plan` | `PlanRequest` supplies the operation, expected target, optional known dataset, scope and download ID for restoration. `Plan` returns the actual dataset ID, short-lived ID, expiration, scope, counts and redacted conflicts. A normal preview has no business writes, SSH login or command execution. |

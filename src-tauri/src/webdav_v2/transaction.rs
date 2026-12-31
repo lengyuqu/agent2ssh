@@ -133,6 +133,8 @@ struct Control {
     version: u32,
     epoch: Uuid,
     last: Option<Applied>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_undo: Option<OperationId>,
     pending: Option<Pending>,
 }
 
@@ -142,6 +144,7 @@ impl Default for Control {
             version: 1,
             epoch: Uuid::nil(),
             last: None,
+            last_undo: None,
             pending: None,
         }
     }
@@ -249,8 +252,15 @@ fn commit_inner<T>(
 /// epoch. Every tracked file, including the local paired credential store,
 /// must still match the postimage. The cloud operation is out of scope.
 pub fn undo(id: OperationId) -> Result<()> {
+    undo_checked(id, false)
+}
+
+pub(super) fn undo_checked(id: OperationId, allow_replay: bool) -> Result<()> {
     with_local_snapshot(|root| {
         let mut control = contract(read_control(root))?;
+        if allow_replay && control.last_undo == Some(id) {
+            return Ok(());
+        }
         let last = control
             .last
             .filter(|last| last.operation == Some(id))
@@ -469,6 +479,11 @@ fn finish_pending(root: &Path, control: &mut Control, reopening: bool) -> anyhow
 
 fn complete(root: &Path, control: &mut Control, pending: Pending) -> anyhow::Result<()> {
     if !pending.rollback {
+        control.last_undo = if pending.undo {
+            pending.operation
+        } else {
+            None
+        };
         control.last = (!pending.undo).then_some(Applied {
             pack: pending.pack,
             operation: pending.operation,

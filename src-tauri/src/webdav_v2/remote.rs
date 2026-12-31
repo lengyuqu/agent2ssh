@@ -144,6 +144,19 @@ impl Remote {
         }
     }
 
+    pub(super) async fn backup_ids(&self) -> Result<Vec<BackupId>, ContractError> {
+        self.http
+            .list_backups(&join(&self.collection, &format!("{BACKUP_DIRECTORY}/"))?)
+            .await
+    }
+
+    pub(super) async fn backup_bytes(
+        &self,
+        id: BackupId,
+    ) -> Result<Option<Vec<u8>>, ContractError> {
+        Ok(self.http.get(&self.backup_url(id)?).await?.map(|o| o.bytes))
+    }
+
     pub async fn read_backup(
         &self,
         backup_id: BackupId,

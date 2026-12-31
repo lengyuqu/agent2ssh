@@ -11043,6 +11043,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/webdav/push", post(webdav_push_handler))
         .route("/webdav/pull", post(webdav_pull_handler))
         .route("/webdav/restore", post(webdav_restore_handler))
+        .route("/webdav/v2/undo", post(webdav_dataset::undo))
+        .route("/webdav/v2/backups", get(webdav_dataset::backups))
         .route("/webdav/v2/plan", post(webdav_dataset::plan))
         .route("/webdav/v2/apply", post(webdav_dataset::apply))
         .route("/webdav/v2/operations/{id}", get(webdav_dataset::operation))

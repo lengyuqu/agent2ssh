@@ -7732,7 +7732,7 @@ paths:
         play on the Mac. DELETE still needs confirm=delete. All writes target only
         the selected instance. Check current state if a receipt is missing.
         A binding with webdav_dataset_v2 allows GET webdav/v2/config,
-        webdav/v2/status and webdav/v2/operations/{id}. Use the peer's original
+        webdav/v2/status, webdav/v2/backups and webdav/v2/operations/{id}. Use the peer's original
         response and expected_target for any later plan. An unavailable or older
         peer stays selected. No alternate service or V1 action is attempted.
         With remote.workflow.service_management an unrestricted registration may also read
@@ -7849,7 +7849,7 @@ paths:
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for exec, exec/preview, exec-multi, tasks, tasks/multi, task output and stop, risk/check, redact/clipboard and terminal file operations.
         A binding with webdav_dataset_v2 allows POST webdav/v2/plan,
-        webdav/v2/apply and webdav/v2/download on the selected peer. Configuration
+        webdav/v2/apply, webdav/v2/download and webdav/v2/undo on the selected peer. Configuration
         saves and passphrase rotations require the peer's local management endpoint. If an apply receipt
         is missing, query the same operation ID on that peer before proceeding.
         With private_management, protected/proxies allows explicit password changes.
@@ -14968,6 +14968,178 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         "413":
           description: The JSON request or verified package exceeded its size limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "423":
+          description: The credential store is locked.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500":
+          description: The local store requires recovery.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "502":
+          description: The selected WebDAV endpoint is unreachable or the outcome is unknown. Query any submitted operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /webdav/v2/backups:
+    parameters:
+      - $ref: '#/components/parameters/WebDavDatasetInstance'
+    get:
+      summary: Discover authenticated snapshots on the selected collection
+      description: >-
+        Requires an unrestricted administrator bound to this service instance.
+        A depth-one PROPFIND discovers backup IDs. Only authenticated backup
+        metadata is returned. An unsupported listing still allows a download by ID.
+      responses:
+        "200":
+          description: Verified backups sorted by commit time, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [backups, unavailable]
+                properties:
+                  unavailable: { type: integer, minimum: 0 }
+                  backups:
+                    type: array
+                    items:
+                      type: object
+                      required: [backup_id, created_at, commit_id]
+                      properties:
+                        backup_id: { type: string, format: uuid }
+                        created_at: { type: string, format: date-time }
+                        commit_id: { type: string, format: uuid }
+        "400":
+          description: Invalid request, operation ID, or invalid or unauthenticated backup package.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "403":
+          description: Requires the unrestricted admin token. Configuration writes also require a local loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "404":
+          description: The selected operation or download was not found for this principal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Wrong or missing runtime instance, changed target or head, expired or stale plan, or reused operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "412":
+          description: The saved target or required V2 capability, material or remote precondition is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "413":
+          description: The JSON request or verified package exceeded its size limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "423":
+          description: The credential store is locked.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500":
+          description: The local store requires recovery.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "502":
+          description: The selected WebDAV endpoint is unreachable or the outcome is unknown. Query any submitted operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /webdav/v2/undo:
+    parameters:
+      - $ref: '#/components/parameters/WebDavDatasetInstance'
+    post:
+      summary: Undo the latest unchanged local WebDAV application
+      description: >-
+        An unrestricted administrator may undo its own most recent local
+        application. The original target and all affected files must still
+        match. A retry of the same ID returns the saved result until a later
+        transaction. The shared head and other devices remain untouched.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_target, operation_id]
+              properties:
+                expected_target: { $ref: '#/components/schemas/WebDavDatasetTarget' }
+                operation_id: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Local application reversed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [operation_id, undone]
+                properties:
+                  operation_id: { type: string, format: uuid }
+                  undone: { type: boolean, const: true }
+        "400":
+          description: Invalid request, operation ID, or invalid or unauthenticated backup package.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "403":
+          description: Requires the unrestricted admin token. Configuration writes also require a local loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "404":
+          description: The selected operation or download was not found for this principal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Wrong or missing runtime instance, changed target or head, expired or stale plan, or reused operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "412":
+          description: The saved target or required V2 capability, material or remote precondition is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "413":
+          description: The JSON request or verified package exceeded its size limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "415":
+          description: A JSON request body requires the application/json media type.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "422":
+          description: The request JSON does not match the schema.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }

@@ -26,7 +26,8 @@ const STATE_VALUE: &str = "wdv-fixture-private-target-state";
 pub(super) fn checkpoint(stage: &str) -> anyhow::Result<()> {
     if std::env::var(KILL_POINT).as_deref() == Ok(stage) {
         let root = store::config_dir()?;
-        fs::write(root.join("checkpoint"), stage)?;
+        fs::write(root.join("checkpoint.tmp"), stage)?;
+        fs::rename(root.join("checkpoint.tmp"), root.join("checkpoint"))?;
         loop {
             thread::park();
         }

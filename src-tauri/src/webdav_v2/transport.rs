@@ -54,8 +54,35 @@ impl HttpTransport {
         }
     }
 
+    pub async fn list_backups(
+        &self,
+        url: &Url,
+    ) -> Result<Vec<super::contract::BackupId>, ContractError> {
+        let response = self
+            .request(
+                Method::from_bytes(b"PROPFIND").expect("valid DAV method"),
+                url,
+            )
+            .header("Depth", "1")
+            .header(CONTENT_TYPE, "application/xml; charset=utf-8")
+            .body(r#"<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>"#)
+            .send()
+            .await
+            .map_err(|_| ContractError::Unreachable)?;
+        match response.status() {
+            StatusCode::NOT_FOUND => Ok(vec![]),
+            StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED => {
+                Err(ContractError::Unsupported)
+            }
+            StatusCode::MULTI_STATUS => {
+                super::history::listed_ids(url, &read_limited(response).await?)
+            }
+            status => Err(status_error(status)),
+        }
+    }
+
     pub async fn get(&self, url: &Url) -> Result<Option<RemoteObject>, ContractError> {
-        let mut response = self
+        let response = self
             .request(Method::GET, url)
             .header(CACHE_CONTROL, "no-cache, no-store")
             .send()
@@ -73,23 +100,7 @@ impl HttpTransport {
             .filter(|_| tags.next().is_none())
             .and_then(|tag| tag.to_str().ok())
             .and_then(|tag| StrongEtag::parse(tag).ok());
-        if response
-            .content_length()
-            .is_some_and(|size| size > MAX_PACKAGE_BYTES as u64)
-        {
-            return Err(ContractError::PackageTooLarge);
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|_| ContractError::Unreachable)?
-        {
-            if chunk.len() > MAX_PACKAGE_BYTES - bytes.len() {
-                return Err(ContractError::PackageTooLarge);
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = read_limited(response).await?;
         Ok(Some(RemoteObject { bytes, strong_etag }))
     }
 
@@ -147,4 +158,25 @@ pub(super) fn status_error(status: StatusCode) -> ContractError {
         StatusCode::PAYLOAD_TOO_LARGE => ContractError::PackageTooLarge,
         _ => ContractError::Unreachable,
     }
+}
+
+async fn read_limited(mut response: reqwest::Response) -> Result<Vec<u8>, ContractError> {
+    if response
+        .content_length()
+        .is_some_and(|size| size > MAX_PACKAGE_BYTES as u64)
+    {
+        return Err(ContractError::PackageTooLarge);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| ContractError::Unreachable)?
+    {
+        if chunk.len() > MAX_PACKAGE_BYTES - bytes.len() {
+            return Err(ContractError::PackageTooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }

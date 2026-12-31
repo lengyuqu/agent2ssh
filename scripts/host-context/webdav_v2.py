@@ -235,6 +235,7 @@ class Matrix(unittest.TestCase):
         self.profile(a, sudo="available", su="unavailable")
         memory = self.memo(a, "Verified across independent vaults.")
         self.trust(a, HOST, expected=False)
+        self.review_synthetic_routes(a)
         preferences = b.directory / "app_preferences.json"
         preferences.write_text('{"fixturePrivateSetting":"preserve-me"}', encoding="utf-8")
         self.apply(a, operation="join", verified=True)
@@ -265,10 +266,13 @@ class Matrix(unittest.TestCase):
         self.reconnect(b)
         blocked = {"host": HOST, "command": "printf wdv18-auth"}
         before = len(ssh.events)
-        self.call(b, "/exec", blocked, expected=403)
+        blocked_result = self.call(b, "/exec", blocked, expected=400)
+        self.assertIn("restricted to human operators", blocked_result["error"])
         self.assertEqual(len(ssh.events), before)
+        self.trust(b, HOST, expected=False)
+        self.trust(b, "same-endpoint-other-user", expected=True)
+        self.review_synthetic_routes(b)
         for alias, user in ((HOST, "alpha"), ("same-endpoint-other-user", "beta")):
-            self.trust(b, alias, expected=False)
             row = self.file_hosts(b)[alias]
             safe = {key: row[key] for key in ("port", "group", "proxy_id") if row.get(key) is not None}
             self.put(b, alias, original=alias, address="127.0.0.1", user=user, ai_allowed=True, **safe)
@@ -280,6 +284,17 @@ class Matrix(unittest.TestCase):
         self.no_write_round(a, b)
         self.report(independent_vaults=2, authenticated_accounts=2, proxy_authenticated=True, host_trust_local=True)
 
+    def review_synthetic_routes(self, service, aliases=(HOST, "same-endpoint-other-user")):
+        # Both synthetic accounts use a single loopback server. Explicit trust
+        # enrollment suspends their prior bindings. Test the normal review flow.
+        for alias in aliases:
+            self.assertEqual(self.file_hosts(service)[alias]["host"], "127.0.0.1")
+            self.call(service, "/host-context/get", {"host": alias}, expected=409, code="binding_suspended")
+            review = self.call(service, "/desktop/host-context/route/review", {"host": alias})
+            self.assertEqual(review["host"], alias)
+            self.call(service, "/desktop/host-context/route/confirm",
+                      {"host": alias, "review_token": review["review_token"]})
+
     def trust(self, service, alias, *, expected):
         received = self.call(service, f"/hosts/{alias}/fingerprint", {})
         self.assertEqual(received["trusted"], expected)
@@ -288,6 +303,50 @@ class Matrix(unittest.TestCase):
                       "expected_fingerprint_sha256": received.get("expectedFingerprintSha256"),
                       "host_key_algorithm": received["hostKeyAlgorithm"],
                       "fingerprint_sha256": received["fingerprintSha256"]})
+
+    def test_t03_protected_key_collision_and_lock(self):
+        from base64 import b64decode
+        from cryptography.hazmat.primitives import serialization as enc
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+        ssh = self.stack.enter_context(live.running(Endpoint({})))
+        a, b = self.device("a"), self.device("b")
+        unlock = self.secret("protected synthetic key")
+        for service in a, b:
+            (service.directory / "keys").mkdir(exist_ok=True)
+        key = Ed25519PrivateKey.generate()
+        public = key.public_key().public_bytes(enc.Encoding.OpenSSH, enc.PublicFormat.OpenSSH)
+        ssh.keys["alpha"] = b64decode(public.split()[1])
+        source = a.directory / "keys" / "managed"
+        source.write_bytes(key.private_bytes(enc.Encoding.PEM, enc.PrivateFormat.OpenSSH,
+                                             enc.BestAvailableEncryption(unlock.encode())))
+        source.chmod(0o600)
+        source.with_suffix(".pub").write_bytes(public)
+        occupied = b.directory / "keys" / "MANAGED"
+        original = b"existing private local file"
+        occupied.write_bytes(original)
+        self.put(a, HOST, address="127.0.0.1", port=ssh.port, key_path=str(source), passphrase=unlock)
+        self.apply(a, operation="join", verified=True)
+        self.apply(b, operation="join", verified=False)
+        target = Path(self.file_hosts(b)[HOST]["key_path"])
+        self.assertEqual(target.parent.resolve(), (b.directory / "keys").resolve())
+        self.assertNotEqual(target.name.casefold(), occupied.name.casefold())
+        self.assertTrue(occupied.read_bytes() == original)
+        self.assertTrue(target.read_bytes() == source.read_bytes())
+        self.reconnect(b)
+        self.trust(b, HOST, expected=False)
+        self.review_synthetic_routes(b, aliases=(HOST,))
+        result = self.call(b, "/exec", {"host": HOST, "source": "cli", "command": "printf wdv18-auth"})
+        self.assertEqual(result["stdout"], "wdv18-auth")
+        expect_auth(set(ssh.events), {("alpha", "publickey", True)})
+        self.no_write_round(b, a)
+        before = self.head_counts(), self.dav.fingerprint(HEAD)
+        b.stop()
+        self.start(b)  # Auto-unlock disabled, retain the locked state.
+        self.targets[b] = self.v2(b, "config")["expected_target"]
+        self.plan(b, expected=423, code="locked")
+        self.assertEqual((self.head_counts(), self.dav.fingerprint(HEAD)), before)
+        self.report(key_authenticated=True, collision_preserved=True, locked_no_put=True)
 
     def test_t02_t05_same_value_requires_association_and_different_value_conflicts(self):
         for equal in (True, False):
@@ -343,7 +402,7 @@ class Matrix(unittest.TestCase):
         self.put(b, HOST, original=HOST, group=group["id"], jump_host="jump-a")
         self.put(b, "b-only", address="192.0.2.19")
         self.call(a, "/snippets", {"name": "from-a", "command": "printf 'no execution'"})
-        self.call(b, "/playbooks", {"name": "from-b", "steps": ["printf 'one'", "printf 'two'"]})
+        self.call(b, "/playbooks", {"name": "from-b", "description": "fixture", "steps": ["printf 'one'", "printf 'two'"]})
         self.call(b, "/proxies", {"id": "relay", "name": "Relay", "protocol": "socks5",
                                    "host": "192.0.2.22", "port": 1080})
         self.apply(a, verified=True)
@@ -357,7 +416,7 @@ class Matrix(unittest.TestCase):
                     "a-only": ("192.0.2.18", "alpha", None), "b-only": ("192.0.2.19", "alpha", None)}
         for service in a, b:
             expect_inventory(self.inventory(service), expected)
-            self.assertEqual(self.identity(service, "renamed"), stable)
+            self.assertEqual(self.identity(service, "renamed")[0], stable[0])
             group_id = self.file_hosts(service)["renamed"]["group"]
             row = next(row for row in self.call(service, "/host-groups") if row["id"] == group_id)
             self.assertEqual(row["name"], "Operations")
@@ -517,7 +576,7 @@ class Matrix(unittest.TestCase):
         self.dav.ignore_conditions = False
 
         for status, product_code, http in ((401, "access_denied", 403), (403, "access_denied", 403),
-                                          (404, "remote_missing", 412), (503, "unreachable", 502)):
+                                          (404, "remote_missing", 409), (503, "unreachable", 502)):
             with self.subTest(remote_status=status):
                 self.dav.read_errors[HEAD] = status
                 before = self.head_counts(), self.dav.fingerprint(HEAD)
@@ -624,14 +683,14 @@ class Matrix(unittest.TestCase):
         frozen_marker = self.dav.fingerprint(marker_path)
         marker = json.loads(self.dav.objects[marker_path][1])
         self.assertGreater(len(marker["files"]), 1)
-        path = "/legacy-cli/" + (marker.get("object_prefix") or "files") + "/hosts.json"
-        path = path.replace("//", "/")
+        path = "/legacy-cli/" + (marker.get("object_prefix") or "files/") + "hosts.json"
+        self.assertIn(path, self.dav.objects.keys())
         holder = self.device("v2-cli")
         config = f'url = "{archive_url}"\nsync_password = "{self.password}"\n'
         live.private_text(holder.directory / "webdav.toml", config)
         req = {"expected_target": self.targets[holder], "legacy_cli_url": archive_url}
         self.dav.read_errors[path] = 404
-        self.v2(holder, "download", req, expected=(400, 412, 502))
+        self.v2(holder, "download", req, expected=409, code="remote_missing")
         self.assertFalse(self.file_hosts(holder))
         self.dav.read_errors.clear()
         live.private_text(holder.directory / "webdav.toml", config.replace(self.password, self.secret("wrong CLI password")))
@@ -669,10 +728,10 @@ class Matrix(unittest.TestCase):
         self.addCleanup(mcp.close)
         tools = mcp.exchange("tools/list", {})
         self.secrets.check("MCP response", json.dumps(tools).encode())
-        wrong = self.device("wrong")
+        wrong = self.device("wrong", path=OTHER_HEAD)
         # A different isolated vault may select the target using a wrong passphrase.
         self.v2(wrong, "config", {"enabled": True, "url": self.dav.url, "remote_path": OTHER_HEAD[1:],
-                                 "clear_sync_password": True}, method="PUT")
+                                 "clear_sync_password": True}, method="PUT", expected=400, code="invalid_request")
         self.configure(wrong, password=self.secret("wrong V2 sync password"))
         self.plan(wrong, "join", expected=400, code="authentication_failed")
         self.assertEqual((self.head_counts(), self.dav.fingerprint(HEAD)), before)

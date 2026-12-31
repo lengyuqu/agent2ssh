@@ -372,7 +372,11 @@ fn contexts(
     // A tombstone carries no owner reference. Resolve the old owner before
     // replacing a profile or rebuilding the remaining ordered memory entries.
     // Never clear unrelated records, including suspended connections.
-    for row in prior.objects.iter().filter(|r| retired.contains(&r.object)) {
+    for row in prior
+        .objects
+        .iter()
+        .filter(|r| retired.contains(&r.object) && matches!(r.state, RevisionState::Live { .. }))
+    {
         let kind = row.object.kind;
         let owner = match kind {
             ObjectKind::Connection => row.object,
@@ -605,8 +609,12 @@ fn seal(
         bytes.as_deref(),
         bindings,
     )?;
-    let staged =
-        inventory.stage_under_locks(commit.view.config_space_id, &encode(&output.raw)?, &edits)?;
+    let staged = inventory.stage_under_locks(
+        commit.view.config_space_id,
+        &encode(&output.raw)?,
+        &edits,
+        &commit.operations.associations,
+    )?;
     staged.validate_preimage_under_locks(commit.view.config_space_id)?;
     output.raw = serde_json::from_slice(&staged.hosts).map_err(|_| Bad)?;
     if let Some(cipher) = staged.ciphertext {

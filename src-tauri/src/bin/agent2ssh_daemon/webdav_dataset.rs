@@ -12,6 +12,7 @@ use agent2ssh::{
             ServiceInstanceId, Status,
         },
         downloads::{self, DownloadRequest, DownloadResult},
+        history::{BackupList, UndoReceipt, UndoRequest},
         DatasetService,
     },
 };
@@ -80,6 +81,29 @@ fn authorize_local(
 fn service(auth: &AuthContext, headers: &HeaderMap) -> Result<impl DatasetService, Failure> {
     let instance = authorize(auth, headers)?;
     desktop_webdav::dataset_service(SERVICE_ID.to_owned(), instance, hex::encode(auth.principal))
+        .map_err(failure)
+}
+
+pub(super) async fn backups(
+    Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
+) -> Reply<BackupList> {
+    service(&auth, &headers)?
+        .backups()
+        .await
+        .map(Json)
+        .map_err(failure)
+}
+
+pub(super) async fn undo(
+    Extension(auth): Extension<AuthContext>,
+    headers: HeaderMap,
+    body: Result<Json<UndoRequest>, JsonRejection>,
+) -> Reply<UndoReceipt> {
+    service(&auth, &headers)?
+        .undo(redacted_json(body, INVALID_REQUEST)?.0)
+        .await
+        .map(Json)
         .map_err(failure)
 }
 

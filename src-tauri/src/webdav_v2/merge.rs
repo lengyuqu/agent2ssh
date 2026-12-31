@@ -107,6 +107,9 @@ impl MergeBaseline {
         }
     }
 
+    pub(super) fn common_objects(&self) -> impl Iterator<Item = &Revision> {
+        self.objects.iter().filter_map(|row| row.common.as_ref())
+    }
     pub fn revision(&self, object: ObjectRef) -> Option<RevisionId> {
         self.objects
             .iter()
@@ -396,6 +399,34 @@ pub(crate) fn merge_direction(
         let right = remote.objects.get(&object);
         let origin = originals.get(&object).copied().unwrap_or(object);
         let base = bases.get(&object);
+        // Both replicas can first observe different privileges after joining
+        // an empty profile. Only a shared owner establishes those defaults.
+        // Two entirely independent catalogs still require explicit decisions.
+        let initial_profile;
+        let base = if base.is_none()
+            && object.kind == ObjectKind::Profile
+            && left.and_then(owned_slot).is_some_and(|(owner, _)| {
+                right
+                    .and_then(owned_slot)
+                    .is_some_and(|(peer, _)| peer == owner)
+                    && bases
+                        .get(&owner)
+                        .and_then(|b| b.common.as_ref())
+                        .is_some_and(|r| matches!(r.state, RevisionState::Live { .. }))
+            }) {
+            initial_profile = ObjectBaseline {
+                object,
+                common: None,
+                links: BTreeMap::new(),
+                fields: ["identity", "sudo", "su"]
+                    .into_iter()
+                    .map(|k| (format!("record:{k}"), Some(Value::String("unknown".into()))))
+                    .collect(),
+            };
+            Some(&initial_profile)
+        } else {
+            base
+        };
         let mut item = ObjectMerge::unchanged(left, right);
         if input.scope.0.contains(&object.kind) && !blocked.contains(&object) {
             let mut context = ObjectContext {

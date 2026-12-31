@@ -13,12 +13,14 @@ pub(crate) mod local;
 pub(crate) mod migration;
 pub(crate) mod operations;
 mod projection;
+pub(crate) mod removals;
 mod restore;
 pub(crate) mod state;
 pub mod transaction;
 // Decrypted materials stay behind the authorized service boundary.
 pub(crate) mod credentials;
 pub(crate) mod envelope;
+pub mod history;
 pub mod identity;
 pub(crate) mod managed_keys;
 pub mod merge;
@@ -53,6 +55,17 @@ pub trait DatasetService: Send + Sync {
         &self,
         id: OperationId,
     ) -> impl Future<Output = Result<CommitReceipt, ContractError>> + Send;
+
+    fn backups(&self) -> impl Future<Output = Result<history::BackupList, ContractError>> + Send {
+        async { Err(ContractError::Unsupported) }
+    }
+
+    fn undo(
+        &self,
+        _request: history::UndoRequest,
+    ) -> impl Future<Output = Result<history::UndoReceipt, ContractError>> + Send {
+        async { Err(ContractError::Unsupported) }
+    }
 
     fn status(&self) -> impl Future<Output = Result<Status, ContractError>> + Send;
 }

@@ -20,6 +20,8 @@ pub(super) enum Operation {
     DatasetStatus,
     DatasetOperation,
     DatasetDownload,
+    DatasetBackups,
+    DatasetUndo,
     SnapshotList,
     SnapshotCreate,
     SnapshotRestore,
@@ -65,6 +67,12 @@ impl Operation {
                 (&Method::POST, "webdav", Some("restore"), None, None, None) => Self::WebDavRestore,
                 (&Method::GET | &Method::PUT, "webdav", Some("v2"), Some("config"), None, None) => {
                     Self::DatasetConfig
+                }
+                (&Method::GET, "webdav", Some("v2"), Some("backups"), None, None) => {
+                    Self::DatasetBackups
+                }
+                (&Method::POST, "webdav", Some("v2"), Some("undo"), None, None) => {
+                    Self::DatasetUndo
                 }
                 (&Method::POST, "webdav", Some("v2"), Some("plan"), None, None) => {
                     Self::DatasetPlan
@@ -191,6 +199,8 @@ impl Operation {
                 | Self::DatasetApply
                 | Self::DatasetStatus
                 | Self::DatasetOperation
+                | Self::DatasetBackups
+                | Self::DatasetUndo
                 | Self::DatasetDownload
         )
     }
@@ -210,7 +220,10 @@ impl Operation {
         Duration::from_secs(match self {
             Self::WebDavRestore => 120,
             Self::WebDavPush | Self::WebDavPull => 90,
-            Self::DatasetApply | Self::DatasetOperation => 180,
+            Self::DatasetApply
+            | Self::DatasetBackups
+            | Self::DatasetUndo
+            | Self::DatasetOperation => 180,
             Self::DatasetPlan | Self::DatasetStatus | Self::DatasetDownload => 90,
             Self::SnapshotRestore | Self::RecordingRead => 60,
             _ => 45,

@@ -735,7 +735,9 @@ impl CredentialSnapshot {
         projected_hosts: &[u8],
         edits: &[CredentialEdit<'_>],
     ) -> Result<StagedCredentials> {
-        self.with_current(|files| Self::stage_locked(self, space, projected_hosts, edits, files))
+        self.with_current(|files| {
+            Self::stage_locked(self, space, projected_hosts, edits, files, &BTreeMap::new())
+        })
     }
 
     /// The transaction already owns both the hosts and credential locks.
@@ -744,8 +746,16 @@ impl CredentialSnapshot {
         space: ConfigSpaceId,
         projected_hosts: &[u8],
         edits: &[CredentialEdit<'_>],
+        associations: &BTreeMap<ObjectRef, ObjectRef>,
     ) -> Result<StagedCredentials> {
-        Self::stage_locked(self, space, projected_hosts, edits, LocalFiles::read()?)
+        Self::stage_locked(
+            self,
+            space,
+            projected_hosts,
+            edits,
+            LocalFiles::read()?,
+            associations,
+        )
     }
 
     fn stage_locked(
@@ -754,6 +764,7 @@ impl CredentialSnapshot {
         projected_hosts: &[u8],
         edits: &[CredentialEdit<'_>],
         files: LocalFiles,
+        associations: &BTreeMap<ObjectRef, ObjectRef>,
     ) -> Result<StagedCredentials> {
         if matches!(
             self.operation,
@@ -776,6 +787,36 @@ impl CredentialSnapshot {
         let mut store = files.unlocked_store()?.ok_or(Error::NeedsCredentials)?;
         if before.config.secrets_generation > store.generation() {
             return Err(Error::NeedsCredentials);
+        }
+        // Only the plan's verified local-to-canonical association can
+        // replace a disk mark. Ordinary owner, route and reference checks
+        // below still compare the two disk configurations.
+        for (from, to) in associations
+            .iter()
+            .filter(|(from, _)| from.kind == ObjectKind::Connection)
+        {
+            let prior_row = prior["hosts"]
+                .as_array_mut()
+                .and_then(|rows| {
+                    rows.iter_mut()
+                        .find(|r| r[MARK_FIELD]["connection_id"] == from.id.as_uuid().to_string())
+                })
+                .ok_or(Error::NeedsCredentials)?;
+            let target = hosts["hosts"]
+                .as_array()
+                .and_then(|rows| {
+                    rows.iter()
+                        .find(|r| r[MARK_FIELD]["connection_id"] == to.id.as_uuid().to_string())
+                })
+                .ok_or(Error::NeedsCredentials)?;
+            if prior_row[MARK_FIELD]["namespace"] != target[MARK_FIELD]["namespace"]
+                || prior_row["user"] != target["user"]
+                || prior_row["host"] != target["host"]
+                || prior_row["port"].as_u64().unwrap_or(22) != target["port"].as_u64().unwrap_or(22)
+            {
+                return Err(Error::NeedsCredentials);
+            }
+            prior_row[MARK_FIELD] = target[MARK_FIELD].clone();
         }
         let before = if stage_host_renames(&before, &projected, &mut prior, &mut hosts, &mut store)?
         {

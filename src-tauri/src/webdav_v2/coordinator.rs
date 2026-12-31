@@ -1015,6 +1015,7 @@ impl<T: TargetSource, L: LocalDataset> DatasetService for DatasetCoordinator<T, 
         }
         self.check_preview(&plan, &observation)?;
         let mut work = self.build_work(&plan, &observation, &request)?;
+        self.store.consume_plan(request.plan_id)?;
         let remote = if work.publication.is_some() {
             RemoteProgress::Pending {}
         } else {
@@ -1132,6 +1133,68 @@ impl<T: TargetSource, L: LocalDataset> DatasetService for DatasetCoordinator<T, 
             .operation(id)?
             .ok_or(ContractError::OperationNotFound)?;
         self.query(&mut record).await
+    }
+
+    async fn backups(&self) -> Result<super::history::BackupList, ContractError> {
+        use super::history::{BackupList, BackupSummary};
+        let connection = self.connect(self.source.saved_target()?)?;
+        let mut list = BackupList::default();
+        let key = connection.secrets.sync_password.as_bytes();
+        for backup_id in connection.remote.backup_ids().await? {
+            let Some(bytes) = connection.remote.backup_bytes(backup_id).await? else {
+                continue;
+            };
+            match decrypt_payload(
+                key,
+                &bytes,
+                PackageKind::Backup { backup_id },
+                connection.binding.dataset_id,
+            ) {
+                Ok(package) => list.backups.push(BackupSummary {
+                    backup_id,
+                    created_at: package.dataset.commit.created_at,
+                    commit_id: package.dataset.commit.commit_id,
+                }),
+                Err(
+                    ContractError::AuthenticationFailed
+                    | ContractError::InvalidPackage
+                    | ContractError::TargetChanged,
+                ) => list.unavailable += 1,
+                Err(error) => return Err(error),
+            }
+        }
+        self.source
+            .check_generation(&connection.target, connection.secrets.generation)?;
+        list.backups
+            .sort_by_key(|row| std::cmp::Reverse((row.created_at, row.backup_id)));
+        Ok(list)
+    }
+
+    async fn undo(
+        &self,
+        request: super::history::UndoRequest,
+    ) -> Result<super::history::UndoReceipt, ContractError> {
+        let _serial = self.store.lock().await?;
+        let current = self.source.saved_target()?;
+        let operation_id = request.operation_id;
+        let record = self
+            .store
+            .operation(operation_id)?
+            .ok_or(ContractError::OperationNotFound)?;
+        if request.expected_target != current
+            || !same_saved_target(&record.plan.dto.expected_target, &current)
+            || self.local.binding(&current)?.config_space_id != record.plan.config_space_id
+        {
+            return Err(ContractError::TargetChanged);
+        }
+        if record.receipt.local != LocalProgress::Applied {
+            return Err(ContractError::PlanStale);
+        }
+        super::transaction::undo_checked(operation_id, true)?;
+        Ok(super::history::UndoReceipt {
+            operation_id,
+            undone: true,
+        })
     }
 
     async fn status(&self) -> Result<Status, ContractError> {

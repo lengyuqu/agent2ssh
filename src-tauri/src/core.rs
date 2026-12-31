@@ -677,7 +677,11 @@ fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result
     config
         .netcatty_origins
         .retain(|_, origin| origin.alias != name);
+    let removal = crate::webdav_v2::removals::prepare(name)?;
     save_after_host_cleanup_unlocked(&config, || clean_host_credentials(name, &profile))?;
+    if let Some(removal) = removal {
+        removal.record()?;
+    }
     crate::embedded_ssh::passphrase_cache_evict(&format!("host:{name}"));
     Ok(())
 }

@@ -169,6 +169,13 @@ impl OperationStore {
         read_json(&self.plan_path(id))?.ok_or(ContractError::PlanStale)
     }
 
+    /// Called under the coordinator lock after preview validation. New
+    /// operation IDs cannot re-admit a consumed plan, even when creating
+    /// a backup left the shared head and business files unchanged.
+    pub(super) fn consume_plan(&self, id: PlanId) -> Result<(), ContractError> {
+        fs::remove_file(self.plan_path(id)).map_err(storage)
+    }
+
     pub(super) fn save_plan(&self, plan: &StoredPlan) -> Result<(), ContractError> {
         let path = self.plan_path(plan.dto.plan_id);
         let directory = path.parent().ok_or(ContractError::LocalRecoveryRequired)?;

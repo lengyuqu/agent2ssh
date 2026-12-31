@@ -366,6 +366,15 @@ impl LocalStore {
             .view
             .objects
             .extend(replica.tombstones.iter().cloned());
+        super::removals::project(root, &replica, &mut local.view)?;
+        // Local-only AI and risk settings must not block an explicit
+        // association, or require expanding the user's synchronization scope.
+        if !scope.0.contains(&ObjectKind::BehaviorSetting) {
+            local
+                .view
+                .objects
+                .retain(|row| row.object.kind != ObjectKind::BehaviorSetting);
+        }
         local.view.validate()?;
         Ok((replica, local, values))
     }
