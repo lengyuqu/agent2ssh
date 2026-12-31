@@ -330,7 +330,6 @@ struct WebDavDatasetView: View {
         }
         .padding(18)
         .frame(width: 565)
-        .accessibilityIdentifier("webdav-v2-plan")
     }
 
     private func conflictRow(_ conflict: WebDavDatasetConflict, plan: WebDavDatasetPlan) -> some View {
