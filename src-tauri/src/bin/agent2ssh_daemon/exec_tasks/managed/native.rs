@@ -26,6 +26,10 @@ use std::{
 };
 use uuid::Uuid;
 
+#[cfg(windows)]
+#[path = "windows_review.rs"]
+mod windows_review;
+
 pub(super) const METHODS: [PrivilegeMethodV1; 2] = [PrivilegeMethodV1::Sudo, PrivilegeMethodV1::Su];
 
 fn methods() -> Vec<ManagedMethodSupport> {
@@ -71,13 +75,17 @@ struct Review {
     view: DesktopApprovalViewV1,
     #[cfg(target_os = "macos")]
     dialog: tokio::process::Child,
+    #[cfg(windows)]
+    dialog: tokio::sync::oneshot::Receiver<bool>,
 }
 
 impl ReviewLease for Review {
     async fn next(&mut self) -> Option<VerifiedDesktopReview> {
         #[cfg(target_os = "macos")]
         let approved = self.dialog.wait().await.ok()?.success();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let approved = (&mut self.dialog).await.ok()?;
+        #[cfg(not(any(target_os = "macos", windows)))]
         let approved = false;
         let decision = if approved {
             DesktopReviewDecision::Approve
@@ -135,13 +143,14 @@ impl Driver for NativeDriver {
         view: &DesktopApprovalViewV1,
         _revocation: ReviewRevocation,
     ) -> Result<Review, Code> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = view;
             Err(Code::UnsupportedOperation)
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
+            #[cfg(target_os = "macos")]
             use std::process::Stdio;
             let plan = &view.preview.plan;
             let method = match plan.identity {
@@ -155,32 +164,37 @@ impl Driver for NativeDriver {
                 } => "sudo",
                 _ => return Err(Code::PlanChanged),
             };
-            let text = format!(
-                "{} · {} → root ({method})\nSource: {} · {:?}\nReason: {}\nEffect: {}\n\nCommand:\n{}",
-                plan.host,
-                plan.login_account,
-                plan.source,
-                view.preview.effective_risk,
-                plan.reason.as_deref().unwrap_or("—"),
-                plan.side_effect.as_deref().unwrap_or("—"),
-                plan.command
-            );
-            // Fixed script, data on argv, no general approval or MCP response.
-            // Only an explicit click permits this exact plan. Cancellation
-            // drops the child even if the user never interacted with it.
-            const REVIEW: &str = r#"on run argv
+            #[cfg(windows)]
+            let dialog = windows_review::open(view, method)?;
+            #[cfg(target_os = "macos")]
+            let dialog = {
+                let text = format!(
+                    "{} · {} → root ({method})\nSource: {} · {:?}\nReason: {}\nEffect: {}\n\nCommand:\n{}",
+                    plan.host,
+                    plan.login_account,
+                    plan.source,
+                    view.preview.effective_risk,
+                    plan.reason.as_deref().unwrap_or("—"),
+                    plan.side_effect.as_deref().unwrap_or("—"),
+                    plan.command
+                );
+                // Fixed script, data on argv, no general approval or MCP response.
+                // Only an explicit click permits this exact plan. Cancellation
+                // drops the child even if the user never interacted with it.
+                const REVIEW: &str = r#"on run argv
 display dialog (item 1 of argv) with title (item 2 of argv) buttons {"Deny", "Approve"} default button "Deny" cancel button "Deny" with icon caution
 end run"#;
-            let dialog = tokio::process::Command::new("/usr/bin/osascript")
-                .args(["-e", REVIEW])
-                .arg(text)
-                .arg(format!("Agent2SSH · {method}"))
-                .kill_on_drop(true)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|_| Code::DaemonUnavailable)?;
+                tokio::process::Command::new("/usr/bin/osascript")
+                    .args(["-e", REVIEW])
+                    .arg(text)
+                    .arg(format!("Agent2SSH · {method}"))
+                    .kill_on_drop(true)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|_| Code::DaemonUnavailable)?
+            };
             Ok(Review {
                 issuer: self.issuer.clone(),
                 view: view.clone(),

@@ -86,7 +86,15 @@ function Test-WuxNewHostForm {
     $browseAfter = (Get-Control HostKeyPathInputBrowse).Current.BoundingRectangle
     Assert-View ((Read-WuxHostField HostKeyPathInput) -eq $longPath) 'Long key path is retained in a single field'
     Assert-View ((Wux-Visible HostKeyPathInputBrowse) -and [Math]::Abs($browseBefore.Right - $browseAfter.Right) -lt 2) 'Long key path leaves Browse visible in the same column'
-    Assert-View ($null -eq (Get-Control HostSuPassword)) 'Legacy service does not show a su credential field'
+    $health = Read-ManagementFixture 'health'
+    if ($health.capabilities -contains 'hosts.privilege.v1') {
+        Assert-View ((Get-Control HostSuPassword).Current.IsPassword) 'Separate su credential editor is masked'
+        if ($health.privilege_methods -contains 'su') {
+            Assert-View ((Get-Label HostSuPasswordHint) -like '*托管 su*root*') 'Su hint matches the daemon'
+        }
+    } else {
+        Assert-View ($null -eq (Get-Control HostSuPassword)) 'Legacy service does not show a su credential field'
+    }
     Field HostAliasInput '.'
     Invoke-Button PrimaryButton
     Wait-Review {

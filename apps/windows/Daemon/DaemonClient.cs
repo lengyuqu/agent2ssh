@@ -121,6 +121,8 @@ internal sealed partial class DaemonClient : IDisposable
     }
 
     internal bool Supports(string capability) => capabilities.Contains(capability);
+    internal bool SupportsManagedMethod(string method) => Endpoint.IsLoopback &&
+        Supports(DesktopPrivilege.Exec) && privilegeMethods.Contains(method);
     internal bool SupportsPrivilegeReview => DesktopPrivilege.SupportsReview(Supports, privilegeMethods.Contains);
 
     internal bool SameSession(DaemonClient other) => Pid == other.Pid && Endpoint == other.Endpoint && DiscoveryInstanceId == other.DiscoveryInstanceId &&

@@ -205,8 +205,11 @@ public sealed partial class MainWindow
         };
         AutomationProperties.SetAutomationId(keyOptions, "HostKeyOptions");
         var keyControls = Form(keyField, AuthenticationHint("优先尝试此密钥，其次尝试 SSH Agent 和默认密钥。"), managed, keyOptions);
-        var passwordControls = Form(passwordField.View,
-            HostCredentialHint("密钥未能登录时用于 SSH 登录。", managedCredentials?.LoginPassword));
+        var loginHint = HostCredentialHint(source.SupportsManagedMethod("sudo")
+            ? "密钥登录失败时用于 SSH 登录。托管 sudo 需要验证时会自动使用此密码。"
+            : "密钥未能登录时用于 SSH 登录。", managedCredentials?.LoginPassword);
+        AutomationProperties.SetAutomationId(loginHint, "HostLoginPasswordHint");
+        var passwordControls = Form(passwordField.View, loginHint);
         var bindingHint = AuthenticationHint("保留会沿用旧目标的绑定，原 su 密码在新目标不可用。可替换为新目标的密码或清除原值。");
         bindingHint.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(bindingHint, "HostSuBindingHint");
@@ -222,7 +225,11 @@ public sealed partial class MainWindow
             AutomationProperties.SetAutomationId(label, "HostSuPasswordState");
             suControls.Children.Add(label);
             if (suField != null) suControls.Children.Add(suField.View);
-            suControls.Children.Add(AuthenticationHint("仅保存此主机的 su 密码。当前服务不支持自动验证。"));
+            var suHint = AuthenticationHint(source.SupportsManagedMethod("su")
+                ? "托管 su 切换到 root 时会自动使用此密码。它与登录密码分开保存，普通终端不会自动填写。"
+                : "仅保存此主机的 su 密码。当前服务不支持自动验证。");
+            AutomationProperties.SetAutomationId(suHint, "HostSuPasswordHint");
+            suControls.Children.Add(suHint);
             suControls.Children.Add(bindingHint);
         }
         bool ConnectionTargetChanged() => original != null &&

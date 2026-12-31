@@ -99,7 +99,7 @@ Windows 本机交互终端只使用锁定版本的微软 ConPTY。必须将同�
 
 ## 主机与凭据管理
 
-- 本机回环服务支持 `hosts.privilege.v1` 时，可以单独管理 su 密码。保存时核对服务实例和主机修订。资料变化后请重新打开编辑器，保存回执丢失时先刷新。旧版服务仍可编辑原有登录设置。本机回环服务支持 CLI 和 MCP 显式发起托管 sudo 或 su。Windows 尚无托管任务的人工审批入口，需要人工审批时拒绝执行。普通交互终端不会自动填密。详见[主机配置](../../docs/guides/configuration-guide.md#hostsjson)。
+- 本机回环服务支持 `hosts.privilege.v1` 时，可以单独管理 su 密码。保存时核对服务实例和主机修订。资料变化后请重新打开编辑器，保存回执丢失时先刷新。旧版服务仍可编辑原有登录设置。本机回环服务支持 CLI 和 MCP 显式发起托管 sudo 或 su。托管 sudo 按需使用登录账户密码，su 使用单独保存的 root 密码。Ask 和 Auto 会打开 Windows 单次审批窗口，默认选中“拒绝”。请核对主机、账户、方式和命令后选择“仅批准本次”。关闭窗口视为拒绝，取消或过期后窗口自动关闭。普通交互终端不会自动填密。详见[主机配置](../../docs/guides/configuration-guide.md#hostsjson)。
 - 主机侧栏可新增和管理 SSH 主机。使用表单填写登录参数、引用现有私钥或选择受管密钥，也可以配置分组、代理和跳板。密码和持久私钥口令各自支持保留、替换和清除。
 - 「保持连接」单独供 daemon 复用。修改已有保持连接的主机参数前，请先解除保持。改名或删除正在被用作跳板的主机前，先处理引用它的主机。
 - 「凭据」显示自动加密状态。新配置直接保存，密钥优先使用 DPAPI 保护，失败时存入本机私有文件。旧库无法自动打开时需输入一次原主密码。SSH 正在等待交互认证时，「凭据」显示提示数。选择对应的提示后输入一次应答。临时私钥口令支持按主机记忆、清除及全部清空，供之后新建的连接使用。
@@ -368,6 +368,18 @@ Windows 11 x64、Ghostty 1.1.0、CLI / daemon 0.6.0、WSL2 Ubuntu 26.04 OpenSSH 
 ## 发布目录
 
 `versions.json` 分别记录客户端 `appVersion`、带提交号的 `informationalVersion`、工作区状态、运行库、辅助程序版本及 DLL 摘要。`tools/` 包含 CLI、daemon 与 MCP server，它们沿用共享 Rust 包版本。许可与来源见 `licenses/`。
+
+## 验证托管 sudo 和 su
+
+在 Windows 11 交互桌面使用下节构建的发布目录。需要 OpenSSH 客户端和运行 Linux 容器的本机 Docker。脚本新建隔离配置、临时密钥和仅监听回环地址的 SSH 容器。窗口操作仅针对测试进程，远端业务命令为 `id -u`。
+
+```powershell
+docker build -t agent2ssh-windows-sshd:local -f apps/windows/scripts/fixture-sshd.Dockerfile apps/windows/scripts
+docker build -t agent2ssh-auth16:local -f apps/windows/scripts/fixture-privilege.Dockerfile apps/windows/scripts
+./apps/windows/scripts/review-managed-privilege.ps1 -Package $package
+```
+
+若镜像位于 WSL 发行版内的 Docker 引擎，给验收脚本加上 `-DockerDistro <发行版名>`。脚本通过 WinUI 保存、改名、清除和替换凭据，用 CLI 和 MCP 发起任务，核对批准、拒绝、关闭、取消、过期、密码缺失和权限不足的回执。通过 SSH 服务日志区分密钥登录和重启后的密码兜底。
 
 ## 从源码发布
 

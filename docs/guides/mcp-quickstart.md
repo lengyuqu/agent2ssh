@@ -182,7 +182,7 @@ exit_code: 0 | duration_ms: 212 | risk_level: low | host: web1
 }
 ```
 
-`privileged: true` 和本次操作唯一的 `request_id` 是必需的。省略 `method` 使用 sudo，显式传 `"su"` 选择 su。合法的可选业务字段包括 `timeout_secs`、`required_output_mode`（`separate` 或 `combined`）、`reason`、`change_id` 和 `side_effect`。托管请求拒绝未知字段、`force`、业务 stdin、任意目标账户及远端 daemon。需要人工审批时，macOS 显示系统确认框。请勿把密码、验证码或凭据引用写入命令或工具参数。
+`privileged: true` 和本次操作唯一的 `request_id` 是必需的。省略 `method` 使用 sudo，显式传 `"su"` 选择 su。合法的可选业务字段包括 `timeout_secs`、`required_output_mode`（`separate` 或 `combined`）、`reason`、`change_id` 和 `side_effect`。托管请求拒绝未知字段、`force`、业务 stdin、任意目标账户及远端 daemon。需要人工审批时，macOS 和 Windows 会显示单次确认框。请勿把密码、验证码或凭据引用写入命令或工具参数。
 
 `ssh_exec` 提交后短暂查询，`ssh_task_start` 返回首次回执。若 `structuredContent.in_progress` 为真，使用 `task_id` 调用 `ssh_task_status` 或 `ssh_task_poll`。`waiting_approval` 表示等待审批，`phase=waiting_user` 表示等待桌面验证，`waiting_user_until` 为截止时间。用 `ssh_task_result` 查看最终结果，业务非零退出码在 `result.exit_code`，合流输出在 `result.stdout`。同步调用的拒绝、验证过期、取消和未知结果使用 `isError: true`、`structuredContent.error.code` 和已知任务号。任务查询成功时，原任务的错误在任务对象的 `error` 字段。
 

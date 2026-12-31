@@ -193,6 +193,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 # Pageant's transport, for the SSH agent. `russh` already pulls this in on
 # Windows, so naming it here adds no crate to the build — but it does make

@@ -232,7 +232,7 @@ agent2ssh task stop <task-id> --json
 agent2ssh task lookup review-42 --json
 ```
 
-`--privileged` 明确选择托管执行，默认方式为 sudo，使用 su 时加 `--method su`。命令位置只填单项业务命令。为每个新操作提供一个稳定且单独的 `--request-id`。可选 `--timeout-secs` 设置业务超时，`--required-output-mode separate|combined` 指定业务输出要求。原因、工单和预计影响分别使用 `--reason`、`--change-id`、`--side-effect`。需要人工审批时，macOS 显示系统确认框。托管调用拒绝业务 stdin、`--force`、`--plan`、`--max-output-bytes` 和远端 daemon 别名。请勿在命令参数或审计说明中填写密码、验证码或凭据引用。
+`--privileged` 明确选择托管执行，默认方式为 sudo，使用 su 时加 `--method su`。命令位置只填单项业务命令。为每个新操作提供一个稳定且单独的 `--request-id`。可选 `--timeout-secs` 设置业务超时，`--required-output-mode separate|combined` 指定业务输出要求。原因、工单和预计影响分别使用 `--reason`、`--change-id`、`--side-effect`。需要人工审批时，macOS 和 Windows 会显示单次确认框。托管调用拒绝业务 stdin、`--force`、`--plan`、`--max-output-bytes` 和远端 daemon 别名。请勿在命令参数或审计说明中填写密码、验证码或凭据引用。
 
 默认提交后短暂查询，`--background` 直接返回首次任务回执。若 `in_progress` 为真，使用返回的 `task_id` 查询。审批等待显示 `waiting_approval`，身份验证等待显示 `phase=waiting_user` 与 `waiting_user_until`。`command_started` 区分业务未开始、已开始与无法确认。合流输出放在 stdout，`task poll` 返回两路偏移和下一页位置。取消请求后继续读状态，`outcome_unknown` 为真时只能查询原任务。
 

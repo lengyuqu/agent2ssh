@@ -205,7 +205,7 @@ daemon 重启也会清空。现有会话继续运行，`secrets.enc` 保存的�
 
 远端 Linux 主机需要 `/bin/sh` 与 `/usr/bin/sudo`，无需 Python、临时脚本或常驻服务。sudoers 检查实际业务程序和参数。Agent2SSH 只接受一条受支持的命令，stdout 和 stderr 独立返回，业务 stdin 连接到 `/dev/null`。
 
-1. 本机先按原规则检查门禁、限额、作用域、命令风险和审批。`ask` 和 `auto` 在 macOS 弹出单次系统确认框，其他平台没有此确认入口时拒绝执行。`full` 只跳过人工审批。
+1. 本机先按原规则检查门禁、限额、作用域、命令风险和审批。`ask` 和 `auto` 在 macOS 和 Windows 弹出单次系统确认框，其他平台没有此确认入口时拒绝执行。`full` 只跳过人工审批。
 2. 通过审批后，在独占的非 PTY 通道用 [sudo 的列表模式](https://manpages.debian.org/trixie/sudo/sudo.8.en.html) 检查已批准的程序与参数，`-l` 不执行业务命令。只有 `-S -p` 的本次提示与登录账号匹配，才从本机凭据库取用一次密码。缺少凭据、账号不匹配或追加挑战时停止。
 3. daemon 再次确认计划和主机绑定。只有确认成功后才允许同一个普通用户 shell 执行 `sudo -n`，沿用相同的程序和参数，不再读取密码。禁止重放业务命令或自动切换为 su。
 
