@@ -10,15 +10,16 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::contract::{
-    BackupId, CommitId, ConditionalWrites, ConfigSpaceId, ContractError, DatasetId, ExpectedTarget,
-    OperationId, PackageKind, RemoteHead, RemoteProgress, StrongEtag, BACKUP_DIRECTORY,
-    ENVELOPE_MAGIC, MAX_PACKAGE_BYTES,
+    BackupId, Commit, CommitId, ConditionalWrites, ConfigSpaceId, ContractError, DatasetId,
+    ExpectedTarget, OperationId, PackageKind, RemoteHead, RemoteProgress, StrongEtag,
+    BACKUP_DIRECTORY, ENVELOPE_MAGIC, MAX_PACKAGE_BYTES,
 };
 use super::transport::{status_error, HttpTransport, RemoteObject, WriteCondition};
 
 type Verify<'a> = dyn Fn(&[u8], PackageKind, Option<DatasetId>) -> Result<PackageIdentity, ContractError>
     + Sync
     + 'a;
+type VerifyHeadCommit<'a> = dyn Fn(&[u8], DatasetId) -> Result<Commit, ContractError> + Sync + 'a;
 
 pub struct Remote {
     target: ExpectedTarget,
@@ -72,6 +73,8 @@ pub struct PublicationRecord {
     kind: PackageKind,
     prior_head: Option<RecordedHead>,
     candidate: PackageIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    candidate_generation: Option<u64>,
     ciphertext_sha256: [u8; 32],
 }
 
@@ -96,6 +99,16 @@ impl PreparedPublication {
     pub fn record(&self) -> &PublicationRecord {
         &self.record
     }
+
+    pub(super) fn with_candidate_generation(mut self, generation: u64) -> Self {
+        self.record.candidate_generation = Some(generation);
+        self
+    }
+}
+
+pub(super) struct PublicationLookup {
+    pub progress: RemoteProgress,
+    pub successor: bool,
 }
 
 impl Remote {
@@ -339,6 +352,7 @@ impl Remote {
                 kind,
                 prior_head,
                 candidate,
+                candidate_generation: None,
                 ciphertext_sha256: Sha256::digest(&bytes).into(),
             },
             bytes,
@@ -458,9 +472,8 @@ impl Remote {
         }
     }
 
-    /// Read only the exact object from a stored operation in the selected
-    /// configuration space. A later head without proof of this ciphertext
-    /// leaves the result uncertain.
+    /// Recover the exact object. Rotation's own dispatch journal uses this
+    /// before adopting its pending passphrase.
     pub async fn query_publication(
         &self,
         operation_id: OperationId,
@@ -476,6 +489,38 @@ impl Remote {
             .await)
     }
 
+    /// An authenticated head naming the recorded candidate as a parent
+    /// proves that commit was observed by a subsequent publication. A
+    /// backup still needs exact ciphertext at its own immutable address.
+    pub(super) async fn query_publication_with_successor(
+        &self,
+        operation_id: OperationId,
+        record: &PublicationRecord,
+        verify: &Verify<'_>,
+        verify_head_commit: &VerifyHeadCommit<'_>,
+    ) -> Result<PublicationLookup, ContractError> {
+        if operation_id != record.operation_id {
+            return Err(ContractError::OperationNotFound);
+        }
+        self.check_record(record, true)?;
+        let mut lookup = PublicationLookup {
+            progress: record.unknown(),
+            successor: false,
+        };
+        if let Ok(Some(object)) = self.http.get(&self.object_url(record.kind)?).await {
+            if record.matches_exact(&object.bytes, verify) {
+                lookup.progress = record.verified();
+            } else if record.kind == (PackageKind::SyncHead {})
+                && verify_head_commit(&object.bytes, record.candidate.dataset_id)
+                    .is_ok_and(|commit| record.is_parent_of(&commit))
+            {
+                lookup.progress = record.verified();
+                lookup.successor = true;
+            }
+        }
+        Ok(lookup)
+    }
+
     async fn verify_published(
         &self,
         url: &Url,
@@ -485,24 +530,10 @@ impl Remote {
         let Ok(Some(object)) = self.http.get(url).await else {
             return record.unknown();
         };
-        let digest: [u8; 32] = Sha256::digest(&object.bytes).into();
-        if digest != record.ciphertext_sha256
-            || verify(
-                &object.bytes,
-                record.kind,
-                Some(record.candidate.dataset_id),
-            ) != Ok(record.candidate)
-        {
-            return record.unknown();
-        }
-        match record.kind {
-            PackageKind::SyncHead {} => RemoteProgress::VerifiedHead {
-                commit_id: record.candidate.commit_id,
-            },
-            PackageKind::Backup { backup_id } => RemoteProgress::VerifiedBackup {
-                backup_id,
-                commit_id: record.candidate.commit_id,
-            },
+        if record.matches_exact(&object.bytes, verify) {
+            record.verified()
+        } else {
+            record.unknown()
         }
     }
 
@@ -587,6 +618,43 @@ impl Remote {
 }
 
 impl PublicationRecord {
+    fn matches_exact(&self, bytes: &[u8], verify: &Verify<'_>) -> bool {
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        digest == self.ciphertext_sha256
+            && verify(bytes, self.kind, Some(self.candidate.dataset_id)) == Ok(self.candidate)
+    }
+
+    fn is_parent_of(&self, successor: &Commit) -> bool {
+        let candidate_generation = self.candidate_generation.or_else(|| {
+            // Legacy initialization records also imply generation one.
+            matches!(&self.prior_head, Some(RecordedHead::NewTarget)).then_some(1)
+        });
+        successor.commit_id != self.candidate.commit_id
+            && successor.operation_id != self.candidate.operation_id
+            && !matches!(&self.prior_head, Some(RecordedHead::Present { commit_id, .. }) if *commit_id == successor.commit_id)
+            && successor.parent_commit_ids.contains(&self.candidate.commit_id)
+            // Existing journals also contain the exact parent ID. Newer
+            // journals additionally let us check the commit generation.
+            && candidate_generation.is_none_or(|generation| {
+                if successor.parent_commit_ids.len() == 1 {
+                    generation.checked_add(1) == Some(successor.generation)
+                } else {
+                    successor.generation > generation
+                }
+            })
+    }
+
+    fn verified(&self) -> RemoteProgress {
+        let commit_id = self.candidate.commit_id;
+        match self.kind {
+            PackageKind::SyncHead {} => RemoteProgress::VerifiedHead { commit_id },
+            PackageKind::Backup { backup_id } => RemoteProgress::VerifiedBackup {
+                backup_id,
+                commit_id,
+            },
+        }
+    }
+
     fn unknown(&self) -> RemoteProgress {
         RemoteProgress::OutcomeUnknown {
             candidate_commit_id: self.candidate.commit_id,

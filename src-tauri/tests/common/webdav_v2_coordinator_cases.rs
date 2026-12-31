@@ -368,6 +368,187 @@ async fn lost_reply_queries_once_across_restart_without_overwriting_local_edits(
 }
 
 #[tokio::test]
+async fn an_ordinary_successor_confirms_the_original_upload_and_allows_a_fresh_plan() {
+    let server = Dav::start(Behavior {
+        head_fault: PutFault::DropAfterStore,
+        ..Behavior::default()
+    })
+    .await;
+    let saved = Saved::new(server.target());
+    let target = saved.saved_target().unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let local_a = Local::new([group("Initial publish")]);
+    let local_b = Local::new([]);
+    let left = coordinator(a.path(), saved.clone(), local_a.clone());
+    let right = coordinator(b.path(), saved.clone(), local_b.clone());
+
+    let preview = left.plan(plan(&target, Operation::Join)).await.unwrap();
+    let request = apply(&preview);
+    let first = left.apply(request.clone()).await.unwrap();
+    let RemoteProgress::OutcomeUnknown {
+        candidate_commit_id,
+        ..
+    } = first.remote
+    else {
+        panic!("expected uncertain publication, got {first:?}");
+    };
+    drop(left);
+
+    // Read an on-disk operation written before candidate generation was saved.
+    let operation_path = a
+        .path()
+        .join("operations/subject/operations")
+        .join(format!("{}.json", request.operation_id.as_uuid()));
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&operation_path).unwrap()).unwrap();
+    assert!(journal["publication"]
+        .as_object_mut()
+        .unwrap()
+        .remove("candidate_generation")
+        .is_some());
+    std::fs::write(&operation_path, serde_json::to_vec(&journal).unwrap()).unwrap();
+
+    let preview = right.plan(plan(&target, Operation::Join)).await.unwrap();
+    assert_eq!(
+        right.apply(apply(&preview)).await.unwrap().status,
+        OperationStatus::Completed
+    );
+    let peer_edit = group("Peer publication");
+    let peer_edit_id = peer_edit.object;
+    local_b.add(peer_edit);
+    let next = right.plan(plan(&target, Operation::Sync)).await.unwrap();
+    let next_request = apply(&next);
+    assert_eq!(
+        right.apply(next_request.clone()).await.unwrap().status,
+        OperationStatus::OutcomeUnknown
+    );
+    let successor = right.operation(next_request.operation_id).await.unwrap();
+    assert_eq!(successor.status, OperationStatus::Completed);
+    assert_ne!(
+        successor.remote,
+        RemoteProgress::VerifiedHead {
+            commit_id: candidate_commit_id
+        }
+    );
+    assert_eq!(server.head_puts(), 2);
+    server.drain_calls();
+
+    saved.0.lock().unwrap().0.service_instance_id = ServiceInstanceId::new();
+    let restarted_target = saved.saved_target().unwrap();
+    let restarted = coordinator(a.path(), saved, local_a.clone());
+    let receipt = restarted.operation(request.operation_id).await.unwrap();
+    assert_eq!(receipt.operation_id, request.operation_id);
+    assert_eq!(receipt.plan_id, request.plan_id);
+    assert_eq!(
+        receipt.remote,
+        RemoteProgress::VerifiedHead {
+            commit_id: candidate_commit_id
+        }
+    );
+    assert_eq!(receipt.status, OperationStatus::Blocked);
+    assert_eq!(receipt.error, Some(ContractError::PlanStale));
+    assert_eq!(receipt.local, LocalProgress::NotRequired);
+    assert_eq!(receipt.sync_effect, SyncEffect::Uploaded);
+    {
+        let state = local_a.0.lock().unwrap();
+        assert!(state.baseline.is_none());
+        assert!(!state.applied.contains(&request.operation_id));
+        assert!(!state.rows.contains_key(&peer_edit_id));
+    }
+    assert_eq!(restarted.apply(request.clone()).await.unwrap(), receipt);
+    let preview = restarted
+        .plan(plan(&restarted_target, Operation::Sync))
+        .await
+        .unwrap();
+    let replan = restarted.apply(apply(&preview)).await.unwrap();
+    assert_eq!(replan.status, OperationStatus::Completed);
+    assert_eq!(replan.sync_effect, SyncEffect::Received);
+    assert!(local_a.0.lock().unwrap().rows.contains_key(&peer_edit_id));
+    assert_eq!(
+        restarted.operation(request.operation_id).await.unwrap(),
+        receipt
+    );
+    assert!(!server.drain_calls().iter().any(|call| call.method == "PUT"));
+}
+
+#[tokio::test]
+async fn uncertain_upload_rejects_wrong_dataset_wrong_lineage_and_wrong_generation() {
+    let server = Dav::start(Behavior {
+        head_fault: PutFault::DropAfterStore,
+        ..Behavior::default()
+    })
+    .await;
+    let saved = Saved::new(server.target());
+    let target = saved.saved_target().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let local = Local::new([group("Source")]);
+    let service = coordinator(directory.path(), saved.clone(), local.clone());
+    let preview = service.plan(plan(&target, Operation::Join)).await.unwrap();
+    let request = apply(&preview);
+    let unknown = service.apply(request.clone()).await.unwrap();
+    let exact = server.head_bytes().unwrap();
+    let mut payload = decrypt_payload(
+        PASSPHRASE.as_bytes(),
+        &exact,
+        PackageKind::SyncHead {},
+        Some(preview.dataset_id),
+    )
+    .unwrap();
+    let candidate = payload.dataset.commit.clone();
+    payload.dataset.commit.commit_id = CommitId::new();
+    payload.dataset.commit.operation_id = OperationId::new();
+    payload.dataset.commit.created_at = Utc::now();
+
+    for (dataset_id, parent, generation) in [
+        (DatasetId::new(), candidate.commit_id, 2),
+        (preview.dataset_id, CommitId::new(), 2),
+        (preview.dataset_id, candidate.commit_id, 3),
+    ] {
+        payload.dataset.dataset_id = dataset_id;
+        payload.dataset.commit.parent_commit_ids = vec![parent];
+        payload.dataset.commit.generation = generation;
+        server.seed_head(encrypt_payload(PASSPHRASE.as_bytes(), &payload).unwrap());
+        assert_eq!(
+            service.operation(request.operation_id).await.unwrap(),
+            unknown
+        );
+        assert!(local.0.lock().unwrap().baseline.is_none());
+    }
+    assert_eq!(
+        service.status().await.unwrap().state,
+        SyncHealth::OutcomeUnknown
+    );
+    assert_eq!(server.head_puts(), 1);
+
+    server.seed_head(exact);
+    saved.0.lock().unwrap().0.remote_path = format!("dataset-v2/other/{HEAD_FILENAME}");
+    assert_eq!(
+        service.operation(request.operation_id).await,
+        Err(ContractError::TargetChanged)
+    );
+    saved.0.lock().unwrap().0.remote_path = target.remote_path;
+    let local_edit = group("New local edit while awaiting a receipt");
+    let local_edit_id = local_edit.object;
+    local.add(local_edit);
+    saved.0.lock().unwrap().1 = [42; 32];
+    let receipt = service.operation(request.operation_id).await.unwrap();
+    assert_eq!(
+        receipt.remote,
+        RemoteProgress::VerifiedHead {
+            commit_id: candidate.commit_id
+        }
+    );
+    assert_eq!(receipt.status, OperationStatus::Blocked);
+    assert_eq!(receipt.error, Some(ContractError::PlanStale));
+    assert_eq!(service.apply(request).await.unwrap(), receipt);
+    let state = local.0.lock().unwrap();
+    assert!(state.baseline.is_none());
+    assert!(state.rows.contains_key(&local_edit_id));
+    assert_eq!(server.head_puts(), 1);
+}
+
+#[tokio::test]
 async fn local_retry_after_verified_head_updates_binding_without_second_put() {
     let server = Dav::start(Behavior::default()).await;
     let saved = Saved::new(server.target());

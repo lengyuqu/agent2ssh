@@ -355,6 +355,7 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
                     ),
                 };
                 let candidate = (dataset.commit.commit_id, backup_id);
+                let generation = dataset.commit.generation;
                 let materials = output
                     .remote_materials
                     .iter()
@@ -371,12 +372,11 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
                     materials,
                 };
                 let ciphertext = encrypt_payload(key, &payload)?;
-                let prepared = observation.connection.remote.prepare_publication(
-                    request.operation_id,
-                    intent,
-                    ciphertext,
-                    &verifier(key),
-                )?;
+                let prepared = observation
+                    .connection
+                    .remote
+                    .prepare_publication(request.operation_id, intent, ciphertext, &verifier(key))?
+                    .with_candidate_generation(generation);
                 (Some(prepared), Some(candidate))
             } else {
                 (None, None)
@@ -593,9 +593,11 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
 
     async fn query(&self, record: &mut StoredOperation) -> Result<CommitReceipt, ContractError> {
         let current = self.source.saved_target()?;
-        if !same_saved_target(&record.plan.dto.expected_target, &current)
-            || self.local.binding(&current)?.config_space_id != record.plan.config_space_id
-        {
+        if !same_saved_target(&record.plan.dto.expected_target, &current) {
+            return Err(ContractError::TargetChanged);
+        }
+        let binding = self.local.binding(&current)?;
+        if binding.config_space_id != record.plan.config_space_id {
             return Err(ContractError::TargetChanged);
         }
         if !matches!(
@@ -605,6 +607,12 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
                 | OperationStatus::RecoveryRequired
         ) {
             return Ok(record.receipt.clone());
+        }
+        if binding
+            .dataset_id
+            .is_some_and(|id| id != record.plan.dto.dataset_id)
+        {
+            return Err(ContractError::TargetChanged);
         }
         if record.publication.is_some()
             && record.receipt.remote == (RemoteProgress::Pending {})
@@ -631,36 +639,59 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
             return self.finish_local(record, Ok(()));
         }
         let connection = self.connect(current)?;
-        self.source
-            .check_generation(&connection.target, record.plan.settings_generation)?;
-        let key = connection.secrets.sync_password.as_bytes();
-        if let Some(publication) = &record.publication {
-            if matches!(
+        if let Some(publication) = record.publication.as_ref().filter(|_| {
+            matches!(
                 record.receipt.remote,
                 RemoteProgress::Pending {} | RemoteProgress::OutcomeUnknown { .. }
-            ) {
-                let progress = connection
-                    .remote
-                    .query_publication(record.request.operation_id, publication, &verifier(key))
-                    .await?;
-                return match progress {
-                    RemoteProgress::OutcomeUnknown { .. } => self.unknown(record),
-                    verified => {
-                        record.receipt.remote = verified;
-                        if record.archive_only {
-                            // This record was persisted before the independent
-                            // backup. No replacement head was authorized to send.
-                            return self.cancel(record);
-                        }
-                        // Refresh the durable state before touching local data.
-                        record.receipt.status = OperationStatus::InProgress;
-                        record.receipt.error = None;
-                        receipt_effect(&mut record.receipt);
-                        self.store.save_operation(record)?;
-                        self.resume_local(record, connection).await
-                    }
-                };
+            )
+        }) {
+            // The current saved passphrase can verify the original remote
+            // effect. The original generation still governs local replay.
+            let key = connection.secrets.sync_password.as_bytes();
+            let lookup = connection
+                .remote
+                .query_publication_with_successor(
+                    record.request.operation_id,
+                    publication,
+                    &verifier(key),
+                    &|bytes, dataset_id| {
+                        let payload = decrypt_payload(
+                            key,
+                            bytes,
+                            PackageKind::SyncHead {},
+                            Some(dataset_id),
+                        )?;
+                        Ok(payload.dataset.commit)
+                    },
+                )
+                .await?;
+            if matches!(lookup.progress, RemoteProgress::OutcomeUnknown { .. }) {
+                return self.unknown(record);
             }
+            self.source
+                .check_generation(&connection.target, connection.secrets.generation)?;
+            let binding = self.local.binding(&connection.target)?;
+            if binding.config_space_id != record.plan.config_space_id
+                || binding
+                    .dataset_id
+                    .is_some_and(|id| id != record.plan.dto.dataset_id)
+            {
+                return Err(ContractError::TargetChanged);
+            }
+            record.receipt.remote = lookup.progress;
+            if record.archive_only {
+                // This record was persisted before the independent backup.
+                // No replacement head was authorized to send.
+                return self.cancel(record);
+            }
+            if lookup.successor && record.local_needed {
+                return self.require_replan(record);
+            }
+            // Refresh the durable state before touching local data.
+            record.receipt.status = OperationStatus::InProgress;
+            record.receipt.error = None;
+            receipt_effect(&mut record.receipt);
+            self.store.save_operation(record)?;
         }
         self.resume_local(record, connection).await
     }
@@ -673,6 +704,19 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
         Ok(record.receipt.clone())
     }
 
+    fn require_replan(&self, record: &mut StoredOperation) -> Result<CommitReceipt, ContractError> {
+        // The original upload is proven. A new preview can use the current
+        // head, settings, and local baseline without replaying the old plan.
+        record.receipt.local = LocalProgress::NotRequired;
+        record.receipt.status = OperationStatus::Blocked;
+        record.receipt.error = Some(ContractError::PlanStale);
+        receipt_effect(&mut record.receipt);
+        self.store.save_operation(record)?;
+        self.store
+            .remove_remote_snapshot(record.request.operation_id);
+        Ok(record.receipt.clone())
+    }
+
     async fn resume_local(
         &self,
         record: &mut StoredOperation,
@@ -680,6 +724,11 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
     ) -> Result<CommitReceipt, ContractError> {
         if !record.local_needed {
             return self.finish_local(record, Ok(()));
+        }
+        if matches!(record.receipt.remote, RemoteProgress::VerifiedHead { .. })
+            && connection.secrets.generation != record.plan.settings_generation
+        {
+            return self.require_replan(record);
         }
         let result = self.replay_local(record, connection).await;
         self.finish_local(record, result)
