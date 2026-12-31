@@ -442,7 +442,7 @@ fn revisions_pin_archive_and_restore() {
         limit: 2,
         ..history(&binding, &original)
     };
-    let history_page = |request| {
+    let history_page = |request: &MemoryHistoryRequest| {
         LocalMemory
             .history_for_subject(&subject(), &binding, request)
             .unwrap()
