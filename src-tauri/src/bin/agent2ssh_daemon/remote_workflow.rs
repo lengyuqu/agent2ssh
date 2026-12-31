@@ -417,7 +417,7 @@ pub(super) async fn require_binding(
             request.method(),
             request.uri().path().trim_start_matches('/'),
         )
-        .is_some()
+        .is_some_and(|operation| !operation.dataset_v2())
         {
             if let Some(auth) = request.extensions().get::<AuthContext>() {
                 if let Err(error) = non_file::require_unrestricted(&auth.scope) {

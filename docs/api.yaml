@@ -126,6 +126,12 @@ security:
 
 components:
   parameters:
+    WebDavDatasetInstance:
+      name: X-Agent2SSH-Workflow-Instance
+      in: header
+      required: true
+      description: The current instance_id from the selected daemon's GET /health.
+      schema: { type: string, format: uuid }
     ResidentNamespace:
       name: X-Agent2SSH-Resident-Namespace
       in: header
@@ -143,6 +149,194 @@ components:
       description: Bearer token from `~/.agent2ssh/daemon.token` or a scoped token configured in `~/.agent2ssh/daemon_tokens.toml`.
 
   schemas:
+    WebDavDatasetTarget:
+      type: object
+      additionalProperties: false
+      required: [service_id, service_instance_id, url, username, remote_path, enabled]
+      properties:
+        service_id: { type: string, const: local, description: The target ID within the receiving service. The remote-workflow route carries the registration alias separately. }
+        service_instance_id: { type: string, format: uuid }
+        url: { type: string, format: uri }
+        username: { type: string }
+        remote_path: { type: string, example: 'dataset-v2/default/head.a2ssh-v2' }
+        enabled: { type: boolean }
+    WebDavDatasetConfig:
+      type: object
+      required: [expected_target, password_configured, sync_password_configured]
+      properties:
+        expected_target: { $ref: '#/components/schemas/WebDavDatasetTarget' }
+        password_configured: { type: boolean }
+        sync_password_configured: { type: boolean }
+    WebDavDatasetUpdate:
+      type: object
+      additionalProperties: false
+      required: [enabled, url, remote_path]
+      properties:
+        enabled: { type: boolean }
+        url: { type: string, format: uri }
+        username: { type: string, default: '' }
+        remote_path: { type: string, example: 'dataset-v2/default/head.a2ssh-v2' }
+        password: { type: [string, 'null'], minLength: 1, writeOnly: true }
+        sync_password: { type: [string, 'null'], minLength: 1, writeOnly: true }
+        clear_password: { type: boolean, default: false }
+        clear_sync_password: { type: boolean, default: false }
+    WebDavDatasetObjectKind:
+      type: string
+      enum: [connection, group, proxy, managed_key, credential, profile, memory, snippet, playbook, preference, behavior_setting]
+    WebDavDatasetObjectRef:
+      type: object
+      additionalProperties: false
+      required: [kind, id]
+      properties:
+        kind: { $ref: '#/components/schemas/WebDavDatasetObjectKind' }
+        id: { type: string, format: uuid }
+    WebDavDatasetScope:
+      type: array
+      minItems: 1
+      uniqueItems: true
+      items: { $ref: '#/components/schemas/WebDavDatasetObjectKind' }
+    WebDavDatasetAction:
+      type: string
+      enum: [join, sync, receive_only, upload_only, create_backup, restore_merge, restore_replace_scope, replace_remote]
+    WebDavDatasetPlanRequest:
+      type: object
+      additionalProperties: false
+      required: [operation, expected_target, scope]
+      properties:
+        operation: { $ref: '#/components/schemas/WebDavDatasetAction' }
+        expected_target: { $ref: '#/components/schemas/WebDavDatasetTarget' }
+        dataset_id: { type: [string, 'null'], format: uuid }
+        scope: { $ref: '#/components/schemas/WebDavDatasetScope' }
+        download_id: { type: [string, 'null'], format: uuid, description: Required for restore actions and excluded from other actions. }
+    WebDavDatasetChoice:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { type: string, enum: [keep_local, use_remote, keep_both, associate, defer] }
+        target: { $ref: '#/components/schemas/WebDavDatasetObjectRef' }
+      if:
+        properties:
+          type: { const: associate }
+      then:
+        required: [target]
+      else:
+        not: { required: [target] }
+    WebDavDatasetPlan:
+      type: object
+      additionalProperties: false
+      required: [plan_id, operation, expected_target, dataset_id, scope, created_at, expires_at, changes, conflicts]
+      properties:
+        plan_id: { type: string, format: uuid }
+        operation: { $ref: '#/components/schemas/WebDavDatasetAction' }
+        expected_target: { $ref: '#/components/schemas/WebDavDatasetTarget' }
+        dataset_id: { type: string, format: uuid }
+        scope: { $ref: '#/components/schemas/WebDavDatasetScope' }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+        changes:
+          type: object
+          required: [received, published, merged, unchanged, conflicts, needs_credentials, needs_confirmation, deletions]
+          properties:
+            received: { type: integer, minimum: 0 }
+            published: { type: integer, minimum: 0 }
+            merged: { type: integer, minimum: 0 }
+            unchanged: { type: integer, minimum: 0 }
+            conflicts: { type: integer, minimum: 0 }
+            needs_credentials: { type: integer, minimum: 0 }
+            needs_confirmation: { type: integer, minimum: 0 }
+            deletions: { type: integer, minimum: 0 }
+        conflicts:
+          type: array
+          items:
+            type: object
+            required: [conflict_id, object, label, reason, decisions, dependencies]
+            properties:
+              conflict_id: { type: string, format: uuid }
+              object: { $ref: '#/components/schemas/WebDavDatasetObjectRef' }
+              label: { type: string }
+              reason: { type: string, enum: [association_required, identity_changed, concurrent_edit, credential_changed, delete_versus_edit, referenced_object, name_collision, behavior_approval] }
+              decisions: { type: array, items: { $ref: '#/components/schemas/WebDavDatasetChoice' } }
+              dependencies: { type: array, items: { $ref: '#/components/schemas/WebDavDatasetObjectRef' } }
+    WebDavDatasetApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [plan_id, operation_id, confirmed_scope, decisions]
+      properties:
+        plan_id: { type: string, format: uuid }
+        operation_id: { type: string, format: uuid }
+        confirmed_scope: { $ref: '#/components/schemas/WebDavDatasetScope' }
+        decisions:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [conflict_id, choice]
+            properties:
+              conflict_id: { type: string, format: uuid }
+              choice: { $ref: '#/components/schemas/WebDavDatasetChoice' }
+    WebDavDatasetPending:
+      type: object
+      required: [conflicts, needs_credentials, needs_confirmation]
+      properties:
+        conflicts: { type: integer, minimum: 0 }
+        needs_credentials: { type: integer, minimum: 0 }
+        needs_confirmation: { type: integer, minimum: 0 }
+    WebDavDatasetEffect:
+      type: string
+      enum: [unchanged, received, uploaded, merged]
+    WebDavDatasetReceipt:
+      type: object
+      required: [operation_id, plan_id, status, sync_effect, remote, local, remaining, error]
+      properties:
+        operation_id: { type: string, format: uuid }
+        plan_id: { type: string, format: uuid }
+        status: { type: string, enum: [in_progress, completed, partial, blocked, failed, cancelled, outcome_unknown, recovery_required] }
+        sync_effect: { $ref: '#/components/schemas/WebDavDatasetEffect' }
+        remote:
+          type: object
+          required: [status]
+          properties:
+            status: { type: string, enum: [not_required, pending, not_committed, verified_head, verified_backup, outcome_unknown] }
+            commit_id: { type: string, format: uuid }
+            backup_id: { type: string, format: uuid }
+            candidate_commit_id: { type: string, format: uuid }
+            candidate_backup_id: { type: [string, 'null'], format: uuid }
+        local: { type: string, enum: [not_required, pending, applied, recovery_required] }
+        remaining: { $ref: '#/components/schemas/WebDavDatasetPending' }
+        error: { type: [string, 'null'], description: Stable WebDAV V2 contract error code. }
+    WebDavDatasetStatus:
+      type: object
+      required: [state, expected_target, dataset_id, verified_commit_id, sync_effect, remaining, error]
+      properties:
+        state: { type: string, enum: [in_sync, local_ahead, remote_ahead, partial, conflict, needs_credentials, locked, target_changed, outcome_unknown, unsupported, recovery_required, unconfigured] }
+        expected_target:
+          anyOf: [{ $ref: '#/components/schemas/WebDavDatasetTarget' }, { type: 'null' }]
+        dataset_id: { type: [string, 'null'], format: uuid }
+        verified_commit_id: { type: [string, 'null'], format: uuid }
+        sync_effect:
+          anyOf: [{ $ref: '#/components/schemas/WebDavDatasetEffect' }, { type: 'null' }]
+        remaining: { $ref: '#/components/schemas/WebDavDatasetPending' }
+        error: { type: [string, 'null'], description: Stable WebDAV V2 contract error code. }
+    WebDavDatasetDownloadRequest:
+      type: object
+      additionalProperties: false
+      required: [expected_target]
+      properties:
+        expected_target: { $ref: '#/components/schemas/WebDavDatasetTarget' }
+        backup_id: { type: [string, 'null'], format: uuid }
+        legacy_download_id: { type: [string, 'null'] }
+        legacy_cli_url: { type: [string, 'null'], format: uri, description: Must equal the receiving daemon's saved versioned CLI WebDAV URL. }
+        accounts: { type: object, additionalProperties: { type: string }, description: Account associations for a paired legacy backup. }
+        use_paired_source: { type: boolean, default: false }
+    WebDavDatasetDownload:
+      type: object
+      required: [download_id, dataset_id, objects, needs_credentials]
+      properties:
+        download_id: { type: string, format: uuid }
+        dataset_id: { type: string, format: uuid }
+        objects: { type: integer, minimum: 0 }
+        needs_credentials: { type: integer, minimum: 0 }
     ManagedSshKey:
       type: object
       required: [name, private_path, public_path, public_key, key_type]
@@ -7270,13 +7464,15 @@ paths:
   /remote-workflow/access:
     get:
       summary: Report the authenticated caller's terminal and file permissions
-      description: Used during service binding. The terminal and files flags reflect the remote bearer scope.
+      description: >-
+        Used during service binding. The terminal and files flags reflect the remote bearer scope.
+        webdav_dataset_v2 requires a daemon with the V2 executor and an unrestricted bearer.
       responses:
         "200":
           description: Allowed operations for the remote principal.
           content:
             application/json:
-              schema: { type: object, required: [routes, terminal, files], properties: { private_management: { type: boolean }, service_management: { type: boolean }, management: { type: boolean }, advanced: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [routes, terminal, files], properties: { private_management: { type: boolean }, service_management: { type: boolean }, webdav_dataset_v2: { type: boolean }, management: { type: boolean }, advanced: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "401":
           description: Missing or invalid bearer, or unavailable registered credential.
           content:
@@ -7310,7 +7506,7 @@ paths:
           description: Remote health, allowed hosts and terminal and file availability.
           content:
             application/json:
-              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { terminal_bound_route: { type: boolean }, private_management: { type: boolean }, service_management: { type: boolean }, trusted_service_management: { type: boolean }, approval_recovery_origin: { type: string }, management: { type: boolean }, advanced: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
+              schema: { type: object, required: [health, hosts, routes, terminal, files], properties: { terminal_bound_route: { type: boolean }, private_management: { type: boolean }, service_management: { type: boolean }, webdav_dataset_v2: { type: boolean }, trusted_service_management: { type: boolean }, approval_recovery_origin: { type: string }, management: { type: boolean }, advanced: { type: boolean }, non_file: { type: boolean }, file_extensions: { type: array, items: { type: string } }, routes: { type: array, items: { type: object } }, health: { type: object }, hosts: { type: array, items: { type: object } }, terminal: { type: boolean }, files: { type: boolean } } }
         "400":
           description: Invalid input or an unsupported operation for this target.
           content:
@@ -7514,6 +7710,10 @@ paths:
         indicate secret_configured without returning the signing value. Recordings
         play on the Mac. DELETE still needs confirm=delete. All writes target only
         the selected instance. Check current state if a receipt is missing.
+        A binding with webdav_dataset_v2 allows GET webdav/v2/config,
+        webdav/v2/status and webdav/v2/operations/{id}. Use the peer's original
+        response and expected_target for any later plan. An unavailable or older
+        peer stays selected. No alternate service or V1 action is attempted.
         With remote.workflow.service_management an unrestricted registration may also read
         containers, containers/runtimes and local-environments/editor. A private_management
         binding on HTTPS or a literal loopback address allows keys and keys/default-algorithm.
@@ -7627,6 +7827,10 @@ paths:
       description: >
         Requires local admin. The operation parameter represents the complete remaining
         path, including any slashes. Only selected routes are available for exec, exec/preview, exec-multi, tasks, tasks/multi, task output and stop, risk/check, redact/clipboard and terminal file operations.
+        A binding with webdav_dataset_v2 allows POST webdav/v2/plan,
+        webdav/v2/apply and webdav/v2/download on the selected peer. Configuration
+        saves require the peer's local management endpoint. If an apply receipt
+        is missing, query the same operation ID on that peer before proceeding.
         With private_management, protected/proxies allows explicit password changes.
         keys/generate and keys/import operate on service-side files and never return private key contents.
         With service_management, select local-environments/editor/preview or hosts/import-netcatty
@@ -14371,6 +14575,476 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+
+  /webdav/v2/config:
+    parameters:
+      - $ref: '#/components/parameters/WebDavDatasetInstance'
+    get:
+      summary: Read the saved WebDAV V2 target
+      description: >-
+        Requires the unrestricted admin token and the current daemon instance.
+        Returns the target to confirm for planning and downloading, with flags for the presence of each password.
+      responses:
+        "200":
+          description: Read the saved WebDAV V2 target result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebDavDatasetConfig' }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "403":
+          description: Requires the unrestricted admin token. Configuration writes also require a local loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Wrong or missing runtime instance, changed target or head, expired or stale plan, or reused operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "412":
+          description: The saved target or required V2 capability, material or remote precondition is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500":
+          description: The local store requires recovery.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    put:
+      summary: Save the local daemon's WebDAV V2 target
+      description: >-
+        Requires the unrestricted admin token and the current daemon instance.
+        Available at the loopback daemon's own management endpoint. Registered-service proxies refuse this operation. Omitted password values retain them. Clear flags explicitly remove passwords. Replacement values are write-only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebDavDatasetUpdate' }
+      responses:
+        "200":
+          description: Save the local daemon's WebDAV V2 target result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebDavDatasetConfig' }
+        "400":
+          description: Invalid request, operation ID, or invalid or unauthenticated backup package.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "403":
+          description: Requires the unrestricted admin token. Configuration writes also require a local loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Wrong or missing runtime instance, changed target or head, expired or stale plan, or reused operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "412":
+          description: The saved target or required V2 capability, material or remote precondition is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "413":
+          description: The JSON request or verified package exceeded its size limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "415":
+          description: A JSON request body requires the application/json media type.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "422":
+          description: The request JSON does not match the schema.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "423":
+          description: The credential store is locked.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500":
+          description: The local store requires recovery.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /webdav/v2/plan:
+    parameters:
+      - $ref: '#/components/parameters/WebDavDatasetInstance'
+    post:
+      summary: Preview a WebDAV V2 operation
+      description: >-
+        Requires the unrestricted admin token and the current daemon instance.
+        Confirms the saved target and returns a short-lived plan, changes and redacted conflicts. This preview does not apply business changes. The peer's expected_target must be passed through unchanged when using a registered service.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebDavDatasetPlanRequest' }
+      responses:
+        "200":
+          description: Preview a WebDAV V2 operation result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebDavDatasetPlan' }
+        "400":
+          description: Invalid request, operation ID, or invalid or unauthenticated backup package.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "403":
+          description: Requires the unrestricted admin token. Configuration writes also require a local loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "404":
+          description: The selected operation or download was not found for this principal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Wrong or missing runtime instance, changed target or head, expired or stale plan, or reused operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "412":
+          description: The saved target or required V2 capability, material or remote precondition is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "413":
+          description: The JSON request or verified package exceeded its size limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "415":
+          description: A JSON request body requires the application/json media type.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "422":
+          description: The request JSON does not match the schema.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "423":
+          description: The credential store is locked.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500":
+          description: The local store requires recovery.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "502":
+          description: The selected WebDAV endpoint is unreachable or the outcome is unknown. Query any submitted operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /webdav/v2/apply:
+    parameters:
+      - $ref: '#/components/parameters/WebDavDatasetInstance'
+    post:
+      summary: Apply the confirmed WebDAV V2 plan
+      description: >-
+        Requires the unrestricted admin token and the current daemon instance.
+        Use a client-generated operation ID. A repeated authorized request with the same operation ID and equivalent input returns the durable receipt. An omitted conflict decision defers that conflict. If the connection drops, query the operation on the same service.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebDavDatasetApplyRequest' }
+      responses:
+        "200":
+          description: Apply the confirmed WebDAV V2 plan result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebDavDatasetReceipt' }
+        "400":
+          description: Invalid request, operation ID, or invalid or unauthenticated backup package.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "403":
+          description: Requires the unrestricted admin token. Configuration writes also require a local loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "404":
+          description: The selected operation or download was not found for this principal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Wrong or missing runtime instance, changed target or head, expired or stale plan, or reused operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "412":
+          description: The saved target or required V2 capability, material or remote precondition is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "413":
+          description: The JSON request or verified package exceeded its size limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "415":
+          description: A JSON request body requires the application/json media type.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "422":
+          description: The request JSON does not match the schema.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "423":
+          description: The credential store is locked.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500":
+          description: The local store requires recovery.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "502":
+          description: The selected WebDAV endpoint is unreachable or the outcome is unknown. Query any submitted operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /webdav/v2/operations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/WebDavDatasetInstance'
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      summary: Query the receipt for a WebDAV V2 operation
+      description: >-
+        Requires the unrestricted admin token and the current daemon instance.
+        Only the authenticated principal in the selected configuration space may query the receipt. Pending publication and recovery state can be reconciled here. After a daemon restart, bind to its new runtime instance before looking up the same operation ID.
+      responses:
+        "200":
+          description: Query the receipt for a WebDAV V2 operation result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebDavDatasetReceipt' }
+        "400":
+          description: Invalid request, operation ID, or invalid or unauthenticated backup package.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "403":
+          description: Requires the unrestricted admin token. Configuration writes also require a local loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "404":
+          description: The selected operation or download was not found for this principal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Wrong or missing runtime instance, changed target or head, expired or stale plan, or reused operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "412":
+          description: The saved target or required V2 capability, material or remote precondition is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "423":
+          description: The credential store is locked.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500":
+          description: The local store requires recovery.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "502":
+          description: The selected WebDAV endpoint is unreachable or the outcome is unknown. Query any submitted operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /webdav/v2/status:
+    parameters:
+      - $ref: '#/components/parameters/WebDavDatasetInstance'
+    get:
+      summary: Read current WebDAV V2 sync health
+      description: >-
+        Requires the unrestricted admin token and the current daemon instance.
+        Reports the verified head, pending counts and observed effect. An unconfigured daemon returns state unconfigured. An uncertain publication can be reconciled by querying its operation ID.
+      responses:
+        "200":
+          description: Read current WebDAV V2 sync health result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebDavDatasetStatus' }
+        "400":
+          description: Invalid request, operation ID, or invalid or unauthenticated backup package.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "403":
+          description: Requires the unrestricted admin token. Configuration writes also require a local loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Wrong or missing runtime instance, changed target or head, expired or stale plan, or reused operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "412":
+          description: The saved target or required V2 capability, material or remote precondition is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "413":
+          description: The JSON request or verified package exceeded its size limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "423":
+          description: The credential store is locked.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500":
+          description: The local store requires recovery.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "502":
+          description: The selected WebDAV endpoint is unreachable or the outcome is unknown. Query any submitted operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /webdav/v2/download:
+    parameters:
+      - $ref: '#/components/parameters/WebDavDatasetInstance'
+    post:
+      summary: Download and verify a historical WebDAV backup
+      description: >-
+        Requires the unrestricted admin token and the current daemon instance.
+        Choose exactly one of backup_id, legacy_download_id or legacy_cli_url. A legacy CLI URL must match the selected daemon's saved CLI WebDAV URL. Sources must be managed WebDAV backups. The returned download ID can be used to preview restore on the same service and target. The download does not apply data or advance synchronization state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebDavDatasetDownloadRequest' }
+      responses:
+        "200":
+          description: Download and verify a historical WebDAV backup result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebDavDatasetDownload' }
+        "400":
+          description: Invalid request, operation ID, or invalid or unauthenticated backup package.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "401":
+          description: Missing or invalid bearer token.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "403":
+          description: Requires the unrestricted admin token. Configuration writes also require a local loopback daemon.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "404":
+          description: The selected operation or download was not found for this principal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "409":
+          description: Wrong or missing runtime instance, changed target or head, expired or stale plan, or reused operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "412":
+          description: The saved target or required V2 capability, material or remote precondition is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "413":
+          description: The JSON request or verified package exceeded its size limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "415":
+          description: A JSON request body requires the application/json media type.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "422":
+          description: The request JSON does not match the schema.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "423":
+          description: The credential store is locked.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "500":
+          description: The local store requires recovery.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        "502":
+          description: The selected WebDAV endpoint is unreachable or the outcome is unknown. Query any submitted operation ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /webdav/config:
     get:
