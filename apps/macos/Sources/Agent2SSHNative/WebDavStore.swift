@@ -285,7 +285,7 @@ final class WebDavStore {
 
     func reset() {
         clearInstanceState()
-        dataset.reset()
+        dataset.reset(preserveDraft: true)
         service = nil
         revision = nil
         capabilities = []

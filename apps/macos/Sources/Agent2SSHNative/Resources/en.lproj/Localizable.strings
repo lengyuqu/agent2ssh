@@ -6079,3 +6079,4 @@
 "预览已过期或数据已变化。请重新预览并选择。" = "The preview expired or its data changed. Preview and choose again.";
 "预览版本备份…" = "Preview version backup…";
 "预览首次接入…" = "Preview initial join…";
+"已保存。请通过 V2 专用轮换更换口令。" = "Saved. Use the dedicated V2 passphrase rotation to change it.";

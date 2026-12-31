@@ -41,6 +41,7 @@ final class WebDavDatasetStore {
     @ObservationIgnored private var service: (any WebDavDatasetService)?
     @ObservationIgnored private var availability: (@MainActor () -> Bool)?
     @ObservationIgnored private var epoch = UUID()
+    @ObservationIgnored private var disconnectedDraft: (key: String, draft: WebDavDatasetUpdate)?
     @ObservationIgnored var onLocalChange: (@MainActor () -> Void)?
     @ObservationIgnored var onScheduleChange: (@MainActor () -> Void)?
     @ObservationIgnored var legacyWriting: (@MainActor () -> Bool)?
@@ -119,10 +120,14 @@ final class WebDavDatasetStore {
             // A process restart invalidates plans and in-memory results. Keep
             // the unsaved form during a rebind to the same configuration space.
             let retainedDraft = serviceKey == key && dirty ? draft : nil
+            let offlineDraft = disconnectedDraft.flatMap { $0.key == key ? $0.draft : nil }
             reset()
             self.revision = revision
             serviceKey = key
-            if let retainedDraft { draft = retainedDraft; dirty = true }
+            if let retained = retainedDraft ?? offlineDraft {
+                draft = retained
+                dirty = true
+            }
             if let enrollmentKey, let bytes = defaults.data(forKey: enrollmentKey) {
                 enrollment = try? JSONDecoder().decode(Enrollment.self, from: bytes)
                 includeCredentials = enrollment?.scope.contains(.credential) ?? true
@@ -139,7 +144,10 @@ final class WebDavDatasetStore {
         availability = available
     }
 
-    func reset() {
+    func reset(preserveDraft: Bool = false) {
+        if preserveDraft {
+            if let serviceKey, dirty, isLocal { disconnectedDraft = (serviceKey, draft) }
+        } else { disconnectedDraft = nil }
         epoch = UUID()
         revision = nil
         service = nil
@@ -201,6 +209,10 @@ final class WebDavDatasetStore {
     }
 
     private func adopt(_ saved: WebDavDatasetConfig) {
+        let previousTarget = config?.expectedTarget.fingerprint ?? enrollment?.target
+        if let previousTarget, previousTarget != saved.expectedTarget.fingerprint {
+            includeCredentials = true
+        }
         if let config, config.expectedTarget != saved.expectedTarget {
             status = nil
             backups = nil
@@ -257,13 +269,15 @@ final class WebDavDatasetStore {
         request.url = request.url.trimmingCharacters(in: .whitespacesAndNewlines)
         request.remotePath = request.remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
         if request.clearPassword || request.password?.isEmpty == true { request.password = nil }
-        if request.clearSyncPassword || request.syncPassword?.isEmpty == true { request.syncPassword = nil }
+        if config?.syncPasswordConfigured == true || request.syncPassword?.isEmpty == true {
+            request.syncPassword = nil
+        }
         do {
             let saved = try await service.datasetUpdate(request)
             guard current == epoch, available else { return }
             dirty = false
             adopt(saved)
-            if request.password != nil || request.clearPassword || request.syncPassword != nil || request.clearSyncPassword {
+            if request.password != nil || request.clearPassword || request.syncPassword != nil {
                 disableAutomatic()
             }
             notice = L("已保存 V2 配置。")
