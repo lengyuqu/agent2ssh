@@ -801,9 +801,17 @@ pub fn save_proxy_core(proxy: ProxyProfile) -> Result<ProxyProfile> {
     if proxy.password.as_deref() == Some("") {
         return write_proxy_core(proxy);
     }
-    let proxy = normalize_proxy(proxy)?;
+    let mut proxy = normalize_proxy(proxy)?;
     let _guard = store_write_lock()?;
-    save_proxy_locked(load_config()?, proxy, false)
+    let config = load_config()?;
+    if proxy.password.is_none() {
+        proxy.password = config
+            .proxies
+            .iter()
+            .find(|item| item.id == proxy.id)
+            .and_then(|item| item.password.clone());
+    }
+    save_proxy_locked(config, proxy, false)
 }
 
 /// The admin API uses null/omitted to preserve, empty to clear and nonempty to replace.

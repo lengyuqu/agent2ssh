@@ -126,6 +126,25 @@ describe("AddHostForm edit round trip", () => {
     expect(updateHost.mock.calls[0][1].init_command).toBeNull();
   });
 
+  it("preserves the login password during an unrelated edit of a key host", async () => {
+    renderEditingForm(editingHost({ key_path: "~/.ssh/id_ed25519" }));
+
+    fireEvent.submit(screen.getByText("Update host").closest("form")!);
+
+    await waitFor(() => expect(updateHost).toHaveBeenCalledTimes(1));
+    expect(updateHost.mock.calls[0][1].password).toBeNull();
+  });
+
+  it("clears the login password when switching from password authentication to a key", async () => {
+    renderEditingForm(editingHost());
+    fireEvent.change(screen.getByLabelText("Authentication"), { target: { value: "manual_key" } });
+    fireEvent.change(screen.getByLabelText("Manual key path"), { target: { value: "~/.ssh/id_ed25519" } });
+    fireEvent.submit(screen.getByText("Update host").closest("form")!);
+
+    await waitFor(() => expect(updateHost).toHaveBeenCalledTimes(1));
+    expect(updateHost.mock.calls[0][1].password).toBe("");
+  });
+
   it("offers the Netcatty import beside Add Host once a host exists", () => {
     const host = editingHost();
     const { onImportNetcatty } = renderForm(null, [host]);

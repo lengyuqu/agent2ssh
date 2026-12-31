@@ -26,6 +26,7 @@ const office: ProxyProfile = {
   protocol: "http",
   host: "127.0.0.1",
   port: 8080,
+  password: "synthetic-proxy-password",
 };
 
 const solo: ProxyProfile = {
@@ -84,6 +85,28 @@ describe("ProxyPanel", () => {
     expect(screen.getByRole("heading", { name: "Edit Proxy" })).toBeTruthy();
     expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("office");
     expect((screen.getByLabelText("Proxy host") as HTMLInputElement).value).toBe("127.0.0.1");
+  });
+
+  it("sends an explicit clear when the user erases a saved password", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByTitle("Edit office"));
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update proxy" }));
+
+    await waitFor(() => expect(mockApi.saveProxy).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "office", password: "" })
+    ));
+  });
+
+  it("omits a clear for an untouched blank password", async () => {
+    renderPanel();
+    fireEvent.click(screen.getByTitle("Edit solo"));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "solo changed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update proxy" }));
+
+    await waitFor(() => expect(mockApi.saveProxy).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "solo", password: null })
+    ));
   });
 
   it("shows five host chips, then the rest, and selects a host", () => {

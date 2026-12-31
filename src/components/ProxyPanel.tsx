@@ -24,6 +24,7 @@ const emptyForm = {
   port: 8080,
   username: "",
   password: "",
+  hadPassword: false,
 };
 
 type Props = {
@@ -52,6 +53,7 @@ function formFromProxy(proxy: ProxyProfile) {
     port: proxy.port,
     username: proxy.username ?? "",
     password: proxy.password ?? "",
+    hadPassword: Boolean(proxy.password),
   };
 }
 
@@ -108,7 +110,7 @@ function ProxyPanel({ proxies, hosts, onChanged, onSelectHost }: Props) {
         host: form.host.trim(),
         port: Number(form.port),
         username: form.username.trim() || null,
-        password: form.password || null,
+        password: form.hadPassword ? form.password : form.password || null,
       };
       await api.saveProxy(payload);
       closeDrawer();
