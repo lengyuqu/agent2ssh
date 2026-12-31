@@ -196,6 +196,47 @@ pub(crate) struct SuEdit<'a> {
 }
 
 impl DiskConfig {
+    /// Preserve explicit clears and check the endpoint of saved references.
+    /// The caller still checks the credential generation and slot tag.
+    pub(crate) fn portable_su_reference(&self, host: &HostProfile) -> Result<Option<Option<&str>>> {
+        let Some(record) = self.su_passwords.get(&host.name) else {
+            return Ok(None);
+        };
+        match record.credential.as_ref() {
+            Some(binding) if binding.endpoint == endpoint(host)? => {
+                Ok(Some(Some(&binding.reference)))
+            }
+            Some(_) => bail!("the su credential belongs to a different endpoint"),
+            None => Ok(Some(None)),
+        }
+    }
+
+    /// Build only the disk-only record. Synchronization must never call the
+    /// ordinary credential-use path or the host writer to stage a su change.
+    pub(crate) fn portable_su_record(
+        host: &HostProfile,
+        reference: Option<String>,
+    ) -> Result<Value> {
+        let credential = reference
+            .map(|reference| -> Result<SuBinding> {
+                if !matches!(
+                    secrets::parse_secret_ref(&reference),
+                    Some(SecretRef::Tagged(_))
+                ) {
+                    bail!("invalid staged su credential reference");
+                }
+                Ok(SuBinding {
+                    reference,
+                    endpoint: endpoint(host)?,
+                })
+            })
+            .transpose()?;
+        Ok(serde_json::to_value(SuRecord {
+            revision: Uuid::new_v4(),
+            credential,
+        })?)
+    }
+
     /// Check before the legacy delete path cleans up login credentials.
     pub(crate) fn require_removable_su(&self, name: &str) -> Result<()> {
         let referenced = self
