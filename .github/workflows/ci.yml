@@ -61,6 +61,15 @@ jobs:
             --test mcp_local_deadlines --test approval_store_persistence \
             --test desktop_backup_decrypt --test resident_close -- --test-threads=1
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Verify WebDAV V2 deletion, clear and receipt recovery
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features daemon --bin agent2ssh-daemon
+          python3 -B scripts/host-context/webdav_v2_p1.py --helpers src-tauri/target/debug
+
       - name: Verify Swift, real SSH and the arm64 app
         run: apps/macos/scripts/verify-release.sh "$RUNNER_TEMP/macos-native" "$GITHUB_SHA"
 
