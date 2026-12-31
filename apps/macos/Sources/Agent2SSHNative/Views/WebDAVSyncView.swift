@@ -1,16 +1,47 @@
 import SwiftUI
 
-/// Settings → 同步与配置 → WebDAV (PM19).
-///
-/// Desktop encrypted backup only: configuration and status come from
-/// `GET /webdav/config`. `GET /webdav/status` belongs to the CLI's versioned
-/// sync and is never consulted here.
+/// Dataset V2 and the desktop's explicit V1 compatibility workflow.
 struct WebDAVSyncView: View {
     let workspace: Workspace
     var confirmationMessage: (String) -> String = { $0 }
     private var store: WebDavStore { workspace.webdav }
+    @State private var legacy = false
 
     var body: some View {
+        Group {
+            if store.dataset.supported {
+                VStack(alignment: .leading, spacing: 0) {
+                    if store.supportsWebDAV {
+                        Picker(L("WebDAV 同步模式"), selection: $legacy) {
+                            Text(L("多端同步（V2）")).tag(false)
+                            Text(L("旧版备份（V1）")).tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .accessibilityIdentifier("webdav-mode")
+                        Divider()
+                    }
+                    if legacy && store.supportsWebDAV {
+                        legacyView
+                    } else {
+                        WebDavDatasetView(workspace: workspace)
+                    }
+                }
+            } else {
+                legacyView
+            }
+        }
+        .onChange(of: store.pendingConfirmation?.id, initial: true) { _, confirmation in
+            if confirmation != nil { legacy = true }
+        }
+        .onChange(of: store.dataset.palettePreviewID, initial: true) { _, request in
+            if request != nil { legacy = false }
+        }
+    }
+
+    @ViewBuilder private var legacyView: some View {
         let instance = workspace.instanceToken
         let revision = workspace.hostRevision
         let confirmation = store.pendingConfirmation
@@ -81,6 +112,10 @@ struct WebDAVSyncView: View {
                     NoticeLineView(text: store.loadError, error: true, identifier: "webdav-load-error")
                     if store.config == nil && !store.loading && store.loadError == nil {
                         Text(L("尚未读取到 WebDAV 配置。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !store.dataset.supported {
+                        Text(L("当前服务提供旧版备份。升级服务后可使用 V2 多端同步。"))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     form
@@ -352,7 +387,7 @@ struct WebDAVSyncView: View {
     }
 }
 
-private struct NoticeLineView: View {
+struct NoticeLineView: View {
     let text: String?
     let error: Bool
     let identifier: String

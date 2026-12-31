@@ -111,6 +111,8 @@ final class WebDavStore {
 
     @ObservationIgnored var onConfigChanged: (@MainActor () -> Void)?
 
+    let dataset: WebDavDatasetStore
+
     var bound: Bool { service != nil }
     var supportsWebDAV: Bool { bound && capabilities.contains("webdav.sync") }
 
@@ -184,6 +186,10 @@ final class WebDavStore {
          sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.autoBackupDefaults = autoBackupDefaults
         self.sleep = sleep
+        self.dataset = WebDavDatasetStore(defaults: autoBackupDefaults)
+        dataset.legacyWriting = { [weak self] in self?.busy != nil || self?.pendingConfirmation != nil }
+        dataset.legacyAutoEnabled = { [weak self] in self?.autoBackupEnabled == true }
+        dataset.onScheduleChange = { [weak self] in self?.updateAutoBackupTimer() }
     }
 
     deinit {
@@ -271,8 +277,15 @@ final class WebDavStore {
         updateAutoBackupTimer()
     }
 
+    func bindDataset(_ service: (any WebDavDatasetService)?, revision: UUID?, identity: String?,
+                     isLocal: Bool, available: (@MainActor () -> Bool)? = nil) {
+        dataset.bind(service, revision: revision, identity: identity, isLocal: isLocal, available: available)
+        updateAutoBackupTimer()
+    }
+
     func reset() {
         clearInstanceState()
+        dataset.reset()
         service = nil
         revision = nil
         capabilities = []
@@ -365,6 +378,7 @@ final class WebDavStore {
     // MARK: Loading
 
     func loadIfNeeded() async {
+        await dataset.loadIfNeeded()
         guard config == nil, !loading else { return }
         await loadConfig(force: false)
     }
@@ -531,7 +545,9 @@ final class WebDavStore {
         guard canConfirmRemoteTarget else {
             return L("当前服务无法校验 WebDAV 目标，请升级后再上传或恢复云端配置。")
         }
-        guard busy == nil else { return L("请等待当前 WebDAV 操作完成。") }
+        guard busy == nil, !dataset.working, !dataset.hasModal, dataset.pending == nil else {
+            return L("请等待当前 WebDAV 操作完成。")
+        }
         guard pendingConfirmation == nil else { return L("请先完成当前 WebDAV 确认。") }
         guard !formDirty else { return L("有未保存的修改。请先保存配置，再上传备份。") }
         guard let config, !loading else { return L("尚未读取到 WebDAV 配置。") }
@@ -784,7 +800,9 @@ final class WebDavStore {
     }
 
     var canToggleAutoBackup: Bool {
-        guard hasLocalAutoBackup, busy == nil, pendingConfirmation == nil else { return false }
+        guard hasLocalAutoBackup, busy == nil, pendingConfirmation == nil,
+              !dataset.working, !dataset.hasModal else { return false }
+        if dataset.automaticRequested || dataset.pending != nil { return false }
         if autoBackupEnabled { return true }
         return !autoBackupNeedsReview && pushUnavailableReason == nil
             && config?.syncPasswordConfigured == true && canUseLocalBinding?() == true
@@ -864,16 +882,20 @@ final class WebDavStore {
         debounceTask = nil
     }
 
+    private var autoScheduleEnabled: Bool {
+        dataset.autoEnabled || (autoBackupEnabled && canConfirmRemoteTarget && dataset.pending == nil)
+    }
+
     private func updateAutoBackupTimer() {
-        guard autoBackupEnabled, canConfirmRemoteTarget else {
+        guard autoScheduleEnabled else {
             intervalTask?.cancel()
             intervalTask = nil
             return
         }
-        guard intervalTask == nil else { return }
+        guard intervalTask == nil else { scheduleAutoBackupIfReady(); return }
         // On enable/rebind inspect the remote before the first local edit.
         // A pending load or confirmation will release the queued check.
-        if supportsContextSync { noteAutoBackupChange() }
+        if dataset.autoEnabled || supportsContextSync { noteAutoBackupChange() }
         let sleep = self.sleep
         intervalTask = Task { [weak self] in
             do {
@@ -887,7 +909,7 @@ final class WebDavStore {
     }
 
     func noteAutoBackupChange() {
-        guard autoBackupEnabled, canConfirmRemoteTarget else { return }
+        guard autoScheduleEnabled else { return }
         autoBackupQueued = true
         debounceTask?.cancel()
         debounceTask = nil
@@ -895,8 +917,10 @@ final class WebDavStore {
     }
 
     private var autoBackupMayStart: Bool {
-        autoBackupEnabled && canConfirmRemoteTarget && canUseLocalBinding?() == true
-            && !formDirty && !loading && config != nil && busy == nil && pendingConfirmation == nil
+        guard busy == nil, pendingConfirmation == nil, !dataset.working, !dataset.hasModal else { return false }
+        if dataset.autoEnabled { return dataset.autoReady }
+        return autoScheduleEnabled && canUseLocalBinding?() == true
+            && !formDirty && !loading && config != nil
     }
 
     private func scheduleAutoBackupIfReady() {
@@ -911,6 +935,11 @@ final class WebDavStore {
     }
 
     private func runAutoBackup() async {
+        if autoBackupQueued, autoBackupMayStart, dataset.autoEnabled {
+            autoBackupQueued = false
+            await dataset.runAutomatic()
+            return
+        }
         guard autoBackupQueued, autoBackupMayStart, let consent = autoBackupConsent,
               let service, let current = begin(.autoBackingUp) else { return }
         autoBackupQueued = false
@@ -971,7 +1000,7 @@ final class WebDavStore {
     // MARK: Helpers
 
     private func begin(_ action: Busy) -> UUID? {
-        guard busy == nil else { return nil }
+        guard busy == nil, !dataset.working, !dataset.hasModal else { return nil }
         busy = action
         return epoch
     }
