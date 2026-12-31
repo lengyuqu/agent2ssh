@@ -28,7 +28,7 @@ use crate::{
     exec_capture::{BoundedCapture, CapturedExec},
     path_resolver::expand_tilde,
     session::resolve_host,
-    store::{config_dir, ensure_config_dir, load_config, restrict_file_to_owner},
+    store::{config_dir, ensure_config_dir, load_config},
     types::{HostProfile, ProxyProfile, ProxyProtocol},
 };
 
@@ -256,16 +256,37 @@ fn load_known_host_fingerprints_unlocked() -> Result<HashMap<String, TrustedHost
         .collect())
 }
 
+fn context_trust(
+    fingerprints: &HashMap<String, TrustedHostFingerprint>,
+) -> crate::host_context::identity::Trust {
+    let mut trust = crate::host_context::identity::Trust::new();
+    for (key, value) in fingerprints {
+        let (identity, algorithm) = split_known_host_key(key);
+        trust.entry(identity.to_owned()).or_default().insert(
+            algorithm.unwrap_or(&value.host_key_algorithm).to_owned(),
+            value.fingerprint_sha256.clone(),
+        );
+    }
+    trust
+}
+
+pub(crate) fn context_trust_unlocked() -> Result<crate::host_context::identity::Trust> {
+    Ok(context_trust(&load_known_host_fingerprints_unlocked()?))
+}
+
 fn save_known_host_fingerprints_unlocked(
     fingerprints: &HashMap<String, TrustedHostFingerprint>,
+    first_contact: bool,
 ) -> Result<()> {
-    ensure_config_dir()?;
+    let previous = context_trust_unlocked()?;
+    crate::host_context::identity::publish_trust_change_unlocked(
+        &previous,
+        &context_trust(fingerprints),
+        first_contact,
+    )?;
     let path = known_hosts_path()?;
-    let raw = serde_json::to_string_pretty(fingerprints)?;
-    std::fs::write(&path, raw)
-        .with_context(|| format!("failed to write known host fingerprints {}", path.display()))?;
-    restrict_file_to_owner(&path)?;
-    Ok(())
+    crate::store::write_private_json(&path, fingerprints)
+        .with_context(|| format!("failed to write known host fingerprints {}", path.display()))
 }
 
 fn trust_or_verify_host_fingerprint(
@@ -302,7 +323,7 @@ fn trust_or_verify_host_fingerprint(
         existing.host = host.name.clone();
         existing.address = address.to_string();
         existing.last_seen_unix = now;
-        save_known_host_fingerprints_unlocked(&trusted)?;
+        save_known_host_fingerprints_unlocked(&trusted, false)?;
         return Ok(());
     }
 
@@ -317,7 +338,7 @@ fn trust_or_verify_host_fingerprint(
             last_seen_unix: now,
         },
     );
-    save_known_host_fingerprints_unlocked(&trusted)
+    save_known_host_fingerprints_unlocked(&trusted, true)
 }
 
 fn probe_host_fingerprint(host: &HostProfile, timeout_secs: u64) -> Result<(String, String)> {
@@ -484,7 +505,7 @@ fn trust_host_fingerprint_impl(
             last_seen_unix: now,
         },
     );
-    save_known_host_fingerprints_unlocked(&trusted)?;
+    save_known_host_fingerprints_unlocked(&trusted, false)?;
     Ok(HostFingerprintStatus {
         host: host.name,
         address,
@@ -503,7 +524,6 @@ fn trust_host_fingerprint_impl(
 /// Returns `true` if an entry was removed, `false` if no matching entry was found.
 pub fn remove_known_host_core(host_name_or_identity: &str) -> Result<bool> {
     ensure_config_dir()?;
-    let _guard = crate::store::lock_config_file(".known_hosts.lock")?;
 
     // Try to resolve as a host profile name first — if found, use its identity
     let identity = match resolve_host(host_name_or_identity) {
@@ -514,6 +534,7 @@ pub fn remove_known_host_core(host_name_or_identity: &str) -> Result<bool> {
         }
     };
 
+    let _guard = crate::store::lock_config_file(".known_hosts.lock")?;
     let mut trusted = load_known_host_fingerprints_unlocked()?;
     // Forgetting a host drops every key type stored for it. Leaving the others
     // behind would make `forget` look like it worked — the next connection would
@@ -523,7 +544,7 @@ pub fn remove_known_host_core(host_name_or_identity: &str) -> Result<bool> {
     trusted.retain(|key, _| split_known_host_key(key).0 != identity);
     let removed = trusted.len() != before;
     if removed {
-        save_known_host_fingerprints_unlocked(&trusted)?;
+        save_known_host_fingerprints_unlocked(&trusted, false)?;
     }
     Ok(removed)
 }
@@ -644,7 +665,7 @@ pub fn inspect_openssh_import(path: Option<&str>, preview: bool) -> Result<Known
     }
 
     if imported > 0 && !preview {
-        save_known_host_fingerprints_unlocked(&trusted)?;
+        save_known_host_fingerprints_unlocked(&trusted, false)?;
     }
     Ok(KnownHostImportSummary {
         imported,

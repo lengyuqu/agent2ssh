@@ -125,6 +125,11 @@ impl Snapshot {
             .and_then(|s| s.to_str())
             .ok_or_else(|| anyhow!("invalid recovery snapshot id"))?
             .to_owned();
+        if dir.join("hosts.json").exists()
+            || self.files.iter().any(|file| file.path == "hosts.json")
+        {
+            crate::host_context::identity::invalidate_for_restore_unlocked()?;
+        }
         let applied = (|| -> Result<()> {
             for file in &self.files {
                 write(&dir.join(&file.path), file.content.as_bytes())?;

@@ -931,6 +931,9 @@ fn apply_snapshot_contents_unlocked(
     {
         crate::config_pair::guard_restore(bytes, "restore config snapshot")?;
     }
+    if info.files.iter().any(|name| name == "hosts.json") || dest_dir.join("hosts.json").exists() {
+        crate::host_context::identity::invalidate_for_restore_unlocked()?;
+    }
     for (rel, bytes) in contents {
         let dest = dest_dir.join(rel);
         write_private_bytes(&dest, bytes)
@@ -1073,6 +1076,9 @@ pub fn apply_config_template(files: &[(String, String)]) -> Result<ConfigSnapsho
     let pre_apply = create_named_snapshot("pre-template")?;
     ensure_config_dir()?;
     let dir = config_dir()?;
+    if files.iter().any(|(name, _)| name == "hosts.json") {
+        crate::host_context::identity::invalidate_for_restore_unlocked()?;
+    }
     let applied = (|| -> Result<()> {
         for (name, content) in files {
             let dest = dir.join(name);
@@ -1369,6 +1375,12 @@ async fn sync_pull<R: SyncRemote>(
         let dir = config_dir()?;
         let remote_paths: HashSet<String> =
             applied_files.iter().map(|file| file.path.clone()).collect();
+
+        let replaces_hosts = downloaded.iter().any(|(path, _)| path == "hosts.json");
+        let removes_hosts = !remote_paths.contains("hosts.json") && dir.join("hosts.json").exists();
+        if replaces_hosts || removes_hosts {
+            crate::host_context::identity::invalidate_for_restore_unlocked()?;
+        }
 
         for (path, plaintext) in downloaded {
             let dest = dir.join(&path);
