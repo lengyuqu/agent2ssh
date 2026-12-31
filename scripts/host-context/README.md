@@ -48,3 +48,26 @@ python3 -B scripts/host-context/run.py --case H06
 | `receipt_lookup` | `host info` 带操作及请求号 | `ssh_host_info` 带操作及请求号 |
 
 `Session.send`/`Session.receive` 是离线替身的调用层。真实适配依赖 HM-07/08/09 确认 CLI 参数和 MCP 结构化返回，须保留机器错误码与缺回复的区别。以隔离的真实服务、CLI 和两个 MCP 进程替换本地调用层后，使用相同的动态判定。`fixture_host`、`fixture_pin`、同步屏障和仅提交后断开属于夹具控制，接线时分别使用主机管理入口、用户管理入口和外部测试探针。离线搜索只覆盖正文命中与归档可见性，分页、标签、批量列表、服务发现及标识迁移用矩阵的真实入口验证。
+
+## 用真实二进制复跑
+
+用 Python 3.10 或更新版本运行 `live.py`。传入同一次产品构建生成的三个二进制所在目录。
+
+```sh
+python3 -B scripts/host-context/live.py --helpers /path/to/src-tauri/target/debug
+python3 -B scripts/host-context/live.py --helpers /path/to/src-tauri/target/debug --case H05 --case H08
+```
+
+夹具为每个用例创建可清理的服务配置、随机令牌和回环地址，关闭自动解锁，启动真实 daemon 及独立 MCP 进程。连接配置指向会记录意外连接的本地探针。一旦发起连接，测试就会失败。凭据轮换使用随机合成数据。
+
+- H01 验证旧配置的只读列表、启动迁移、合法录入及一次批量摘要。
+- H04～H05 用 CLI 和两个独立 MCP 进程交替更新、读回并重启真实 daemon，随后验证第二份服务配置隔离。
+- H06 的回环代理等待两个进程都提交请求才放行，覆盖同条与异条修改。
+- H07 调用桌面管理路由固定和解固定记忆，验证 Agent 写入约束、归档和历史恢复。
+- H08 的回环代理收到 daemon 的成功响应后关闭下游连接。MCP 应返回 `result_unknown`，CLI 可按原请求号取回复，重放保持一个条目。
+- H09 验证改名、密钥和密码轮换、换登录账号、同名重建，以及陈旧句柄拒绝。
+- H10 验证令牌范围、隐藏历史、命名服务和断线。代理模拟没有 v1 能力的发现响应。
+- H11 验证 100 条配置的一次摘要、长正文、多页搜索、体积限制以及默认和完整 MCP 目录。
+- H12 验证审计清空、配置导出、快照及恢复后的绑定和内容独立性。
+
+H02、H03、真实 Harness 桌面交互及 Windows 真机属于后续验收。
