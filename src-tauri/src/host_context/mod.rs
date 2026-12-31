@@ -98,3 +98,4 @@ pub use ports::*;
 pub mod profile;
 pub mod observe;
 pub mod identity;
+pub mod memory;
