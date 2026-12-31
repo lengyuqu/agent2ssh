@@ -267,6 +267,7 @@ public sealed partial class MainWindow
             {
                 var receipt = await send(id);
                 RequireCurrent();
+                QueueHostContextSummaries(refresh: true);
                 return receipt;
             }
             catch (ManagementResultUnknownException)
@@ -290,6 +291,7 @@ public sealed partial class MainWindow
             RequireCurrent();
             pending = null;
             refreshReceipt.IsEnabled = false;
+            QueueHostContextSummaries(refresh: true);
             return receipt;
         }
 
@@ -415,6 +417,7 @@ public sealed partial class MainWindow
             if (route is not { } reviewed) return;
             await source.HostContextConfirmRoute(reviewed, token);
             RequireCurrent();
+            QueueHostContextSummaries(refresh: true);
             await Refresh(profileSelections: true, queryMemory: true);
             status.Text = "已确认连接关联。";
         });

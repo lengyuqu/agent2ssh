@@ -12,6 +12,8 @@ internal static class HostContextTests
 
     internal static async Task Verify()
     {
+        VerifySidebarBatches();
+        Console.WriteLine("PASS HM-11 sidebar scope, stale batches, display and refresh");
         using var contract = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "host-context-v1.json")));
         var samples = contract.RootElement.GetProperty("success").EnumerateObject().Select(sample => sample.Value).ToArray();
         using var fixture = new Fixture();
@@ -98,6 +100,47 @@ internal static class HostContextTests
         await Error(partial.HostContextUpdate(Host, Binding, "r4", "id", "unknown", null, partialFixture.Token), "unsupported");
 
         Console.WriteLine("PASS HM-11 G1 fixtures, desktop routes, typed failures, instance change and uncertain write readback");
+    }
+
+    private static void VerifySidebarBatches()
+    {
+        var a = new HostEntry("visible-a", "192.0.2.31");
+        var b = new HostEntry("visible-b", "192.0.2.32");
+        var hidden = new HostEntry("hidden", "192.0.2.33");
+        var source = new object();
+        var replacement = new object();
+        var directory = new HostDirectoryContext();
+        var first = directory.Begin(source, [b, a], "", 0, a.Name, refresh: false)!;
+        Check(first.Hosts.Select(host => host.Name).SequenceEqual([a.Name, b.Name]), "one deterministic batch for the visible rows");
+        Check(directory.Begin(source, [a, b], "", 0, a.Name, refresh: false) == null, "sorting and repaint do not post again");
+
+        var newSelection = directory.Begin(source, [a, b], "", 0, b.Name, refresh: false)!;
+        var available = new HostContextSummary(a.Name, new("user", "available", "unknown"), new(0), null, null);
+        Check(!directory.Complete(first, [available]) && directory.Hint(a.Name) == null, "reject late selection");
+        Check(directory.Complete(newSelection, [available, available with { Host = hidden.Name }]), "publish current visible results");
+        Check(directory.Hint(a.Name)?.Contains("sudo 可用", StringComparison.Ordinal) == true &&
+            directory.Hint(a.Name)?.Contains("记忆 0 条", StringComparison.Ordinal) == true &&
+            directory.Hint(hidden.Name) == null, "show only visible metadata, including a real zero");
+        Check(directory.Begin(source, [a, b], "", 0, a.Name, refresh: false) == null, "reuse a settled batch on selection");
+
+        var filtered = directory.Begin(source, [a], "visible-a", 0, a.Name, refresh: false)!;
+        var filterChange = directory.Begin(source, [a], "visible-a", 1, a.Name, refresh: false)!;
+        Check(!directory.Complete(filtered, [available]), "reject late filter on the same aliases");
+        var serviceChange = directory.Begin(replacement, [a], "visible-a", 1, a.Name, refresh: false)!;
+        Check(!directory.Complete(filterChange, [available]), "reject late previous service response");
+        var unavailable = available with { Profile = null, Memory = null, MemoryError = new("data_unavailable", null) };
+        Check(directory.Complete(serviceChange, [unavailable]) &&
+            directory.Hint(a.Name)?.Contains("暂时无法读取", StringComparison.Ordinal) == true, "data failure remains visible");
+        Check(directory.Begin(replacement, [a], "visible-a", 1, a.Name, refresh: false) == null, "failed batch is not polled");
+        var refresh = directory.Begin(replacement, [a], "visible-a", 1, a.Name, refresh: true)!;
+        Check(directory.Hint(a.Name) == null, "confirmed write invalidates stale count");
+        var moved = a with { Host = "192.0.2.77" };
+        var newBinding = directory.Begin(replacement, [moved], "visible-a", 1, a.Name, refresh: false)!;
+        Check(!directory.Complete(refresh, [available]) && directory.Complete(newBinding, [available]),
+            "same alias with a new route replaces the in-flight batch");
+        directory.Clear();
+        Check(!directory.Complete(newBinding, [available]) && directory.Hint(a.Name) == null,
+            "closed or unsupported sidebar ignores late metadata");
     }
 
     private static async Task<HostContextError> Error(Task task, string code)

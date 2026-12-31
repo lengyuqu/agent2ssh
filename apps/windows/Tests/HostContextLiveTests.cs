@@ -98,6 +98,9 @@ internal static class HostContextLiveTests
                 var created = await client.HostMemoryWrite(alias, initial.Binding, "create", id, null, "中文条目", draft,
                     "运维", ["部署"], null, ct);
                 entryId = created.EntryId;
+                var summary = await client.HostContextList([alias], ct);
+                Check(summary.Hosts.Single() is { Host: alias, Profile.Sudo: "available", Memory.Count: 1 },
+                    "one filtered summary batch reports both profile state and active memory count");
                 var result = await client.HostMemoryQuery(alias, initial.Binding, "第二行", ["部署"], false, null, ct);
                 Check(result.Entries.Single().EntryId == entryId, "actual search and tag filter");
                 var original = await client.HostMemoryRead(alias, initial.Binding, entryId!, null, ct);
@@ -119,6 +122,8 @@ internal static class HostContextLiveTests
                     null, null, null, null, null, ct);
                 Check((await client.HostMemoryQuery(alias, initial.Binding, "", [], false, null, ct)).Entries.Length == 0,
                     "archived entry hidden from ordinary search");
+                Check((await client.HostContextList([alias], ct)).Hosts.Single().Memory?.Count == 0,
+                    "archive refresh reports actual zero in the batch");
                 var archived = await client.HostMemoryRead(alias, initial.Binding, entryId!, null, ct);
                 var restore = await client.HostMemoryWrite(alias, initial.Binding, "restore", "hm11-restore", archived,
                     null, null, null, null, original.Revision, ct);
