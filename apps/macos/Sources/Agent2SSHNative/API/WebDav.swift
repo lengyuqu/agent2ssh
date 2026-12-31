@@ -152,7 +152,6 @@ struct WebDavDatasetUpdate: Encodable, Sendable {
     var password: String?
     var syncPassword: String?
     var clearPassword = false
-    var clearSyncPassword = false
 
     init() {}
 

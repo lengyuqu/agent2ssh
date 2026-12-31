@@ -36,7 +36,8 @@ struct WebDavDatasetLiveTests {
 
     private func apply(_ action: WebDavDatasetAction, using store: WebDavDatasetStore) async throws {
         await store.prepare(action)
-        let preview = try #require(store.preview, "\(store.error ?? "")")
+        let candidate = store.preview
+        let preview = try #require(candidate, "\(store.error ?? "")")
         #expect(preview.plan.operation == action)
         await store.applyPreview(preview.id)
         try #require(store.receipt?.status == .completed, "\(store.error ?? "")")
@@ -58,9 +59,10 @@ struct WebDavDatasetLiveTests {
         #expect(aConfig.syncPasswordConfigured && bConfig.syncPasswordConfigured)
 
         // The app's write-only update retained the stored passphrase.
-        source.edit(\.username, "synthetic")
+        source.edit(\.url, aConfig.expectedTarget.url + " ")
         await source.save()
-        #expect(source.config?.expectedTarget.username == "synthetic")
+        #expect(!source.dirty)
+        #expect(source.config?.expectedTarget.url == aConfig.expectedTarget.url)
         #expect(source.config?.syncPasswordConfigured == true)
         try await apply(.join, using: source)
         #expect(source.receipt?.syncEffect == .uploaded)
@@ -113,7 +115,15 @@ struct WebDavDatasetLiveTests {
         await peer.getBackup(id: backup)
         #expect(peer.download != nil)
         #expect(try await b.context.info("portable").memory?.count == 1)
+        let peerEditor = HostContextModel(host: "portable", api: b.context)
+        await peerEditor.load(.memory)
+        let transported = try #require(peerEditor.found?.first?.entryId)
+        await peerEditor.open(transported)
+        peerEditor.draft?.content.body = "Local unsaved draft"
         try await apply(.restoreMerge, using: peer)
+        await peerEditor.refreshAfterSync(.memory)
+        #expect(peerEditor.draft?.content.body == "Local unsaved draft")
+        #expect(peerEditor.dirty)
         #expect(try await b.context.info("portable").memory?.count == 2)
         peer.prepareUndo()
         let confirm = try #require(peer.undoConfirmation)

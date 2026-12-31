@@ -12,6 +12,8 @@ from uuid import uuid4
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    if sys.version_info < (3, 11):
+        parser.error("Python 3.11 or newer is required by the WebDAV fixture")
     parser.add_argument("--helpers", type=Path, required=True, help="Directory with the CLI and daemon builds")
     parser.add_argument("--fixture-repo", type=Path, help="Repository with the shared G4 WebDAV server fixture")
     args = parser.parse_args()
