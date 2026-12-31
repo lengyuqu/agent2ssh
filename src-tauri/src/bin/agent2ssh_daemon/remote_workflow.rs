@@ -289,6 +289,7 @@ pub(super) async fn access(
         "private_management":auth.scope.is_none(),
         "service_management": auth.scope.is_none(),
         "service_settings": auth.scope.is_none(),
+        "webdav_dataset_v2": auth.scope.is_none(),
         "extended_settings": auth.scope.is_none(),
         "managed_exchange_tree": auth.scope.is_none(),
         "managed_batch_preview": auth.scope.is_none(),
@@ -358,6 +359,9 @@ pub(super) async fn bind(
             && has_capability(&health, service_management::CAPABILITY),
         "service_settings": target.scope.is_none() && permissions["service_settings"] == true
             && has_capability(&health, service_settings::CAPABILITY),
+        "webdav_dataset_v2": target.scope.is_none() && permissions["service_settings"] == true
+            && permissions["webdav_dataset_v2"] == true && service_management::trusted_transport(&target)
+            && has_capability(&health, super::webdav_dataset::CAPABILITY),
         "trusted_service_management": service_management::trusted_transport(&target),
         "container_terminal": target.scope.is_none() && permissions["container_terminal"] == true
             && service_management::trusted_transport(&target) && has_capability(&health, "remote.workflow.container_actions"),
