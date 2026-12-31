@@ -27,7 +27,7 @@ Package JSON uses camelCase for structural fields and snake_case for enumerated 
 | `EncryptedPayload` | `packageKind`, `dataset`, and `materials`. A material row contains a typed `object` reference and a value. The controlled envelope and storage adapters are the only readers/writers of this table. A live `present` credential or managed key has exactly one value. All other rows are absent. |
 | `Dataset` | `schemaVersion: 2`, `requiredFeatures`, `datasetId`, `commit`, `objects`, `memoryOrder`. Recognized required features are `object-revisions.v1` and `portable-material.v1`. Unknown schema versions and required features block application and publication. Structural JSON fields and enum values are closed. Kind-specific fields use the catalog's allowlist. An adapter that cannot preserve unknown semantics must reject apply or publication. Preserve original remote bytes. |
 | `Commit` | `commitId`, `parentCommitIds`, `generation`, `operationId`, `createdAt`. The first commit starts at generation 1 with no parents. A later publication has a fresh commit ID, the expected previous head as a parent and any other merged parents. Parents are unique and exclude the commit itself. A backup's snapshot identity does not publish a head. |
-| `ObjectRef` | `{kind,id}` in a dataset. Connection identity also depends on lifecycle and route evidence. Keep the editable alias as a display and addressing field. |
+| `ObjectRef` | `{kind,id}` in a dataset. Connection identity also depends on lifecycle and route evidence. Keep the editable alias as a display and addressing field. Only objects of the same kind can be associated. |
 | `Revision` | `object`, `revision`, `parentRevisions`, `updatedAt`, and a `state` tagged as `live` or `tombstone`. A live revision contains a typed payload and explicit references. A tombstone carries `deletedAt` and at least one parent. Reject duplicates, self-parents and inconsistent history. When comparing snapshots, the same ID with different canonical content is damaged input. Preserve both parents when merging independent edits. First-version tombstones stay in the dataset. |
 | `MemoryOrder` | `connectionId`, independent `revision`, `parentRevisions` and ordered `entryIds`. Every active memory has one order belonging to its connection. The memory payload carries its full content history, including forks. Archiving or pinning uses ordinary revisions and local constraints. |
 | `LocalView` | Internal consistent capture including configuration space, local and credential generations, objects, memory order and local-only material visibility. Runtime lock and read errors are states of this view. |
@@ -105,3 +105,14 @@ The four [JSON vectors](../../src-tauri/tests/fixtures/webdav_v2/contract/) cont
 | `unknown-outcome.json` | Keep the verified commit distinct from an unconfirmed candidate. The client queries the same operation, and local application remains pending. |
 
 These vectors validate protocol structure and the reported outcomes. Encrypting, publishing, applying, recovering and convergence across devices are later gates.
+
+The [service interface](../../src-tauri/src/webdav_v2/mod.rs) provides an unsupported test double. It never registers a daemon route. Run these checks from the repository root. The last command uses Python 3.11+ and a directory containing the candidate daemon.
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib webdav_v2
+cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --test webdav_v2_objects --test webdav_v2_storage_probe
+cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --bin agent2ssh-daemon
+python3 -B scripts/host-context/webdav_v2_baseline.py --helpers src-tauri/target/debug
+```
+
+The [V1 baseline](../../scripts/host-context/webdav_v2_baseline.py) uses synthetic accounts, independent stores and a loopback server. A pass means that it reproduced the three legacy cross-vault refusals, the successful same-vault control and two configuration conflicts, and verified that no rejected operation published a write. Record the V2 expectations in a separate suite.

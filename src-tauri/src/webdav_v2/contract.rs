@@ -480,6 +480,10 @@ impl Revision {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "WDV-05 wires the envelope reader")
+    )]
     fn material_state(&self) -> Option<MaterialState> {
         match &self.state {
             RevisionState::Live {
@@ -521,6 +525,10 @@ fn valid_parents<T: Ord>(id: T, parents: &[T]) -> bool {
 
 // These types are consumed by the envelope and storage adapters. No generic
 // backup reader or client DTO should deserialize or expose them.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "WDV-05 wires the envelope reader")
+)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EncryptedPayload {
@@ -541,6 +549,10 @@ pub enum PackageKind {
     Backup { backup_id: BackupId },
 }
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "WDV-05 wires the envelope reader")
+)]
 #[derive(Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SecretMaterial {
@@ -550,6 +562,10 @@ pub(crate) struct SecretMaterial {
 }
 
 impl EncryptedPayload {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "WDV-05 wires the envelope reader")
+    )]
     pub(crate) fn validate(&self) -> Result<(), ContractError> {
         self.dataset.validate()?;
         let expected: BTreeSet<_> = self
@@ -655,7 +671,7 @@ impl ExpectedTarget {
             || !url.path().ends_with('/')
             || !parts.ends_with(&[HEAD_FILENAME])
             || parts.len() < 3
-            || !parts[..parts.len() - 2].contains(&"dataset-v2")
+            || parts[parts.len() - 3] != "dataset-v2"
             || parts.iter().any(|part| {
                 part.is_empty()
                     || matches!(*part, "." | "..")
@@ -863,6 +879,10 @@ impl Plan {
                 !conflicts.insert(conflict.conflict_id)
                     || !self.scope.0.contains(&conflict.object.kind)
                     || conflict.decisions.is_empty()
+                    || conflict.decisions.iter().any(|choice| {
+                        matches!(choice, DecisionChoice::Associate { target }
+                            if target.kind != conflict.object.kind)
+                    })
                     || conflict.object.kind == ObjectKind::Credential
                         && conflict.decisions.contains(&DecisionChoice::KeepBoth {})
                     || !unique(&conflict.decisions)
@@ -1137,6 +1157,8 @@ impl Status {
             target.validate()?;
         }
         if self.verified_commit_id.is_some() && self.dataset_id.is_none()
+            || self.state == SyncHealth::Partial && self.remaining.is_empty()
+            || self.state == SyncHealth::Conflict && self.remaining.conflicts == 0
             || self.state == SyncHealth::InSync
                 && (self.expected_target.is_none()
                     || self.verified_commit_id.is_none()
@@ -1389,10 +1411,34 @@ mod tests {
     }
 
     #[test]
+    fn collection_identity_and_resolution_choices_are_unambiguous() {
+        let mut plan = fixture(PARTIAL).plan;
+        let target = &mut plan.expected_target;
+        target.remote_path = format!("dataset-v2/a/backups/{HEAD_FILENAME}");
+        assert_eq!(target.validate(), Err(ContractError::InvalidRequest));
+        target.remote_path = format!("prefix/dataset-v2/a/{HEAD_FILENAME}");
+        target.validate().unwrap();
+
+        let conflict = &mut plan.conflicts[0];
+        conflict.decisions.push(DecisionChoice::Associate {
+            target: ObjectRef {
+                kind: ObjectKind::Proxy,
+                id: ObjectId::new(),
+            },
+        });
+        assert_eq!(plan.validate(), Err(ContractError::InvalidRequest));
+    }
+
+    #[test]
     fn pending_work_cannot_be_reported_as_synchronized() {
         let mut case = fixture(PARTIAL);
         case.status.state = SyncHealth::InSync;
         assert_eq!(case.status.validate(), Err(ContractError::InvalidRequest));
+        case.status.remaining = PendingCounts::default();
+        for state in [SyncHealth::Partial, SyncHealth::Conflict] {
+            case.status.state = state;
+            assert_eq!(case.status.validate(), Err(ContractError::InvalidRequest));
+        }
 
         let mut case = fixture(UNKNOWN);
         case.receipt.local = LocalProgress::Applied;
