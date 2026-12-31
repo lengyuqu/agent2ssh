@@ -88,7 +88,7 @@ private final class DatasetFixture: WebDavDatasetService {
 
 @MainActor
 struct WebDavDatasetTests {
-    private func isolated(_ run: (UserDefaults) async throws -> Void) async throws {
+    private func isolated(_ run: @MainActor (UserDefaults) async throws -> Void) async throws {
         let name = "wdv16.tests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
