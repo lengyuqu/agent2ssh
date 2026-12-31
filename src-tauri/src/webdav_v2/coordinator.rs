@@ -26,6 +26,11 @@ use super::{
 
 pub(crate) trait LocalDataset: Send + Sync {
     fn binding(&self, target: &ExpectedTarget) -> Result<LocalBinding, ContractError>;
+    /// A local restore can create identity mappings before the first publish.
+    /// This ID is a seed, never evidence that the shared head already exists.
+    fn seed_dataset(&self, _target: &ExpectedTarget) -> Result<Option<DatasetId>, ContractError> {
+        Ok(None)
+    }
     fn capture(
         &self,
         target: &ExpectedTarget,
@@ -164,16 +169,13 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
 
     async fn observe(
         &self,
-        target: ExpectedTarget,
-        requested_dataset: Option<DatasetId>,
+        request: &PlanRequest,
         initial_dataset: DatasetId,
-        scope: &Scope,
-        operation: Operation,
-        download: Option<DownloadId>,
         seed: Publication,
     ) -> Result<Observation, ContractError> {
-        let connection = self.connect(target)?;
-        let expected = match (connection.binding.dataset_id, requested_dataset) {
+        let connection = self.connect(request.expected_target.clone())?;
+        let download = request.download_id;
+        let expected = match (connection.binding.dataset_id, request.dataset_id) {
             (Some(bound), Some(requested)) if bound != requested => {
                 return Err(ContractError::TargetChanged)
             }
@@ -187,6 +189,13 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
         let (remote_head, observed_head) = match verified {
             Some(object) => (object.head(), Some(object.bytes)),
             None => (RemoteHead::NewTarget, None),
+        };
+        let initial_dataset = if observed_head.is_none() {
+            self.local
+                .seed_dataset(&connection.target)?
+                .unwrap_or(initial_dataset)
+        } else {
+            initial_dataset
         };
         let current = head_payload(
             key,
@@ -210,7 +219,12 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
         } else {
             current
         };
-        let capture = self.capture(&connection, input.dataset.dataset_id, scope, operation)?;
+        let capture = self.capture(
+            &connection,
+            input.dataset.dataset_id,
+            &request.scope,
+            request.operation,
+        )?;
         self.source
             .check_generation(&connection.target, connection.secrets.generation)?;
         Ok(Observation {
@@ -762,7 +776,7 @@ impl<T: TargetSource, L: LocalDataset> DatasetCoordinator<T, L> {
             &[],
             publication(stored, stored.preview_id),
         )?;
-        let current = binding(&observation, fingerprint(stored, observation, &output)?);
+        let current = binding(observation, fingerprint(stored, observation, &output)?);
         let mut planned = stored.binding()?;
         // Only replay of an already admitted operation reaches this method
         // with a new instance. Apply admission checks the original instance.
@@ -940,17 +954,7 @@ impl<T: TargetSource, L: LocalDataset> DatasetService for DatasetCoordinator<T, 
             operation_id: OperationId::new(),
             created_at,
         };
-        let observation = self
-            .observe(
-                request.expected_target,
-                request.dataset_id,
-                initial_dataset,
-                &request.scope,
-                request.operation,
-                request.download_id,
-                seed,
-            )
-            .await?;
+        let observation = self.observe(&request, initial_dataset, seed).await?;
         let mut stored = StoredPlan {
             dto: Plan {
                 plan_id: PlanId::new(),
@@ -995,12 +999,14 @@ impl<T: TargetSource, L: LocalDataset> DatasetService for DatasetCoordinator<T, 
         let expected_dataset = plan.remote.commit_id().map(|_| plan.dto.dataset_id);
         let observation = self
             .observe(
-                plan.dto.expected_target.clone(),
-                expected_dataset,
+                &PlanRequest {
+                    expected_target: plan.dto.expected_target.clone(),
+                    dataset_id: expected_dataset,
+                    scope: plan.dto.scope.clone(),
+                    operation: plan.dto.operation,
+                    download_id: plan.download_id,
+                },
                 plan.dto.dataset_id,
-                &plan.dto.scope,
-                plan.dto.operation,
-                plan.download_id,
                 publication(&plan, plan.preview_id),
             )
             .await?;
@@ -1195,12 +1201,14 @@ impl<T: TargetSource, L: LocalDataset> DatasetService for DatasetCoordinator<T, 
         };
         let observation = match self
             .observe(
-                target.clone(),
-                space.dataset_id,
+                &PlanRequest {
+                    expected_target: target.clone(),
+                    dataset_id: space.dataset_id,
+                    scope: scope.clone(),
+                    operation: Operation::Sync,
+                    download_id: None,
+                },
                 DatasetId::new(),
-                &scope,
-                Operation::Sync,
-                None,
                 seed,
             )
             .await

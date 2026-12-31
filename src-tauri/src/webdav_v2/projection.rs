@@ -69,7 +69,7 @@ fn relation(row: &Revision, kind: LinkKind, names: &Names) -> Result<Option<Stri
 fn epoch(row: &Revision) -> Result<Uuid> {
     parse(Value::String(text(row, "epoch")?))
 }
-fn item<'a>(rows: &'a Rows, object: ObjectRef) -> Result<&'a Revision> {
+fn item(rows: &Rows, object: ObjectRef) -> Result<&Revision> {
     rows.get(&object).ok_or(Bad)
 }
 
@@ -122,6 +122,24 @@ fn render_hosts(
     restoring: bool,
 ) -> Result<HostProjection> {
     let mut raw = read(root, "hosts.json", json!(AppConfig::default()))?;
+    for (kind, collection, key) in [
+        (ObjectKind::Connection, "hosts", "name"),
+        (ObjectKind::Proxy, "proxies", "id"),
+    ] {
+        let known: BTreeSet<_> = old
+            .iter()
+            .filter(|(k, _)| k.kind == kind)
+            .map(|(_, v)| v.as_str())
+            .collect();
+        if raw[collection]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|v| v[key].as_str().is_none_or(|n| !known.contains(n)))
+        {
+            return Err(ContractError::PlanStale);
+        }
+    }
     let mut hosts = Vec::new();
     let mut proxies = Vec::new();
     let mut groups = Vec::new();
@@ -177,7 +195,14 @@ fn render_hosts(
                 if source["port"].as_u64() == Some(0) {
                     return Err(Bad);
                 }
-                marks.insert(name.clone(), (object.id.as_uuid(), epoch(row)?));
+                let mut physical_epoch = epoch(row)?;
+                // Preserve the local disk marker on the same bound connection.
+                // A user rename may have advanced it independently of the wire epoch.
+                let mark = &source[crate::host_context::identity::MARK_FIELD];
+                if mark["connection_id"] == json!(object.id.as_uuid()) {
+                    physical_epoch = parse(mark["epoch"].clone())?;
+                }
+                marks.insert(name.clone(), (object.id.as_uuid(), physical_epoch));
                 hosts.push(source);
             }
             _ => {}
@@ -329,6 +354,7 @@ fn contexts(
     writes: &mut WriteSet,
     rotate: bool,
     retired: &BTreeSet<ObjectRef>,
+    prior: &LocalView,
 ) -> Result<()> {
     let mut profiles = read(
         root,
@@ -343,13 +369,28 @@ fn contexts(
     if rotate {
         memory["cursor_key"] = json!(Uuid::new_v4())
     }
-    for object in retired.iter().filter(|o| o.kind == ObjectKind::Connection) {
-        let id = object.id.as_uuid().to_string();
-        profiles["profiles"].as_object_mut().ok_or(Bad)?.remove(&id);
-        memory["connections"]
-            .as_object_mut()
-            .ok_or(Bad)?
-            .remove(&id);
+    // A tombstone carries no owner reference. Resolve the old owner before
+    // replacing a profile or rebuilding the remaining ordered memory entries.
+    // Never clear unrelated records, including suspended connections.
+    for row in prior.objects.iter().filter(|r| retired.contains(&r.object)) {
+        let kind = row.object.kind;
+        let owner = match kind {
+            ObjectKind::Connection => row.object,
+            ObjectKind::Profile | ObjectKind::Memory => {
+                link(row, LinkKind::Connection).ok_or(Bad)?
+            }
+            _ => continue,
+        };
+        let id = owner.id.as_uuid().to_string();
+        if kind != ObjectKind::Memory {
+            profiles["profiles"].as_object_mut().ok_or(Bad)?.remove(&id);
+        }
+        if kind != ObjectKind::Profile {
+            memory["connections"]
+                .as_object_mut()
+                .ok_or(Bad)?
+                .remove(&id);
+        }
     }
     for row in rows
         .values()
@@ -729,6 +770,7 @@ pub(super) fn stage(
             writes,
             root,
         )?;
+        replica.catalog.record_bindings(&output.bindings)?;
         seal(root, commit, &mut output, &rows, &names, &materials, writes)?;
         for row in rows
             .values()
@@ -762,6 +804,7 @@ pub(super) fn stage(
             writes,
             !ops.invalidate_memory_cursors.is_empty() || !retired.is_empty(),
             &retired,
+            &capture.view,
         )?;
     }
     definitions(&rows, writes, &changed, root)?;

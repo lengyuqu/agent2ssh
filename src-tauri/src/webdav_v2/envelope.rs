@@ -61,6 +61,7 @@ fn check_frame_size(
     Ok(format)
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PackageSizes {
     pub metadata_json_bytes: usize,
@@ -70,6 +71,7 @@ pub(crate) struct PackageSizes {
 
 /// Safe aggregate counts for reporting a limit failure without showing any
 /// material, individual lengths, paths, or IDs.
+#[cfg(test)]
 pub(crate) fn measure_payload(payload: &EncryptedPayload) -> Result<PackageSizes, ContractError> {
     let json_bytes = serialized_size(payload)?;
     let material_json_bytes = serialized_size(&payload.materials)?;
@@ -175,6 +177,7 @@ fn classify_json_error(json: &[u8]) -> ContractError {
 /// touching the original package, or writing anything. The caller retains
 /// the original and verifies conditional publication and new-passphrase
 /// readback before switching the saved passphrase.
+#[cfg(test)]
 pub(crate) fn reencrypt_payload(
     old_password: &[u8],
     new_password: &[u8],

@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -20,6 +21,12 @@ V2 = "/webdav/v2/"
 
 
 class Server(DAV):
+    def commit(self, data):
+        if self.path == "/" + HEAD and getattr(self.server, "lose_readback", False):
+            self.server.lose_readback = False
+            self.server.fail_read = True
+        super().commit(data)
+
     def do_DELETE(self):
         if "/.a2ssh-v2-probe-" not in self.path:
             return self.respond(403)
@@ -40,7 +47,8 @@ class Exchange(Sync):
             return {**{k: v for k, v in env.items() if k.startswith("AGENT2SSH_")
                        or k in {"PATH", "SYSTEMROOT", "SystemRoot", "WINDIR"}},
                     "HOME": str(home), "USERPROFILE": str(home),
-                    "APPDATA": str(home), "LOCALAPPDATA": str(home), "NO_PROXY": "127.0.0.1"}
+                    "APPDATA": str(home), "LOCALAPPDATA": str(home), "NO_PROXY": "127.0.0.1",
+                    "AGENT2SSH_ALLOW_HTTP_WEBDAV": "1"}
 
         self.enterContext(patch("live.child_env", isolated))
         # Use an instance-bound desktop administrator for context changes.
@@ -193,6 +201,150 @@ class Exchange(Sync):
         self.assertEqual(self.writes(), before)
         self.reconnect(b)
         self.assertEqual(self.read(b, old)["body"], "preserved by point-in-time backup")
+
+    def test_legacy_import_before_join(self):
+        a, b = self.a, self.b
+        for s in a, b:
+            s.call("/webdav/config", {**self.target, "sync_password": self.password}, method="PUT")
+        a.put_host({"name": HOST, "host": "192.0.2.14", "user": "synthetic",
+                    "password": uuid4().hex}, original=HOST)
+        self.patch(a, su="unavailable")
+        memo = self.add(a, "independent of vault")
+        a.call("/webdav/push", {"expected_target": self.target})
+        original = self.dav.objects["/" + self.target["remote_path"]]
+        copy = b.call("/webdav/pull", {"expected_target": self.target})
+        item = self.action(b, "download", {"expected_target": self.targets[b],
+                           "legacy_download_id": copy["id"]})
+        self.assertGreater(item["needs_credentials"], 0)
+        self.assertIn("comparison", item)
+        self.assertFalse((b.directory / "hosts.json").exists())
+        restore = self.plan(b, "restore_merge", download_id=item["download_id"])
+        self.apply(b, restore, status="partial")
+        self.assertFalse(self.hosts(b)[HOST].get("password"))
+        self.assertEqual(self.info(b)["profile"]["su"], "unavailable")
+        self.assertEqual(self.read(b, memo)["body"], "independent of vault")
+        self.reconnect(b)
+        join = self.plan(b, "join")
+        self.assertGreater(join["changes"]["needs_credentials"], 0)
+        self.apply(b, join, status="partial")
+        self.assertEqual(self.dav.objects["/" + self.target["remote_path"]], original)
+
+        self.assertEqual(self.action(b, "status")["state"], "needs_credentials")
+        b.put_host({"name": HOST, "host": "192.0.2.14", "user": "synthetic",
+                    "password": uuid4().hex}, original=HOST)
+        plan = self.plan(b)
+        self.assertEqual(plan["changes"]["needs_credentials"], 0)
+        self.apply(b, plan)
+        self.assertEqual(self.action(b, "status")["state"], "in_sync")
+        self.assertEqual(self.apply(b, self.plan(b))["sync_effect"], "unchanged")
+
+    def test_paired_download(self):
+        a = self.a
+        a.put_host({"name": HOST, "host": "192.0.2.14", "user": "synthetic",
+                    "password": uuid4().hex}, original=HOST)
+        a.call("/webdav/config", {**self.target, "sync_password": self.password}, method="PUT")
+        a.call("/webdav/push", {"expected_target": self.target})
+        copy = a.call("/webdav/pull", {"expected_target": self.target})
+        params = {"expected_target": self.targets[a], "legacy_download_id": copy["id"]}
+        self.assertEqual(self.action(a, "download", params)["needs_credentials"], 1)
+        paired = self.action(a, "download", {**params, "use_paired_source": True})
+        self.assertEqual(paired["needs_credentials"], 0)
+        self.assertEqual(self.writes(), 0)
+
+    def test_rename_with_login(self):
+        a, b = self.a, self.b
+        host = {"name": HOST, "host": "192.0.2.14", "user": "synthetic"}
+        a.put_host({**host, "password": uuid4().hex}, original=HOST)
+        self.add(a, "survive rename")
+        for s in a, b:
+            self.apply(s, self.plan(s, "join"))
+        a.put_host({**host, "name": "renamed"}, original=HOST)
+        plan = self.plan(a)
+        self.assertEqual(plan["conflicts"], [])
+        self.apply(a, plan)
+        self.apply(b, self.plan(b))
+        self.assertNotIn(HOST, self.hosts(b))
+        self.assertTrue(self.hosts(b)["renamed"]["password"].startswith("$agent2ssh-secret$:"))
+        self.assertEqual(self.info(b, "renamed")["memory"]["count"], 1)
+        self.assertEqual(self.apply(b, self.plan(b))["sync_effect"], "unchanged")
+
+    def test_cli_history(self):
+        a, b = self.a, self.b
+        memo = self.add(a, "from CLI archive")
+        url = self.url + "/archive"
+        cli = self.helpers / ("agent2ssh.exe" if os.name == "nt" else "agent2ssh")
+        env = live.child_env(a.directory, a.port, AGENT2SSH_SYNC_PASSWORD=self.password)
+        result = subprocess.run([cli, "webdav", "push", "--url", url, "--json"],
+                                env=env, capture_output=True, timeout=45)
+        self.assertEqual(result.returncode, 0)
+        marker = self.dav.objects["/archive/sync_version.json"]
+        (b.directory / "webdav.toml").write_text(
+            f'url = "{url}"\nsync_password = "{self.password}"\n', encoding="utf-8")
+        item = self.action(b, "download", {"expected_target": self.targets[b],
+                           "legacy_cli_url": url})
+        self.assertEqual(item["needs_credentials"], 0)
+        self.assertFalse((b.directory / "hosts.json").exists())
+        self.apply(b, self.plan(b, "restore_merge", download_id=item["download_id"]))
+        self.assertEqual(self.read(b, memo)["body"], "from CLI archive")
+        self.assertEqual(self.dav.objects["/archive/sync_version.json"], marker)
+        self.assertEqual(self.writes(), 0)
+
+    def test_passphrase_rotation(self):
+        a = self.a
+        self.apply(a, self.plan(a, "join"))
+        key = uuid4().hex
+        op = {"operation_id": str(uuid4()), "expected_target": self.targets[a]}
+        result = self.action(a, "rotate", {**op, "new_sync_password": key})
+        self.assertEqual(result["status"], "completed")
+        self.assertTrue(key not in json.dumps(result))
+        self.assertEqual(self.writes(), 2)
+        self.reconnect(a)
+        op["expected_target"] = self.targets[a]
+        self.assertEqual(self.action(a, "rotate", op), result)
+        self.assertEqual(self.writes(), 2)
+        old = self.action(a, "download", {"expected_target": self.targets[a],
+                          "backup_id": result["backup_id"]})
+        self.assertGreater(old["objects"], 0)
+        self.apply(a, self.plan(a))
+        self.assertEqual(self.writes(), 2)
+
+    def test_recover_verified_write_after_restart(self):
+        a, b = self.a, self.b
+        memo = self.add(a, "single publish")
+        request = self.request(self.plan(a, "join"))
+        self.dav.lose_readback = True
+        unknown = self.action(a, "apply", request)
+        self.assertEqual(unknown["status"], "outcome_unknown")
+        self.assertEqual(self.writes(), 1)
+        self.dav.fail_read = False
+        self.reconnect(a)
+        resolved = self.action(a, "operations/" + request["operation_id"])
+        self.assertEqual(resolved["status"], "completed", resolved)
+        self.assertEqual(self.action(a, "apply", request), resolved)
+        self.assertEqual(self.apply(a, self.plan(a))["sync_effect"], "unchanged")
+        self.apply(b, self.plan(b, "join"))
+        self.assertEqual(self.read(b, memo)["body"], "single publish")
+        self.assertEqual(self.writes(), 1)
+
+    def test_restore_selected_deletions(self):
+        a, b = self.a, self.b
+        self.apply(a, self.plan(a, "join"))
+        self.apply(b, self.plan(b, "join"))
+        backup = self.apply(a, self.plan(a, "create_backup"))
+        item = self.action(b, "download", {"expected_target": self.targets[b],
+                           "backup_id": backup["remote"]["backup_id"]})
+        self.patch(b, sudo="available")
+        self.add(b, "newer than backup")
+        plan = self.plan(b, "restore_replace_scope", download_id=item["download_id"])
+        self.assertEqual(self.info(b)["memory"]["count"], 1)
+        self.assertEqual({c["object"]["kind"] for c in plan["conflicts"]}, {"memory", "profile"})
+        decisions = [{"conflict_id": c["conflict_id"], "choice": {"type": "use_remote"}}
+                     for c in plan["conflicts"]]
+        self.apply(b, plan, decisions)
+        self.reconnect(b)
+        self.assertEqual(self.info(b)["profile"]["sudo"], "unknown")
+        self.assertEqual(self.info(b)["memory"]["count"], 0)
+        self.assertEqual(self.writes(), 1)
 
     def test_edit_after_preview(self):
         a = self.a

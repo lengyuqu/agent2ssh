@@ -582,12 +582,8 @@ async fn cancelling_preflight_never_sends_a_head() {
     let stored = service.store.plan(preview.plan_id).unwrap();
     let observation = service
         .observe(
-            target,
-            None,
+            &plan(&target, preview.operation),
             preview.dataset_id,
-            &preview.scope,
-            preview.operation,
-            None,
             publication(&stored, stored.preview_id),
         )
         .await

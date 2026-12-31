@@ -370,10 +370,10 @@ async fn execute(
     if source.saved_target()? != target {
         return recovery(&file, &mut record);
     }
-    if !same_password(&current, &next) {
-        if guard(&record).is_err() || write_dataset_credential(&sync, Some(&next)).is_err() {
-            return recovery(&file, &mut record);
-        }
+    if !same_password(&current, &next)
+        && (guard(&record).is_err() || write_dataset_credential(&sync, Some(&next)).is_err())
+    {
+        return recovery(&file, &mut record);
     }
     if !read_password(&sync).is_ok_and(|active| same_password(&active, &next)) {
         return recovery(&file, &mut record);

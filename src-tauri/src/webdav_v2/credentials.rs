@@ -16,6 +16,7 @@ use subtle::ConstantTimeEq as _;
 use zeroize::Zeroizing;
 
 use crate::{
+    host_context::identity::{DiskMark, MARK_FIELD},
     route_binding::{route_from_lookup, RouteProxy},
     secrets::{self, PortableSecretSlot as Slot, PortableSecretStore, SecretRef},
     store::{
@@ -32,6 +33,7 @@ use super::contract::{
     SecretMaterial,
 };
 
+type CapturedSlot = (Vec<String>, Option<Zeroizing<String>>);
 type Result<T> = std::result::Result<T, Error>;
 
 /// Created only from the selected service's matched local projections, never
@@ -290,6 +292,7 @@ enum Reading {
     Unreadable,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CredentialComparison {
     Equal,
@@ -368,6 +371,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+#[cfg(test)]
 fn with_local_files<T>(f: impl FnOnce(LocalFiles) -> Result<T>) -> Result<T> {
     let _hosts =
         store::lock_config_file_shared(".hosts.lock").map_err(|_| Error::LocalRecoveryRequired)?;
@@ -390,6 +394,7 @@ impl CredentialSnapshot {
     /// (`None` for an uninitialized hosts file). An intervening writer makes
     /// the associations stale; the caller rebuilds the catalog before retry.
     /// The service may use the existing unlock flow before capturing.
+    #[cfg(test)]
     pub(crate) fn capture(
         config_space: ConfigSpaceId,
         operation: Operation,
@@ -496,9 +501,7 @@ impl CredentialSnapshot {
 
     /// Under the snapshot locks, bind the local version marker to a value
     /// for one operation. Only the local side table retains the random tags.
-    pub(super) fn collect_under_locks(
-        &self,
-    ) -> Result<BTreeMap<ObjectRef, (Vec<String>, Option<Zeroizing<String>>)>> {
+    pub(super) fn collect_under_locks(&self) -> Result<BTreeMap<ObjectRef, CapturedSlot>> {
         let files = LocalFiles::read()?;
         if self.preimage != files.preimage() {
             return Err(Error::PlanStale);
@@ -528,6 +531,7 @@ impl CredentialSnapshot {
         Ok(values)
     }
 
+    #[cfg(test)]
     pub(crate) fn export(&self, object: ObjectRef, handle: SecretHandle) -> Result<SecretMaterial> {
         if matches!(
             self.operation,
@@ -556,6 +560,7 @@ impl CredentialSnapshot {
     /// Compare only after the caller has resolved canonical identity. A peer
     /// using different object IDs must first be projected through the
     /// authorized association, including the material row's ObjectRef.
+    #[cfg(test)]
     pub(crate) fn compare(
         &self,
         incoming: &Revision,
@@ -592,6 +597,7 @@ impl CredentialSnapshot {
         })
     }
 
+    #[cfg(test)]
     fn with_current<T>(&self, f: impl FnOnce(LocalFiles) -> Result<T>) -> Result<T> {
         with_local_files(|files| {
             if files.preimage() != self.preimage {
@@ -722,6 +728,7 @@ impl CredentialSnapshot {
     /// Prepare both sides of the new pair in memory. `projected_hosts` comes
     /// from the local catalog/transaction planner, already carrying unchanged
     /// target references. No app configuration file is written here.
+    #[cfg(test)]
     pub(crate) fn stage(
         &self,
         space: ConfigSpaceId,
@@ -761,7 +768,7 @@ impl CredentialSnapshot {
             return Err(Error::PlanStale);
         }
         let before = files.disk()?;
-        let prior: Value = serde_json::from_slice(files.hosts_bytes().unwrap_or(b"{}"))
+        let mut prior: Value = serde_json::from_slice(files.hosts_bytes().unwrap_or(b"{}"))
             .map_err(|_| Error::LocalRecoveryRequired)?;
         let projected = parse_disk_config(projected_hosts).map_err(|_| Error::InvalidRequest)?;
         let mut hosts: Value =
@@ -770,6 +777,13 @@ impl CredentialSnapshot {
         if before.config.secrets_generation > store.generation() {
             return Err(Error::NeedsCredentials);
         }
+        let before = if stage_host_renames(&before, &projected, &mut prior, &mut hosts, &mut store)?
+        {
+            let premapped = serde_json::to_vec(&prior).map_err(|_| Error::InvalidRequest)?;
+            parse_disk_config(&premapped).map_err(|_| Error::NeedsCredentials)?
+        } else {
+            before
+        };
         let mut changed_objects = BTreeSet::new();
         let mut edited_slots = BTreeSet::new();
         for edit in edits {
@@ -833,6 +847,114 @@ impl CredentialSnapshot {
             ciphertext,
         })
     }
+}
+
+/// Index connection IDs even for malformed marks. A duplicate or malformed
+/// claim cannot authorize moving a slot. Only a full, unchanged mark can.
+fn marked_hosts(hosts: &Value) -> BTreeMap<uuid::Uuid, Option<(&str, DiskMark)>> {
+    let mut result = BTreeMap::new();
+    for row in hosts["hosts"].as_array().into_iter().flatten() {
+        let encoded = &row[MARK_FIELD];
+        let Some(id) = encoded["connection_id"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .filter(|id| !id.is_nil())
+        else {
+            continue;
+        };
+        let mark = row["name"].as_str().and_then(|alias| {
+            for field in ["namespace", "epoch"] {
+                let id = uuid::Uuid::parse_str(encoded[field].as_str()?).ok()?;
+                if id.is_nil() {
+                    return None;
+                }
+            }
+            Some((alias, serde_json::from_value(encoded.clone()).ok()?))
+        });
+        result
+            .entry(id)
+            .and_modify(|entry| *entry = None)
+            .or_insert(mark);
+    }
+    result
+}
+
+/// The projection has already validated the retained lifecycle against its
+/// bound route. Move only its carried local references, then use the remapped
+/// preimage for the ordinary owner and edit checks (including jump aliases).
+fn stage_host_renames(
+    before: &DiskConfig,
+    projected: &DiskConfig,
+    prior: &mut Value,
+    hosts: &mut Value,
+    store: &mut PortableSecretStore,
+) -> Result<bool> {
+    let old = marked_hosts(prior);
+    let current = marked_hosts(hosts);
+    let renames: BTreeMap<_, _> = current
+        .iter()
+        .filter_map(|(id, current)| {
+            let (from, was) = old.get(id)?.as_ref()?;
+            let (to, now) = current.as_ref()?;
+            (from != to && was == now).then(|| ((*from).to_owned(), (*to).to_owned()))
+        })
+        .collect();
+    for (from, to) in &renames {
+        // Occupied destinations, alias swaps and alias reuse in the same
+        // projection need a separate plan. Never coalesce account slots.
+        if unique_host(&before.config, to)?.is_some()
+            || unique_host(&projected.config, from)?.is_some()
+        {
+            return Err(Error::NeedsCredentials);
+        }
+        let old_host = unique_host(&before.config, from)?.ok_or(Error::NeedsCredentials)?;
+        let new_host = unique_host(&projected.config, to)?.ok_or(Error::NeedsCredentials)?;
+        let slots: [fn(String) -> Slot; 3] = [Slot::Login, Slot::Su, Slot::Passphrase];
+        for slot in slots {
+            let source = slot(from.clone());
+            let target = slot(to.clone());
+            let field = source.field();
+            let old_value = source.row(prior).ok_or(Error::NeedsCredentials)?[field].clone();
+            let row = target.row_mut(hosts).ok_or(Error::NeedsCredentials)?;
+            if row[field] != old_value || store.contains(&target) {
+                return Err(Error::NeedsCredentials);
+            }
+            match source.reference(before)? {
+                Reference::Tagged(reference) => {
+                    if matches!(source, Slot::Passphrase(_))
+                        && old_host.key_path != new_host.key_path
+                    {
+                        return Err(Error::NeedsCredentials);
+                    }
+                    let value = store.read(&source, reference, before.config.secrets_generation)?;
+                    let sealed = store.seal(&target, &value)?;
+                    row[field] = if matches!(source, Slot::Su(_)) {
+                        DiskConfig::portable_su_record(new_host, Some(sealed))
+                            .map_err(|_| Error::NeedsCredentials)?
+                    } else {
+                        sealed.into()
+                    };
+                    source.row_mut(prior).ok_or(Error::NeedsCredentials)?[field] =
+                        row[field].clone();
+                    store.remove(&source);
+                }
+                Reference::Cleared | Reference::Missing if !store.contains(&source) => {}
+                Reference::Cleared | Reference::Missing => return Err(Error::NeedsCredentials),
+            }
+        }
+        Slot::Login(from.clone())
+            .row_mut(prior)
+            .ok_or(Error::NeedsCredentials)?["name"] = to.clone().into();
+    }
+    for row in prior["hosts"].as_array_mut().into_iter().flatten() {
+        if let Some(alias) = row["jump_host"]
+            .as_str()
+            .and_then(|alias| renames.get(alias.trim()))
+        {
+            row["jump_host"] = alias.clone().into();
+        }
+    }
+    Ok(!renames.is_empty())
 }
 
 fn stage_slot(
@@ -992,7 +1114,6 @@ fn slots(disk: &DiskConfig) -> impl Iterator<Item = Slot> + '_ {
 }
 
 fn same_lifecycle(slot: &Slot, prior: &Value, staged: &Value) -> bool {
-    use crate::host_context::identity::MARK_FIELD;
     slot.row(prior)
         .and_then(|row| row.get(MARK_FIELD))
         .is_none_or(|mark| slot.row(staged).and_then(|row| row.get(MARK_FIELD)) == Some(mark))
@@ -1548,6 +1669,116 @@ mod tests {
                 .err(),
             Some(Error::Locked)
         );
+    }
+
+    fn mark_host(hosts: &mut Value, connection: ObjectRef) {
+        hosts["hosts"][0][MARK_FIELD] = json!({
+            "namespace": uuid::Uuid::new_v4(),
+            "connection_id": connection.id.as_uuid(),
+            "epoch": uuid::Uuid::new_v4(),
+        });
+    }
+
+    #[test]
+    fn dataset_alias_move_reseals_all_slots_and_composes_with_a_material_edit() {
+        let objects = Objects::new();
+        let fixture = Fixture::new("wdv-credential-dataset-move");
+        let mut old = fixture.seeded("before", LOGIN);
+        mark_host(&mut old, objects.connection);
+        old["hosts"][1]["jump_host"] = json!("before");
+        let raw = fixture.config(&old);
+        // The production caller builds bindings against the destination names.
+        let (space, snapshot) = capture(&fixture, &objects, "after", &raw);
+        let mut projected = old.clone();
+        projected["hosts"][0]["name"] = json!("after");
+        projected["hosts"][1]["jump_host"] = json!("after");
+        let edit = revision(
+            &CredentialBinding::login(objects.login, objects.connection, "after".into()),
+            MaterialState::Present,
+        );
+        let replacement = "synthetic-replacement-after-rename";
+        let material = SecretMaterial {
+            object: objects.login,
+            value: replacement.into(),
+        };
+        let staged = snapshot
+            .stage(
+                space,
+                &serde_json::to_vec(&projected).unwrap(),
+                &[CredentialEdit {
+                    revision: &edit,
+                    material: Some(&material),
+                    write: CredentialWrite::Replace,
+                }],
+            )
+            .unwrap();
+        let staged_generation = staged.generation;
+        assert_eq!(
+            staged_generation,
+            old["secrets_generation"].as_u64().unwrap() + 1
+        );
+        fixture.install_fixture(&staged, space);
+        let (_, updated) = capture(&fixture, &objects, "after", &staged.hosts);
+        for (object, expected) in [
+            (objects.login, replacement),
+            (objects.su, SU),
+            (objects.passphrase, KEY),
+        ] {
+            assert!(
+                updated
+                    .export(object, handle(&updated, object))
+                    .unwrap()
+                    .value
+                    == expected
+            );
+        }
+        let ciphertext = fixture.secrets();
+        let stored = PortableSecretStore::open(&ciphertext).unwrap();
+        for slot in [
+            Slot::Login("before".into()),
+            Slot::Su("before".into()),
+            Slot::Passphrase("before".into()),
+        ] {
+            assert!(!stored.contains(&slot));
+        }
+        assert!(stored.contains(&Slot::Passphrase("borrower".into())));
+    }
+
+    #[test]
+    fn dataset_alias_move_rejects_changed_account_reference_or_occupied_slot() {
+        let objects = Objects::new();
+        let fixture = Fixture::new("wdv-credential-dataset-move-rejected");
+        let mut old = fixture.seeded("before", LOGIN);
+        mark_host(&mut old, objects.connection);
+        let raw = fixture.config(&old);
+        let (space, snapshot) = capture(&fixture, &objects, "after", &raw);
+        let mut projected = old.clone();
+        projected["hosts"][0]["name"] = json!("after");
+        for (key, value) in [
+            ("user", json!("another-account")),
+            ("password", projected["hosts"][0]["passphrase"].clone()),
+            (MARK_FIELD, Value::Null),
+        ] {
+            let mut invalid = projected.clone();
+            invalid["hosts"][0][key] = value;
+            assert_eq!(
+                snapshot
+                    .stage(space, &serde_json::to_vec(&invalid).unwrap(), &[])
+                    .err(),
+                Some(Error::NeedsCredentials)
+            );
+        }
+        secrets::store_secret(&secrets::host_account("after"), "synthetic-existing-slot").unwrap();
+        let ciphertext = fixture.secrets();
+        let (space, snapshot) = capture(&fixture, &objects, "after", &raw);
+        assert_eq!(
+            snapshot
+                .stage(space, &serde_json::to_vec(&projected).unwrap(), &[])
+                .err(),
+            Some(Error::NeedsCredentials)
+        );
+        assert!(fixture.secrets() == ciphertext);
+        assert!(fs::read(fixture.0.join("hosts.json")).unwrap() == raw);
     }
 
     #[test]

@@ -340,6 +340,7 @@ pub(crate) fn publish_imported_key_locked(
 
 /// Publish an already validated V2 pair under the managed keys lock. New key
 /// files use the same permissions and exclusive publication as normal import.
+#[cfg(test)]
 pub(crate) fn publish_v2_key_pair_locked(
     dir: &Path,
     name: &str,

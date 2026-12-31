@@ -125,11 +125,17 @@ impl Snapshot {
     }
 
     pub(crate) fn capture() -> Result<Self> {
-        let _guard = hosts_file_lock()?;
-        let contents = crate::webdav_sync::capture_unlocked(MAX_BACKUP_BYTES)?;
-        if contents.is_empty() {
+        let snapshot = Self::capture_for_comparison()?;
+        if snapshot.files.is_empty() {
             bail!("no Agent2SSH configuration files are available to sync");
         }
+        Ok(snapshot)
+    }
+
+    /// An empty installation is a valid left side of a migration preview.
+    pub(crate) fn capture_for_comparison() -> Result<Self> {
+        let _guard = hosts_file_lock()?;
+        let contents = crate::webdav_sync::capture_unlocked(MAX_BACKUP_BYTES)?;
         let files = contents
             .into_iter()
             .map(|(path, data)| {

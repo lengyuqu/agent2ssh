@@ -133,6 +133,7 @@ pub async fn download(
                 .read_head(binding.dataset_id, &envelope::verifier(pass))
                 .await?
                 .map(|v| v.identity.dataset_id)
+                .or(path.seed_dataset(&target)?)
                 .unwrap_or_default();
             let desktop_files;
             let cli_files;
@@ -153,7 +154,7 @@ pub async fn download(
                     password: cli_files.password.as_deref().map(String::as_str),
                 }
             };
-            let before = crate::desktop_sync::Snapshot::capture().ok();
+            let before = crate::desktop_sync::Snapshot::capture_for_comparison().ok();
             transaction::with_local_snapshot(|dir| {
                 let hosts = super::local::raw_hosts(dir)?;
                 let bytes = if request.use_paired_source {

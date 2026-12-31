@@ -16,8 +16,7 @@ mod projection;
 mod restore;
 pub(crate) mod state;
 pub mod transaction;
-// Keep the material boundary crate-private until the service coordinator
-// can supply the authorized scope. G2 exercises it through isolated stores.
+// Decrypted materials stay behind the authorized service boundary.
 pub(crate) mod credentials;
 pub(crate) mod envelope;
 pub mod identity;

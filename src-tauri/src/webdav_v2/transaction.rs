@@ -210,6 +210,7 @@ pub(crate) fn with_local_snapshot<T>(read: impl FnOnce(&Path) -> Result<T>) -> R
 }
 
 /// Apply an internal write set without a service operation ID.
+#[cfg(test)]
 pub(crate) fn commit<T>(prepare: impl FnOnce(&Path, &mut WriteSet) -> Result<T>) -> Result<T> {
     commit_inner(None, prepare)
 }
@@ -247,7 +248,7 @@ fn commit_inner<T>(
 /// Revert only the latest named local application, with a fresh visibility
 /// epoch. Every tracked file, including the local paired credential store,
 /// must still match the postimage. The cloud operation is out of scope.
-pub(crate) fn undo(id: OperationId) -> Result<()> {
+pub fn undo(id: OperationId) -> Result<()> {
     with_local_snapshot(|root| {
         let mut control = contract(read_control(root))?;
         let last = control

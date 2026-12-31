@@ -1276,7 +1276,7 @@ impl HistoricalMarker {
             (2, Some(prefix))
                 if uuid::Uuid::parse_str(&marker.sync_id).is_ok()
                     && prefix == format!("{REMOTE_VERSIONS_DIR}/{}-", marker.sync_id) => {}
-            (0 | 1 | 2, _) => return Err(Error::InvalidPackage),
+            (0..=2, _) => return Err(Error::InvalidPackage),
             _ => return Err(Error::UnsupportedSchema),
         }
         let mut paths = HashSet::new();

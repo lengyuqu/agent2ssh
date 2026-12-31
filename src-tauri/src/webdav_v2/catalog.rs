@@ -58,6 +58,10 @@ pub struct CatalogState {
     orders: Vec<MemoryOrder>,
     #[serde(default)]
     effective_connections: Vec<Revision>,
+    // Local proof of continuity. An alias edit renews the disk epoch but
+    // retains this installation's route/account binding, unlike recreation.
+    #[serde(default)]
+    local_bindings: BTreeMap<Uuid, Uuid>,
 }
 
 pub(super) fn default_group_ref(dataset: DatasetId) -> ObjectRef {
@@ -69,11 +73,31 @@ pub(super) fn default_group_ref(dataset: DatasetId) -> ObjectRef {
 }
 
 impl CatalogState {
+    pub(super) fn record_bindings(&mut self, bytes: &[u8]) -> Result<(), ContractError> {
+        let directory: BindingDirectory =
+            serde_json::from_slice(bytes).map_err(|_| ContractError::InvalidPackage)?;
+        self.local_bindings = directory
+            .records
+            .into_iter()
+            .map(|(id, r)| (id, r.binding))
+            .collect();
+        Ok(())
+    }
     pub(super) fn locators(&self) -> BTreeMap<ObjectRef, String> {
         self.slots
             .iter()
             .filter(|s| s.observed)
-            .map(|s| (s.row.object, s.name.clone()))
+            .filter_map(|s| {
+                let name = if s.kind == ObjectKind::Connection {
+                    super::identity::fields(&s.row)?
+                        .get("alias")?
+                        .as_str()?
+                        .to_owned()
+                } else {
+                    s.name.clone()
+                };
+                Some((s.row.object, name))
+            })
             .collect()
     }
 
@@ -117,6 +141,7 @@ impl CatalogState {
             slots: Vec::new(),
             orders: Vec::new(),
             effective_connections: Vec::new(),
+            local_bindings: BTreeMap::new(),
         }
     }
 
@@ -493,6 +518,7 @@ struct EntryContent {
 struct Catalog<'a> {
     options: CaptureOptions<'a>,
     previous: BTreeMap<(ObjectKind, String), Slot>,
+    local_bindings: BTreeMap<Uuid, Uuid>,
     slots: BTreeMap<(ObjectKind, String), Slot>,
     orders: BTreeMap<ObjectId, MemoryOrder>,
     preview: CatalogPreview,
@@ -1054,12 +1080,34 @@ fn read_connections(
     }
 
     let bindings = matching_bindings(sources, &directory, &catalog.options, &marks, &config)?;
+    let prior_bindings = std::mem::take(&mut catalog.local_bindings);
     let mut hosts = BTreeMap::new();
     for host in &config.hosts {
         let endpoint = endpoint(host)?;
         let mark = bindings
             .get(&host.name)
-            .map(|binding| binding.mark)
+            .map(|binding| {
+                let mut mark = binding.mark;
+                if !binding.suspended && route_matches(&config, host, binding, &bindings) {
+                    catalog
+                        .local_bindings
+                        .insert(mark.connection_id, binding.binding);
+                    let name = format!("binding/{}/{}", mark.namespace, mark.connection_id);
+                    if prior_bindings.get(&mark.connection_id) == Some(&binding.binding) {
+                        if let Some(epoch) = catalog
+                            .previous
+                            .get(&(ObjectKind::Connection, name))
+                            .filter(|slot| {
+                                slot.observed && slot.row.object.id.as_uuid() == mark.connection_id
+                            })
+                            .and_then(|slot| slot.incarnation)
+                        {
+                            mark.epoch = epoch;
+                        }
+                    }
+                }
+                mark
+            })
             .or_else(|| {
                 historical.and_then(|context| context.row(&host.name, &marks).map(|(mark, _)| mark))
             });
@@ -1145,7 +1193,10 @@ fn read_connections(
                     locator: host.name.clone(),
                     connection_epoch: Some(epoch),
                 });
-                let mark = binding.mark;
+                let mark = Mark {
+                    epoch,
+                    ..binding.mark
+                };
                 add_context(
                     catalog,
                     *object,
@@ -1341,6 +1392,7 @@ pub(super) fn capture_files(
     }
     let mut catalog = Catalog {
         options,
+        local_bindings: previous.local_bindings.clone(),
         previous: previous
             .slots
             .iter()
@@ -1422,6 +1474,7 @@ pub(super) fn capture_files(
             slots: catalog.slots.into_values().collect(),
             orders: catalog.orders.into_values().collect(),
             effective_connections: previous.effective_connections.clone(),
+            local_bindings: catalog.local_bindings,
         },
         preview: catalog.preview,
         material_owners: catalog.material_owners,

@@ -1723,7 +1723,7 @@ fn ensure_dataset_isolated(root: &Path, target: &DatasetTarget) -> Result<(), Da
     let cli_file = match fs::read_to_string(root.join("webdav.toml")) {
         Ok(raw) => {
             let configuration = raw
-                .parse::<toml::Value>()
+                .parse::<toml::Table>()
                 .map_err(|_| DatasetError::InvalidRequest)?;
             configuration
                 .get("url")

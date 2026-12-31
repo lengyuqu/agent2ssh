@@ -50,6 +50,36 @@ pub(crate) fn plan(
         decisions: &decisions,
         ..input
     })?;
+    // A V1 download may contain a credential reference without its vault.
+    // Preserve the missing slot locally only if its owner was actually imported.
+    // Never change an existing material, or infer an explicit clear.
+    let local = &mut output.local_operations.upsert_objects;
+    let present: BTreeSet<_> = input
+        .local
+        .objects
+        .iter()
+        .chain(local.iter())
+        .map(|r| r.object)
+        .collect();
+    for row in &archive.objects {
+        if let RevisionState::Live {
+            payload:
+                ObjectPayload::Credential {
+                    owner,
+                    material_state: MaterialState::Missing,
+                    ..
+                },
+            ..
+        } = &row.state
+        {
+            if output.needs_credentials.contains(&row.object)
+                && present.contains(owner)
+                && !present.contains(&row.object)
+            {
+                local.push(row.clone());
+            }
+        }
+    }
     output.candidate_remote = None;
     output.remote_materials.clear();
     output.next_baseline = input.base.clone();

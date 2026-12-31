@@ -193,13 +193,15 @@ pub(crate) fn prepare(
     })
 }
 
+type HistoricalHosts = (Option<Zeroizing<Vec<u8>>>, Vec<String>);
+
 /// Apply explicit effective usernames and hold back routes with unresolved
 /// accounts. Dropping a hop from the input leaves a dangling route, which the
 /// catalog marks for review instead of converting to a direct connection.
 fn historical_hosts(
     hosts: Option<&[u8]>,
     accounts: &BTreeMap<String, String>,
-) -> Result<(Option<Zeroizing<Vec<u8>>>, Vec<String>)> {
+) -> Result<HistoricalHosts> {
     let Some(hosts) = hosts else {
         return if accounts.is_empty() {
             Ok((None, vec![]))

@@ -1,6 +1,6 @@
 # WebDAV V2 protocol
 
-WDV-01 freezes the G1 contract at baseline `c127ab0c7c26da000bdf82920995664156116e5b`. [contract.rs](../../src-tauri/src/webdav_v2/contract.rs) defines the Rust types, wire names and structural validators. Object adapters follow the [object catalog](objects.md). Local publication follows the [storage contract](storage.md). Client, WebDAV and local transaction code must all be exercised before advertising the V2 execution capability.
+WDV-01 freezes the G1 contract at baseline `c127ab0c7c26da000bdf82920995664156116e5b`. [contract.rs](../../src-tauri/src/webdav_v2/contract.rs) defines the Rust types, wire names and structural validators. Object adapters follow the [object catalog](objects.md). Local publication follows the [storage contract](storage.md). G3 connects the daemon to the selected service, WebDAV transport and local transaction. Native and CLI clients must check the selected daemon's capability before using these routes.
 
 ## Target and package
 
@@ -43,6 +43,9 @@ JSON client DTO fields and enumerations use snake_case. Enabling `webdav.dataset
 
 | Endpoint | Contract |
 | --- | --- |
+| `GET /webdav/v2/config` and `PUT /webdav/v2/config` | Read the saved target and credential presence. Save settings through local management. An existing passphrase change requires rotation. |
+| `POST /webdav/v2/download` | Select a V2 backup ID, a previous desktop download ID or the configured legacy CLI URL. A verified download creates a scoped encrypted copy for a future plan. |
+| `POST /webdav/v2/rotate` | Local management archives the previous commit, publishes the new head conditionally, verifies it, then changes the active vault slot. Query with the same operation ID and current target, omitting the new passphrase. |
 | `POST /webdav/v2/plan` | `PlanRequest` supplies the operation, expected target, optional known dataset, scope and download ID for restoration. `Plan` returns the actual dataset ID, short-lived ID, expiration, scope, counts and redacted conflicts. A normal preview has no business writes, SSH login or command execution. |
 | `POST /webdav/v2/apply` | `ApplyRequest` supplies the plan ID, client-generated operation ID, confirmed scope and decisions previously offered for those conflicts. An omitted decision defers the conflict. The conflict object must be in the selected scope. Dependencies may be listed outside that scope and require their own explicit selection before applying changes. Re-entering a value uses the service's ordinary credential input and creates a fresh plan. |
 | `GET /webdav/v2/operations/{id}` | Look up the specific operation ID within the authenticated, selected service and configuration space. Return `CommitReceipt` with independently reported remote and local progress. |
@@ -108,7 +111,7 @@ The [merge interoperability test](../../src-tauri/tests/webdav_v2_interop.rs) ch
 
 ## Core handoff
 
-The components below operate on one authorized target. Their caller still owns authorization, durable plans, operation logs, local publication and recovery. There is no V2 desktop or daemon entry point yet.
+The components below operate on one authorized target. Their caller still owns authorization, durable plans, operation logs, local publication and recovery. The [daemon handlers](../../src-tauri/src/bin/agent2ssh_daemon/webdav_dataset.rs) check the management principal and selected service instance. The [coordinator](../../src-tauri/src/webdav_v2/coordinator.rs) records operation progress, and the [local transaction](../../src-tauri/src/webdav_v2/transaction.rs) publishes the accepted projection. See the [API](../api.yaml) for parameter details. Automatic scheduling and per-device consent belong to each native client. Saving a dataset target alone starts no scheduler.
 
 1. Use [catalog capture](../../src-tauri/src/webdav_v2/catalog.rs) with the selected configuration space, dataset and last published mapping. Keep the candidate in memory. Use [association evidence](../../src-tauri/src/webdav_v2/identity.rs) to distinguish confirmed identities, unconfirmed candidates and forbidden bindings. A missing row is not a deletion.
 2. Under the local storage boundaries, collect [managed key](../../src-tauri/src/webdav_v2/managed_keys.rs) borrowers and [credential](../../src-tauri/src/webdav_v2/credentials.rs) slots from the same hosts preimage. Verify protected keys before accepting the projection. Revalidate the completed local view. Handle changes alone never establish a new business revision.
@@ -118,13 +121,15 @@ The components below operate on one authorized target. Their caller still owns a
 
 The [cross-module test](../../src-tauri/src/webdav_v2/interop.rs) uses two separate synthetic vaults, a password-protected key and an actual HTTP loopback WebDAV fixture. It verifies the uploaded ciphertext, operation lookup, download, merge and target-side staging. It also checks that staging leaves the target business files untouched.
 
-The [service interface](../../src-tauri/src/webdav_v2/mod.rs) provides an unsupported test double. It never registers a daemon route. Run these checks from the repository root. The last command uses Python 3.11+ and a directory containing the candidate daemon.
+The [daemon exchange test](../../scripts/host-context/webdav_v2_daemon.py) uses two isolated daemon installations, synthetic credentials and a loopback WebDAV collection. It verifies real publication, restarts, conflict resolution, historical restoration and operation replay. Run from the repository root with Python 3.11 or later. The legacy CLI migration case also requires the CLI binary.
 
 ```sh
 cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib webdav_v2
 cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --test 'webdav_v2_*'
-cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --bin agent2ssh-daemon
+cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --bin agent2ssh-daemon --bin agent2ssh
+cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --test daemon_webdav_v2_e2e
 python3 -B scripts/host-context/webdav_v2_baseline.py --helpers src-tauri/target/debug
+python3 -B scripts/host-context/webdav_v2_daemon.py --helpers src-tauri/target/debug
 ```
 
 The [V1 baseline](../../scripts/host-context/webdav_v2_baseline.py) uses synthetic accounts, independent stores and a loopback server. A pass means that it reproduced the three legacy cross-vault refusals, the successful same-vault control and two configuration conflicts, and verified that no rejected operation published a write. Record the V2 expectations in a separate suite.

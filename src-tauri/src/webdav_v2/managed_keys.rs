@@ -14,9 +14,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::keys::{
-    is_portable_managed_key_name, key_path_is_link, open_regular_key, publish_v2_key_pair_locked,
-};
+#[cfg(test)]
+use crate::keys::publish_v2_key_pair_locked;
+use crate::keys::{is_portable_managed_key_name, key_path_is_link, open_regular_key};
 use crate::types::HostProfile;
 
 use super::contract::{
@@ -989,6 +989,7 @@ impl PreparedKey<'_> {
         self.configured.join(&self.name)
     }
 
+    #[cfg(test)]
     pub(crate) fn object(&self) -> ObjectRef {
         self.object
     }
@@ -1053,6 +1054,7 @@ impl PreparedKey<'_> {
     /// Use only inside the registered transaction, after validating all
     /// candidates in the write set. This helper publishes the pair, not host
     /// references or credentials.
+    #[cfg(test)]
     pub(crate) fn publish_new_under_lock(&self, root: &Path) -> Result<()> {
         let ImportTarget::New(material) = &self.target else {
             return Ok(());

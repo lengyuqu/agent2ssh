@@ -332,6 +332,28 @@ impl LocalStore {
         replica.keys = key_view.mappings;
         rows.append(&mut key_view.objects);
         slots.append(&mut key_view.materials);
+        // Missing archive entries have no reference in hosts.json. Keep them
+        // visible after restart until a local fill or a real remote value arrives.
+        for row in &replica.materials {
+            if let RevisionState::Live {
+                payload:
+                    ObjectPayload::Credential {
+                        owner,
+                        material_state: MaterialState::Missing,
+                        ..
+                    },
+                ..
+            } = &row.state
+            {
+                if !slots.contains_key(&row.object)
+                    && (local.material_owners.iter().any(|o| o.object == *owner)
+                        || slots.contains_key(owner))
+                {
+                    rows.push(row.clone());
+                    slots.insert(row.object, LocalMaterial::Missing);
+                }
+            }
+        }
         local.attach_materials(MaterialProjection {
             config_space_id: replica.space,
             local_generation: local.view.local_generation,
@@ -359,6 +381,9 @@ impl LocalDataset for LocalStore {
                     .and_then(|r| r.confirmed.map(|_| r.dataset)),
             })
         })
+    }
+    fn seed_dataset(&self, target: &ExpectedTarget) -> Result<Option<DatasetId>> {
+        transaction::with_local_snapshot(|root| Ok(self.load(root, target)?.map(|r| r.dataset)))
     }
     fn capture(
         &self,
