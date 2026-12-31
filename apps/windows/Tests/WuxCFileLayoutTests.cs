@@ -21,6 +21,18 @@ internal static class WuxCFileLayoutTests
             FilePanelLayout.TerminalPanelHeight(120, preference, expanded: false) < 120,
             "unmeasured and very small surfaces stay within their bounds");
 
+        Check(FilePanelLayout.TerminalLayout(316, preference, false, 24, false).Exclusive,
+            "one-line terminal is not a usable split");
+        Check(FilePanelLayout.TerminalLayout(392, preference, false, 24, true).Exclusive &&
+            !FilePanelLayout.TerminalLayout(392, preference, false, 24, false).Exclusive, "split hysteresis");
+        foreach (double line in new double[] { 18, 24, 36 })
+        foreach (bool enlarged in new[] { false, true })
+        for (int h = 200; h <= 860; h++)
+        {
+            var view = FilePanelLayout.TerminalLayout(h, preference, enlarged, line, false);
+            Check(view.Exclusive ? view.Height == h : h - view.Height >= 56 + 4 * line && view.Height >= 228,
+                "file/terminal row budget");
+        }
         Check(!FilePanelLayout.TerminalSingleBrowser(610) && FilePanelLayout.TerminalSingleBrowser(410),
             "terminal file browsers can switch to one column");
         Check(!FilePanelLayout.IndependentSingleBrowser(780) && FilePanelLayout.IndependentSingleBrowser(575),

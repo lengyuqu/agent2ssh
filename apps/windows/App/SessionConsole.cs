@@ -186,8 +186,10 @@ public sealed partial class MainWindow
         SessionReadOnce.IsEnabled = ready && SessionList.SelectedItem is DaemonSession;
         SessionClose.IsEnabled = ready && SessionList.SelectedItem is DaemonSession;
         ResidentClose.IsEnabled = ready && ResidentList.SelectedItem is ResidentSummary;
+        ActivityPageViewHost.SessionTailFrame.Visibility = sessions.Length + residents.Length == 0
+            ? Visibility.Collapsed : Visibility.Visible;
         SessionStatus.Text = sessionNotice ?? (sessionsUnavailable ? "当前 daemon 没有会话接口" :
-            sessions.Length == 0 && residents.Length == 0 ? "daemon 中没有持久会话或常驻 shell"
+            sessions.Length == 0 && residents.Length == 0 ? TailText()
             : $"{sessions.Length} 个持久会话 · {residents.Length} 个常驻 shell"
               + $"（存活 {residents.Count(item => item.Alive)}）");
         ActivityPageViewHost.SessionPickers.Visibility = sessions.Length + residents.Length == 0

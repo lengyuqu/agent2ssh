@@ -302,12 +302,12 @@ try {
     $core = @($rustRows | Where-Object { $_.Groups[2].Value -eq 'Core' } | ForEach-Object { $_.Groups[1].Value })
     $mac = Get-Content -Raw -LiteralPath (Join-Path $repo 'apps/macos/Sources/Agent2SSHNative/PaletteModel.swift')
     $macNames = @([Regex]::Matches($mac, '\bhost\("([a-z0-9_]+)",') | ForEach-Object { $_.Groups[1].Value })
-    Assert-Review ($expected.Count -eq 96 -and @($expected | Sort-Object -Unique).Count -eq 96 -and $core.Count -eq 35) 'Unexpected Rust catalog size'
+    Assert-Review ($expected.Count -eq 104 -and @($expected | Sort-Object -Unique).Count -eq 104 -and $core.Count -eq 36) 'Unexpected Rust catalog size'
     Assert-Catalog Mac $expected $macNames
     Assert-Catalog 'Packaged MCP all' $expected @(Get-McpTools all)
     Assert-Catalog 'Packaged MCP default' $core @(Get-McpTools '')
     Write-Json 'catalog.json' @{ full = $expected; core = $core }
-    Pass 'Rust, macOS and packaged MCP have the same 96 names; MCP default exposes the same 35 core tools'
+    Pass 'Rust, macOS and packaged MCP have the same 104 names; MCP default exposes the same 36 core tools'
 
     & $docker image inspect $image *> $null
     if ($LASTEXITCODE -ne 0) {
@@ -363,7 +363,7 @@ default_tag_max_sessions = 16
     $null = Relay reset
     Open-Palette
     (Find-Ui PaletteInput).GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('>')
-    Wait-Until { (Ui-Text PaletteStatus) -match '96 项' } '> did not enumerate 96 MCP tools'
+    Wait-Until { (Ui-Text PaletteStatus) -match '104 项' } '> did not enumerate 104 MCP tools'
     foreach ($name in $expected) { Search-Palette "> $name" "tool-$name" }
     Search-Palette '> TASK 批量' 'tool-ssh_task_start_multi'
     Search-Palette '> ssh_task_start' 'tool-ssh_task_start'
@@ -372,7 +372,7 @@ default_tag_max_sessions = 16
     Send-Keys '{UP}'
     Wait-Until { (Find-Ui PaletteResults).Current.HelpText -like 'ssh_task_start ·*' } 'Up did not restore the preceding row'
     Send-Keys '{ESC}'
-    Pass 'WinUI matches all 96 names individually, including 20 additions; mixed Chinese and English and keyboard selection work'
+    Pass 'WinUI matches all 104 names individually; mixed Chinese and English and keyboard selection work'
 
     Choose-Palette 'locate 主机 reuse-a' 'host:reuse-a'
     $selected = (Find-Ui HostList).GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()

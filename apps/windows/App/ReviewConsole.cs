@@ -628,6 +628,8 @@ public sealed partial class MainWindow
             ? $"筛选无匹配 · 仍有 {total} 项待审批"
             : $"显示 {shown} / {total} 项待审批";
         ApprovalFilterSummary.Visibility = ApprovalFilterSummary.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ApprovalHeading.Visibility = ApprovalFilterSummary.Visibility == Visibility.Visible
+            ? Visibility.Collapsed : Visibility.Visible;
         AutomationProperties.SetHelpText(ApprovalFilterSummary, ApprovalFilterSummary.Text);
         // The batch action applies to what the filter shows, never to the hidden remainder.
         RejectVisible.Content = shown == 0 ? "拒绝全部…" : $"拒绝全部（{shown}）…";
@@ -768,8 +770,9 @@ public sealed partial class MainWindow
 
     private ApprovalCard MakeCard(Approval item)
     {
-        var content = new StackPanel { Spacing = 6 };
+        var content = new StackPanel { Spacing = 4 };
         var card = Tile(content);
+        card.Padding = new Thickness(10, 7, 10, 7);
         card.Tag = item;
         AutomationProperties.SetAutomationId(card, $"Approval-{item.Id:D}");
         content.Children.Add(Label(Join("本机", item.Host, item.Context?.HostAddress, item.Context?.Source,
@@ -980,7 +983,7 @@ public sealed partial class MainWindow
 
     private static string RiskLabel(string risk) => risk switch
     {
-        "low" => "低风险", "medium" => "中风险", "high" => "高风险", "blocked" => "禁止", _ => risk
+        "low" => "低风险", "medium" => "中风险", "high" => "高风险", "blocked" => "极高风险", _ => risk
     };
 
     private static string ExecutionLabel(AuditEntry entry)

@@ -18,8 +18,33 @@ public sealed partial class TerminalFilesView : UserControl
     {
         InitializeComponent();
         SizeChanged += (_, e) => UpdateBrowserLayout(e.NewSize.Width);
+        FileLocalList.SizeChanged += RevealSelection;
+        FileRemoteList.SizeChanged += RevealSelection;
+        FileLocalList.Loaded += RevealSelection;
+        FileRemoteList.Loaded += RevealSelection;
     }
 
+    internal void RestoreFileSelection()
+    {
+        QueueReveal(FileLocalList);
+        QueueReveal(FileRemoteList);
+    }
+
+    private static void RevealSelection(object sender, object args) => QueueReveal((ListView)sender);
+
+    private static void QueueReveal(ListView list)
+    {
+        if (list.SelectedItem is not { } selected) return;
+        list.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (!list.IsLoaded || list.SelectedItem != selected) return;
+            list.UpdateLayout();
+            if (list.ActualHeight > 0 && list.SelectedItem == selected)
+                list.ScrollIntoView(selected, ScrollIntoViewAlignment.Leading);
+        });
+    }
+
+    internal bool Exclusive => exclusive;
     internal bool Expanded { get; private set; }
 
     internal void ResetExpansion()

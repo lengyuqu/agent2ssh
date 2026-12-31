@@ -20,6 +20,7 @@ internal sealed partial class RegisteredPaletteWindow : Window
     private readonly Func<RegisteredConnectionBinding, string, string, Task<string?>> navigate;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Grid root = new() { Padding = new Thickness(16) };
+    private readonly ScrollViewer paletteViewport;
     private readonly Grid palette = new() { RowSpacing = 10 };
     private readonly ComboBox services = Id(new ComboBox { Header = "登记服务", PlaceholderText = "请选择登记服务", MinWidth = 210 }, "Service");
     private readonly Button refresh = Button("刷新登记", "RefreshServices");
@@ -72,15 +73,45 @@ internal sealed partial class RegisteredPaletteWindow : Window
             presenter.PreferredMinimumHeight = 410;
         }
 
-        Add(UiTheme.SourceBar(services, refresh));
-        Add(input);
-        Add(status);
+        var sourceBar = UiTheme.SourceBar(services, refresh);
+        var top = new StackPanel { Spacing = 6 };
+        top.Children.Add(sourceBar);
+        top.Children.Add(input);
+        top.Children.Add(status);
         BindHostActions();
-        Add(hostPanel);
+        top.Children.Add(hostPanel);
+        var actions = new Grid { ColumnSpacing = 8 };
+        actions.ColumnDefinitions.Add(new());
+        actions.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        actions.Children.Add(detail);
+        Grid.SetColumn(open, 1);
+        actions.Children.Add(open);
+        Add(top);
         Add(results, expand: true);
-        Add(detail);
-        Add(Bar(open));
-        root.Children.Add(palette);
+        Add(actions);
+        UiTheme.CompactInfo(status, 2);
+        UiTheme.CompactInfo(detail, 2);
+        UiTheme.CompactInfo(hostReason, 2);
+        AutomationProperties.SetName(services, "登记服务");
+        AutomationProperties.SetName(input, "主机与 MCP 工具");
+        AutomationProperties.SetName(hostRows, "匹配的登记主机");
+        paletteViewport = UiTheme.ToolViewport(palette, _ => 0);
+        // Bound both lists. Long notices may grow the form, never consume the tools row.
+        void ReserveTools() => palette.MinHeight = top.ActualHeight + actions.ActualHeight + 86;
+        top.SizeChanged += (_, _) => ReserveTools();
+        actions.SizeChanged += (_, _) => ReserveTools();
+        root.SizeChanged += (_, args) =>
+        {
+            bool small = args.NewSize.Height < 570;
+            root.Padding = new Thickness(small ? 9 : 16);
+            palette.RowSpacing = small ? 6 : 10;
+            sourceBar.Padding = small ? new Thickness(8, 4, 8, 4) : new Thickness(12, 9, 12, 11);
+            services.Header = small ? null : "登记服务";
+            input.Header = small ? null : "主机与 MCP 工具";
+            hostRows.Header = small ? null : "匹配的登记主机";
+            hostRows.MaxHeight = small ? Math.Clamp(args.NewSize.Height - 319, 50, 110) : 136;
+        };
+        root.Children.Add(paletteViewport);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
         UiTheme.ToolActions(primary: [open], quiet: [back, refresh]);
@@ -389,7 +420,7 @@ internal sealed partial class RegisteredPaletteWindow : Window
         if (back.Parent is Grid previous) previous.Children.Remove(back);
         operation = null;
         root.Children.Clear();
-        root.Children.Add(palette);
+        root.Children.Add(paletteViewport);
         Paint();
     }
 

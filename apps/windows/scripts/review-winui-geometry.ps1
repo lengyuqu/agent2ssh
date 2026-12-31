@@ -40,6 +40,7 @@ function Test-WuiOutput($Root){
 function Test-WuiChildLayout([string]$Name,$Root){
     switch($Name){
         '04-files' {
+            Test-WuiTimestamp $Root 'timestamp-initial'
             $picked=Wait-WuiElement 'IndependentFilesLeftEntry:readme.md' $Root
             $picked.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
             Set-WuiSize $Root 680 465
@@ -55,6 +56,9 @@ function Test-WuiChildLayout([string]$Name,$Root){
                 Assert-WuiBounds $Root "IndependentFiles${side}Entries" 136
             }
         }
+        'service-Palette' {
+            Test-WuiPaletteSpace $Root
+        }
         '05-execution' {
             $initial=$Root.Current.BoundingRectangle
             $scale=[WuiCapture]::GetDpiForWindow($Root.Current.NativeWindowHandle)/96.0
@@ -64,6 +68,7 @@ function Test-WuiChildLayout([string]$Name,$Root){
             if((Get-WuiElement $Root ExecBatchSelectionNote).Current.Name -notmatch '已选 [1-9]'){throw 'No batch selection'}
             foreach($size in @(@(820,576),@(720,480))){
                 Set-WuiSize $Root $size[0] $size[1]
+                Assert-WuiBounds $Root ExecBatchTargetsExpander 26 65
                 Assert-WuiBounds $Root RunBatch 30
                 Assert-WuiBounds $Root BackgroundBatch 30
                 Assert-WuiBounds $Root BatchTargets 60
@@ -137,10 +142,31 @@ function Test-WuiChildLayout([string]$Name,$Root){
             $yaml.SetValue($original)
             Start-Sleep -Milliseconds 250
             Invoke-WuiButton PlaybookYamlToggle $Root
+            if((Get-WuiElement $Root PlaybookYamlErrorDetails) -or
+                (Get-WuiElement $Root PlaybookResult).Current.HelpText -like '*YAML 未应用*'){
+                throw 'Stale YAML error after restoring the baseline'
+            }
         }
         '07-topology' {
             Set-WuiSize $Root 510 460
             Assert-WuiBounds $Root TopologyReset 28 40
+            Invoke-WuiButton TopologyFit $Root
+            $before=[int](Get-WuiElement $Root TopologyZoomLevel).Current.Name.TrimEnd('%')
+            Set-WuiSize $Root 516 462
+            $after=[int](Get-WuiElement $Root TopologyZoomLevel).Current.Name.TrimEnd('%')
+            if([Math]::Abs($before-$after) -gt 3){throw "Fit jumped from $before to $after"}
+            $alias='prod-gateway-region-A-node-07'
+            $node=Wait-WuiElement "TopologyRow-Host:$alias" $Root
+            $node.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            Start-Sleep -Milliseconds 650
+            (Wait-WuiElement TopologySearch $Root).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('region-A')
+            Start-Sleep -Milliseconds 650
+            Assert-WuiBounds $Root "TopologyNode-Host:$alias" 26 70
+            $graph=(Get-WuiElement $Root TopologyGraph).Current.BoundingRectangle
+            if(!$graph.Contains((Get-WuiElement $Root "TopologyNode-Host:$alias").Current.BoundingRectangle)){
+                throw 'The only matching node is outside the viewport'
+            }
+            Save-WuiFrame 'topology-filter' $Root
         }
         'service-Tunnels' {
             $null=Wait-WuiElement RegisteredTunnelsRefresh $Root
@@ -209,6 +235,12 @@ function Test-WuiChildLayout([string]$Name,$Root){
         default {return}
     }
     Save-WuiFrame "compact-$Name" $Root
+    if($Name -eq '04-files'){
+        Set-WuiSize $Root 1150 700
+        Test-WuiTimestamp $Root 'timestamp-resized'
+        Invoke-WuiButton IndependentFilesLeftGo $Root
+        Test-WuiTimestamp $Root 'timestamp-reload'
+    }
 }
 
 function Test-WuiSettingsLayout($Root){
@@ -258,6 +290,120 @@ function Test-WuiSearchClear($Root){
     'PASS single search clear, text and focus'
 }
 
+function Test-WuiHostContext($Root){
+    function Select-ContextHost($alias){
+        $list=Wait-WuiElement HostList $Root
+        $row=$list.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition) |
+            Where-Object {$_.Current.Name -like "$alias*"} | Select-Object -First 1
+        if(!$row){throw "Missing host $alias"}
+        $row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 500
+    }
+    function Wait-ContextText($window,$id,$pattern){
+        for($i=0;$i -lt 45;$i++){
+            $value=(Get-WuiElement $window $id).Current.Name
+            if($value -match $pattern){return}
+            Start-Sleep -Milliseconds 150
+        }
+        throw "$id did not match $pattern (actual $value)"
+    }
+    function Context-Input($window,$id){
+        (Wait-WuiElement $id $window).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    }
+    Select-ContextHost 'build-linux'
+    Wait-ContextText $Root SelectedHostMemory '· 0$'
+    Wait-ContextText $Root SelectedHostContextSummary 'sudo .*su '
+    foreach($height in 400,512,514,720){
+        Set-WuiSize $Root 1050 $height
+        foreach($id in 'SelectedHostMemory','SelectedHostProfile','OpenHost'){Assert-WuiBounds $Root $id 22}
+        Save-WuiFrame "context-$height" $Root
+        Assert-WuiBounds $Root HostList 74
+    }
+    Invoke-WuiButton SelectedHostProfile
+    $sudo=Wait-WuiElement HostProfile-sudo
+    $sudo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Start-Sleep -Milliseconds 250
+    $available=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'可用')
+    $choice=$sudo.FindFirst([Windows.Automation.TreeScope]::Descendants,$available)
+    if(!$choice){throw 'Missing sudo state option'}
+    $choice.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-WuiButton HostProfileSave
+    Wait-ContextText $Root HostContextStatus '档案已保存'
+    Save-WuiFrame 'profile'
+    (Wait-WuiElement HostContextMemoryTab).GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Invoke-WuiButton HostMemoryAdd
+    (Context-Input $Root HostMemoryTitle).SetValue('WinUI 记忆')
+    (Context-Input $Root HostMemoryBody).SetValue('**Markdown** 交接')
+    Invoke-WuiButton CloseButton
+    Invoke-WuiButton HostContextKeepEditing
+    if((Context-Input $Root HostMemoryBody).Current.Value -cne '**Markdown** 交接'){throw 'Lost memory draft'}
+    Invoke-WuiButton HostMemorySave
+    Wait-ContextText $Root HostContextStatus '已保存|saved'
+    Save-WuiFrame 'memory'
+    Invoke-WuiButton HostMemoryArchive
+    Invoke-WuiButton HostContextCancelAction
+    Invoke-WuiButton HostMemoryBack
+    $null=Wait-WuiElement HostMemoryResults
+    Save-WuiFrame 'memory-list'
+    Invoke-WuiButton CloseButton
+    Wait-ContextText $Root SelectedHostMemory '· 1$'
+    Wait-ContextText $Root SelectedHostContextSummary 'sudo 可用.*su 未知'
+    Select-ContextHost 'dev-gateway'
+    Wait-ContextText $Root SelectedHostMemory '· 0$'
+    Wait-ContextText $Root SelectedHostContextSummary 'sudo 未知.*su 未知'
+    Select-ContextHost 'build-linux'
+    Wait-ContextText $Root SelectedHostMemory '· 1$'
+    'PASS selected host summary, memory write and account switch'
+    Invoke-WuiButton HostEditSelected
+    (Context-Input $Root HostAliasInput).SetValue('unsaved-alias')
+    foreach($tab in 'Profile','Memory'){
+        Invoke-WuiButton "HostEditor$tab"
+        $null=Wait-WuiElement $(if($tab -eq 'Profile'){'HostProfile-su'}else{'HostMemoryAdd'})
+        Invoke-WuiButton CloseButton
+        if((Context-Input $Root HostAliasInput).Current.Value -cne 'unsaved-alias'){throw 'Lost alias draft'}
+    }
+    Save-WuiFrame 'editor'
+    (Context-Input $Root HostAliasInput).SetValue('build-linux')
+    Invoke-WuiButton CloseButton
+    'PASS related pages preserved the host editor draft'
+    Invoke-WuiButton TopMenuTools
+    Invoke-WuiButton MenuExecute
+    $exec=Get-WuiChild
+    $target=Wait-WuiElement SingleTarget $exec
+    $target.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Start-Sleep -Milliseconds 350
+    $match=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'build-linux')
+    $option=$target.FindFirst([Windows.Automation.TreeScope]::Descendants,$match)
+    if(!$option){throw 'Synthetic execution host not found'}
+    $option.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Start-Sleep -Milliseconds 400
+    $draft=Context-Input $exec ExecutionCommand
+    foreach($sample in @(@('mkfs.agent2ssh-fixture','每次执行'),@('echo denied-preview','禁止执行'),@('sudo id','需要审批'))){
+        $draft.SetValue($sample[0])
+        Invoke-WuiButton PreviewRisk $exec
+        Wait-ContextText $exec RiskNotice $sample[1]
+        Save-WuiFrame "preview-$($sample[1])" $exec
+    }
+    if(!$owned -or $health.pid -ne (Invoke-RestMethod "http://$addr/health" -NoProxy -TimeoutSec 3).pid -or
+       [IO.Path]::GetFileName($cfg) -notlike 'Agent2SSH-WUI-*'){throw 'Lost isolated fixture'}
+    $headers=@{Authorization='Bearer '+[IO.File]::ReadAllText("$cfg/daemon.token").Trim()}
+    $mode=Invoke-RestMethod "http://$addr/approval/mode" -NoProxy -TimeoutSec 5 -Method Put -Headers $headers -ContentType 'application/json' -Body '{"mode":"full"}'
+    if($mode.mode -ne 'full'){throw 'Fixture mode did not change'}
+    $draft.SetValue('sudo id -u')
+    Invoke-WuiButton PreviewRisk $exec
+    Wait-ContextText $exec RiskNotice '预计无需审批'
+    $draft.SetValue('mkfs.agent2ssh-fixture')
+    Invoke-WuiButton PreviewRisk $exec
+    Wait-ContextText $exec RiskNotice '每次执行'
+    $draft.SetValue('')
+    $exec.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    Invoke-WuiButton ApprovalsTab
+    Wait-ContextText $Root ApprovalModeWarningText '终端高风险.*内置极高风险.*仍需确认'
+    Assert-WuiBounds $Root ApprovalModeWarningText 12
+    Save-WuiFrame 'full-warning'
+    'PASS preview distinguishes critical approvals, hard blocks and high risk'
+}
+
 function Test-WuiHostSelection($Root){
     $list=Wait-WuiElement HostList $Root
     $choices=$list.FindAll([Windows.Automation.TreeScope]::Children,[Windows.Automation.Condition]::TrueCondition)
@@ -265,11 +411,17 @@ function Test-WuiHostSelection($Root){
     if(!$row){throw 'Long test alias missing'}
     $row.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Start-Sleep -Milliseconds 350
-    foreach($h in 490,430,400){
+    $previous=0
+    foreach($h in 400,430,490,512,514,516){
+        $previousSlot=$previous
         Set-WuiSize $Root 1050 $h
         Assert-WuiBounds $Root HostList 74
         Assert-WuiBounds $Root OpenHost 28 88
+        $previous=(Get-WuiElement $Root HostList).Current.BoundingRectangle.Height
+        if($previous+4*$dpi/96 -lt $previousSlot){throw "Increasing height to $h shrank the host list"}
+        if($h -in 512,514){Save-WuiFrame "sidebar-$h" $Root}
     }
+    Set-WuiSize $Root 1050 400
     Save-WuiFrame 'geometry-sidebar' $Root
     Set-WuiSize $Root $Width $Height
 }
@@ -285,13 +437,21 @@ function Test-WuiApprovalLayout($Root){
     if($ReviewState -eq 'Pending'){
         Set-WuiSize $Root 720 400
         Assert-WuiBounds $Root ReviewCardsScroll 154
-        $testCommand=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'echo Review-east')
+        Assert-WuiBounds $Root ApprovalModeJump 24
+        $filter.SetValue('sample-1')
+        Start-Sleep -Milliseconds 500
+        if((Get-WuiElement $Root RejectVisible).Current.Name -notlike '*4*'){throw 'Incorrect pending filter scope'}
+        $testCommand=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'echo Review-1 simulated approval only')
         $command=$Root.FindFirst([Windows.Automation.TreeScope]::Descendants,$testCommand)
         if(!$command -or $command.Current.BoundingRectangle.Height -lt 14*$dpi/96){throw 'First pending request is not readable'}
+        if($command.Current.BoundingRectangle.Height -lt 26*$dpi/96){throw 'Expected a visible two-line command'}
+        $suffix=$command.Current.AutomationId.Substring('Command-'.Length)
+        Assert-WuiBounds $Root "Approve-$suffix" 30
+        Assert-WuiBounds $Root "Reject-$suffix" 30
         Save-WuiFrame 'geometry-pending' $Root
         Set-WuiSize $Root $Width $Height
     }
-    $filter.SetValue('sample-west')
+    $filter.SetValue($(if($ReviewState -eq 'Pending'){'sample-12'}else{'sample-west'}))
     Start-Sleep -Milliseconds 500
     if($ReviewState -eq 'History'){
         if((Get-WuiElement $Root ApprovalHistoryScope).Current.Name -notlike '*1 / 2*' -or (Get-WuiElement $Root RejectVisible)){
@@ -365,7 +525,11 @@ function Test-WuiLocalPreview($Root){
         }finally{$bitmap.Dispose()}
         Invoke-WuiButton FilePreviewClose $Root
     }
-    Set-WuiSize $Root 720 400
+    foreach($height in 520,500,490,400){
+        Set-WuiSize $Root 720 $height
+        if((Get-WuiElement $Root FileExpand).Current.Name -ne '返回终端'){throw "Tiny terminal reappeared at $height"}
+        Assert-WuiBounds $Root FileLocalList 60
+    }
     if(Get-WuiElement $Root HostList){Invoke-WuiButton HostsTab $Root}
     Assert-WuiBounds $Root FileLocalList 60
     Save-WuiFrame 'compact-shell-files' $Root
@@ -373,4 +537,84 @@ function Test-WuiLocalPreview($Root){
     if(Get-WuiElement $Root FileLocalList){throw 'Could not return to the shell'}
     Assert-WuiBounds $Root SinglePaneTitle 12
     Save-WuiFrame 'compact-shell-return' $Root
+    Invoke-WuiButton FilesToggle $Root
+    Start-Sleep -Milliseconds 500
+    $list=Wait-WuiElement FileLocalList $Root
+    $selected=$list.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    if($selected.Count -ne 1 -or $selected[0].Current.Name -notlike '*readme.md*' -or
+        $selected[0].Current.IsOffscreen -or $selected[0].Current.BoundingRectangle.Height -lt 24*$dpi/96 -or
+        !$list.Current.BoundingRectangle.Contains($selected[0].Current.BoundingRectangle)){
+        throw 'Reopening files lost the selected file or left it outside the viewport'
+    }
+    Save-WuiFrame 'compact-shell-reopen' $Root
+}
+
+# Compare the actual rendered timestamp with its accessible name. UIA always reports
+# the full string, including when the on-screen text has incorrectly stayed at MM-dd.
+function Test-WuiTimestamp($Root,[string]$Capture){
+    Save-WuiFrame $Capture $Root
+    $list=Wait-WuiElement IndependentFilesLeftEntries $Root
+    $texts=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [Windows.Automation.ControlType]::Text)
+    $scale=$dpi/96.0
+    $target=$list.FindAll([Windows.Automation.TreeScope]::Descendants,$texts) | Where-Object {
+        $_.Current.Name -match '^\d{4}-\d\d-\d\d \d\d:\d\d$' -and
+        !$_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Width -ge 112*$scale -and
+        $_.Current.BoundingRectangle.Height -gt 14*$scale
+    } | Select-Object -First 1
+    if(!$target){throw 'Missing accessible timestamp in the wide file column'}
+    $r=$target.Current.BoundingRectangle
+    $w=$Root.Current.BoundingRectangle
+    $image=[Drawing.Bitmap]::new("$out/$Capture.png")
+    try{
+        $x=[int]($r.Left-$w.Left);$y=[int]($r.Top-$w.Top)
+        $first=$r.Width;$last=0
+        for($dy=1;$dy -lt $r.Height-1;$dy++){
+            $bg=$image.GetPixel($x+1,$y+$dy)
+            for($dx=3;$dx -lt $r.Width;$dx++){
+                $c=$image.GetPixel($x+$dx,$y+$dy)
+                if([math]::Abs($c.R-$bg.R)+[math]::Abs($c.G-$bg.G)+[math]::Abs($c.B-$bg.B) -gt 80){
+                    if($dx -lt $first){$first=$dx}
+                    if($dx -gt $last){$last=$dx}
+                }
+            }
+        }
+        $span=($last-$first+1)/$scale
+        if($span -lt 80){throw "Only $span DIP of the timestamp was drawn"}
+        "PASS $Capture timestamp ink $span DIP"
+    }finally{$image.Dispose()}
+}
+
+function Test-WuiPaletteSpace($Root){
+    $box=Wait-WuiElement RegisteredPaletteService $Root
+    $expand=$box.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+    $expand.Expand()
+    Start-Sleep -Milliseconds 350
+    $choice=$box.FindFirst([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'lab-node'))
+    if(!$choice){throw 'Missing test registration'}
+    try{$choice.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()}
+    catch [System.Management.Automation.MethodInvocationException]{$selectorError=$_.Exception.Message}
+    $null=Wait-WuiElement RegisteredPaletteHosts $Root
+    $selected=$box.GetCurrentPattern([Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    if($selected.Count -ne 1 -or $selected[0].Current.Name -ne 'lab-node'){throw "Wrong service $selectorError"}
+    $query=(Wait-WuiElement RegisteredPaletteQuery $Root).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    foreach($size in @(@(680,500),@(510,410))){
+        Set-WuiSize $Root $size[0] $size[1]
+        foreach($term in '','>ssh_exec'){
+            $query.SetValue($term)
+            Start-Sleep -Milliseconds 400
+            Assert-WuiBounds $Root RegisteredPaletteResults 50
+            Assert-WuiBounds $Root RegisteredPaletteOpen 28
+            if(!$term){Assert-WuiBounds $Root RegisteredPaletteHosts 42}
+            $results=Get-WuiElement $Root RegisteredPaletteResults
+            $type=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [Windows.Automation.ControlType]::ListItem)
+            $visible=@($results.FindAll([Windows.Automation.TreeScope]::Descendants,$type)|Where-Object{
+                !$_.Current.IsOffscreen -and $_.Current.BoundingRectangle.Height -ge 24*$dpi/96
+            })
+            if(!$visible.Count){throw 'No visible tool rows'}
+            Save-WuiFrame "tools-$($size[0])-$($term.Length)" $Root
+        }
+    }
 }

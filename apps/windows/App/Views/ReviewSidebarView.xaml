@@ -9,7 +9,7 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="14,10" Margin="0,0,0,8">
+                <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="14,5" Margin="0,0,0,4">
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -19,6 +19,10 @@
                             <FontIcon Glyph="&#xE73E;" FontSize="16" Foreground="{StaticResource ActionTextBrush}" AutomationProperties.AccessibilityView="Raw"/>
                             <TextBlock Text="审批" FontSize="16" FontWeight="SemiBold" Foreground="{StaticResource Text1Brush}"/>
                         </StackPanel>
+                        <Button HorizontalAlignment="Right" x:Name="ApprovalModeJump" x:FieldModifier="internal"
+                                AutomationProperties.AutomationId="ApprovalModeJump"
+                                ToolTipService.ToolTip="查看审批姿态与策略" Click="JumpToApprovalMode"
+                                Style="{StaticResource GhostButtonStyle}" MinHeight="26" FontSize="12" Padding="7,3"/>
                         <Button Grid.Column="1" x:Name="ReviewCloseButton" x:FieldModifier="internal" Click="CloseReview"
                                 Style="{StaticResource GhostButtonStyle}" MinHeight="26" Padding="7,3"
                                 AutomationProperties.Name="收起审批侧栏"
@@ -36,12 +40,16 @@
                                     Background="{StaticResource RiskMediumBgBrush}"
                                     BorderBrush="{StaticResource RiskMediumBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="9,6"
                                     AutomationProperties.AutomationId="ApprovalModeWarning">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                <Grid ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
                                     <FontIcon Glyph="&#xE7BA;" FontSize="12" Foreground="{StaticResource RiskMediumBrush}" VerticalAlignment="Center"/>
-                                    <TextBlock x:Name="ApprovalModeWarningText" x:FieldModifier="internal" Text="全部放行：不再弹出审批卡，禁止规则仍生效"
+                                    <TextBlock Grid.Column="1" x:Name="ApprovalModeWarningText" x:FieldModifier="internal" Text="全部放行：终端高风险和内置极高风险命令仍需确认"
                                                FontSize="11" Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap" VerticalAlignment="Center"
                                                AutomationProperties.AutomationId="ApprovalModeWarningText"/>
-                                </StackPanel>
+                                </Grid>
                             </Border>
                 <!-- PW08: filtering only narrows what is visible; the heading keeps the real
                      pending count so a filter can never make a request look handled. -->
@@ -67,9 +75,6 @@
                                 IsEnabled="False" AutomationProperties.AutomationId="RejectVisible"
                                 ToolTipService.ToolTip="拒绝当前筛选可见的全部待审批，需确认"/>
                     </Grid>
-                        <TextBlock x:Name="ApprovalFilterSummary" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text2Brush}"
-                                   TextWrapping="Wrap" VerticalAlignment="Center"
-                                   AutomationProperties.AutomationId="ApprovalFilterSummary"/>
                 </StackPanel>
                 <ScrollViewer Grid.Row="4" x:Name="ReviewCardsScroll" x:FieldModifier="internal" VerticalScrollMode="Enabled"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
@@ -80,10 +85,13 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="ApprovalFilterSummary" x:FieldModifier="internal" FontSize="11" Foreground="{StaticResource Text2Brush}"
+                                   TextWrapping="Wrap" VerticalAlignment="Center"
+                                   AutomationProperties.AutomationId="ApprovalFilterSummary"/>
                             <TextBlock VerticalAlignment="Center" x:Name="ApprovalHeading" AutomationProperties.AutomationId="ApprovalHeading" x:FieldModifier="internal" Text="待审批" FontSize="13.5" FontWeight="SemiBold"
                                        AutomationProperties.LiveSetting="Polite"/>
                             <Button Grid.Column="1" ToolTipService.ToolTip="↑↓ 选择 · Enter 复核 · Ctrl+Enter 批准 · 退格拒绝" AutomationProperties.Name="键盘审阅，方向键选择，回车复核，Ctrl 加回车批准，退格拒绝" x:Name="ApprovalKeyboardList" x:FieldModifier="internal" Click="ApprovalKeyboardClick"
-                                    GotFocus="ApprovalKeyboardFocused" PreviewKeyDown="ApprovalKeyboardKeyDown"
+                                    GotFocus="ApprovalKeyboardFocused" LostFocus="ApprovalKeyboardFocused" PreviewKeyDown="ApprovalKeyboardKeyDown"
                                     Style="{StaticResource GhostButtonStyle}"
                                     Background="{ThemeResource SettingsCardBrush}" BorderBrush="{ThemeResource SettingsCardBorderBrush}" BorderThickness="1"
                                     CornerRadius="8" Padding="8,3"

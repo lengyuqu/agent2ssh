@@ -430,7 +430,7 @@
                                         </Border>
                                     </StackPanel>
                                 </Grid>
-                                <Border Grid.Row="2" Style="{StaticResource SettingsMonoContainerStyle}">
+                                <Border Grid.Row="2" x:Name="SessionTailFrame" x:FieldModifier="internal" Style="{StaticResource SettingsMonoContainerStyle}">
                                     <ScrollViewer>
                                         <TextBlock x:Name="SessionTail" x:FieldModifier="internal" FontFamily="Cascadia Mono" FontSize="12"
                                                    TextWrapping="Wrap" IsTextSelectionEnabled="True"

@@ -8,7 +8,13 @@ public sealed partial class ActivityPageView : UserControl
 {
     private MainWindow? owner;
 
-    public ActivityPageView() => InitializeComponent();
+    public ActivityPageView()
+    {
+        InitializeComponent();
+        TaskBatchResult.Visibility = Visibility.Collapsed;
+        TaskBatchResult.TextChanged += (_, _) => TaskBatchResult.Visibility =
+            string.IsNullOrWhiteSpace(TaskBatchResult.Text) ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     internal void Bind(MainWindow main) => owner = main;
 

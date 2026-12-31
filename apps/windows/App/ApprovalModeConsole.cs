@@ -66,6 +66,8 @@ public sealed partial class MainWindow
     {
         if (ApprovalModeRow == null) return;
         bool capable = client?.Supports("approval.mode") == true;
+        var shortcut = ReviewSidebarViewHost.ApprovalModeJump;
+        shortcut.Content = capable ? $"{approvalMode?.Title ?? "正在读取"} · 策略 ↓" : "审批策略 ↓";
         ApprovalModeRow.Visibility = capable ? Visibility.Visible : Visibility.Collapsed;
         if (!capable) ApprovalModeWarning.Visibility = Visibility.Collapsed;
         if (capable)
@@ -114,7 +116,7 @@ public sealed partial class MainWindow
             if (chosen == "full")
             {
                 bool confirmed = await ConfirmManagement("全部放行审批？", "切换到全部放行",
-                    "将跳过 Agent 常规审批。终端高风险与内置极高风险命令仍需确认。禁止规则、门禁、限额与审计继续生效。已有请求仍需处理。",
+                    "将跳过 Agent 常规及高风险审批。交互终端的高风险命令和所有内置极高风险命令仍需确认。禁止规则、门禁、限额和审计继续生效。已有请求仍需处理。",
                     () => Task.CompletedTask, ct);
                 if (!confirmed || closed || exiting || source != client) return;
 

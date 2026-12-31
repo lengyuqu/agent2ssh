@@ -112,16 +112,26 @@ internal static class FeatureTests
         Equal("empty comparison", "没有可对比的结果", ExecutionModel.Compare([]).Summary);
     }
 
-    /// <summary>A blocked command is never offered, and high risk explains the approval step.</summary>
+    /// <summary>Risk, target prohibition and the daemon's approval decision are different facts.</summary>
     private static void RiskRules()
     {
-        Check(!ExecutionModel.CanRun("blocked", force: true).Allowed, "blocked never runs");
-        Check(ExecutionModel.CanRun("blocked", true).Reason != null, "blocked says why");
-        var high = ExecutionModel.CanRun("high", force: false);
-        Check(high.Allowed && high.Reason!.Contains("审批"), "high risk explains approval");
-        Equal("high with force has no notice", null, ExecutionModel.CanRun("high", force: true).Reason);
-        Check(ExecutionModel.CanRun("low", false).Allowed, "low runs");
-        Check(ExecutionModel.RiskLabel("blocked").Contains("禁止"), "blocked label");
+        Equal("critical label independent of the outcome", "极高风险", ExecutionModel.RiskLabel("blocked"));
+        foreach (bool force in new[] { false, true })
+        {
+            Check(ExecutionModel.ApprovalNotice(new("blocked", true), force).Contains("每次"), "reviewable critical command");
+            Check(ExecutionModel.ApprovalNotice(new("blocked", false), force).Contains("禁止"), "explicit prohibition");
+            Check(ExecutionModel.ApprovalNotice(new("high", true), force).Contains("需要审批"), "force is not a decision");
+            Check(ExecutionModel.ApprovalNotice(new("high", false), force).Contains("预计无需审批"), "full mode high");
+            Check(ExecutionModel.ApprovalNotice(new("low", true), force).Contains("需要审批"), "explicit policy on low risk");
+            Check(ExecutionModel.ApprovalNotice(new("blocked"), force).Contains("目标服务"), "classification alone");
+        }
+        var mixed = new ExecPreview([
+            new("restricted", "", "", "blocked", false, true, null, 60),
+            new("reviewable", "", "", "blocked", false, false, null, 60)
+        ], "blocked", true, []);
+        var notice = ExecutionModel.BatchNotice(mixed, true);
+        Check(notice.Contains("禁止执行：restricted") && notice.Contains("人工确认：reviewable") &&
+            notice.Contains("force 不能"), "batch separates prohibited targets and critical approvals");
         Check(ExecutionModel.IsLocal("local"), "bare local");
         Check(ExecutionModel.IsLocal("local:pwsh"), "named local");
         Check(!ExecutionModel.IsLocal("Local:vs"), "a host alias that looks local is not local");

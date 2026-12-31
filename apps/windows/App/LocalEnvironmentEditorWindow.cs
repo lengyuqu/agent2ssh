@@ -23,6 +23,7 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
         Foreground = UiTheme.Text2Brush, TextWrapping = TextWrapping.Wrap, FontSize = 14,
         Margin = new Thickness(16), Visibility = Visibility.Collapsed
     };
+    private readonly Grid body = new() { ColumnSpacing = 12 };
     private readonly StackPanel rows = new() { Spacing = 4 };
     private readonly StackPanel form = new() { Spacing = 8 };
     private readonly StackPanel variables = Id(new StackPanel { Spacing = 6 }, "Variables");
@@ -69,11 +70,22 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         AppWindow.ResizeClient(new SizeInt32(Math.Min(area.Width, 900), Math.Min(area.Height, 750)));
 
-        AddRow(UiTheme.SourceBar(sources, refreshSources, registryStatus), GridLength.Auto);
+        var sourceBar = UiTheme.SourceBar(sources, refreshSources, registryStatus);
+        AddRow(sourceBar, GridLength.Auto);
+        AutomationProperties.SetName(sources, "环境来源");
+        root.SizeChanged += (_, args) =>
+        {
+            bool compact = args.NewSize.Height < 560;
+            sources.Header = compact ? null : "环境来源";
+            sourceBar.Padding = compact ? new Thickness(6, 4, 6, 4) : new Thickness(12, 9, 12, 11);
+            root.Padding = new Thickness(compact ? 9 : 16);
+            root.RowSpacing = compact ? 4 : 8;
+        };
         AddRow(Bar(add, refresh, reload), GridLength.Auto);
-        AddRow(path, GridLength.Auto);
+        AddRow(UiTheme.SourceDetails(path), GridLength.Auto);
+        UiTheme.CompactInfo(status, 2);
+        UiTheme.CompactInfo(validation, 2);
         AddRow(status, GridLength.Auto);
-        var body = new Grid { ColumnSpacing = 14 };
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
         body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         body.Children.Add(UiTheme.Card(new ScrollViewer { Content = rows }, new Thickness(8)));
@@ -388,6 +400,12 @@ internal sealed partial class LocalEnvironmentEditorWindow : Window
         add.IsEnabled = canWrite;
         foreach (var child in rows.Children.OfType<Button>())
             child.IsEnabled = IsRemote ? idle && snapshot != null && !HasUnconfirmedWrite : add.IsEnabled;
+        bool hasIndex = rows.Children.Count != 0;
+        body.Children[0].Visibility = hasIndex ? Visibility.Visible : Visibility.Collapsed;
+        body.ColumnDefinitions[0].Width = new GridLength(hasIndex ? 168 : 0);
+        body.ColumnSpacing = hasIndex ? 12 : 0;
+        Grid.SetColumn(emptyHint, hasIndex ? 1 : 0);
+        Grid.SetColumnSpan(emptyHint, hasIndex ? 1 : 2);
         form.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
         emptyHint.Visibility = !editing && !busy && snapshot != null ? Visibility.Visible : Visibility.Collapsed;
         emptyHint.Text = rows.Children.Count > 0 ? "从左侧选择要查看的环境" :

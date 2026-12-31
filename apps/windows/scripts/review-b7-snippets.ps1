@@ -224,22 +224,26 @@ function Select-Row([string]$id, [string]$label, $scope = $main, [switch]$combo)
 . "$PSScriptRoot/review-settings-navigation.ps1"
 function Open-Snippets {
     Open-ReviewSettingsPage $main "命令片段" Page_snippets
-    $null = Ready SnippetCreate
+    $null = Wait-ReviewSettingsControl $main 'SnippetCreate'
 }
 function Open-Run([switch]$single, [switch]$remote) {
     Open-Snippets
+    $settings = Get-ReviewSettingsWindow $main
+    if (!$settings) { throw 'Missing snippet settings window' }
     if ($remote) {
-        Click SnippetRunRegistered
-        Select-Row SnippetRunService $peerAlias -combo
-        Dialog '继续'
-        Select-Row SnippetRunRegisteredSnippet $snippet -combo
-        Dialog '继续'
+        Click SnippetRunRegistered $settings
+        Select-Row SnippetRunService $peerAlias $settings -combo
+        Dialog '继续' $settings
+        Select-Row SnippetRunRegisteredSnippet $snippet $settings -combo
+        Dialog '继续' $settings
     } else {
-        Select-Row SnippetList $snippet
-        Click SnippetRunSelected
+        Select-Row SnippetList $snippet $settings
+        Click SnippetRunSelected $settings
     }
     $found = @{}
     Await { $found.window = Run-Window; $found.window } 'Snippet window did not open.'
+    Check (!(Ui SnippetRunPreview $found.window) -and !(Ui SnippetRunResult $found.window)) 'Empty preview or result panel visible before preview.'
+    $null = Ready SnippetRunScope $found.window
     if ($single) { Select-Row SnippetRunHost $hostA $found.window -combo }
     elseif (!$remote) { Toggle SnippetRunMulti $true $found.window }
     $found.window

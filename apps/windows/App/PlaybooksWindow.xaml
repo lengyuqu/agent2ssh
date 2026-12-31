@@ -177,7 +177,9 @@
                             <ComboBox Grid.Column="1" x:Name="PlaybookHost" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                                       AutomationProperties.AutomationId="PlaybookHost"
                                       AutomationProperties.Name="运行目标主机"/>
-                            <CheckBox Grid.Column="2" x:Name="PlaybookForce" Content="强制" VerticalAlignment="Center"
+                            <CheckBox Grid.Column="2" x:Name="PlaybookForce" Content="使用 force" VerticalAlignment="Center"
+                                      ToolTipService.ToolTip="force 不能替代服务端要求的人工确认，也不能解除禁止规则。"
+                                      AutomationProperties.HelpText="force 不能替代服务端要求的人工确认，也不能解除禁止规则。"
                                       AutomationProperties.AutomationId="PlaybookForce"/>
                             <Button Grid.Column="3" x:Name="PlaybookRun" Content="运行" Style="{StaticResource PrimaryButtonStyle}" Click="RunPlaybook"
                                     IsEnabled="False" VerticalAlignment="Center" AutomationProperties.AutomationId="PlaybookRun"/>

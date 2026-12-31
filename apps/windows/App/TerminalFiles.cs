@@ -89,12 +89,17 @@ public sealed partial class MainWindow
         // rendered height and never writes the compressed value back.
         double available = TerminalPage.ActualHeight;
         if (available <= 0) return;
-        bool exclusive = available < 310 && overlay.Region != LayoutRegion.Files;
+        bool peek = overlay.Region == LayoutRegion.Files;
+        double scale = Root.XamlRoot?.RasterizationScale ?? 1;
+        var layout = FilePanelLayout.TerminalLayout(available, ModePreferences.FileHeight,
+            TerminalFilesViewHost.Expanded, Math.Ceiling(fontSize * 1.5 * scale) / scale,
+            TerminalFilesViewHost.Exclusive);
+        bool exclusive = layout.Exclusive && !peek;
         TerminalFilesViewHost.SetExclusive(exclusive);
         ShowTerminalSurface(!exclusive);
         Grid.SetRow(FilesPanel, exclusive || overlay.Region == LayoutRegion.Files ? 0 : 1);
-        FilesPanel.Height = exclusive ? available : FilePanelLayout.TerminalPanelHeight(
-            available, ModePreferences.FileHeight, TerminalFilesViewHost.Expanded);
+        FilesPanel.Height = peek ? FilePanelLayout.TerminalPanelHeight(
+            available, ModePreferences.FileHeight, TerminalFilesViewHost.Expanded) : layout.Height;
     }
 
     private void SyncFiles()
@@ -213,9 +218,6 @@ public sealed partial class MainWindow
         paintingFiles = true;
         try
         {
-            FileTarget.Text = tab.IsShell ? $"本机文件 · {tab.Label}" : $"文件 · {tab.Label} · {tab.Address}";
-            ToolTipService.SetToolTip(FileTarget, FileTarget.Text);
-            TerminalFilesViewHost.PaintLayoutSummary(FileTarget.Text, files.Local, files.Remote);
             FileFilter.Text = files.Filter;
             ShowHiddenFiles.IsChecked = files.ShowHidden;
             PaintBrowser(files, files.Local, FileLocalList, FileLocalPath, switched);
@@ -225,6 +227,7 @@ public sealed partial class MainWindow
         }
         finally { paintingFiles = false; }
         UpdateFileActions(tab);
+        if (switched) TerminalFilesViewHost.RestoreFileSelection();
     }
 
     private static void PaintBrowser(TerminalFileWorkspace files, TerminalFileBrowser browser,
@@ -249,6 +252,16 @@ public sealed partial class MainWindow
         bool remote = connected && files.Remote.Settled && !files.Working;
         int localCount = FileLocalList.SelectedItems.Count;
         int remoteCount = FileRemoteList.SelectedItems.Count;
+        string target = tab.IsShell ? $"文件 · {tab.Label}" : $"文件 · {tab.Label} · {tab.Address}";
+        string Selection(ListView list, int count, string side) =>
+            count > 0 && list.SelectedItem is TerminalFileEntry entry ? $" · {side} {count} 项 · {entry.Name}" : "";
+        string caption = target + Selection(FileLocalList, localCount, "本机") + Selection(FileRemoteList, remoteCount, "远端");
+        if (caption != FileTarget.Text)
+        {
+            FileTarget.Text = caption;
+            ToolTipService.SetToolTip(FileTarget, caption);
+        }
+        TerminalFilesViewHost.PaintLayoutSummary(caption, files.Local, files.Remote);
         RemoteBrowserControls.IsHitTestVisible = connected;
         FileRemotePath.IsEnabled = FileRemoteUp.IsEnabled = FileRemoteGo.IsEnabled = connected;
         AutomationProperties.SetHelpText(FileLocalPath, FilePathHelp(files.Local));

@@ -12,6 +12,14 @@ public sealed partial class ReviewSidebarView : UserControl
 
     internal void Bind(MainWindow main) => owner = main;
 
+    private void JumpToApprovalMode(object sender, RoutedEventArgs e)
+    {
+        Control target = ApprovalModeRow.Visibility == Visibility.Visible && ApprovalModePicker.IsEnabled
+            ? ApprovalModePicker : ApprovalPoliciesButton;
+        target.Focus(FocusState.Programmatic);
+        target.StartBringIntoView(new BringIntoViewOptions { VerticalAlignmentRatio = 0, AnimationDesired = false });
+    }
+
     private void ApprovalFilterChanged(object sender, TextChangedEventArgs e) => owner?.ApprovalFilterChanged(sender, e);
     private void ApprovalKeyboardClick(object sender, RoutedEventArgs e) => owner?.ApprovalKeyboardClick(sender, e);
     private void ApprovalKeyboardFocused(object sender, RoutedEventArgs e) => owner?.ApprovalKeyboardFocused(sender, e);

@@ -51,7 +51,7 @@ function Test-ApprovalPosture {
     $warningText = Get-Control ApprovalModeWarningText
     Assert-View ($null -ne $warningText) 'AP: the full-posture warning text is missing'
     Write-Host "AP warning text: [$($warningText.Current.Name)]"
-    Assert-View ($warningText.Current.Name -like '*不再弹出审批卡*') "AP: the full warning is not shown: [$($warningText.Current.Name)]"
+    Assert-View ($warningText.Current.Name -like '*终端高风险*内置极高风险*仍需确认*') "AP: the full warning is not shown: [$($warningText.Current.Name)]"
 
     # Switch back to ask and confirm the warning disappears and the daemon agrees.
     Pick-Posture 0

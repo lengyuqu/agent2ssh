@@ -113,7 +113,7 @@ public sealed partial class MainWindow
     internal void TaskBatchIdChanged(object sender, TextChangedEventArgs e)
     {
         batchLookupGeneration++;
-        if (TaskBatchResult != null) TaskBatchResult.Text = "批次 ID 已变更，请重新只读查询；不会重发任务。";
+        if (TaskBatchResult != null) TaskBatchResult.Text = "";
     }
 
     internal async void LookupTaskBatchClick(object sender, RoutedEventArgs e)
@@ -490,6 +490,7 @@ public sealed partial class MainWindow
                 : section == "transfers" ? (Supports("sftp.managed_transfers") ? $"文件传输 · {sharedTransfers.Length} 项" : "当前 daemon 无 sftp.managed_transfers")
                 : (Supports("playbooks.runs") ? $"剧本运行 · {backgroundRuns.Length} 项" : "当前 daemon 无 playbooks.runs");
             JobsNotice.Text = jobsNotice ?? "";
+            JobsNotice.Visibility = JobsNotice.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             AutomationProperties.SetHelpText(JobsNotice, JobsNotice.Text);
             PaintExecJobs(section);
             PaintTransferJobs(section);
@@ -521,7 +522,7 @@ public sealed partial class MainWindow
         {
             SharedTaskHeading.Text = client == null ? "连接本机服务后可查看后台任务。" :
                 !Supports("exec.tasks") ? "当前服务不支持后台执行。" :
-                sharedTasks.Length == 0 ? jobsNotice ?? "暂无后台任务。在执行窗口选择“后台执行”，或输入批次请求 ID 查询。" :
+                sharedTasks.Length == 0 ? "可从执行窗口启动后台任务，或按批次请求 ID 只读查询。" :
                 "选择一条后台任务查看进度与输出";
             SharedTaskMeta.Text = "";
             SharedTaskOutput.Text = "";

@@ -93,7 +93,7 @@ internal sealed record PreviewTarget(string Host, string HostAddress, string Com
 internal sealed record ExecPreview(PreviewTarget[] Targets, string OverallRisk, bool RequiresApproval,
     string[] Warnings);
 
-internal sealed record RiskCheck(string RiskLevel, string? MatchedRule);
+internal sealed record RiskCheck(string RiskLevel, bool? RequiresApproval = null);
 
 internal sealed record HostPolicy(string Host, bool AiAllowed, string? RiskOverride, string Low, string Medium,
     string High, string[] Policies, string[] BlockedPatterns);
@@ -180,8 +180,8 @@ internal sealed partial class DaemonClient
     internal Task<ExecPreview> Preview(object request, CancellationToken ct) =>
         Manage<ExecPreview>(HttpMethod.Post, "exec/preview", request, ct, readOnly: true);
 
-    internal Task<RiskCheck> CheckRisk(string command, string? host, CancellationToken ct) =>
-        Manage<RiskCheck>(HttpMethod.Post, "risk/check", new { command, host }, ct, readOnly: true);
+    internal Task<RiskCheck> CheckApproval(string command, string host, CancellationToken ct) =>
+        Manage<RiskCheck>(HttpMethod.Post, "approval/check", new { command, host }, ct, readOnly: true);
 
     internal Task<HostPolicy> HostPolicy(string host, CancellationToken ct) =>
         Manage<HostPolicy>(HttpMethod.Get, $"hosts/{Uri.EscapeDataString(host)}/policy", null, ct, readOnly: true);

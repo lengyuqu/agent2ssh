@@ -114,10 +114,11 @@ internal sealed class TopologyWindow : Window
         graphArea.Children.Add(viewport);
         AddRow(root, 3, graphArea);
         AddRow(root, 4, Legend());
-        AddRow(root, 5, new ScrollViewer
+        var detailScroll = new ScrollViewer
         {
             Content = details, MaxHeight = 112, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
-        });
+        };
+        AddRow(root, 5, detailScroll);
         AddRow(root, 6, Horizontal(locate, prefill, terminal, activity, proxyManagement, relatedTunnels));
         AddRow(root, 7, actionStatus);
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -131,7 +132,11 @@ internal sealed class TopologyWindow : Window
         status.Text = "正在读取连接拓扑…";
         UpdateActionButtons();
 
-        root.SizeChanged += (_, e) => Reflow(e.NewSize.Width);
+        root.SizeChanged += (_, e) =>
+        {
+            detailScroll.MaxHeight = Math.Clamp(e.NewSize.Height - 370, 50, 112);
+            Reflow(e.NewSize.Width);
+        };
         viewport.SizeChanged += (_, _) => { if (followFit) Fit(); };
         surface.SizeChanged += (_, _) => { if (followFit) Fit(); };
         viewport.ViewChanged += (_, _) => zoomLabel.Text = $"{viewport.ZoomFactor:P0}";
@@ -154,7 +159,7 @@ internal sealed class TopologyWindow : Window
         refreshButton.Click += async (_, _) => await Refresh(supersedeNavigation: true);
         zoomIn.Click += (_, _) => ZoomBy(1.25f);
         zoomOut.Click += (_, _) => ZoomBy(0.8f);
-        fit.Click += (_, _) => { followFit = true; Fit(explicitFit: true); };
+        fit.Click += (_, _) => { followFit = fitWholeGraph = true; Fit(); };
         reset.Click += (_, _) =>
         {
             followFit = false;
@@ -202,6 +207,7 @@ internal sealed class TopologyWindow : Window
     }
 
     private bool? narrow;
+    private bool fitWholeGraph;
     private void Reflow(double width)
     {
         bool compact = width < 720;
@@ -301,12 +307,12 @@ internal sealed class TopologyWindow : Window
         if (!ready) return;
         TopologyKind? selectedKind = kind.SelectedIndex > 0 ? (TopologyKind)(kind.SelectedIndex - 1) : null;
         TopologyState? selectedState = state.SelectedIndex > 0 ? (TopologyState)(state.SelectedIndex - 1) : null;
-        layout = TopologyModel.Layout(graph);
         var shown = graph.Nodes.Where(node => node.Matches(search.Text, selectedKind, selectedState)).ToArray();
         var visible = shown.Select(node => node.Id).ToHashSet();
         var edges = graph.Edges.Where(edge => visible.Contains(edge.From) && visible.Contains(edge.To)).ToArray();
         if (selected is { } id && !visible.Contains(id)) Select(null);
 
+        layout = TopologyModel.Layout(new TopologyGraph(shown, edges));
         bool repaint = drawn.Length != shown.Length || !drawn.Zip(shown).All(pair => SameNode(pair.First, pair.Second)) ||
             !drawnEdges.SequenceEqual(edges) || shown.Any(node => graphButtons.TryGetValue(node.Id, out var button) &&
                 (Canvas.GetLeft(button) != layout.Positions[node.Id].X || Canvas.GetTop(button) != layout.Positions[node.Id].Y));
@@ -326,6 +332,7 @@ internal sealed class TopologyWindow : Window
         }
         PaintSelection();
         if (followFit && repaint) Fit();
+        else if (repaint) RevealSelection();
     }
 
     private static bool SameNode(TopologyNode left, TopologyNode right) =>
@@ -346,8 +353,18 @@ internal sealed class TopologyWindow : Window
         nodes.SelectedItem = drawn.FirstOrDefault(node => node.Id == id);
         updatingNodes = false;
         PaintSelection();
-        if (id is { } key && graphButtons.TryGetValue(key, out var node))
-            node.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        RevealSelection();
+    }
+
+    private void RevealSelection()
+    {
+        if (selected is not { } key) return;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (closed || selected != key || !graphButtons.TryGetValue(key, out var button)) return;
+            button.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            if (nodes.SelectedItem is TopologyNode row && row.Id == key) nodes.ScrollIntoView(row);
+        });
     }
 
     private void PaintSelection()
@@ -541,14 +558,15 @@ internal sealed class TopologyWindow : Window
             Points = new PointCollection { d, new Point(tail, d.Y - 4), new Point(tail, d.Y + 4) } });
     }
 
-    private void Fit(bool explicitFit = false)
+    private void Fit()
     {
         if (viewport.ActualWidth <= 0 || viewport.ActualHeight <= 0) return;
         float factor = (float)Math.Clamp(Math.Min(viewport.ActualWidth / layout.Width,
             viewport.ActualHeight / layout.Height), viewport.MinZoomFactor, 1);
         // A full overview is available via Fit. Keep the initial compact view legible.
-        if (narrow == true && !explicitFit) factor = Math.Max(.75f, factor);
+        if (narrow == true && !fitWholeGraph) factor = Math.Max(.75f, factor);
         viewport.ChangeView(0, 0, factor, true);
+        RevealSelection();
     }
 
     private void ZoomBy(float multiplier)

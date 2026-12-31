@@ -107,6 +107,7 @@ internal sealed partial class IndependentFilesWindow : Window
 
         endpoints.ColumnDefinitions.Add(new ColumnDefinition());
         endpoints.ColumnDefinitions.Add(new ColumnDefinition());
+        endpoints.SizeChanged += (_, args) => UpdateEndpointSummary(args.NewSize.Width);
         endpoints.Children.Add(leftEndpoint);
         Grid.SetColumn(rightEndpoint, 1);
         endpoints.Children.Add(rightEndpoint);
@@ -339,19 +340,45 @@ internal sealed partial class IndependentFilesWindow : Window
         UpdateEndpointSummary();
     }
 
-    private void UpdateEndpointSummary()
+    private void UpdateEndpointSummary(double? available = null)
     {
-        SetSummary(leftEndpoint, $"左栏 · {left.EndpointSummary}");
-        SetSummary(rightEndpoint, $"右栏 · {right.EndpointSummary}");
+        double width = Math.Max(0, ((available ?? endpoints.ActualWidth) - endpoints.ColumnSpacing) / 2 - 6);
+        string a = left.EndpointSummary, b = right.EndpointSummary;
+        int common = 0;
+        while (common < Math.Min(a.Length, b.Length) && a[common] == b[common]) common++;
+        SetSummary(leftEndpoint, "左栏", a, common, width);
+        SetSummary(rightEndpoint, "右栏", b, common, width);
         DescribeCopy(copyRight, leftEndpoint, rightEndpoint);
         DescribeCopy(copyLeft, rightEndpoint, leftEndpoint);
     }
 
-    private static void SetSummary(TextBlock summary, string text)
+    private static void SetSummary(TextBlock summary, string side, string path, int common, double width)
     {
-        summary.Text = HostAliasDisplay.Fit(text, 28, value => value.Length);
-        AutomationProperties.SetName(summary, text);
-        ToolTipService.SetToolTip(summary, text);
+        string full = $"{side} · {path}";
+        string shown = full;
+        if (width > 0)
+        {
+            var probe = new TextBlock { FontSize = summary.FontSize, FontFamily = summary.FontFamily };
+            double Measure(string value)
+            {
+                probe.Text = value;
+                probe.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                return probe.DesiredSize.Width;
+            }
+            string prefix = $"{side} · ";
+            double remaining = width - Measure(prefix);
+            if (Measure(path) > remaining)
+            {
+                int start = common;
+                if (start > 0 && start < path.Length && char.IsLowSurrogate(path[start])) start--;
+                // Keep the differing segment even when both paths end in the same leaf.
+                var candidate = start > 0 && start < path.Length ? "…" + path[start..] : path;
+                shown = prefix + HostAliasDisplay.Fit(candidate, remaining, Measure);
+            }
+        }
+        summary.Text = shown;
+        AutomationProperties.SetName(summary, full);
+        ToolTipService.SetToolTip(summary, full);
     }
 
     private static void DescribeCopy(Button button, TextBlock from, TextBlock to)

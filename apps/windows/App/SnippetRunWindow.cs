@@ -27,8 +27,10 @@ internal sealed class SnippetRunWindow : Window
     private readonly SnippetInventory inventory;
     private readonly HostGroup[] groups;
     private readonly Snippet snippet;
-    private readonly ComboBox hostBox = new() { MinWidth = 260 };
-    private readonly CheckBox forceBox = new() { Content = "强制（force）" };
+    private readonly ComboBox hostBox = new() { MinWidth = 200, PlaceholderText = "选择目标主机" };
+    private readonly TextBlock targetScope = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap,
+        Foreground = UiTheme.Text2Brush };
+    private readonly CheckBox forceBox = new() { Content = "使用 force" };
     private readonly CheckBox multiBox = new() { Content = "多主机" };
     private readonly StackPanel targetPanel = new() { Spacing = 6 };
     private readonly TextBox searchBox = new() { PlaceholderText = "搜索主机、地址、分组或标签" };
@@ -157,7 +159,7 @@ internal sealed class SnippetRunWindow : Window
         root.Children.Add(heading);
 
         var form = new StackPanel { Spacing = 8 };
-        var hostRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        var hostRow = new ActionRow();
         hostRow.Children.Add(new TextBlock { Text = "主机", Foreground = UiTheme.Text2Brush, VerticalAlignment = VerticalAlignment.Center });
         hostBox.ItemsSource = inventory.Hosts.Select(host => host.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
         hostBox.SelectedItem = inventory.Hosts.Any(host => host.Name == selectedHost) ? selectedHost : null;
@@ -182,9 +184,10 @@ internal sealed class SnippetRunWindow : Window
         forceBox.IsChecked = false;
         forceBox.Visibility = service.Remote == null ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetAutomationId(forceBox, "SnippetRunForce");
-        ToolTipService.SetToolTip(forceBox, "默认关闭。不要用它绕过应有人工审批的策略；开启后仍受服务端校验与审计约束。");
-        forceBox.Checked += (_, _) => InvalidatePreview("强制选项已改变，请重新预览。");
-        forceBox.Unchecked += (_, _) => InvalidatePreview("强制选项已改变，请重新预览。");
+        ToolTipService.SetToolTip(forceBox, ExecutionModel.ForceHelp);
+        AutomationProperties.SetHelpText(forceBox, ExecutionModel.ForceHelp);
+        forceBox.Checked += (_, _) => InvalidatePreview("force 选项已改变，请重新预览。");
+        forceBox.Unchecked += (_, _) => InvalidatePreview("force 选项已改变，请重新预览。");
         hostRow.Children.Add(forceBox);
         form.Children.Add(hostRow);
         BuildTargetPicker();
@@ -202,13 +205,16 @@ internal sealed class SnippetRunWindow : Window
             if (parameter.Description is { Length: > 0 } notes)
                 form.Children.Add(new TextBlock { Text = notes, TextWrapping = TextWrapping.Wrap });
         }
-        body.Children.Add(form);
+        body.Children.Add(UiTheme.Card(form, new Thickness(12)));
 
         var previewPanel = new StackPanel { Spacing = 4 };
         previewPanel.Children.Add(new TextBlock { Text = "预览命令", FontSize = 12, Foreground = UiTheme.Text2Brush });
         AutomationProperties.SetAutomationId(previewBox, "SnippetRunPreview");
         AutomationProperties.SetName(previewBox, "预览命令");
         previewPanel.Children.Add(previewBox);
+        previewPanel.Visibility = Visibility.Collapsed;
+        previewBox.TextChanged += (_, _) => previewPanel.Visibility =
+            previewBox.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         body.Children.Add(previewPanel);
 
         statusText.Text = "先预览绑定当前主机、参数与片段定义，再执行。";
@@ -221,6 +227,9 @@ internal sealed class SnippetRunWindow : Window
         AutomationProperties.SetName(resultBox, "执行结果");
         resultPanel.Children.Add(resultBox);
         resultPanel.Children.Add(retryRows);
+        resultPanel.Visibility = Visibility.Collapsed;
+        resultBox.TextChanged += (_, _) => resultPanel.Visibility =
+            resultBox.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         body.Children.Add(resultPanel);
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
@@ -240,8 +249,16 @@ internal sealed class SnippetRunWindow : Window
         footer.Children.Add(previewButton);
         footer.Children.Add(runButton);
         footer.Children.Add(closeButton);
-        Grid.SetRow(footer, 2);
-        root.Children.Add(footer);
+        var actions = new Grid { ColumnSpacing = 8 };
+        actions.ColumnDefinitions.Add(new());
+        actions.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        AutomationProperties.SetAutomationId(targetScope, "SnippetRunScope");
+        targetScope.VerticalAlignment = VerticalAlignment.Center;
+        actions.Children.Add(targetScope);
+        Grid.SetColumn(footer, 1);
+        actions.Children.Add(footer);
+        Grid.SetRow(actions, 2);
+        root.Children.Add(actions);
         Content = root;
         UiTheme.ApplyWindowChrome(this);
         UiTheme.ToolActions(primary: [runButton], quiet: [closeButton, clearSelection]);
@@ -454,6 +471,10 @@ internal sealed class SnippetRunWindow : Window
         var input = CurrentInput();
         var routes = SnippetTargetModel.Routes(inventory, input.Hosts);
         string? missing = SnippetModel.RequiredMissing(snippet, input.Parameters);
+        string target = input.Hosts.Count == 0 ? "未选主机" :
+            input.Hosts.Count == 1 ? input.Hosts.First() : $"已选 {input.Hosts.Count} 台";
+        targetScope.Text = $"{service.Label} · {target}";
+        AutomationProperties.SetName(targetScope, targetScope.Text);
         bool ready = !busy && !confirming && !daemonChanged && !UnconfirmedExecution;
         hostBox.IsEnabled = CanEditTargets();
         forceBox.IsEnabled = CanEditTargets();
@@ -467,8 +488,8 @@ internal sealed class SnippetRunWindow : Window
         UpdateTargetControls();
         if (ready && !IsRetry)
         {
-            if (missing != null) SetStatus(missing);
-            else if (input.Hosts.Count == 0) SetStatus("请选择目标主机");
+            if (input.Hosts.Count == 0) SetStatus("请选择目标主机并填写必填参数，预览后再执行。");
+            else if (missing != null) SetStatus(missing);
             else if (routes == null) SetStatus("主机或跳板/代理配置无法解析，无法预览。");
         }
     }
@@ -596,7 +617,7 @@ internal sealed class SnippetRunWindow : Window
         : $"若需审批，请在「{service.Alias}」服务处理。";
 
     private string PreviewText(SnippetRunBinding plan) =>
-        $"{service.Label} · {plan.Input.Hosts.Count} 台主机" + (plan.Input.Force ? " · 强制" : "") + "\n\n" +
+        $"{service.Label} · {plan.Input.Hosts.Count} 台主机" + (plan.Input.Force ? $" · {ExecutionModel.ForceSummary(true)}" : "") + "\n\n" +
         string.Join("\n\n", plan.Routes.Select(route => $"{RouteText(route)}\n{plan.Command}"));
 
     private static string RouteText(ExpectedExecRoute route)

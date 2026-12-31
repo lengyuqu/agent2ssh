@@ -4,7 +4,11 @@
 param([Parameter(Mandatory)][string]$Package, [Parameter(Mandatory)][string]$OutputDirectory,
       [string]$Theme='dark', [int]$Width=1180, [int]$Height=770, [switch]$Extended, [switch]$Matrix, [switch]$Tools, [switch]$Empty, [switch]$SettingsPages, [switch]$Keyboard, [switch]$Geometry,
       [ValidateSet('History','Pending','Empty')][string]$ReviewState='History',
-      [switch]$ReviewOnly, [switch]$PreviewCheck, [ValidateSet('light','dracula','dark','app','system')][string]$PreviewPalette='light')
+      [switch]$ReviewOnly, [switch]$ContextCheck, [switch]$PreviewCheck, [ValidateSet('light','dracula','dark','app','system')][string]$PreviewPalette='light')
+if ($ContextCheck) {
+    if ($Empty -or $ReviewOnly -or $PreviewCheck -or $Geometry) {throw 'Run -ContextCheck separately.'}
+    . "$PSScriptRoot/review-winui-geometry.ps1"
+}
 if ($ReviewOnly) {
     if ($Geometry -or $PreviewCheck -or $Extended -or $Tools -or $Matrix) {throw 'Run -ReviewOnly separately.'}
     . "$PSScriptRoot/review-winui-geometry.ps1"
@@ -159,6 +163,10 @@ try {
         @{name=$alias;host='127.0.0.1';port=2200+$alias.Length;user='developer';tags=@('lab','linux')}
     }
     if($Empty){$hosts=@()}
+    if($ContextCheck){
+        '{"Version":1,"Standard":{"SidebarWidth":200}}' | Set-Content "$layout/layout.json"
+        @('[blocked]', 'patterns = ["echo denied-preview*"]') | Set-Content "$cfg/risk_rules.toml"
+    }
     if($PreviewCheck){
         $PreviewPalette | Set-Content "$layout/terminal-palette.preference"
         @('WinUI preview readability 0123456789','正文示例 中文文件预览测试','Agent2SSH local shell readme.md') |
@@ -172,8 +180,9 @@ try {
             # Synthetic records only. Seed before starting the isolated daemon. Never respond.
             if([IO.Path]::GetFileName($cfg) -notlike 'Agent2SSH-WUI-*'){throw 'Not a temporary UI fixture'}
             $decision=if($ReviewState -eq 'Pending'){'pending'}else{'rejected'}
-            'east','west' | ForEach-Object {
-                @{id=[Guid]::NewGuid().ToString();host="sample-$_";command="echo Review-$_";risk_level='medium';
+            $samples=if($ReviewState -eq 'Pending'){1..12}else{'east','west'}
+            $samples | ForEach-Object {
+                @{id=[Guid]::NewGuid().ToString();host="sample-$_";command="echo Review-$_ simulated approval only";risk_level='medium';
                   requested_at=[DateTime]::UtcNow.ToString('o');ttl_secs=1200;status=$decision}|ConvertTo-Json -Compress
             } | Set-Content -LiteralPath "$cfg/approvals.jsonl" -Encoding utf8NoBOM
         }
@@ -225,6 +234,7 @@ try {
         $null=Wait-WuiElement HostList
     }
     Save-WuiFrame '01-workspace'
+    if($ContextCheck){ Test-WuiHostContext $main; return }
     if($ReviewOnly){
         Invoke-WuiButton ApprovalsTab
         Test-WuiApprovalLayout $main

@@ -157,7 +157,7 @@
                 <TextBlock x:Name="HostEmpty" x:FieldModifier="internal" Visibility="Collapsed" Margin="4,8"
                            Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap" IsHitTestVisible="False"
                            AutomationProperties.AutomationId="HostEmpty"/>
-                <ListView Grid.Row="1" x:Name="HostList" x:FieldModifier="internal" SelectionMode="Single" DoubleTapped="DoubleOpen"
+                <ListView Grid.Row="1" x:Name="HostList" SizeChanged="KeepHostVisible" x:FieldModifier="internal" SelectionMode="Single" DoubleTapped="DoubleOpen"
                           SelectionChanged="ChooseHost" ItemTemplate="{StaticResource SidebarHostTemplate}"
                           ItemContainerStyle="{StaticResource HostDirectoryRowStyle}"
                           ContainerContentChanging="HostRowChanged" AutomationProperties.Name="本机 SSH 主机列表"/>
@@ -199,7 +199,12 @@
                         Background="{ThemeResource SettingsCardBrush}" BorderBrush="{ThemeResource SettingsCardBorderBrush}" BorderThickness="1"
                         CornerRadius="8" Padding="10,8"
                         Visibility="Collapsed" AutomationProperties.AutomationId="HostSelectionDetail">
-                    <Grid ColumnSpacing="4">
+                    <Grid ColumnSpacing="4" RowSpacing="2">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
@@ -220,13 +225,24 @@
                                 AutomationProperties.AutomationId="HostEditSelected">
                             <FontIcon Glyph="&#xE70F;" FontSize="12"/>
                         </Button>
+                        <Grid Grid.Row="1" Grid.ColumnSpan="2" x:Name="ContextActions" Visibility="Collapsed" ColumnSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Button x:Name="ProfileAction" Click="ShowProfile" Style="{StaticResource GhostButtonStyle}"
+                                    MinHeight="24" Padding="4,1" FontSize="12" AutomationProperties.AutomationId="SelectedHostProfile"/>
+                            <Button x:Name="MemoryAction" Grid.Column="1" Click="ShowMemory" Style="{StaticResource GhostButtonStyle}"
+                                    MinHeight="24" Padding="4,1" FontSize="12" AutomationProperties.AutomationId="SelectedHostMemory">
+                                <TextBlock x:Name="MemoryLabel" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                            </Button>
+                        </Grid>
+                        <TextBlock Grid.Row="2" Grid.ColumnSpan="2" x:Name="ContextSummary" FontSize="11"
+                                   TextTrimming="CharacterEllipsis" Visibility="Collapsed" Foreground="{StaticResource Text2Brush}"
+                                   AutomationProperties.AutomationId="SelectedHostContextSummary"/>
                     </Grid>
                 </Border>
-                <Grid ColumnSpacing="5" RowSpacing="4">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
+                <Grid ColumnSpacing="5">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>

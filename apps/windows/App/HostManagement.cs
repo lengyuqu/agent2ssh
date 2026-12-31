@@ -258,6 +258,24 @@ public sealed partial class MainWindow
         userAndPort.Children.Add(portField.View);
         var fields = Form(addressField.View, userAndPort, aliasField.View, keyControls,
             passwordControls, suControls, vault, routeOptions);
+        var related = new System.Collections.Generic.List<(Button, Func<Task>)>();
+        if (original != null && source.HasHostContext())
+        {
+            var links = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            void AddContext(string label, string capability, HostContextTab tab)
+            {
+                if (!source.HasHostContext(capability)) return;
+                var button = new Button { Content = label };
+                AutomationProperties.SetAutomationId(button, $"HostEditor{tab}");
+                ToolTipService.SetToolTip(button, HostContextCopy.L($"查看已保存连接 {original.Name} 的资料，保留当前编辑。",
+                    $"View the saved connection {original.Name} without losing edits."));
+                links.Children.Add(button);
+                related.Add((button, () => HostContextDialog(source, original, ct, tab)));
+            }
+            AddContext(HostContextCopy.ProfileLabel, DaemonClient.HostContextCapability, HostContextTab.Profile);
+            AddContext(HostContextCopy.MemoryLabel(), DaemonClient.HostMemoryCapability, HostContextTab.Memory);
+            fields.Children.Insert(0, links);
+        }
         fields.Spacing = 8;
         // Size from the available workspace, not the current field text. Long
         // paths scroll in the editor without moving the dialog or Browse column.
@@ -357,7 +375,8 @@ public sealed partial class MainWindow
                     browsedHost = locatedHost = saved.Name;
                     RebuildList();
                 }
-            }, ct, validate: Validate, isDirty: IsDirty, initialFocus: address, onInvalidated: ClearDraftSecrets);
+            }, ct, validate: Validate, isDirty: IsDirty, initialFocus: address, onInvalidated: ClearDraftSecrets,
+                relatedPages: related.ToArray());
         }
         finally
         {

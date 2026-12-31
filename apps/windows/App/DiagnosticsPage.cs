@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -30,6 +31,19 @@ public sealed partial class MainWindow
     internal void DiagnosticsPaneLoaded(object sender, RoutedEventArgs e) => PaintDiagnostics();
 
     private static string WindowsVersion => $"Agent2SSH Windows {typeof(MainWindow).Assembly.GetName().Version!.ToString(3)}";
+
+    private static readonly string ClientBuild = BuildLabel();
+
+    private static string BuildLabel()
+    {
+        var version = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        var stamp = version?.Split('+', 2).ElementAtOrDefault(1);
+        var commit = stamp?.Split('.')[0];
+        if (commit == null || commit.Length < 8 || !commit.All(Uri.IsHexDigit)) return "未标注提交";
+        string state = stamp!.EndsWith(".dirty", StringComparison.Ordinal) ? "含本地修改" :
+            stamp == commit ? "干净构建" : "测试构建";
+        return $"{commit[..8]} · {state}";
+    }
 
     internal void HelpPaneLoaded(object sender, RoutedEventArgs e) => PaintHelp();
 
@@ -102,6 +116,7 @@ public sealed partial class MainWindow
     private void PaintDiagnostics()
     {
         if (DiagnosticsLog == null) return;
+        ManagementPageViewHost.DiagnosticBuild.Text = $"{WindowsVersion} · {ClientBuild}";
         DiagnosticsNotice.Text = diagnosticsNotice ?? "";
         ToolTipService.SetToolTip(DiagnosticsNotice, diagnosticsNotice);
         DiagnosticsNotice.Visibility = string.IsNullOrEmpty(diagnosticsNotice) ? Visibility.Collapsed : Visibility.Visible;
@@ -224,6 +239,8 @@ public sealed partial class MainWindow
     {
         if (HelpChecklist == null) return;
         HelpVersion.Text = WindowsVersion;
+        ManagementPageViewHost.HelpBuild.Text = ClientBuild + (client?.DaemonVersion is { } version
+            ? $"\ndaemon {version}" : "\ndaemon 未连接");
         // The checklist is derived from state, not stored: an item is done when it is true.
         var items = new[]
         {
@@ -235,7 +252,7 @@ public sealed partial class MainWindow
         HelpChecklist.Text = string.Join("\n", items.Select(item =>
             $"{(item.Item1 ? "✓" : "·")} {item.Item2}"));
         HelpDaemon.Text = client is { } source
-            ? $"daemon {source.Pid} · {source.Endpoint} · 共享服务，关闭窗口不会停止它"
+            ? $"daemon {source.DaemonVersion ?? "未知版本"} · PID {source.Pid} · {source.Endpoint} · 共享服务，关闭窗口不会停止它"
             : "尚未连接本地 daemon";
         AutomationProperties.SetHelpText(HelpChecklist, HelpChecklist.Text);
     }

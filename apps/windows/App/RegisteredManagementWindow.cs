@@ -27,6 +27,7 @@ internal sealed partial class RegisteredManagementWindow : Window
     private readonly TextBlock sourceText = Message("Source");
     private readonly TextBlock status = Message("Status");
     private readonly TextBlock result = Message("Result");
+    private readonly MenuFlyout groupMenu = new();
     private readonly StackPanel tools = new() { Spacing = 6 };
     private readonly StackPanel pane = new() { Spacing = 9 };
     private readonly ContentControl toolControls = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -83,7 +84,22 @@ internal sealed partial class RegisteredManagementWindow : Window
         this.navigate = navigate;
         Title = "登记服务管理 · Agent2SSH";
         AppWindow.ResizeClient(new SizeInt32(900, 740));
-        Row(root, UiTheme.SourceBar(services, refreshServices));
+        var jump = Button("跳转分组 ▾", "JumpGroup");
+        jump.Flyout = groupMenu;
+        var sourceBar = UiTheme.SourceBar(services, refreshServices, jump);
+        Row(root, sourceBar);
+        AutomationProperties.SetName(services, "登记服务");
+        root.SizeChanged += (_, args) =>
+        {
+            bool small = args.NewSize.Height < 600;
+            root.Padding = new Thickness(small ? 10 : 16);
+            root.RowSpacing = small ? 5 : 10;
+            services.Header = small ? null : "登记服务";
+            sourceBar.Padding = small ? new Thickness(8, 4, 8, 4) : new Thickness(12, 9, 12, 11);
+        };
+        result.Visibility = Visibility.Collapsed;
+        result.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+            result.Visibility = string.IsNullOrEmpty(result.Text) ? Visibility.Collapsed : Visibility.Visible);
         Row(root, UiTheme.SourceDetails(sourceText));
         Row(root, status);
         Row(root, result);
@@ -154,17 +170,45 @@ internal sealed partial class RegisteredManagementWindow : Window
             "containers" or "policies" or "resident" or "local_exec" => "执行与审批",
             _ => "活动与诊断"
         };
+        var groups = new Grid { ColumnSpacing = 10, RowSpacing = 8 };
         foreach (var group in routes.GroupBy(route => Category(route.Tool)))
         {
-            tools.Children.Add(UiTheme.SettingsSectionTitle(group.Key));
+            var sectionBody = new StackPanel { Spacing = 4 };
+            var title = UiTheme.SettingsSectionTitle(group.Key);
+            title.Margin = new Thickness(0);
+            sectionBody.Children.Add(title);
             var row = new ActionRow();
             foreach (var (button, _) in group)
             {
-                button.MinWidth = 108;
+                button.MinWidth = 87;
+                button.Padding = new Thickness(7, 3, 7, 3);
                 row.Children.Add(button);
             }
-            tools.Children.Add(row);
+            sectionBody.Children.Add(row);
+            groups.Children.Add(sectionBody);
+            var entry = new MenuFlyoutItem { Text = group.Key };
+            entry.Click += (_, _) => sectionBody.StartBringIntoView(new BringIntoViewOptions
+                { VerticalAlignmentRatio = 0, AnimationDesired = false });
+            groupMenu.Items.Add(entry);
         }
+        void ArrangeGroups(double width)
+        {
+            int count = width < 600 ? 1 : 2;
+            if (groups.ColumnDefinitions.Count == count) return;
+            groups.ColumnDefinitions.Clear();
+            groups.RowDefinitions.Clear();
+            for (int i = 0; i < count; i++) groups.ColumnDefinitions.Add(new());
+            for (int i = 0; i < groups.Children.Count; i++)
+            {
+                if (i % count == 0) groups.RowDefinitions.Add(new() { Height = GridLength.Auto });
+                var child = (FrameworkElement)groups.Children[i];
+                Grid.SetColumn(child, i % count);
+                Grid.SetRow(child, i / count);
+            }
+        }
+        ArrangeGroups(800);
+        groups.SizeChanged += (_, args) => ArrangeGroups(args.NewSize.Width);
+        tools.Children.Add(groups);
         tools.Children.Add(Bar(hosts, filePath));
         tools.Children.Add(Bar(proxyForHost, files));
         tools.Children.Add(Bar(paletteQuery, palette));

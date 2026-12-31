@@ -195,6 +195,7 @@ public sealed partial class MainWindow
     {
         fontSize = Math.Clamp(size, MinimumSettingsTerminalSize, MaximumSettingsTerminalSize);
         SizeLabel.Content = fontSize.ToString();
+        SizeFilePanel();
         LayoutTerminal(true);
         RefreshVisiblePanes();
     }

@@ -236,6 +236,8 @@ internal sealed class HostDirectoryContext
         return true;
     }
 
+    internal HostContextSummary? Summary(string alias) => rows.GetValueOrDefault(alias);
+
     internal string? Hint(string alias)
     {
         if (!rows.TryGetValue(alias, out var summary)) return failure;

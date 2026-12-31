@@ -21,6 +21,22 @@ internal static class FilePanelLayout
         return (!narrow || !remote, !shell && right, shell && right, narrow);
     }
 
+    // Leave room for a terminal header, pane chrome and four whole rows, even
+    // after a font change. A small hysteresis band prevents divider jitter.
+    internal static (bool Exclusive, double Height) TerminalLayout(double available,
+        double preference, bool expanded, double lineHeight, bool wasExclusive)
+    {
+        if (available <= 0) return (false, 0);
+        double reserve = 56 + Math.Max(16, lineHeight) * 4;
+        const double browser = 228;
+        bool exclusive = available < reserve + browser + (wasExclusive ? 30 : 0);
+        if (exclusive) return (true, available);
+        double limit = available - reserve;
+        // Leave at least one row of expansion travel whenever the workspace permits it.
+        double normal = Math.Max(browser, Math.Min(limit - lineHeight, TerminalPanelHeight(available, preference, false)));
+        return (false, expanded ? limit : normal);
+    }
+
     internal static double TerminalPanelHeight(double height, double preference, bool expanded)
     {
         if (height <= 0) return 0;

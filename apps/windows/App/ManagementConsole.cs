@@ -209,6 +209,7 @@ public sealed partial class MainWindow
         HostCreate.IsEnabled = canWrite || canImport || canImportNetcatty;
         PaintWorkspaceOnboarding();
         HostSidebarViewHost.HostEditSelected.IsEnabled = canWrite && selected != null;
+        UpdateSelectedContext();
 
         VaultStatus.Text = credentials?.Label ?? "凭据库状态未知";
         if (credentials?.MigrationWarning is { Length: > 0 } warning) VaultStatus.Text += $"\n{warning}";
@@ -343,7 +344,8 @@ public sealed partial class MainWindow
 
     private async Task<bool> EditDialog(string title, string primary, FrameworkElement fields, Func<Task> apply,
         CancellationToken ct, string? target = null, Func<bool>? validate = null, Func<bool>? isDirty = null,
-        Control? initialFocus = null, Action? onInvalidated = null)
+        Control? initialFocus = null, Action? onInvalidated = null,
+        params (Button Button, Func<Task> Open)[] relatedPages)
     {
         // Two ContentDialogs on one XamlRoot crash the window inside combase (E_UNEXPECTED), so a
         // second request is refused rather than allowed to race the first. The flag is released
@@ -394,6 +396,16 @@ public sealed partial class MainWindow
         CancellationTokenSource? attemptCts = null;
         int attemptSerial = 0;
         bool confirmingDiscard = false, discardConfirmed = false;
+        // A WinUI XamlRoot can present only one dialog. Suspend the existing editor
+        // while viewing the saved connection, keeping its controls and draft alive.
+        Func<Task>? openRelated = null;
+        foreach (var page in relatedPages)
+            page.Button.Click += (_, _) =>
+            {
+                if (submitting || confirmingDiscard || needsRefresh || lifecycle.IsCancellationRequested || openRelated != null) return;
+                openRelated = page.Open;
+                dialog.Hide();
+            };
         Control? beforeDiscardFocus = null;
         var keepEditing = new Button { Content = "继续编辑" };
         var discardDraft = new Button { Content = "放弃更改" };
@@ -457,7 +469,7 @@ public sealed partial class MainWindow
                 RequestStop(close: true);
                 return false;
             }
-            if (succeeded || stopRequested || instanceLost || lifecycle.IsCancellationRequested || discardConfirmed ||
+            if (openRelated != null || succeeded || stopRequested || instanceLost || lifecycle.IsCancellationRequested || discardConfirmed ||
                 isDirty?.Invoke() != true) return true;
             if (confirmingDiscard)
             {
@@ -479,7 +491,7 @@ public sealed partial class MainWindow
         dialog.Closing += (_, args) => args.Cancel = !CanDismiss();
         dialog.PrimaryButtonClick += async (sender, args) =>
         {
-            if (submitting || confirmingDiscard || needsRefresh || lifecycle.IsCancellationRequested)
+            if (submitting || confirmingDiscard || needsRefresh || openRelated != null || lifecycle.IsCancellationRequested)
             {
                 args.Cancel = true;
                 return;
@@ -643,8 +655,16 @@ public sealed partial class MainWindow
             }));
         try
         {
-            bool accepted = await dialog.ShowThemedAsync() == ContentDialogResult.Primary;
-            return succeeded && accepted;
+            while (!closed && !exiting && !lifecycle.IsCancellationRequested)
+            {
+                var result = await dialog.ShowThemedAsync();
+                if (openRelated == null) return succeeded && result == ContentDialogResult.Primary;
+                if (closed || exiting || lifecycle.IsCancellationRequested) break;
+                dialogVisible = false;
+                try { await openRelated(); }
+                finally { openRelated = null; dialogVisible = true; }
+            }
+            return false;
         }
         finally
         {

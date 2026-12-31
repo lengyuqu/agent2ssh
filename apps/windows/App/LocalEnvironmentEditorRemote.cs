@@ -66,7 +66,7 @@ internal sealed partial class LocalEnvironmentEditorWindow
             var registry = await DaemonClient.ReadMonitorRegistry(lifetime.Token);
             if (closed) return;
             ShowSources(registry.Entries.Select(entry => entry.Alias).ToArray());
-            registryStatus.Text = registry.Entries.Length == 0 ? "请先在本机登记服务。" : "";
+            registryStatus.Text = registry.Entries.Length == 0 ? "暂无远端登记，可使用本机环境。" : "";
         }
         catch (Exception)
         {

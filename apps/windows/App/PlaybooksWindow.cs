@@ -256,6 +256,8 @@ public sealed partial class PlaybooksWindow : Window
         // WinUI can deliver several deferred TextChanged notifications after
         // applying one draft. Treat a value that still equals the applied
         // draft as an echo, even after an earlier echo was already consumed.
+        if (ReferenceEquals(sender, PlaybookYamlText) && rejectedYaml != null && rejectedYaml != PlaybookYamlText.Text)
+            SetResult(""); // Preserves unconfirmedRuns, only the parser result is stale.
         if (ReferenceEquals(sender, PlaybookYamlText) && !HasUnappliedYaml) { if (client != null) Paint(); return; }
         if (!ReferenceEquals(sender, PlaybookParams) && !ReferenceEquals(sender, PlaybookYamlText) && draftDefinition != null)
         {
@@ -405,7 +407,7 @@ public sealed partial class PlaybooksWindow : Window
         }
         else if (preview == null)
         {
-            SetBindingState("尚未预演：先点「预演风险」绑定当前剧本定义、主机、参数与强制选项，之后才能运行。");
+            SetBindingState("请先点「预览风险」核对剧本、主机、参数和 force 选项。运行时仍会检查审批策略。");
         }
         else if (!paramsOk)
         {
@@ -417,7 +419,7 @@ public sealed partial class PlaybooksWindow : Window
         }
         else
         {
-            SetBindingState($"预览已绑定「{preview!.Name}」：主机 {preview.Host} · 强制 {(preview.Force ? "是" : "否")} · " +
+            SetBindingState($"预览已绑定「{preview!.Name}」：主机 {preview.Host} · {ExecutionModel.ForceSummary(preview.Force)} · " +
                 $"剧本定义指纹 {Fingerprint(preview.RawJson)}；确认运行会提交同一份 expected_playbook 与参数。每次运行后需重新预演。");
         }
 
@@ -441,6 +443,7 @@ public sealed partial class PlaybooksWindow : Window
     /// later draft edits, because the operator still has to know the request may have run.</summary>
     private void SetResult(string text, string? document = null, bool unknown = false)
     {
+        rejectedYaml = null;
         YamlErrorDetails.Visibility = Visibility.Collapsed;
         YamlErrorText.Text = "";
         resultDocument = document;
@@ -566,6 +569,7 @@ public sealed partial class PlaybooksWindow : Window
             try { yamlBaseline = PlaybookYaml.Render(CurrentDefinition()); SetField(PlaybookYamlText, yamlBaseline); }
             catch (Exception error) { SetResult($"无法转换 YAML · {error.Message}"); return; }
         }
+        if (yamlMode && rejectedYaml != null) SetResult("");
         yamlMode = !yamlMode;
         PlaybookYamlText.Visibility = yamlMode ? Visibility.Visible : Visibility.Collapsed;
         PlaybookSteps.Visibility = yamlMode ? Visibility.Collapsed : Visibility.Visible;
@@ -575,6 +579,8 @@ public sealed partial class PlaybooksWindow : Window
         PlaybookAdvanced.Visibility = yamlMode ? Visibility.Collapsed : Visibility.Visible;
         Paint();
     }
+
+    private string? rejectedYaml;
 
     private void ApplyYaml(object sender, RoutedEventArgs e)
     {
@@ -594,10 +600,15 @@ public sealed partial class PlaybooksWindow : Window
         {
             var reason = (YamlDotNet.Core.YamlException)error.InnerException!;
             SetResult($"YAML 未应用 · 第 {reason.Start.Line} 行第 {reason.Start.Column} 列附近存在语法错误，请检查缩进、引号和括号。", editing?.Name);
+            rejectedYaml = PlaybookYamlText.Text;
             YamlErrorText.Text = error.Message;
             YamlErrorDetails.Visibility = Visibility.Visible;
         }
-        catch (Exception error) { SetResult($"YAML 未应用 · {error.Message}", editing?.Name); }
+        catch (Exception error)
+        {
+            SetResult($"YAML 未应用 · {error.Message}", editing?.Name);
+            rejectedYaml = PlaybookYamlText.Text;
+        }
     }
 
     private async void SavePlaybook(object sender, RoutedEventArgs e)
@@ -731,7 +742,7 @@ public sealed partial class PlaybooksWindow : Window
         if (!TryCurrentParams(out var values, out _)) { mismatch = "参数格式无效"; return false; }
         if (bound.ParamsKey != PlaybookModel.ParamsKey(values)) { mismatch = "参数已改变"; return false; }
         if ((PlaybookHost.SelectedItem as string ?? "") != bound.Host) { mismatch = "目标主机已改变"; return false; }
-        if ((PlaybookForce.IsChecked == true) != bound.Force) { mismatch = "强制选项已改变"; return false; }
+        if ((PlaybookForce.IsChecked == true) != bound.Force) { mismatch = "force 选项已改变"; return false; }
         return true;
     }
 

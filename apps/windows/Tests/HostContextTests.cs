@@ -184,6 +184,10 @@ internal static class HostContextTests
         var available = new HostContextSummary(a.Name, new("user", "available", "unknown"), new(0), null, null);
         Check(!directory.Complete(first, [available]) && directory.Hint(a.Name) == null, "reject late selection");
         Check(directory.Complete(newSelection, [available, available with { Host = hidden.Name }]), "publish current visible results");
+        Check(HostContextCopy.Summary(directory.Summary(a.Name)!.Profile!) == "普通用户 · sudo 可用 · su 未知" &&
+            HostContextCopy.MemoryLabel(directory.Summary(a.Name)?.Memory?.Count) == "共享记忆 · 0" &&
+            HostContextCopy.MemoryLabel(directory.Summary(hidden.Name)?.Memory?.Count) == "共享记忆",
+            "selected host summary distinguishes a confirmed zero from a missing count");
         Check(directory.Hint(a.Name)?.Contains("sudo 可用", StringComparison.Ordinal) == true &&
             directory.Hint(a.Name)?.Contains("记忆 0 条", StringComparison.Ordinal) == true &&
             directory.Hint(hidden.Name) == null, "show only visible metadata, including a real zero");

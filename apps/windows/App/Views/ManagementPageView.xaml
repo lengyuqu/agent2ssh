@@ -486,6 +486,8 @@
                             <Expander x:Name="DiagnosticDetails" x:FieldModifier="internal" Header="配置目录与服务能力"
                                       AutomationProperties.AutomationId="DiagnosticDetails">
                                 <StackPanel Spacing="6">
+                                    <TextBlock x:Name="DiagnosticBuild" x:FieldModifier="internal" IsTextSelectionEnabled="True"
+                                               FontSize="12" TextWrapping="Wrap" AutomationProperties.AutomationId="DiagnosticBuild"/>
                                     <TextBlock x:Name="DiagnosticsConfig" x:FieldModifier="internal" FontSize="12"
                                                FontFamily="Cascadia Mono" Foreground="{StaticResource Text2Brush}"
                                                TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="DiagnosticsConfig"/>
@@ -576,8 +578,9 @@
                                                FontSize="16" FontWeight="SemiBold"
                                                Foreground="{StaticResource Text1Brush}"
                                                AutomationProperties.AutomationId="HelpVersion"/>
-                                    <TextBlock Text="Windows 原生工作台"
-                                               FontSize="12" Foreground="{StaticResource Text2Brush}"/>
+                                    <TextBlock x:Name="HelpBuild" x:FieldModifier="internal" IsTextSelectionEnabled="True"
+                                               TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource Text2Brush}"
+                                               AutomationProperties.AutomationId="HelpBuild"/>
                                 </StackPanel>
                                 <Button Grid.Column="2" Content="离线终端演示…" Click="OpenOfflineDemo"
                                         Style="{StaticResource SettingsSecondaryButtonStyle}"

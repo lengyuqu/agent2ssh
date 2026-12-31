@@ -126,7 +126,7 @@ public sealed partial class MainWindow
         }
         string description = selected == null ? "" : $"复核选中 · 本机 · {selected.Host} · {Shorten(selected.Command)}";
         ShowApprovalActionStatus(ApprovalKeyboardSelected, description);
-        ApprovalKeyboardSelected.Visibility = description.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ApprovalKeyboardSelected.Visibility = !focused || description.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (bringIntoView && selected != null && cards.TryGetValue(selected.Id, out var card))
             card.View.StartBringIntoView();
     }

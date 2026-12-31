@@ -424,7 +424,7 @@ public sealed partial class MainWindow
                 return;
             }
             ClosePalette();
-            string? result = RunPaletteCommand(route.Id);
+            string? result = RunPaletteCommand(route.Id, route.Capability);
             SetStatusMessage($"已复制 MCP 工具名：{tool} · {result ?? $"已定位至{route.Label}"}");
         }
         catch (Exception error)
@@ -489,7 +489,7 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Navigation-only dispatch shared by static commands and tool-module jumps.</summary>
-    private string? RunPaletteCommand(string id)
+    private string? RunPaletteCommand(string id, string? capability = null)
     {
         if (id.StartsWith(CommandPaletteModel.SettingsPrefix, StringComparison.Ordinal))
         {
@@ -519,10 +519,14 @@ public sealed partial class MainWindow
             case "nav-tunnel-batch": OpenTunnelBatchEditor(); break;
             case "nav-sessions": ShowSessions(SessionModeMain); break;
             case "nav-occupancy": ShowSessions(SessionModeOccupancy); break;
+            case "nav-host-memory":
+                capability = DaemonClient.HostMemoryCapability;
+                goto case "nav-host-context";
             case "nav-host-context":
-                if (client?.HasHostContext() != true) return new HostContextError("unsupported", null).Text;
+                if (client?.HasHostContext(capability) != true) return new HostContextError("unsupported", null).Text;
                 if (HostList.SelectedItem is not Item hostContextItem) return HostContextCopy.L("请先在主机目录中选择一台本机服务的 SSH 主机。", "Select an SSH host in the local host directory first.");
-                _ = OpenHostContext(hostContextItem.Host);
+                _ = OpenHostContext(hostContextItem.Host, capability == DaemonClient.HostMemoryCapability
+                    ? HostContextTab.Memory : HostContextTab.Profile);
                 break;
             case "nav-connections": ShowSessions(SessionModeConnections); break;
             case "nav-jobs": OpenPaletteJobs(0); break;

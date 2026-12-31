@@ -79,7 +79,18 @@ internal sealed class ApprovalPolicyWindow : Window
         AppWindow.ResizeClient(new SizeInt32(Math.Min(area.Width, 1060), Math.Min(area.Height, 760)));
 
         Row(root, 0, Bar(editorTab, previewTab, refresh, discard));
-        Row(root, 1, sourceInfo);
+        Row(root, 1, UiTheme.SourceDetails(sourceInfo));
+        UiTheme.CompactInfo(status, 2);
+        UiTheme.CompactInfo(validation, 2);
+        root.SizeChanged += (_, args) =>
+        {
+            bool compact = args.NewSize.Height < 570;
+            root.Padding = new Thickness(compact ? 9 : 16);
+            root.RowSpacing = compact ? 4 : 8;
+            editor.RowSpacing = compact ? 4 : 8;
+            editor.ColumnSpacing = args.NewSize.Width < 750 ? 8 : 14;
+            editor.ColumnDefinitions[0].Width = new GridLength(Math.Clamp(args.NewSize.Width * .29, 158, 255));
+        };
         Row(root, 2, status);
         Row(root, 3, validation);
         var body = new Grid();
@@ -176,6 +187,17 @@ internal sealed class ApprovalPolicyWindow : Window
         Grid.SetColumnSpan(order, 2);
         Row(editor, 0, order);
         Row(editor, 1, rules, flexible: true);
+        foreach (var button in new[] { add, delete, up, down })
+        {
+            button.Padding = new Thickness(6, 3, 6, 3);
+            button.MinWidth = 0;
+        }
+        up.Content = "↑";
+        down.Content = "↓";
+        ToolTipService.SetToolTip(up, "上移策略");
+        ToolTipService.SetToolTip(down, "下移策略");
+        AutomationProperties.SetName(up, "上移策略");
+        AutomationProperties.SetName(down, "下移策略");
         Row(editor, 2, Bar(add, delete, up, down));
         fields.Children.Add(name);
         fields.Children.Add(Bar(enabled, requiresApproval));

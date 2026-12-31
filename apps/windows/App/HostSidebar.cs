@@ -145,8 +145,31 @@ public sealed partial class MainWindow
 
     private void ApplyHostContextHints()
     {
+        UpdateSelectedContext();
         foreach (var item in HostList.Items.OfType<Item>())
             if (HostList.ContainerFromItem(item) is SelectorItem container) SetHostContextHint(container, item);
+    }
+
+    private void UpdateSelectedContext()
+    {
+        var item = HostList.SelectedItem as Item;
+        var source = !batchMode && item != null && client == review?.Client ? client : null;
+        bool profile = source?.HasHostContext(DaemonClient.HostContextCapability) == true;
+        bool memory = source?.HasHostContext(DaemonClient.HostMemoryCapability) == true;
+        var row = item == null ? null : hostDirectoryContext.Summary(item.Name);
+        var hint = item == null ? null : hostDirectoryContext.Hint(item.Name);
+        string summary = !profile && !memory ? "" :
+            row?.Profile is { } snapshot ? HostContextCopy.Summary(snapshot) :
+            row?.ProfileError?.Text ?? row?.MemoryError?.Text ?? (row == null ? hint : null) ?? "";
+        HostSidebarViewHost.ShowContextActions(profile, memory, summary,
+            HostContextCopy.MemoryLabel(row?.Memory?.Count), hint, !managementBusy);
+    }
+
+    internal async void ShowSelectedContext(HostContextTab tab)
+    {
+        if (!batchMode && !managementBusy && HostList.SelectedItem is Item item &&
+            client == review?.Client && client?.HasHostContext() == true)
+            await OpenHostContext(item.Host, tab);
     }
 
     private void SetHostContextHint(SelectorItem container, Item item)

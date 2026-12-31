@@ -46,7 +46,7 @@ public sealed partial class MainWindow
         modeHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var modeSummary = new StackPanel { Spacing = 2 };
         modeSummary.Children.Add(reviewSettingsMode);
-        modeSummary.Children.Add(PreferenceText("控制经 daemon 接收的 Agent、MCP 与 CLI 命令何时弹出审批卡。"));
+        modeSummary.Children.Add(PreferenceText("控制 Agent、MCP 和 CLI 的常规审批。交互终端高风险命令和内置极高风险命令每次都要确认。"));
         modeHeader.Children.Add(modeSummary);
         Grid.SetColumn(reviewSettingsRefresh, 1);
         reviewSettingsRefresh.VerticalAlignment = VerticalAlignment.Center;
@@ -149,7 +149,7 @@ public sealed partial class MainWindow
             : known ? $"当前姿态 · {approvalMode!.Title}"
             : approvalMode == null ? "尚未读取当前姿态" : $"当前姿态 · {approvalMode.Mode}（此版本无法识别）";
         reviewSettingsWarning.Text = capable && approvalMode?.IsFull == true
-            ? "当前跳过 Agent 常规审批。终端高风险与内置极高风险命令仍需确认。禁止规则、执行门禁、限额和审计继续生效。"
+            ? "当前跳过 Agent 常规及高风险审批。交互终端的高风险命令和所有内置极高风险命令仍需确认。禁止规则、执行门禁、限额和审计继续生效。"
             : "";
         foreach (var (id, radio) in reviewSettingsOptions)
         {

@@ -22,7 +22,7 @@ internal sealed class RegisteredTunnelsWindow : Window
     private readonly CancellationTokenSource lifetime = new();
     private readonly ComboBox services = Id(new ComboBox { Header = "登记服务", MinWidth = 204,
         PlaceholderText = "选择登记服务" }, "SourcePicker");
-    private readonly Button reload = Button("刷新服务", "RefreshServices");
+    private readonly Button reload = Button("刷新登记列表", "RefreshServices");
     private readonly FrameworkElement picker;
     private MonitorRegistry? registry;
     private DaemonClient? registrySource;
@@ -32,7 +32,7 @@ internal sealed class RegisteredTunnelsWindow : Window
     private readonly ListView rules = Id(new ListView { SelectionMode = ListViewSelectionMode.Single }, "List");
     private readonly Button clear = Button("恢复原筛选", "ClearScope");
     private readonly Button locate = Button("定位所属主机", "LocateHost");
-    private readonly Button refresh = Button("刷新状态", "Refresh");
+    private readonly Button refresh = Button("刷新规则", "Refresh");
     private readonly Button control = Button("查看规则操作…", "Control");
     private readonly Dictionary<string, string?> filters = new(StringComparer.Ordinal);
     private RegisteredActivitySnapshot? view;
@@ -62,9 +62,16 @@ internal sealed class RegisteredTunnelsWindow : Window
         Row(status);
         Row(rules, true);
         var dismiss = Button("关闭", "Close");
-        Row(Bar(locate, control, dismiss));
+        var frame = new Grid();
+        frame.RowDefinitions.Add(new());
+        frame.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        var footer = Bar(locate, control, dismiss);
+        footer.Margin = new Thickness(18, 4, 18, 12);
+        Grid.SetRow(footer, 1);
         UiTheme.CompactInfo(status, 2);
-        Content = UiTheme.ToolViewport(root, width => width < 515 ? 570 : 412);
+        frame.Children.Add(UiTheme.ToolViewport(root, width => width < 515 ? 490 : 310));
+        frame.Children.Add(footer);
+        Content = frame;
         UiTheme.ApplyWindowChrome(this);
         UiTheme.ToolActions(primary: [control], quiet: [clear, dismiss]);
         UiTheme.ToolStatus(status, service);
@@ -268,7 +275,9 @@ internal sealed class RegisteredTunnelsWindow : Window
     {
         if (closed) return;
         stale = true;
-        status.Text = error is DaemonInstanceChangedException ? Stale : DaemonClient.MonitorFailure(error).Message();
+        status.Text = error is DaemonInstanceChangedException
+            ? picker.Visibility == Visibility.Visible ? "登记来源已变化，请刷新登记列表后重新选择。" : Stale
+            : DaemonClient.MonitorFailure(error).Message();
         rules.Items.Clear();
     }
 

@@ -71,12 +71,12 @@ internal static class AuditModel
 
     private static int RiskOrder(string label) => label switch
     {
-        "低风险" => 0, "中风险" => 1, "高风险" => 2, "禁止" => 3, _ => 4
+        "低风险" => 0, "中风险" => 1, "高风险" => 2, "极高风险" => 3, _ => 4
     };
 
     private static string RiskLabel(string risk) => risk switch
     {
-        "low" => "低风险", "medium" => "中风险", "high" => "高风险", "blocked" => "禁止", _ => risk
+        "low" => "低风险", "medium" => "中风险", "high" => "高风险", "blocked" => "极高风险", _ => risk
     };
 
     private static string DecisionLabel(string? decision) => decision switch

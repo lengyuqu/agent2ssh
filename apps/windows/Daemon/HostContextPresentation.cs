@@ -3,6 +3,8 @@ using System.Globalization;
 
 namespace Agent2SSHNative;
 
+internal enum HostContextTab { Profile, Memory }
+
 internal static class HostContextCopy
 {
     internal static string L(string chinese, string english) =>
@@ -23,6 +25,12 @@ internal static class HostContextCopy
     };
 
     internal static string ContextLabel => L("连接档案与共享记忆", "Connection profile and shared memory");
+    internal static string ProfileLabel => L("连接档案", "Profile");
+    internal static string MemoryLabel(ulong? count = null) =>
+        L("共享记忆", "Memory") + (count is ulong n ? $" · {n}" : "");
+
+    internal static string Summary(HostContextProfileSummary profile) =>
+        $"{Identity(profile.Identity)} · sudo {State(profile.Sudo)} · su {State(profile.Su)}";
 }
 
 internal sealed class HostContextProfileDraft

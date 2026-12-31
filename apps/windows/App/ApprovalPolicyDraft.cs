@@ -103,7 +103,7 @@ internal sealed class ApprovalPolicyDraft
         "low" => "低",
         "medium" => "中",
         "high" => "高",
-        "blocked" => "阻止",
+        "blocked" => "极高",
         _ => risk
     };
 

@@ -514,6 +514,7 @@ public sealed partial class ExecutionWindow : Window
         if (running == null && !ping && boundRoutes && !client.Supports("exec.tasks.bound_routes") &&
             (batch ? multiTasks : !local && tasks) && string.IsNullOrEmpty(ResultStatus.Text))
             ResultStatus.Text = "当前 daemon 不支持绑定后台任务目标，请升级 daemon；前台执行仍可用。";
+        BatchSelectionStrip.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
         RunSingleButton.Visibility = batch ? Visibility.Collapsed : Visibility.Visible;
         RunBatchButton.Visibility = batch ? Visibility.Visible : Visibility.Collapsed;
         BackgroundSingleButton.Visibility = !batch && tasks ? Visibility.Visible : Visibility.Collapsed;
@@ -539,8 +540,8 @@ public sealed partial class ExecutionWindow : Window
     private void RefreshPreview(object sender, RoutedEventArgs e) => _ = Preview();
 
     /// <summary>
-    /// The badge comes from read-only routes: `/exec/preview` for a batch, `/risk/check` for one
-    /// target. Neither executes, so previewing while typing cannot queue a command.
+    /// Preview uses the service's current approval decision. Remote container brokers
+    /// expose only a classification, so their decision remains unknown.
     /// </summary>
     private async Task Preview()
     {
@@ -565,10 +566,7 @@ public sealed partial class ExecutionWindow : Window
                 var plan = await client.Preview(scope.Preview(command, TimeoutSeconds()), CancellationToken.None);
                 if (changingDraft || !IsCurrentBatch(generation, scope)) return;
                 RiskBadge.Text = $"{ExecutionModel.RiskLabel(plan.OverallRisk)} · {scope.Targets.Length} 台";
-                var blocked = plan.Targets.Where(item => item.Blocked).Select(item => item.Host).ToArray();
-                RiskNotice.Text = blocked.Length > 0 ? $"以下目标禁止执行：{string.Join("、", blocked)}"
-                    : plan.RequiresApproval ? "整体高风险：执行会生成审批请求，需在审批侧栏批准。"
-                    : plan.Warnings.Length == 0 ? "" : string.Join("；", plan.Warnings);
+                RiskNotice.Text = ExecutionModel.BatchNotice(plan, ForceToggle.IsChecked == true);
             }
             else
             {
@@ -583,12 +581,11 @@ public sealed partial class ExecutionWindow : Window
                 if (!IsCurrentSingle(generation, local, host)) return;
                 var service = capture?.Service;
                 var check = service == null
-                    ? await client.CheckRisk(command, host == "local" ? null : host, CancellationToken.None)
+                    ? await client.CheckApproval(command, host, CancellationToken.None)
                     : await client.CheckRemoteContainerRisk(service, command, host, CancellationToken.None);
-                if (closed || changingDraft || generation != previewGeneration) return;
+                if (changingDraft || !IsCurrentSingle(generation, local, host)) return;
                 RiskBadge.Text = "预览 · " + ExecutionModel.RiskLabel(check.RiskLevel);
-                var (_, reason) = ExecutionModel.CanRun(check.RiskLevel, service == null && ForceToggle.IsChecked == true);
-                RiskNotice.Text = reason ?? "";
+                RiskNotice.Text = ExecutionModel.ApprovalNotice(check, service == null && ForceToggle.IsChecked == true);
             }
             previewShown = true;
             observedInput = ReadDraftInput();
@@ -600,7 +597,10 @@ public sealed partial class ExecutionWindow : Window
         catch (Exception ex)
         {
             if (!closed && !changingDraft && generation == previewGeneration)
+            {
+                RiskBadge.Text = "风险未知";
                 RiskNotice.Text = $"预览失败 · {SharedCoreModel.ErrorText(ex)}";
+            }
         }
         finally
         {
@@ -995,7 +995,7 @@ public sealed partial class ExecutionWindow : Window
         request = request with { RequestId = id, Source = "native", ExpectedRoute = route.Expectation };
         if (!CheckSingleRequestBody(request) || !await VerifyStdinFile(generation, false, host, probe.Token)) return;
         string detail = $"{host} · {route.Address}\n链路：{route.ChainSummary()}\n{command}\n" +
-            $"强制：{(request.Force == true ? "是" : "否")} · 超时：{request.TimeoutSecs?.ToString() ?? "默认"} 秒\n" +
+            $"{ExecutionModel.ForceSummary(request.Force == true)} · 超时：{request.TimeoutSecs?.ToString() ?? "默认"} 秒\n" +
             $"{BackgroundInputSummary(request)}\n任务由 daemon 托管；确认后只提交一次，关闭本窗口不会取消任务。";
         if (!await ConfirmBackground("后台执行", detail) || closed || running != null) return;
         if (!IsCurrentSingle(generation, false, host)) { ReportStalePreflight(); return; }
@@ -1076,7 +1076,7 @@ public sealed partial class ExecutionWindow : Window
         string routes = string.Join("\n", scope.AllRoutes.Where(route => targets.Contains(route.Host.Name, StringComparer.Ordinal))
             .Select(route => $"· {route.Host.Name} · {route.Address} · {route.ChainSummary()}"));
         string detail = $"{scope.Label} {targets.Length} 台主机：\n{routes}\n命令：\n{command}\n" +
-            $"强制：{(force ? "是" : "否")} · 超时：{timeout?.ToString() ?? "默认"} 秒\n" +
+            $"{ExecutionModel.ForceSummary(force)} · 超时：{timeout?.ToString() ?? "默认"} 秒\n" +
             "为每台主机各创建一个 daemon 托管任务；确认后只提交一次，结果在「活动 → 任务」查看。";
         confirmingBatchScope = true;
         UpdateMode();

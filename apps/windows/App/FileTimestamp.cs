@@ -21,15 +21,15 @@ public sealed partial class FileTimestamp : DependencyObject
         string full = GetFull(label) ?? "";
         AutomationProperties.SetName(label, full);
         ToolTipService.SetToolTip(label, full);
-        Paint(label);
+        Paint(label, label.ActualWidth);
     }
 
-    private static void Resized(object sender, SizeChangedEventArgs args) => Paint((TextBlock)sender);
+    private static void Resized(object sender, SizeChangedEventArgs args) => Paint((TextBlock)sender, args.NewSize.Width);
 
-    private static void Paint(TextBlock label)
+    private static void Paint(TextBlock label, double width)
     {
         string full = GetFull(label) ?? "";
-        label.Text = full.Length != 16 || label.ActualWidth >= 112 ? full :
-            label.ActualWidth < 76 ? full[5..10] : full[5..];
+        label.Text = full.Length != 16 || width >= 112 ? full :
+            width < 76 ? full[5..10] : full[5..];
     }
 }

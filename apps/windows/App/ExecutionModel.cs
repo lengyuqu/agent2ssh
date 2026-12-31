@@ -171,25 +171,43 @@ internal static class ExecutionModel
             (tag == null || (item.Tags ?? []).Contains(tag, StringComparer.Ordinal)))
         .Select(item => item.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
 
-    /// <summary>The risk badge for a preview or a check. A blocked command cannot run at all.</summary>
+    // The wire risk is a classification. Only the service knows whether a specific target is prohibited.
     internal static string RiskLabel(string? risk) => risk switch
     {
         "low" => "低风险",
         "medium" => "中风险",
-        "high" => "高风险 · 需要审批或 force",
-        "blocked" => "禁止执行",
+        "high" => "高风险",
+        "blocked" => "极高风险",
         _ => "风险未知"
     };
 
-    /// <summary>Whether the run button should be offered at all, and why not when it should not.</summary>
-    internal static (bool Allowed, string? Reason) CanRun(string? risk, bool force) => risk switch
+    internal const string ForceHelp = "force 不能替代服务端要求的人工确认，也不能解除禁止规则。";
+
+    internal static string ForceSummary(bool enabled) => enabled ? "force 已开启，服务端仍可能要求确认" : "force 已关闭";
+
+    internal static string ApprovalNotice(RiskCheck check, bool force) => check switch
     {
-        "blocked" => (false, "该命令被策略禁止，任何客户端都无法执行"),
-        "high" when !force => (true, "高风险：将生成审批请求，需在审批侧栏批准后才执行"),
-        "high" => (true, null),
-        null => (true, null),
-        _ => (true, null)
+        { RiskLevel: "blocked", RequiresApproval: false } => "当前服务禁止执行此命令，无法通过审批放行。",
+        { RiskLevel: "blocked", RequiresApproval: true } => "此命令每次执行都需要人工确认。请在审批窗口核对目标和完整命令。",
+        { RequiresApproval: true } => "按当前策略需要审批。请在主窗口核对请求。" + (force ? ForceHelp : ""),
+        { RequiresApproval: false, RiskLevel: "high" } => "当前模式下预计无需审批。提交时仍会核对策略。",
+        { RequiresApproval: null } => "仅提供风险等级。是否允许执行或需要审批，由目标服务决定。",
+        _ => ""
     };
+
+    internal static string BatchNotice(ExecPreview plan, bool force)
+    {
+        var denied = plan.Targets.Where(t => t.Blocked).Select(t => t.Host).ToArray();
+        var critical = plan.Targets.Where(t => !t.Blocked && t.RiskLevel == "blocked").Select(t => t.Host).ToArray();
+        var notices = new List<string>();
+        if (denied.Length > 0) notices.Add($"禁止执行：{string.Join("、", denied)}");
+        if (critical.Length > 0) notices.Add($"每次均需人工确认：{string.Join("、", critical)}");
+        if ((plan.RequiresApproval && critical.Length == 0 && denied.Length == 0) ||
+            plan.Targets.Any(t => !t.Blocked && t.RiskLevel == "high"))
+            notices.Add("部分目标可能需要审批，请核对各主机的请求。");
+        if (force && notices.Count > 0) notices.Add(ForceHelp);
+        return notices.Count > 0 ? string.Join("  ", notices) : string.Join("；", plan.Warnings);
+    }
 
     /// <summary>A preview request body: one host, a list, or tags — exactly one of them.</summary>
     internal static object PreviewRequest(string command, string[] hosts, string? host, string[] tags, int? timeoutSecs)
