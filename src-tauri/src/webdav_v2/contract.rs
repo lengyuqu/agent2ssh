@@ -636,15 +636,23 @@ impl LocalView {
     /// without inventing one. A locked or unreadable slot is a temporary
     /// observation, never evidence that the user cleared a credential.
     pub fn validate(&self) -> Result<(), ContractError> {
-        Dataset::validate_graph(&self.objects, &self.memory_order)?;
+        Self::validate_parts(&self.objects, &self.memory_order, &self.materials)
+    }
+
+    pub(super) fn validate_parts(
+        rows: &[Revision],
+        order: &[MemoryOrder],
+        materials: &BTreeMap<ObjectRef, LocalMaterial>,
+    ) -> Result<(), ContractError> {
+        Dataset::validate_graph(rows, order)?;
         let mut slots = 0;
         let mut handles = BTreeSet::new();
-        for row in &self.objects {
+        for row in rows {
             let Some(state) = row.material_state() else {
                 continue;
             };
             slots += 1;
-            let Some(material) = self.materials.get(&row.object) else {
+            let Some(material) = materials.get(&row.object) else {
                 return Err(ContractError::InvalidPackage);
             };
             let consistent = match material {
@@ -662,7 +670,7 @@ impl LocalView {
                 return Err(ContractError::InvalidPackage);
             }
         }
-        if self.materials.len() != slots {
+        if materials.len() != slots {
             return Err(ContractError::InvalidPackage);
         }
         Ok(())

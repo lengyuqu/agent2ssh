@@ -195,49 +195,28 @@ impl CatalogCandidate {
         {
             return Err(invalid());
         }
-        let mut owner_slots = BTreeSet::new();
         for row in &projection.objects {
-            row.validate()?;
-            let state = match &row.state {
-                RevisionState::Live {
-                    payload: ObjectPayload::ManagedKey { material_state, .. },
-                    ..
-                } if row.object.kind == ObjectKind::ManagedKey => *material_state,
-                RevisionState::Live {
-                    payload:
-                        ObjectPayload::Credential {
-                            purpose,
-                            owner,
-                            material_state,
-                        },
-                    ..
-                } if (owners.contains(owner)
-                    || owner.kind == ObjectKind::ManagedKey && projected.contains_key(owner))
-                    && !matches!(purpose, CredentialPurpose::Su { target_account } if target_account != "root") =>
-                {
-                    if !owner_slots.insert((*owner, purpose.clone())) {
-                        return Err(invalid());
-                    }
-                    *material_state
-                }
-                _ => return Err(invalid()),
-            };
-            use LocalMaterial::*;
-            let status = projection
-                .materials
-                .entry(row.object)
-                .or_insert(match state {
-                    MaterialState::LocalOnly => LocalMaterial::LocalOnly,
-                    _ => LocalMaterial::Missing,
-                });
-            if !matches!(
-                (state, status),
-                (MaterialState::Present, Available(_))
-                    | (MaterialState::Missing, Missing | Locked | Unreadable)
-                    | (MaterialState::Cleared, Cleared)
-                    | (MaterialState::LocalOnly, LocalOnly)
-            ) {
+            let RevisionState::Live { payload, .. } = &row.state else {
                 return Err(invalid());
+            };
+            if let ObjectPayload::Credential { owner, purpose, .. } = payload {
+                let linked = owners.contains(owner)
+                    || (owner.kind == ObjectKind::ManagedKey && projected.contains_key(owner));
+                if !linked
+                    || matches!(purpose, CredentialPurpose::Su { target_account } if target_account != "root")
+                {
+                    return Err(invalid());
+                }
+            }
+            let state = row.material_state().ok_or_else(invalid)?;
+            if matches!(state, MaterialState::LocalOnly | MaterialState::Missing) {
+                projection
+                    .materials
+                    .entry(row.object)
+                    .or_insert_with(|| match state {
+                        MaterialState::LocalOnly => LocalMaterial::LocalOnly,
+                        _ => LocalMaterial::Missing,
+                    });
             }
         }
 
@@ -283,13 +262,15 @@ impl CatalogCandidate {
                 row.validate()?;
             }
         }
+        staged.extend(projection.objects);
+        staged.sort_by_key(|row| row.object);
+        // Check the combined graph before mutating any part of the candidate.
+        LocalView::validate_parts(&staged, &self.view.memory_order, &projection.materials)?;
         self.next_state.effective_connections = staged
             .iter()
             .filter(|row| row.object.kind == ObjectKind::Connection)
             .cloned()
             .collect();
-        staged.extend(projection.objects);
-        staged.sort_by_key(|row| row.object);
         self.view.objects = staged;
         self.view.materials = projection.materials;
         self.preview.issues.retain(|issue| {

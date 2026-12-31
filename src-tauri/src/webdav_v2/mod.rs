@@ -1,11 +1,14 @@
 //! Transport-independent boundary for a single selected WebDAV service.
 //!
-//! G1 only defines the contract. The daemon does not register V2 routes,
-//! advertise the capability, or change either legacy sync path. Construct
+//! The G2 components are usable independently. The daemon does not register
+//! V2 routes, advertise the capability, or change either legacy path. Construct
 //! the service in the caller's authorized configuration and subject scope;
 //! neither an operation ID nor a plan ID is an authorization grant.
 
+pub mod catalog;
 pub mod contract;
+pub mod identity;
+pub mod settings;
 
 use std::future::Future;
 
