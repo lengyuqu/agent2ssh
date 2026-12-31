@@ -276,8 +276,10 @@ struct HostPrivilegeLiveTests {
         let base = try #require(model.profileDraft?.base)
         let binding = try #require(model.binding)
         model.profileDraft?.su = .available
-        _ = try await b.patch(.init(host: names[0], binding: binding, expectedRevision: base.revision,
-                                    requestId: "mac-competing-profile", patch: .init(sudo: .available, su: nil)))
+        let competing = try await b.patch(.init(host: names[0], binding: binding, expectedRevision: base.revision,
+                                               requestId: "mac-competing-profile", patch: .init(sudo: .available, su: nil)))
+        let receipt = try await a.receipt(names[0], operation: .profilePatch, requestId: "mac-competing-profile")
+        #expect(receipt.revision == competing.receipt.revision)
         await model.saveProfile()
         #expect(model.issue?.code == "revision_conflict")
         #expect(model.profileDraft?.su == .available)
@@ -300,6 +302,21 @@ struct HostPrivilegeLiveTests {
         #expect(crossRead.body == body)
         let unrelated = try await b.search(names[1], binding: other.binding, query: "", archived: false, cursor: nil)
         #expect(unrelated.entries.isEmpty)
+
+        let draftBody = body + "本地新增内容\n"
+        model.draft?.content.body = draftBody
+        _ = try await b.write(.init(action: .replace, host: names[0], binding: binding,
+            requestId: "mac-competing-memory", entry: entry,
+            content: .init(title: entry.title, body: body, category: "service-update", tags: entry.tags)))
+        await model.writeMemory(.replace)
+        #expect(model.issue?.code == "revision_conflict")
+        #expect(model.draft?.content.body == draftBody)
+        await model.loadCurrentEntry()
+        #expect(model.currentEntry?.category == "service-update")
+        model.adoptEntryRevision()
+        #expect(model.draft?.content.category == "service-update")
+        await model.writeMemory(.replace)
+        #expect(model.draft?.entry?.body == draftBody)
 
         await model.togglePin()
         #expect(model.draft?.entry?.pinned == true)
