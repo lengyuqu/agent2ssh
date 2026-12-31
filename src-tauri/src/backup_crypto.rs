@@ -19,7 +19,7 @@
 //! ## Wire format
 //!
 //! ```text
-//!   "AGENT2SSH_ENCRYPTED_BACKUP_V1" (32 bytes, ASCII, no null terminator)
+//!   "AGENT2SSH_ENCRYPTED_BACKUP_V1" (ASCII, no null terminator)
 //!   salt (16 bytes, random per backup)
 //!   nonce (12 bytes, random per backup)
 //!   ciphertext + GCM tag (variable length)
@@ -30,9 +30,10 @@
 //! pre-encryption sync state).
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{anyhow, Result};
 use argon2::{Algorithm, Argon2, Params, Version};
+use zeroize::Zeroizing;
 
 /// Magic prefix for encrypted backup files.
 pub const ENCRYPTED_MAGIC: &[u8] = b"AGENT2SSH_ENCRYPTED_BACKUP_V1";
@@ -43,6 +44,9 @@ const SALT_LEN: usize = 16;
 /// Nonce length for AES-256-GCM (12 bytes = standard).
 const NONCE_LEN: usize = 12;
 
+/// Fixed overhead beyond the selected magic and plaintext length.
+pub(crate) const ENVELOPE_OVERHEAD: usize = SALT_LEN + NONCE_LEN + 16;
+
 /// Argon2id parameters: 64 MiB memory, 3 iterations, 4 lanes.
 /// This is deliberately heavier than typical interactive auth to
 /// make brute-force of the sync password expensive.
@@ -51,7 +55,7 @@ const ARGON2_ITERATIONS: u32 = 3;
 const ARGON2_PARALLELISM: u32 = 4;
 
 /// Derive a 256-bit key from a password and salt using Argon2id.
-fn derive_key(password: &[u8], salt: &[u8]) -> Result<[u8; 32]> {
+fn derive_key(password: &[u8], salt: &[u8]) -> Result<Zeroizing<[u8; 32]>> {
     let params = Params::new(
         ARGON2_MEMORY_KIB,
         ARGON2_ITERATIONS,
@@ -61,9 +65,9 @@ fn derive_key(password: &[u8], salt: &[u8]) -> Result<[u8; 32]> {
     .map_err(|e| anyhow!("Argon2 params error: {e}"))?;
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
 
-    let mut key = [0u8; 32];
+    let mut key = Zeroizing::new([0u8; 32]);
     argon
-        .hash_password_into(password, salt, &mut key)
+        .hash_password_into(password, salt, key.as_mut())
         .map_err(|e| anyhow!("Argon2id key derivation failed: {e}"))?;
     Ok(key)
 }
@@ -72,15 +76,19 @@ fn derive_key(password: &[u8], salt: &[u8]) -> Result<[u8; 32]> {
 ///
 /// Returns a wire-format blob (see module docs).
 pub fn encrypt_backup(password: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
+    seal_with_magic(ENCRYPTED_MAGIC, password, plaintext)
+}
+
+pub(crate) fn seal_with_magic(magic: &[u8], password: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
     let mut salt = [0u8; SALT_LEN];
     let mut nonce_bytes = [0u8; NONCE_LEN];
     getrandom::fill(&mut salt).map_err(|e| anyhow!("failed to generate backup salt: {e}"))?;
     getrandom::fill(&mut nonce_bytes)
         .map_err(|e| anyhow!("failed to generate backup nonce: {e}"))?;
 
-    let key_bytes = derive_key(password, &salt)?;
-    let key = Key::<Aes256Gcm>::from(key_bytes);
-    let cipher = Aes256Gcm::new(&key);
+    let key = derive_key(password, &salt)?;
+    let cipher = Aes256Gcm::new_from_slice(key.as_ref())
+        .map_err(|_| anyhow!("invalid backup encryption key length"))?;
     let nonce = Nonce::from(nonce_bytes);
 
     // AAD binds the magic prefix to the ciphertext, so a file that
@@ -90,14 +98,13 @@ pub fn encrypt_backup(password: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
             &nonce,
             Payload {
                 msg: plaintext,
-                aad: ENCRYPTED_MAGIC,
+                aad: magic,
             },
         )
         .map_err(|e| anyhow!("AES-GCM encryption failed: {e}"))?;
 
-    let mut output =
-        Vec::with_capacity(ENCRYPTED_MAGIC.len() + SALT_LEN + NONCE_LEN + ciphertext.len());
-    output.extend_from_slice(ENCRYPTED_MAGIC);
+    let mut output = Vec::with_capacity(magic.len() + ENVELOPE_OVERHEAD + plaintext.len());
+    output.extend_from_slice(magic);
     output.extend_from_slice(&salt);
     output.extend_from_slice(&nonce_bytes);
     output.extend_from_slice(&ciphertext);
@@ -107,25 +114,33 @@ pub fn encrypt_backup(password: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
 /// Decrypt a wire-format blob using AES-256-GCM with a key derived
 /// from `password`.
 ///
-/// Returns the original plaintext. Returns an error if the data is
-/// not an encrypted backup (missing magic), the password is wrong,
-/// or the data has been tampered with (GCM tag verification fails).
+/// Returns the original V1 plaintext. The accepted magic is fixed to V1 so
+/// the legacy CLI cannot export a V2 dataset or its material table.
 pub fn decrypt_backup(password: &[u8], data: &[u8]) -> Result<Vec<u8>> {
-    if data.len() < ENCRYPTED_MAGIC.len() + SALT_LEN + NONCE_LEN {
+    let mut plaintext = open_with_magic(ENCRYPTED_MAGIC, password, data)?;
+    Ok(std::mem::take(&mut *plaintext))
+}
+
+/// Shared authenticated decryption used by the version-specific readers.
+/// Keep the expected magic explicit and never infer it from the input.
+pub(crate) fn open_with_magic(
+    magic: &[u8],
+    password: &[u8],
+    data: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
+    if data.len() < magic.len() + SALT_LEN + NONCE_LEN {
         return Err(anyhow!("data too short to be an encrypted backup"));
     }
 
-    let (magic, rest) = data.split_at(ENCRYPTED_MAGIC.len());
-    if magic != ENCRYPTED_MAGIC {
-        return Err(anyhow!("missing encrypted backup magic prefix"));
-    }
-
+    let rest = data
+        .strip_prefix(magic)
+        .ok_or_else(|| anyhow!("missing encrypted backup magic prefix"))?;
     let (salt, rest) = rest.split_at(SALT_LEN);
     let (nonce_bytes, ciphertext) = rest.split_at(NONCE_LEN);
 
-    let key_bytes = derive_key(password, salt)?;
-    let key = Key::<Aes256Gcm>::from(key_bytes);
-    let cipher = Aes256Gcm::new(&key);
+    let key = derive_key(password, salt)?;
+    let cipher = Aes256Gcm::new_from_slice(key.as_ref())
+        .map_err(|_| anyhow!("invalid backup encryption key length"))?;
     // `split_at` already guarantees the length; the conversion is still fallible
     // in the type system, and a wrong length here means a malformed file.
     let nonce = Nonce::try_from(nonce_bytes)
@@ -136,9 +151,10 @@ pub fn decrypt_backup(password: &[u8], data: &[u8]) -> Result<Vec<u8>> {
             &nonce,
             Payload {
                 msg: ciphertext,
-                aad: ENCRYPTED_MAGIC,
+                aad: magic,
             },
         )
+        .map(Zeroizing::new)
         .map_err(|e| anyhow!("decryption failed (wrong password or tampered data): {e}"))
 }
 
