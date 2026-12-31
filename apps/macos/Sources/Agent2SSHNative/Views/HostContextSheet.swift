@@ -30,7 +30,7 @@ struct HostContextSheet: View {
     }
 
     private var current: Bool {
-        workspace.hostContextScope == model.api.scope
+        !model.bindingChanged && workspace.hostContextScope == model.api.scope
             && workspace.hosts.contains { !$0.changesConnection(from: host) }
     }
 
