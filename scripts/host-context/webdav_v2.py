@@ -328,9 +328,12 @@ class Matrix(unittest.TestCase):
         self.put(b, "same-address-different-account", user="beta")
         self.apply(a, operation="join", verified=True)
         before = snapshot(b.directory, BUSINESS), self.head_counts()
-        self.assertEqual(self.plan(b, "join")["conflicts"], [])
+        plan = self.plan(b, "join")
+        candidate, = plan["conflicts"]
+        self.assertEqual(candidate["reason"], "association_required")
         self.assertEqual((snapshot(b.directory, BUSINESS), self.head_counts()), before)
-        self.apply(b, operation="join", verified=True)
+        self.apply(b, plan, decisions=[{"conflict_id": candidate["conflict_id"], "choice": {"type": "keep_both"}}],
+                   verified=True)
         self.apply(a, verified=False)
         stable = self.identity(a)
         self.put(a, "renamed", original=HOST, jump_host="jump-a")
@@ -420,6 +423,8 @@ class Matrix(unittest.TestCase):
         self.assertTrue(bool(cursor))
         self.apply(a, verified=True)
         branch = self.plan(b)
+        self.report(stage="branch preview", conflicts=[(row["object"]["kind"], row["reason"])
+                                                       for row in branch["conflicts"]])
         conflicts = [row for row in branch["conflicts"] if row["object"]["kind"] == "memory"]
         self.assertLessEqual(len(conflicts), 1)
         decisions = [{"conflict_id": row["conflict_id"], "choice": {"type": "use_remote"}} for row in conflicts]
