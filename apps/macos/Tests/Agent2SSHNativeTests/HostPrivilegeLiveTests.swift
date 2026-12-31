@@ -264,8 +264,10 @@ struct HostPrivilegeLiveTests {
         defer { first.stop() }
         let second = try await fixture.workspace()
         defer { second.stop() }
-        let a = try #require(first.hostContextAPI(for: #require(first.hostContextScope)))
-        let b = try #require(second.hostContextAPI(for: #require(second.hostContextScope)))
+        let firstScope = try #require(first.hostContextScope)
+        let secondScope = try #require(second.hostContextScope)
+        let a = try #require(first.hostContextAPI(for: firstScope))
+        let b = try #require(second.hostContextAPI(for: secondScope))
         let names = ["shared-a", "shared-b"]
         let summaries = try await a.summaries(names)
         #expect(Set(summaries.hosts.map(\.host)) == Set(names))
