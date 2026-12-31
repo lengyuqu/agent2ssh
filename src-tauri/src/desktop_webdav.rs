@@ -2045,14 +2045,44 @@ pub fn dataset_service(
         hex::encode(Sha256::digest(identity)),
     ))
 }
+pub(crate) fn ensure_cli_upload_isolated(url: &str) -> anyhow::Result<()> {
+    let Ok(saved) = DatasetConfig::load(&config_dir()?)
+        .and_then(|v| v.target("local", ServiceInstanceId::new()))
+    else {
+        return Ok(());
+    };
+    let collection = reqwest::Url::parse(&saved.url)?
+        .join(&saved.remote_path)?
+        .join("./")?;
+    let legacy = dataset_base(url)?;
+    if url_contains(&collection, &legacy)
+        || ["files/", "versions/", "sync_version.json"]
+            .iter()
+            .any(|suffix| {
+                legacy
+                    .join(suffix)
+                    .is_ok_and(|old| url_contains(&old, &collection))
+            })
+    {
+        anyhow::bail!("WebDAV CLI upload overlaps the saved dataset V2 collection");
+    }
+    Ok(())
+}
+
 /// Read only an existing V1 download through its original validation path.
-pub(crate) fn legacy_dataset_download(id:&str)->Result<(Vec<u8>,zeroize::Zeroizing<String>),crate::webdav_v2::contract::ContractError>{
+pub(crate) fn legacy_dataset_download(
+    id: &str,
+) -> Result<(Vec<u8>, zeroize::Zeroizing<String>), crate::webdav_v2::contract::ContractError> {
     use crate::webdav_v2::contract::ContractError as Error;
     validate_download_id(id).map_err(|_| Error::InvalidRequest)?;
-    let dir=downloads_dir().map_err(|_| Error::LocalRecoveryRequired)?;
-    let path=dir.join(format!("{id}.backup"));
-    let meta=fs::symlink_metadata(&path).map_err(|_|Error::OperationNotFound)?;
-    if !meta.is_file() || meta.len()>crate::desktop_sync::MAX_BACKUP_BYTES as u64{return Err(Error::InvalidPackage)}
-    let pass=zeroize::Zeroizing::new(sync_password_for("migration").map_err(|_|Error::NeedsCredentials)?);
-    Ok((fs::read(path).map_err(|_|Error::OperationNotFound)?,pass))
+    let dir = downloads_dir().map_err(|_| Error::LocalRecoveryRequired)?;
+    let path = dir.join(format!("{id}.backup"));
+    let meta = fs::symlink_metadata(&path).map_err(|_| Error::OperationNotFound)?;
+    if !meta.is_file() || meta.len() > crate::desktop_sync::MAX_BACKUP_BYTES as u64 {
+        return Err(Error::InvalidPackage);
+    }
+    let pass = zeroize::Zeroizing::new(
+        sync_password_for("migration").map_err(|_| Error::NeedsCredentials)?,
+    );
+    Ok((fs::read(path).map_err(|_| Error::OperationNotFound)?, pass))
 }

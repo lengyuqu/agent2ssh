@@ -517,6 +517,7 @@ impl SyncRemote for WebDavRemote {
         bytes: Vec<u8>,
         condition: RemoteWriteCondition,
     ) -> Result<()> {
+        crate::desktop_webdav::ensure_cli_upload_isolated(&self.config.url)?;
         let url = self.url(path);
         let mut request = with_auth(self.client.put(url.clone()).body(bytes), &self.config);
         request = match condition {
@@ -1271,7 +1272,7 @@ impl HistoricalMarker {
         let marker: WebDavSyncMarker =
             serde_json::from_slice(raw).map_err(|_| Error::InvalidPackage)?;
         match (marker.schema_version, marker.object_prefix.as_deref()) {
-            (1, None) => {}
+            (1 | 2, None) => {}
             (2, Some(prefix))
                 if uuid::Uuid::parse_str(&marker.sync_id).is_ok()
                     && prefix == format!("{REMOTE_VERSIONS_DIR}/{}-", marker.sync_id) => {}
@@ -1382,6 +1383,65 @@ impl HistoricalMarker {
     }
 }
 
+/// Import only from a selected, saved CLI target. The caller supplies no
+/// paths or credentials. Re-read the marker after all objects to reject a
+/// mixed version even on servers without a usable validator.
+pub(crate) struct HistoricalFiles {
+    pub marker: Vec<u8>,
+    pub objects: std::collections::BTreeMap<String, Vec<u8>>,
+    pub password: Option<zeroize::Zeroizing<String>>,
+}
+
+pub(crate) async fn historical_files(
+    expected: &str,
+) -> Result<HistoricalFiles, crate::webdav_v2::contract::ContractError> {
+    use crate::webdav_v2::contract::{ContractError as E, MAX_PACKAGE_BYTES};
+    let config = resolve_config(&WebDavSyncOptions::default()).map_err(|_| E::InvalidRequest)?;
+    if config.url != expected.trim_end_matches('/') {
+        return Err(E::TargetChanged);
+    }
+    let remote = WebDavRemote {
+        client: client().map_err(|_| E::Unreachable)?,
+        config,
+    };
+    async fn read(remote: &WebDavRemote, path: &str, limit: usize) -> Result<Vec<u8>, E> {
+        let mut resp = with_auth(remote.client.get(remote.url(path)), &remote.config)
+            .send()
+            .await
+            .map_err(|_| E::Unreachable)?;
+        match resp.status().as_u16() {
+            200 => {}
+            401 | 403 => return Err(E::AccessDenied),
+            404 => return Err(E::RemoteMissing),
+            _ => return Err(E::Unreachable),
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| E::Unreachable)? {
+            if chunk.len() > limit.saturating_sub(bytes.len()) {
+                return Err(E::PackageTooLarge);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
+    let marker = read(&remote, SYNC_VERSION_FILE, MAX_PACKAGE_BYTES).await?;
+    let mut objects = std::collections::BTreeMap::new();
+    let mut limit = MAX_PACKAGE_BYTES;
+    for path in crate::webdav_v2::migration::cli_object_paths(&marker)? {
+        let bytes = read(&remote, &path, limit).await?;
+        limit -= bytes.len();
+        objects.insert(path, bytes);
+    }
+    if read(&remote, SYNC_VERSION_FILE, MAX_PACKAGE_BYTES).await? != marker {
+        return Err(E::RemoteChanged);
+    }
+    Ok(HistoricalFiles {
+        marker,
+        objects,
+        password: remote.config.sync_password.map(zeroize::Zeroizing::new),
+    })
+}
+
 pub async fn webdav_push(options: WebDavSyncOptions) -> Result<WebDavSyncResult> {
     let _guard = sync_lock()?;
     let config = resolve_config(&options)?;
@@ -1389,6 +1449,7 @@ pub async fn webdav_push(options: WebDavSyncOptions) -> Result<WebDavSyncResult>
         client: client()?,
         config: config.clone(),
     };
+    crate::desktop_webdav::ensure_cli_upload_isolated(&config.url)?;
     sync_push(&remote, config.sync_password.as_deref(), options.force).await
 }
 

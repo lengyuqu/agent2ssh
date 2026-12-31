@@ -345,10 +345,22 @@ pub(crate) fn merge_direction(
         return Err(ContractError::TargetChanged);
     }
     input.local.validate()?;
-    let original_local = Snapshot::new(&input.local.objects, &input.local.memory_order)?;
+    let mut original_local = Snapshot::new(&input.local.objects, &input.local.memory_order)?;
     let remote = Snapshot::new(&input.remote.objects, &input.remote.memory_order)?;
     let bases = base_index(input.base)?;
     verify_revision_identity(&original_local, &remote, &bases, &input.base.memory_order)?;
+    // A preview and the commit-time recapture can observe the very same
+    // edit at different times. Once identity and content have been verified,
+    // retain the published timestamp without reporting a spurious receive.
+    for (object, local) in &mut original_local.objects {
+        if let Some(peer) = remote
+            .objects
+            .get(object)
+            .filter(|r| r.revision == local.revision)
+        {
+            local.updated_at = peer.updated_at;
+        }
+    }
 
     let mut decisions = Decisions::new(dataset, input.decisions)?;
     let mut issues = Vec::new();

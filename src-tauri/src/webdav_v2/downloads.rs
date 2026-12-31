@@ -27,6 +27,7 @@ pub struct DownloadRequest {
     pub expected_target: ExpectedTarget,
     pub backup_id: Option<BackupId>,
     pub legacy_download_id: Option<String>,
+    pub legacy_cli_url: Option<String>,
     #[serde(default)]
     pub accounts: BTreeMap<String, String>,
     #[serde(default)]
@@ -35,6 +36,8 @@ pub struct DownloadRequest {
 #[derive(Serialize)]
 pub struct DownloadResult {
     pub download_id: DownloadId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<crate::desktop_sync::BackupComparison>,
     pub dataset_id: DatasetId,
     pub objects: usize,
     pub needs_credentials: usize,
@@ -94,8 +97,13 @@ pub async fn download(
     let kind = PackageKind::Backup {
         backup_id: BackupId::try_from(id.as_uuid())?,
     };
-    let mut payload = match (request.backup_id, request.legacy_download_id) {
-        (Some(backup), None) if !request.use_paired_source && request.accounts.is_empty() => {
+    let mut comparison = None;
+    let mut payload = match (
+        request.backup_id,
+        request.legacy_download_id,
+        request.legacy_cli_url,
+    ) {
+        (Some(backup), None, None) if !request.use_paired_source && request.accounts.is_empty() => {
             let remote = Remote::bind(
                 &target,
                 &target,
@@ -113,9 +121,39 @@ pub async fn download(
                 binding.dataset_id,
             )?
         }
-        (None, Some(previous)) => {
-            let (package, old_password) = desktop_webdav::legacy_dataset_download(&previous)?;
-            let dataset = binding.dataset_id.unwrap_or_default();
+        (None, desktop, cli) if desktop.is_some() != cli.is_some() => {
+            let remote = Remote::bind(
+                &target,
+                &target,
+                binding.config_space_id,
+                secrets.http_password.as_deref().map(String::as_str),
+                Duration::from_secs(60),
+            )?;
+            let dataset = remote
+                .read_head(binding.dataset_id, &envelope::verifier(pass))
+                .await?
+                .map(|v| v.identity.dataset_id)
+                .unwrap_or_default();
+            let desktop_files;
+            let cli_files;
+            let input = if let Some(previous) = desktop {
+                desktop_files = desktop_webdav::legacy_dataset_download(&previous)?;
+                LegacyInput::Desktop {
+                    package: &desktop_files.0,
+                    password: &desktop_files.1,
+                }
+            } else {
+                cli_files = crate::webdav_sync::historical_files(
+                    cli.as_deref().ok_or(Error::InvalidRequest)?,
+                )
+                .await?;
+                LegacyInput::Cli {
+                    marker: &cli_files.marker,
+                    objects: &cli_files.objects,
+                    password: cli_files.password.as_deref().map(String::as_str),
+                }
+            };
+            let before = crate::desktop_sync::Snapshot::capture().ok();
             transaction::with_local_snapshot(|dir| {
                 let hosts = super::local::raw_hosts(dir)?;
                 let bytes = if request.use_paired_source {
@@ -136,21 +174,19 @@ pub async fn download(
                 } else {
                     None
                 };
-                let options = LegacyOptions {
-                    config_space_id: binding.config_space_id,
-                    dataset_id: dataset,
-                    scope: &Scope::default(),
-                    preference_support: PreferenceSupport::CloseWindowAction,
-                    source,
-                    accounts: &request.accounts,
-                };
-                let candidate = migration::prepare(
-                    LegacyInput::Desktop {
-                        package: &package,
-                        password: &old_password,
-                    },
-                    options,
-                )?;
+                let scope = Scope::default();
+                let mut options = LegacyOptions::archive_only(
+                    binding.config_space_id,
+                    dataset,
+                    &scope,
+                    &request.accounts,
+                    PreferenceSupport::CloseWindowAction,
+                );
+                options.source = source;
+                let candidate = migration::prepare(input, options)?;
+                comparison = before
+                    .as_ref()
+                    .and_then(|snapshot| candidate.compare_with(snapshot).ok());
                 if !candidate.needs_accounts.is_empty() {
                     return Err(Error::InvalidRequest);
                 }
@@ -170,6 +206,7 @@ pub async fn download(
     store::write_private_bytes(&file, &data).map_err(|_| Error::LocalRecoveryRequired)?;
     Ok(DownloadResult {
         download_id: id,
+        comparison,
         dataset_id: payload.dataset.dataset_id,
         objects: payload.dataset.objects.len(),
         needs_credentials: payload

@@ -10,7 +10,7 @@ pub mod contract;
 pub(crate) mod coordinator;
 pub mod downloads;
 pub(crate) mod local;
-mod migration;
+pub(crate) mod migration;
 pub(crate) mod operations;
 mod projection;
 mod restore;
