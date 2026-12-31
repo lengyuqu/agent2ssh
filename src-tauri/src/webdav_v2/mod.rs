@@ -21,8 +21,15 @@ pub(crate) mod credentials;
 )]
 pub(crate) mod envelope;
 pub mod identity;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "WDV-12/13 will consume the staged key pairs")
+)]
+pub(crate) mod managed_keys;
 pub mod merge;
+pub mod remote;
 pub mod settings;
+mod transport;
 
 #[cfg(test)]
 mod interop;

@@ -129,6 +129,26 @@ pub(crate) fn decrypt_payload(
     Ok(payload)
 }
 
+/// Bind the transport's read-back check to the authenticated envelope.
+/// Network code receives only identifiers, never the material table.
+pub(super) fn verifier(
+    password: &[u8],
+) -> impl Fn(
+    &[u8],
+    PackageKind,
+    Option<DatasetId>,
+) -> Result<super::remote::PackageIdentity, ContractError>
+       + '_ {
+    move |bytes, kind, expected| {
+        let opened = decrypt_payload(password, bytes, kind, expected)?;
+        Ok(super::remote::PackageIdentity {
+            dataset_id: opened.dataset.dataset_id,
+            commit_id: opened.dataset.commit.commit_id,
+            operation_id: opened.dataset.commit.operation_id,
+        })
+    }
+}
+
 // A newer schema may introduce fields the frozen V2 type cannot decode.
 // Only inspect its schema after successful authentication.
 fn classify_json_error(json: &[u8]) -> ContractError {

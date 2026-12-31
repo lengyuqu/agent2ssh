@@ -809,10 +809,9 @@ fn same_identity(
     Ok(merge_identity(left, object)? == merge_identity(right, object)?)
 }
 
-fn merge_identity(
-    objects: &Revisions,
-    object: ObjectRef,
-) -> Result<Vec<(ObjectKind, Vec<Option<Value>>)>, ContractError> {
+type RouteIdentity = Vec<(ObjectKind, Vec<Option<Value>>)>;
+
+fn merge_identity(objects: &Revisions, object: ObjectRef) -> Result<RouteIdentity, ContractError> {
     let mut identity = Vec::new();
     let mut next = Some(object);
     let mut seen = BTreeSet::new();
@@ -916,6 +915,30 @@ impl ObjectMerge {
             field_base: None,
             material: None,
             pending_material: false,
+        }
+    }
+}
+
+/// A deferred field keeps both original values and its previous baseline.
+/// An explicit choice must produce a revision with both parents.
+enum SlotOutcome {
+    Converged,
+    Chosen,
+    Deferred,
+}
+
+struct SlotMerge<'a, T> {
+    left: Option<&'a T>,
+    right: Option<&'a T>,
+    outcome: SlotOutcome,
+}
+
+impl<'a, T> SlotMerge<'a, T> {
+    fn shared(value: Option<&'a T>, outcome: SlotOutcome) -> Self {
+        Self {
+            left: value,
+            right: value,
+            outcome,
         }
     }
 }
@@ -1281,14 +1304,18 @@ impl ObjectContext<'_, '_> {
                 .get(field)
                 .map(Option::as_ref)
                 .or_else(|| common.as_ref().map(|(fields, _)| fields.get(field)));
-            let (left, right, accepted, chosen) = self.merge_slot(
+            let SlotMerge {
+                left,
+                right,
+                outcome,
+            } = self.merge_slot(
                 format!("field:{field}"),
                 left_fields.get(field),
                 right_fields.get(field),
                 base,
             )?;
-            resolved |= chosen;
-            if accepted {
+            resolved |= matches!(outcome, SlotOutcome::Chosen);
+            if !matches!(outcome, SlotOutcome::Deferred) {
                 next.fields.insert(field.clone(), left.cloned());
             }
             for (map, value) in field_maps.iter_mut().zip([left, right]) {
@@ -1311,14 +1338,18 @@ impl ObjectContext<'_, '_> {
                 .get(&relation)
                 .map(Option::as_ref)
                 .or_else(|| common.as_ref().map(|(_, links)| links.get(&relation)));
-            let (left, right, accepted, chosen) = self.merge_slot(
+            let SlotMerge {
+                left,
+                right,
+                outcome,
+            } = self.merge_slot(
                 format!("link:{relation:?}"),
                 left_links.get(&relation),
                 right_links.get(&relation),
                 base,
             )?;
-            resolved |= chosen;
-            if accepted {
+            resolved |= matches!(outcome, SlotOutcome::Chosen);
+            if !matches!(outcome, SlotOutcome::Deferred) {
                 next.links.insert(relation, left.copied());
             }
             for (links, target) in link_lists.iter_mut().zip([left, right]) {
@@ -1376,20 +1407,24 @@ impl ObjectContext<'_, '_> {
         left: Option<&'b T>,
         right: Option<&'b T>,
         base: Option<Option<&'b T>>,
-    ) -> Result<(Option<&'b T>, Option<&'b T>, bool, bool), ContractError> {
+    ) -> Result<SlotMerge<'b, T>, ContractError> {
         if left == right || base == Some(right) {
-            return Ok((left, left, true, false));
+            return Ok(SlotMerge::shared(left, SlotOutcome::Converged));
         }
         if base == Some(left) {
-            return Ok((right, right, true, false));
+            return Ok(SlotMerge::shared(right, SlotOutcome::Converged));
         }
         let issue = Issue::new(self.object, ConflictReason::ConcurrentEdit, part).sides();
         match self.decisions.read(&issue)? {
-            DecisionChoice::KeepLocal {} => Ok((left, left, true, true)),
-            DecisionChoice::UseRemote {} => Ok((right, right, true, true)),
+            DecisionChoice::KeepLocal {} => Ok(SlotMerge::shared(left, SlotOutcome::Chosen)),
+            DecisionChoice::UseRemote {} => Ok(SlotMerge::shared(right, SlotOutcome::Chosen)),
             _ => {
                 self.issues.push(issue);
-                Ok((left, right, false, false))
+                Ok(SlotMerge {
+                    left,
+                    right,
+                    outcome: SlotOutcome::Deferred,
+                })
             }
         }
     }

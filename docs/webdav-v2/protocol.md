@@ -104,13 +104,25 @@ The four [JSON vectors](../../src-tauri/tests/fixtures/webdav_v2/contract/) cont
 | `partial-conflict.json` | Preserve a deferred credential conflict while receiving the independent connection's memory. Report partial completion and the remaining conflict. |
 | `unknown-outcome.json` | Keep the verified commit distinct from an unconfirmed candidate. The client queries the same operation, and local application remains pending. |
 
-These vectors validate protocol structure and the reported outcomes. Encrypting, publishing, applying, recovering and convergence across devices are later gates.
+The [merge interoperability test](../../src-tauri/tests/webdav_v2_interop.rs) checks these vectors against the planner. A new planning pass assigns its own conflict IDs. A credential conflict names its owner as a dependency, while independent edits to the owner remain eligible to merge. Appending a memory and adding it to the order count as one change. Reordering existing entries without editing them counts as a separate change.
+
+## Core handoff
+
+The components below operate on one authorized target. Their caller still owns authorization, durable plans, operation logs, local publication and recovery. There is no V2 desktop or daemon entry point yet.
+
+1. Use [catalog capture](../../src-tauri/src/webdav_v2/catalog.rs) with the selected configuration space, dataset and last published mapping. Keep the candidate in memory. Use [association evidence](../../src-tauri/src/webdav_v2/identity.rs) to distinguish confirmed identities, unconfirmed candidates and forbidden bindings. A missing row is not a deletion.
+2. Under the local storage boundaries, collect [managed key](../../src-tauri/src/webdav_v2/managed_keys.rs) borrowers and [credential](../../src-tauri/src/webdav_v2/credentials.rs) slots from the same hosts preimage. Verify protected keys before accepting the projection. Revalidate the completed local view. Handle changes alone never establish a new business revision.
+3. Use the [envelope verifier](../../src-tauri/src/webdav_v2/envelope.rs) for authenticated [remote](../../src-tauri/src/webdav_v2/remote.rs) reads. Pass only revision-bound comparison results to the [planner](../../src-tauri/src/webdav_v2/merge.rs). Use the returned source map to select material for each accepted object. Keep remote values for deferred groups, and keep their original common base.
+4. When publication is needed, protect the completed candidate once. Persist the prepared record before sending. A lost acknowledgement requires a query against that exact record. An unproven successor leaves the operation unresolved. A server without reliable conditional writes cannot publish a shared head. Independent backup names are fresh and opaque; no atomic replacement guarantee is available there.
+5. Validate target paths, generations and credential references before committing any local changes. The next baseline, object mappings, memory history and cursor invalidations are tentative until the corresponding transaction succeeds. A successful read-back by itself does not complete local application.
+
+The [cross-module test](../../src-tauri/src/webdav_v2/interop.rs) uses two separate synthetic vaults, a password-protected key and an actual HTTP loopback WebDAV fixture. It verifies the uploaded ciphertext, operation lookup, download, merge and target-side staging. It also checks that staging leaves the target business files untouched.
 
 The [service interface](../../src-tauri/src/webdav_v2/mod.rs) provides an unsupported test double. It never registers a daemon route. Run these checks from the repository root. The last command uses Python 3.11+ and a directory containing the candidate daemon.
 
 ```sh
 cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --lib webdav_v2
-cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --test webdav_v2_objects --test webdav_v2_storage_probe
+cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --test 'webdav_v2_*'
 cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --bin agent2ssh-daemon
 python3 -B scripts/host-context/webdav_v2_baseline.py --helpers src-tauri/target/debug
 ```
