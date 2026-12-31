@@ -125,7 +125,7 @@ agent2ssh webdav v2 plan --action join --json > plan.json
 jq '{expected_target, dataset_id, scope, expires_at, changes, conflicts}' plan.json
 ```
 
-已有数据集 ID 时，可在 `plan --action join` 加 `--dataset-id "$dataset_id"`。CLI 默认访问本机，若已登记 `peer`，可用 `agent2ssh --daemon peer webdav v2 config --json` 核对目标，再给同一组 `plan`、`apply`、`download`、`restore`、`operation` 等命令加相同的 `--daemon peer`。使用具备完整管理权限的 HTTPS 或回环地址。所选服务不可用、权限不足或缺少 V2 能力时，先恢复该服务或显式另选服务。V2 不会自动选择其他目标。没有可靠条件写的 WebDAV 可以读取和验证目标，但共享头写入将报告 `conditional_write_unsupported`。
+已有数据集 ID 时，可在 `plan --action join` 加 `--dataset-id "$dataset_id"`。CLI 默认访问本机，若已登记 `peer`，可用 `agent2ssh --daemon peer webdav v2 config --json` 核对目标，再给同一组 `plan`、`apply`、`download`、`restore`、`operation` 等命令加相同的 `--daemon peer`。使用具备完整管理权限的 HTTPS 或回环地址。所选服务不可用、权限不足或缺少 V2 能力时，先恢复该服务或显式另选服务。V2 不会自动选择其他目标。没有可靠条件写的 WebDAV 可以读取和验证目标，但共享头写入将报告 `conditional_write_unsupported`。 如果同一秒内等长内容变化后服务仍返回原 ETag，探针也会拒绝发布。应先在测试目录验证服务对等长修改能否生成新 ETag，并拒绝已过期的 If-Match。
 
 确认预览后运行下列命令。之后的正常同步可用 `plan --action sync` 生成新计划，按相同步骤应用。已有预览在过期、服务重启、目标改变或本地和远端数据变化后须重新核对。`--scope` 使用本次预览的完整范围。客户端退出 0 表示返回了可解析的报告，自动化应检查收据的 `status`、`sync_effect`、`remaining`、`remote` 和 `local`，用 `status` 子命令查看当前同步状态。
 
@@ -154,7 +154,7 @@ jq -e --arg id "$conflict_id" '
 
 ### 迁移 V1、创建和恢复历史备份
 
-桌面 V1 先在同一服务的旧备份页点下载并校验，取得原下载 ID。仅在原配对 `hosts.json` 和含凭据的 `secrets.enc` 可用、凭据库已解锁时，给 `legacy-desktop` 加 `--use-paired-source`。如需明确关联，`--accounts-file` 接收旧账户到本地账户的 JSON 映射，仅含账户标识。仅有旧档时，默认导入非秘密部分，缺项计入 `needs_credentials`。V1 CLI 分文件迁移由 daemon 按已配置的 `webdav.toml` 或 daemon 的环境读取，传入的 URL 必须与其原目标相符，且分文件必须是校验通过的同一版本。原来仅写在 `webdav push` 命令行的选项需要先在服务所在设备配置。
+桌面 V1 先在同一服务的旧备份页点下载并校验，取得原下载 ID。仅在原配对 `hosts.json` 和含凭据的 `secrets.enc` 可用、凭据库已解锁时，给 `legacy-desktop` 加 `--use-paired-source`。旧档中未指定 SSH 用户名的连接可同时使用 `--accounts-file` 补全账号。文件按连接别名映射到该连接的登录用户名，例如 `{"demo-host":"operator"}`。已有明确用户名的连接不要列入，文件中不填密码。仅有旧档时，默认导入非秘密部分，缺项计入 `needs_credentials`。V1 CLI 分文件迁移由 daemon 按已配置的 `webdav.toml` 或 daemon 的环境读取，传入的 URL 必须与其原目标相符，且分文件必须是校验通过的同一版本。原来仅写在 `webdav push` 命令行的选项需要先在服务所在设备配置。
 
 ```bash
 read -r -p 'V1 桌面已校验下载 ID: ' legacy_download_id
