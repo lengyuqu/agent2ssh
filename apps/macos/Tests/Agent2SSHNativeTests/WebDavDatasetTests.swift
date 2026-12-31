@@ -1,0 +1,218 @@
+import Foundation
+import Testing
+@testable import Agent2SSHNative
+
+@MainActor
+private final class DatasetFixture: WebDavDatasetService {
+    let instance = UUID()
+    let datasetID = UUID()
+    let conflictID = UUID()
+    let choice = WebDavDatasetChoice(type: .useRemote, target: nil)
+    var path = "dataset-v2/test/head.a2ssh-v2"
+    var work = true
+    var showConflict = false
+    var applyStatus: WebDavDatasetReceipt.Status = .completed
+    var dropApply = false
+    var requested: [WebDavDatasetPlanRequest] = []
+    var sent: [WebDavDatasetApply] = []
+    var undos: [WebDavDatasetUndoRequest] = []
+    var failPlan: DaemonError?
+    var failUndo = false
+
+    var target: WebDavDatasetTarget {
+        .init(serviceId: "local", serviceInstanceId: instance, url: "https://dav.example/test",
+              username: "testing", remotePath: path, enabled: true)
+    }
+
+    private var none: WebDavDatasetPending { .init(conflicts: 0, needsCredentials: 0, needsConfirmation: 0) }
+
+    func datasetConfig() async throws -> WebDavDatasetConfig {
+        .init(expectedTarget: target, passwordConfigured: true, syncPasswordConfigured: true)
+    }
+
+    func datasetUpdate(_ request: WebDavDatasetUpdate) async throws -> WebDavDatasetConfig {
+        path = request.remotePath
+        return try await datasetConfig()
+    }
+
+    func datasetStatus() async throws -> WebDavDatasetStatus {
+        .init(state: "in_sync", expectedTarget: target, datasetId: datasetID, verifiedCommitId: nil,
+              syncEffect: .unchanged, remaining: none, error: nil)
+    }
+
+    func datasetPlan(_ request: WebDavDatasetPlanRequest) async throws -> WebDavDatasetPlan {
+        if let failPlan { throw failPlan }
+        requested.append(request)
+        let conflicts: [WebDavDatasetConflict] = showConflict ? [
+            .init(conflictId: conflictID, object: .init(kind: .credential, id: UUID()), label: "synthetic",
+                  reason: "credential_changed", decisions: [choice], dependencies: [])
+        ] : []
+        return .init(planId: UUID(), operation: request.operation, expectedTarget: target, datasetId: datasetID,
+                     scope: request.scope, createdAt: "", expiresAt: "",
+                     changes: .init(received: work ? 1 : 0, published: 0, merged: 0, unchanged: 1,
+                                    conflicts: conflicts.count, needsCredentials: 1, needsConfirmation: 0, deletions: 0),
+                     conflicts: conflicts)
+    }
+
+    func datasetApply(_ request: WebDavDatasetApply) async throws -> WebDavDatasetReceipt {
+        sent.append(request)
+        if dropApply { throw DaemonError(message: "synthetic network drop", kind: .resultUnknown) }
+        return reply(request)
+    }
+
+    private func reply(_ request: WebDavDatasetApply) -> WebDavDatasetReceipt {
+        .init(operationId: request.operationId, planId: request.planId, status: applyStatus,
+              syncEffect: .received, remote: .init(status: "not_required", commitId: nil, backupId: nil),
+              local: "applied", remaining: none, error: nil)
+    }
+
+    func datasetOperation(_ id: UUID) async throws -> WebDavDatasetReceipt {
+        guard let request = sent.first(where: { $0.operationId == id }) else {
+            throw DaemonError(message: "operation not found", status: 404, kind: .response, code: "operation_not_found")
+        }
+        return reply(request)
+    }
+
+    func datasetBackups() async throws -> WebDavDatasetBackupList { .init(backups: []) }
+
+    func datasetDownload(_ request: WebDavDatasetDownloadRequest) async throws -> WebDavDatasetDownload {
+        .init(downloadId: UUID(), datasetId: datasetID, objects: 2, needsCredentials: 1)
+    }
+
+    func datasetUndo(_ request: WebDavDatasetUndoRequest) async throws -> WebDavDatasetUndo {
+        undos.append(request)
+        if failUndo { throw DaemonError(message: "synthetic network drop", kind: .resultUnknown) }
+        return .init(operationId: request.operationId, undone: true)
+    }
+}
+
+@MainActor
+struct WebDavDatasetTests {
+    private func isolated(_ run: (UserDefaults) async throws -> Void) async throws {
+        let name = "wdv16.tests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        try await run(defaults)
+    }
+
+    private func bind(_ fixture: DatasetFixture, _ store: WebDavDatasetStore, identity: String = "test-profile") async {
+        store.bind(fixture, revision: UUID(), identity: identity, isLocal: true, available: { true })
+        await store.loadIfNeeded()
+    }
+
+    @Test func initialJoinUsesReviewedScopeAndDoesNotApplyCancelledPreview() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            #expect(store.primaryAction == .join)
+            #expect(store.includeCredentials)
+            #expect(!store.autoEnabled)
+            service.showConflict = true
+            await store.prepare(.join)
+            let first = try #require(store.preview?.plan)
+            #expect(first.scope.contains(.credential))
+            let conflict = try #require(first.conflicts.first)
+            store.choose(service.choice, for: conflict, planId: first.id)
+            store.cancelConfirmations()
+            await store.applyPreview(first.id)
+            #expect(service.sent.isEmpty)
+            await store.prepare(.join)
+            let second = try #require(store.preview?.plan)
+            #expect(store.preview?.choices.isEmpty == true)
+            let currentConflict = try #require(second.conflicts.first)
+            store.choose(service.choice, for: currentConflict, planId: second.id)
+            service.applyStatus = .partial
+            await store.applyPreview(second.id)
+            #expect(service.sent.first?.decisions.first?.choice == service.choice)
+            #expect(store.receipt?.status == .partial)
+            #expect(store.primaryAction == .sync)
+            #expect(!store.autoEnabled)
+        }
+    }
+
+    @Test func automaticSkipsEmptyPlanAndDoesNotPassConflictDecisions() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            await store.prepare(.join)
+            await store.applyPreview(try #require(store.preview?.id))
+            await store.setAutomatic(true)
+            #expect(store.autoEnabled)
+            service.work = false
+            await store.runAutomatic()
+            #expect(service.sent.count == 1)
+            #expect(service.requested.last?.operation == .sync)
+            service.work = true
+            service.showConflict = true
+            await store.runAutomatic()
+            #expect(service.sent.count == 2)
+            #expect(service.sent.last?.decisions.isEmpty == true)
+            store.edit(\.remotePath, "unsaved")
+            await store.runAutomatic()
+            #expect(service.sent.count == 2)
+            await store.reload()
+            #expect(store.draft.remotePath == "unsaved")
+            store.discardDraft()
+            service.path = "dataset-v2/elsewhere/head.a2ssh-v2"
+            await store.runAutomatic()
+            #expect(service.sent.count == 2)
+            #expect(store.needsTargetReview)
+            #expect(!store.autoEnabled)
+            #expect(store.primaryAction == .join)
+        }
+    }
+
+    @Test func lostApplyReplySurvivesRebindAndOnlyLooksUpTheOriginalOperation() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            service.dropApply = true
+            await store.prepare(.join)
+            await store.applyPreview(try #require(store.preview?.id))
+            let id = try #require(store.pending?.id)
+            let other = WebDavDatasetStore(defaults: defaults)
+            await bind(service, other, identity: "other-profile")
+            #expect(other.pending == nil)
+            let restarted = WebDavDatasetStore(defaults: defaults)
+            var refreshes = 0
+            restarted.onLocalChange = { refreshes += 1 }
+            await bind(service, restarted)
+            #expect(restarted.receipt?.operationId == id)
+            #expect(restarted.pending == nil)
+            #expect(service.sent.count == 1)
+            #expect(restarted.joined)
+            #expect(refreshes == 1)
+        }
+    }
+
+    @Test func lockDoesNotSubmitAndUndoReusesItsOperationID() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            service.failPlan = DaemonError(message: "locked", status: 423, kind: .response, code: "locked")
+            await store.prepare(.join)
+            #expect(store.error != nil)
+            #expect(store.preview == nil)
+            #expect(service.sent.isEmpty)
+            service.failPlan = nil
+            await store.getBackup(id: UUID())
+            #expect(store.download?.needsCredentials == 1)
+            await store.prepare(.restoreMerge)
+            #expect(service.requested.last?.downloadId == store.download?.downloadId)
+            await store.applyPreview(try #require(store.preview?.id))
+            store.prepareUndo()
+            service.failUndo = true
+            await store.confirmUndo(try #require(store.undoConfirmation))
+            let id = try #require(store.pending?.id)
+            service.failUndo = false
+            await store.retryUndo()
+            #expect(store.pending == nil)
+            #expect(service.undos.map(\.operationId) == [id, id])
+            #expect(id == service.sent.last?.operationId)
+        }
+    }
+}

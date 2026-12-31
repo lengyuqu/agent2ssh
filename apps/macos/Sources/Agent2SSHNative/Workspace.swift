@@ -466,6 +466,7 @@ final class Workspace {
     }
 
     var hostContextRefresh = UUID()
+    var hostContextSyncRefresh = UUID()
     func hostContextDidChange() {
         hostContextRefresh = UUID()
         if let revision { noteLocalWebDavChange(revision: revision) }
@@ -697,6 +698,7 @@ final class Workspace {
         recordingPlayer.attach(self)
         configSync.onConfigChanged = { [weak self] in self?.configDidChange() }
         webdav.onConfigChanged = { [weak self] in self?.configDidChange() }
+        webdav.dataset.onLocalChange = { [weak self] in self?.webDavDatasetDidChange() }
         tunnels.onConfigurationChanged = { [weak self] revision in
             self?.noteLocalWebDavChange(revision: revision)
         }
@@ -824,6 +826,7 @@ final class Workspace {
         workspace.remoteEditors.inheritRecovery(remoteEditors.recovery)
         workspace.remoteServiceName = alias
         workspace.parentWorkflow = remoteWorkflow
+        workspace.webDavDatasetIdentity = "remote\u{0}" + recoverySource
         workspace.status = L("远程服务 · \(alias)")
         workspace.remoteAllowsTerminal = binding.terminal
         workspace.remoteSessionUsageProxy = hostCapabilities.contains("remote.workflow.session_usage")
@@ -875,7 +878,8 @@ final class Workspace {
         configureRemoteServiceManagement(binding.serviceManagement == true,
                                          trusted: binding.trustedServiceManagement == true, health: binding.health)
         configureRemoteServiceSettings(binding.serviceSettings == true,
-                                       trusted: binding.trustedServiceManagement == true, health: binding.health)
+                                       trusted: binding.trustedServiceManagement == true, health: binding.health,
+                                       webDavDataset: binding.webdavDatasetV2 == true)
     }
 
     private var remoteExchangeTreeAllowed = false
@@ -947,7 +951,10 @@ final class Workspace {
         remoteServiceName != nil && available && remoteServiceSettingsAllowed
     }
 
-    private func configureRemoteServiceSettings(_ allowed: Bool, trusted: Bool, health: Health) {
+    private var webDavDatasetIdentity: String?
+
+    private func configureRemoteServiceSettings(_ allowed: Bool, trusted: Bool, health: Health,
+                                                webDavDataset: Bool) {
         let warmHighlights = !remoteServiceSettingsTrusted
         remoteServiceSettingsAllowed = allowed && health.supports("remote.workflow.service_settings")
         remoteServiceSettingsTrusted = remoteServiceSettingsAllowed && trusted
@@ -962,6 +969,14 @@ final class Workspace {
         configSync.bind(self, revision: settingsRevision, capabilities: capabilities.intersection(allowedConfig))
         configureRemoteCredentials(health: health)
         webdav.bind(self, revision: trustedRevision, capabilities: capabilities, requiresExpectedTarget: true)
+        let datasetRevision = webDavDataset && health.supports(DaemonWebDavDatasetAPI.capability) ? trustedRevision : nil
+        let datasetService = datasetRevision.flatMap { revision in
+            daemon.map { DaemonWebDavDatasetAPI(daemon: $0, revision: revision) }
+        }
+        webdav.bindDataset(datasetService, revision: datasetRevision, identity: webDavDatasetIdentity,
+                            isLocal: false) { [weak self] in
+            self?.isPresentedService == true && self?.remoteServiceSettingsTrusted == true
+        }
         recordings.bind(self, revision: trustedRevision)
         rules.bind(self, revision: settingsRevision, capabilities: capabilities)
         if remoteServiceSettingsTrusted && warmHighlights {
@@ -1116,7 +1131,8 @@ final class Workspace {
         configureRemoteServiceManagement(inventory.serviceManagement == true,
                                          trusted: inventory.trustedServiceManagement == true, health: current)
         configureRemoteServiceSettings(inventory.serviceSettings == true,
-                                       trusted: inventory.trustedServiceManagement == true, health: current)
+                                       trusted: inventory.trustedServiceManagement == true, health: current,
+                                       webDavDataset: inventory.webdavDatasetV2 == true)
         syncedAt = .now
         lastOnlineAt = .now
     }
@@ -1784,12 +1800,20 @@ final class Workspace {
                 guard let self else { return false }
                 return self.instanceToken == instance && self.isCurrentLocalWebDavBinding(revision: revision)
             }
+            let datasetService = health.supports(DaemonWebDavDatasetAPI.capability)
+                ? daemon.map { DaemonWebDavDatasetAPI(daemon: $0, revision: revision) } : nil
+            webdav.bindDataset(datasetService, revision: revision,
+                                identity: "local\u{0}" + health.configDir, isLocal: true) { [weak self] in
+                guard let self else { return false }
+                return self.instanceToken == instance && self.isCurrentLocalWebDavBinding(revision: revision)
+            }
             recordings.bind(self, revision: revision)
             containers.bind(self, revision: revision, capabilities: hostCapabilities)
             rules.bind(self, revision: revision, capabilities: hostCapabilities)
         } else {
             configSync.bind(nil, revision: nil, capabilities: [])
             webdav.bind(nil, revision: nil, capabilities: [])
+            webdav.bindDataset(nil, revision: nil, identity: nil, isLocal: false)
             recordings.bind(nil, revision: nil)
             containers.bind(nil, revision: nil, capabilities: [])
             rules.bind(nil, revision: nil, capabilities: [])
@@ -4970,6 +4994,18 @@ extension Workspace: WebDavService {
             throw DaemonError(message: L("本地服务不可用：\(status)"), kind: .diagnostic)
         }
         return (daemon, revision)
+    }
+
+    private func webDavDatasetDidChange() {
+        hostContextRefresh = UUID()
+        hostContextSyncRefresh = UUID()
+        if remoteServiceName == nil {
+            configDidChange()
+        } else {
+            refresh([.hosts, .groups, .proxies, .connections])
+            credentials.refresh()
+            if remoteOperationsSupported { snippets.reload() }
+        }
     }
 
     func config() async throws -> DesktopWebDavConfigView {

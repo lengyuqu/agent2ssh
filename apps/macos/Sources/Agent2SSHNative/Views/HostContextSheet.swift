@@ -83,6 +83,9 @@ struct HostContextSheet: View {
         .task { if current { await model.load(tab) } }
         .onChange(of: tab) { _, tab in run { await model.load(tab) } }
         .onChange(of: model.changeCount) { _, _ in workspace.hostContextDidChange() }
+        .onChange(of: workspace.hostContextSyncRefresh) { _, _ in
+            if current { run { await model.refreshAfterSync(tab) } }
+        }
         .confirmationDialog(L("关闭档案和共享记忆？"), isPresented: $confirmClose, titleVisibility: .visible) {
             Button(L("关闭并丢弃草稿"), role: .destructive) { dismiss() }
         } message: {

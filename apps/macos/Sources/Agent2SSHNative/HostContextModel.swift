@@ -64,6 +64,7 @@ final class HostContextModel {
     private(set) var bindingChanged = false
     private(set) var routeReview: HostContextRouteReview?
     private(set) var changeCount = 0
+    @ObservationIgnored private var syncRefreshTab: HostContextTab?
 
     var profileDraft: HostContextProfileDraft?
     private(set) var currentProfile: HostContextProfile?
@@ -109,19 +110,43 @@ final class HostContextModel {
         guard pending == nil else { return }
         await perform {
             try await reloadInfo()
-            if tab == .memory {
-                try await searchPage(cursor: nil)
-                if let binding, let entry = draft?.entry {
-                    let latest = try await latestEntry(entry.entryId, binding: binding)
-                    if latest.revision == entry.revision {
-                        currentEntry = nil
-                    } else if draft?.dirty == true {
-                        currentEntry = latest
-                    } else {
-                        setDraft(.init(latest))
-                    }
-                }
-            }
+            if tab == .memory { try await refreshMemory(search: true) }
+        }
+    }
+
+    private func refreshMemory(search: Bool) async throws {
+        if search { try await searchPage(cursor: nil) }
+        else {
+            found = nil
+            searchCursor = nil
+        }
+        guard let binding, let entry = draft?.entry else { return }
+        let latest = try await latestEntry(entry.entryId, binding: binding)
+        if latest.revision == entry.revision {
+            currentEntry = nil
+        } else if draft?.dirty == true {
+            currentEntry = latest
+            history = nil
+            nextHistory = nil
+            historical = nil
+        } else {
+            setDraft(.init(latest))
+        }
+    }
+
+    func refreshAfterSync(_ tab: HostContextTab) async {
+        syncRefreshTab = tab
+        await runPendingSyncRefresh()
+    }
+
+    private func runPendingSyncRefresh() async {
+        guard let tab = syncRefreshTab, !working, pending == nil, !bindingChanged else { return }
+        syncRefreshTab = nil
+        // Keep all locally edited fields and reconcile them against current
+        // daemon revisions using the same path as the explicit Refresh button.
+        await perform {
+            try await reloadInfo()
+            try await refreshMemory(search: tab == .memory)
         }
     }
 
@@ -363,7 +388,12 @@ final class HostContextModel {
         working = true
         let wasSuspended = suspended
         issue = nil
-        defer { working = false }
+        defer {
+            working = false
+            if syncRefreshTab != nil, pending == nil, !bindingChanged {
+                Task { [weak self] in await self?.runPendingSyncRefresh() }
+            }
+        }
         do {
             try await operation()
         } catch {
