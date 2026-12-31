@@ -241,12 +241,11 @@ internal sealed class HostDirectoryContext
         if (!rows.TryGetValue(alias, out var summary)) return failure;
         var profile = summary.Profile;
         string? profileText = profile == null ? summary.ProfileError?.Text :
-            $"登录身份 {Identity(profile.Identity)} · sudo {State(profile.Sudo)} · su {State(profile.Su)}";
-        string? memoryText = summary.Memory is { } count ? $"记忆 {count.Count} 条" : summary.MemoryError?.Text;
+            $"{HostContextCopy.L("登录身份", "Login identity")} {HostContextCopy.Identity(profile.Identity)}" +
+            $" · sudo {HostContextCopy.State(profile.Sudo)} · su {HostContextCopy.State(profile.Su)}";
+        string? memoryText = summary.Memory is { } count ? HostContextCopy.L($"记忆 {count.Count} 条", $"Memory entries: {count.Count}") : summary.MemoryError?.Text;
         if (profileText == null) return memoryText;
         return memoryText == null || memoryText == profileText ? profileText : $"{profileText}\n{memoryText}";
     }
 
-    private static string Identity(string value) => value switch { "root" => "root", "user" => "普通用户", _ => "未知" };
-    private static string State(string value) => value switch { "available" => "可用", "unavailable" => "不可用", _ => "未知" };
 }

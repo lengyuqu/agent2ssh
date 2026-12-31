@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -12,8 +13,9 @@ internal static class HostContextTests
 
     internal static async Task Verify()
     {
-        VerifySidebarBatches();
-        Console.WriteLine("PASS HM-11 sidebar scope, stale batches, display and refresh");
+        VerifyProfileDraft();
+        VerifyLocalization();
+        Console.WriteLine("PASS HM-11 profile draft refresh, per-field rebase, binding and bilingual copy");
         using var contract = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "host-context-v1.json")));
         var samples = contract.RootElement.GetProperty("success").EnumerateObject().Select(sample => sample.Value).ToArray();
         using var fixture = new Fixture();
@@ -100,6 +102,70 @@ internal static class HostContextTests
         await Error(partial.HostContextUpdate(Host, Binding, "r4", "id", "unknown", null, partialFixture.Token), "unsupported");
 
         Console.WriteLine("PASS HM-11 G1 fixtures, desktop routes, typed failures, instance change and uncertain write readback");
+    }
+
+    private static void VerifyProfileDraft()
+    {
+        var original = new HostContextProfile("r1", "user", "unknown", "unknown", null);
+        var updated = original with { Revision = "r2", Su = "unavailable" };
+        var draft = new HostContextProfileDraft();
+        draft.Observe("binding-1", original);
+        draft.Sudo = "available";
+        draft.Observe("binding-1", original);
+        Check(draft.IsDirty && draft.Prepare("binding-1") is { Revision: "r1", Sudo: "available", Su: null },
+            "refresh preserves uncommitted sudo and sends only that field");
+        draft.Observe("binding-1", updated);
+        Check(draft.IsDirty && draft.CanRebase && draft.ConflictProfile == updated && draft.Sudo == "available",
+            "concurrent update remains visible and leaves the draft untouched");
+        Refused("binding-1", "revision_conflict");
+        draft.Rebase();
+        Check(draft.Su == "unavailable" && draft.Prepare("binding-1") is { Revision: "r2", Sudo: "available", Su: null },
+            "explicit rebase picks up the other writer's su");
+        Refused("binding-2", "binding_conflict");
+        draft.Observe(null, null);
+        Check(draft.IsDirty && !draft.CanEdit, "route suspension preserves the draft");
+        draft.Observe("binding-2", updated);
+        Check(draft.IsDirty && !draft.CanRebase && !draft.CanEdit, "matching revision on replacement binding cannot adopt draft");
+        Refused("binding-2", "binding_conflict");
+        draft.Rebase();
+        Check(draft.Sudo == "available" && !draft.CanEdit, "rebase alone cannot transfer a draft to another binding");
+        draft.Discard();
+        Check(!draft.IsDirty && draft.CanEdit && draft.Sudo == "unknown" && draft.Su == "unavailable" &&
+            draft.Prepare("binding-2") == null, "discard adopts the current binding without writing");
+        draft.Su = "available";
+        Check(draft.Prepare("binding-2") is { Binding: "binding-2", Revision: "r2", Sudo: null, Su: "available" },
+            "new edits use only the verified current binding");
+        draft.Observe("binding-2", updated with { Revision = "r3", Su = "available" });
+        draft.Discard();
+        Check(!draft.IsDirty && draft.CanEdit && draft.Su == "available", "confirmed write resets the old draft");
+
+        void Refused(string binding, string code)
+        {
+            try { draft.Prepare(binding); }
+            catch (HostContextApiException ex) when (ex.Error.Code == code) { return; }
+            throw new InvalidOperationException($"Expected profile draft rejection {code}");
+        }
+    }
+
+    private static void VerifyLocalization()
+    {
+        var saved = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = new("zh-CN");
+            VerifySidebarBatches();
+            string chinese = new HostContextError("binding_conflict", null).Text;
+            Check(HostContextCopy.ContextLabel == "连接档案与共享记忆" && chinese.Contains("草稿", StringComparison.Ordinal),
+                "Chinese connection context menu and binding conflict");
+            CultureInfo.CurrentUICulture = new("en-US");
+            string english = new HostContextError("binding_conflict", null).Text;
+            Check(HostContextCopy.ContextLabel == "Connection profile and shared memory" &&
+                english.Contains("draft", StringComparison.Ordinal), "English connection context menu and binding conflict");
+            var row = new HostMemoryRow("entry", "r1", "Test memory", "", null, [], true, false);
+            Check(row.ToString() == "Test memory · pinned", "English pinned memory label");
+        }
+        finally { CultureInfo.CurrentUICulture = saved; }
+        Console.WriteLine("PASS HM-11 sidebar scope, stale batches, display and refresh");
     }
 
     private static void VerifySidebarBatches()

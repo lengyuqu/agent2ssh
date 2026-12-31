@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using static Agent2SSHNative.HostContextCopy;
 
 namespace Agent2SSHNative;
 
@@ -14,18 +15,18 @@ internal sealed record HostContextError(string Code, string? CurrentRevision)
 {
     internal string Text => Code switch
     {
-        "unsupported" => "当前服务不支持连接档案或共享记忆。",
-        "invalid_request" => "请求无效，请检查资料后重试。",
-        "limit_exceeded" => "Markdown 正文不能超过 32 KiB。",
-        "forbidden" or "not_found" => "当前范围无法访问这项资料。",
-        "unbound" => "这台主机尚未建立连接档案关联。",
-        "binding_suspended" => "连接关联已暂停，请核对当前 SSH 路由。",
-        "binding_conflict" => "连接关联已经改变，草稿仍在。请刷新并核对连接。",
-        "revision_conflict" => "条目已有新版本，草稿仍在。请先核对当前版本。",
-        "pinned_entry" => "此条目已固定，请先解除固定。",
-        "request_id_conflict" => "这次请求号已被使用，请先核对写入回执。",
-        "result_unknown" => "暂时无法确认这次写入，请查询原回执。",
-        _ => "暂时无法读取此服务的连接档案或共享记忆。"
+        "unsupported" => L("当前服务不支持连接档案或共享记忆。", "The current service does not support connection profiles or shared memory."),
+        "invalid_request" => L("请求无效，请检查资料后重试。", "The request is invalid. Check the inputs and try again."),
+        "limit_exceeded" => L("Markdown 正文不能超过 32 KiB。", "Markdown text cannot exceed 32 KiB."),
+        "forbidden" or "not_found" => L("当前范围无法访问这项资料。", "This item is unavailable in the current scope."),
+        "unbound" => L("这台主机尚未建立连接档案关联。", "This host has no connection profile association."),
+        "binding_suspended" => L("连接关联已暂停，请核对当前 SSH 路由。", "The connection association is suspended. Review the current SSH route."),
+        "binding_conflict" => L("连接关联已经改变，草稿仍在。请刷新并核对连接。", "The connection association changed. Your draft is preserved. Refresh and review the connection."),
+        "revision_conflict" => L("条目已有新版本，草稿仍在。请先核对当前版本。", "A newer revision exists. Your draft is preserved. Review the current revision."),
+        "pinned_entry" => L("此条目已固定，请先解除固定。", "Unpin this memory before changing it."),
+        "request_id_conflict" => L("这次请求号已被使用，请先核对写入回执。", "The request ID is already in use. Look up the write receipt."),
+        "result_unknown" => L("暂时无法确认这次写入，请查询原回执。", "This write could not be verified. Look up the original receipt."),
+        _ => L("暂时无法读取此服务的连接档案或共享记忆。", "The service connection profile or shared memory is temporarily unavailable.")
     };
 }
 
@@ -48,7 +49,7 @@ internal sealed record HostContextPatch(HostContextProfile Profile, HostContextR
 internal sealed record HostMemoryRow(string EntryId, string Revision, string Title, string Summary, string? Category,
     string[] Tags, bool Pinned, bool Archived)
 {
-    public override string ToString() => $"{Title}{(Pinned ? " · 已固定" : "")}{(Archived ? " · 已归档" : "")}";
+    public override string ToString() => $"{Title}{(Pinned ? L(" · 已固定", " · pinned") : "")}{(Archived ? L(" · 已归档", " · archived") : "")}";
 }
 internal sealed record HostMemoryEntry(string EntryId, string Revision, string Title, string Body, string? Category,
     string[] Tags, bool Pinned, bool Archived);

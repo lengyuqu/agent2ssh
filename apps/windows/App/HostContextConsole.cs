@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using static Agent2SSHNative.HostContextCopy;
 
 namespace Agent2SSHNative;
 
@@ -23,17 +24,17 @@ public sealed partial class MainWindow
 
         using var close = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var token = close.Token;
-        bool active = true, running = false, dirty = false, filling = false;
+        bool active = true, running = false, dirty = false, filling = false, fillingProfile = false;
         string? binding = null, draftBinding = null, searchCursor = null, historyCursor = null;
         string? submittedQuery = null;
         string[] submittedTags = [];
         bool submittedArchived = false;
-        HostContextProfile? profile = null, latestProfile = null;
+        var profileDraft = new HostContextProfileDraft();
         HostMemoryEntry? current = null, compared = null;
         HostContextRouteReview? route = null;
         (string Operation, string Id, string Binding)? pending = null;
 
-        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = "正在读取连接档案…" };
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = L("正在读取连接档案…", "Loading connection profile…") };
         AutomationProperties.SetAutomationId(status, "HostContextStatus");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         var profileHeading = new TextBlock();
@@ -44,21 +45,22 @@ public sealed partial class MainWindow
         var routeFields = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
         var sudo = Privilege("sudo");
         var su = Privilege("su");
-        var query = new TextBox { Header = "查询标题和正文" };
-        var tagQuery = new TextBox { Header = "筛选标签（逗号分隔）" };
-        var includeArchived = new CheckBox { Content = "包含归档" };
-        var title = new TextBox { Header = "标题" };
-        var category = new TextBox { Header = "分类" };
-        var tags = new TextBox { Header = "标签（逗号分隔）" };
+        var query = new TextBox { Header = L("查询标题和正文", "Search titles and text") };
+        var tagQuery = new TextBox { Header = L("筛选标签（逗号分隔）", "Filter tags (comma-separated)") };
+        var includeArchived = new CheckBox { Content = L("包含归档", "Include archived") };
+        var title = new TextBox { Header = L("标题", "Title") };
+        var category = new TextBox { Header = L("分类", "Category") };
+        var tags = new TextBox { Header = L("标签（逗号分隔）", "Tags (comma-separated)") };
         var body = new TextBox
         {
-            Header = "Markdown 正文", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            Header = L("Markdown 正文", "Markdown body"), AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             MinHeight = 120, MaxHeight = 240
         };
+        AutomationProperties.SetAutomationId(title, "HostMemoryTitle");
         AutomationProperties.SetAutomationId(body, "HostMemoryBody");
         var preview = new TextBox
         {
-            Header = "版本对照", IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            Header = L("版本对照", "Version comparison"), IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             MaxHeight = 220, Visibility = Visibility.Collapsed
         };
         var rows = new ObservableCollection<HostMemoryRow>();
@@ -66,21 +68,23 @@ public sealed partial class MainWindow
         var versions = new ObservableCollection<HostContextVersion>();
         var entriesList = new ListView { ItemsSource = rows, MaxHeight = 155 };
         var versionsList = new ListView { ItemsSource = versions, MaxHeight = 130 };
-        AutomationProperties.SetName(entriesList, "共享记忆结果");
-        AutomationProperties.SetName(versionsList, "记忆版本");
+        AutomationProperties.SetName(entriesList, L("共享记忆结果", "Shared memory results"));
+        AutomationProperties.SetName(versionsList, L("记忆版本", "Memory revisions"));
         var editor = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
         var editorState = new TextBlock();
         Button confirmRoute = null!, refreshReceipt = null!, saveProfile = null!, moreSearch = null!;
-        Button useLatestProfile = null!, saveMemory = null!, pin = null!, archive = null!, history = null!, moreHistory = null!;
+        Button useLatestProfile = null!, discardProfile = null!, saveMemory = null!, pin = null!, archive = null!, history = null!, moreHistory = null!;
         Button restore = null!, useCompared = null!;
 
-        var dialog = new ContentDialog { Title = $"{host.Name} · 连接档案", XamlRoot = DialogXamlRoot(), CloseButtonText = "关闭" };
+        var dialog = new ContentDialog { Title = $"{host.Name} · {L("连接档案", "Connection profile")}", XamlRoot = DialogXamlRoot(), CloseButtonText = L("关闭", "Close") };
 
         bool IsCurrent() => active && !token.IsCancellationRequested && ReferenceEquals(client, source);
         void RequireCurrent()
         {
             if (!IsCurrent()) throw new OperationCanceledException(token);
         }
+        bool ProfileReceiptPending() => pending?.Operation == DaemonClient.HostProfileOperation;
+        bool MemoryReceiptPending() => pending?.Operation == DaemonClient.HostMemoryOperation;
         string Bound() => binding ?? throw new HostContextApiException(new("unbound", null));
         void CheckDraftBinding()
         {
@@ -88,25 +92,34 @@ public sealed partial class MainWindow
                 throw new HostContextApiException(new("binding_conflict", null));
         }
 
-        Button Action(string label, Func<Task> action)
+        Button Action(string label, Func<Task> action, bool local = false)
         {
             var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Left };
-            button.Click += async (_, _) => await Run(action);
+            button.Click += async (_, _) =>
+            {
+                if (!local) await Run(action);
+                else if (!running || !IsCurrent()) await action();
+            };
             return button;
         }
 
         async Task Run(Func<Task> action)
         {
-            if (running || !IsCurrent()) return;
+            if (running) return;
+            if (!IsCurrent())
+            {
+                status.Text = L("服务已切换。请放弃本窗口的更正或草稿，再打开当前服务的档案。",
+                    "The service changed. Discard changes in this window and open a profile on the current service.");
+                return;
+            }
             running = true;
-            bool allowProfileInput = sudo.IsEnabled;
             sudo.IsEnabled = su.IsEnabled = false;
             foreach (var input in new[] { title, category, tags, body }) input.IsEnabled = false;
-            status.Text = "处理中…";
+            status.Text = L("处理中…", "Working…");
             try
             {
                 await action();
-                if (IsCurrent() && status.Text == "处理中…") status.Text = "";
+                if (IsCurrent() && status.Text == L("处理中…", "Working…")) status.Text = "";
             }
             catch (OperationCanceledException) when (!IsCurrent()) { }
             catch (HostContextApiException ex)
@@ -118,8 +131,11 @@ public sealed partial class MainWindow
                     binding = null;
                     rows.Clear();
                     versions.Clear();
+                    compared = null;
+                    useCompared.IsEnabled = false;
                     preview.Visibility = Visibility.Collapsed;
-                    saveProfile.IsEnabled = false;
+                    profileDraft.Observe(null, null);
+                    RenderProfileDraft();
                     route = null;
                     confirmRoute.Visibility = Visibility.Collapsed;
                     routeFields.Visibility = Visibility.Visible;
@@ -131,21 +147,34 @@ public sealed partial class MainWindow
                     System.Text.Json.JsonException or OperationCanceledException)
             {
                 if (IsCurrent()) status.Text = ex is ManagementResultUnknownException
-                    ? "此次写入仍待确认。草稿已保留。"
-                    : "当前服务无法核对响应。草稿已保留。";
+                    ? L("此次写入仍待确认。草稿已保留。", "This write is still unconfirmed. Your draft is preserved.")
+                    : L("当前服务无法核对响应。草稿已保留。", "The service response could not be verified. Your draft is preserved.");
             }
             finally
             {
                 running = false;
+                if (!IsCurrent()) profileDraft.Observe(null, null);
+                RenderProfileDraft();
                 if (IsCurrent())
                 {
-                    sudo.IsEnabled = su.IsEnabled = saveProfile.IsEnabled && (allowProfileInput || profile != null);
-                    foreach (var input in new[] { title, category, tags, body }) input.IsEnabled = true;
+                    foreach (var input in new[] { title, category, tags, body }) input.IsEnabled = !MemoryReceiptPending();
                 }
             }
         }
 
-        async Task Refresh(bool profileSelections, bool queryMemory)
+        void RenderProfileDraft()
+        {
+            fillingProfile = true;
+            sudo.SelectedIndex = StateIndex(profileDraft.Sudo);
+            su.SelectedIndex = StateIndex(profileDraft.Su);
+            fillingProfile = false;
+            sudo.IsEnabled = su.IsEnabled = !running && !ProfileReceiptPending() && profileDraft.CanEdit;
+            saveProfile.IsEnabled = !running && !ProfileReceiptPending() && profileDraft.IsDirty && !profileDraft.HasConflict;
+            discardProfile.IsEnabled = profileDraft.IsDirty;
+            useLatestProfile.IsEnabled = !running && !ProfileReceiptPending() && profileDraft.CanRebase;
+        }
+
+        async Task Refresh(bool queryMemory, bool resetSavedProfile = false)
         {
             var info = await source.HostContextRead(host.Name, token);
             RequireCurrent();
@@ -154,15 +183,13 @@ public sealed partial class MainWindow
                 rows.Clear();
                 versions.Clear();
                 compared = null;
+                useCompared.IsEnabled = false;
                 preview.Visibility = Visibility.Collapsed;
             }
             binding = info.Binding;
-            if (profileSelections || profile == null)
-            {
-                profile = info.Profile;
-                latestProfile = null;
-                useLatestProfile.IsEnabled = false;
-            }
+            profileDraft.Observe(info.Binding, info.Profile);
+            if (resetSavedProfile) profileDraft.Discard();
+            RenderProfileDraft();
             profileFields.Visibility = source.HasHostContext(DaemonClient.HostContextCapability) ? Visibility.Visible : Visibility.Collapsed;
             memoryFields.Visibility = source.HasHostContext(DaemonClient.HostMemoryCapability) ? Visibility.Visible : Visibility.Collapsed;
             routeFields.Visibility = Visibility.Collapsed;
@@ -171,24 +198,22 @@ public sealed partial class MainWindow
             refreshReceipt.IsEnabled = pending.HasValue;
             if (info.Profile is { } shown)
             {
-                string identity = shown.Identity switch { "root" => "root", "user" => "普通用户", _ => "未知" };
-                profileHeading.Text = $"登录身份：{identity}";
+                profileHeading.Text = L($"登录身份：{Identity(shown.Identity)}", $"Login identity: {Identity(shown.Identity)}");
                 if (info.Profile?.System is { } system)
                     profileHeading.Text += $" · {system.Name} {system.Version}".TrimEnd();
-                if (profileSelections)
-                {
-                    sudo.SelectedIndex = StateIndex(shown.Sudo);
-                    su.SelectedIndex = StateIndex(shown.Su);
-                }
             }
             else
             {
-                profileHeading.Text = info.ProfileError?.Text ?? "暂时没有连接档案。";
+                profileHeading.Text = info.ProfileError?.Text ?? L("暂时没有连接档案。", "The connection profile is unavailable.");
             }
-            sudo.IsEnabled = su.IsEnabled = saveProfile.IsEnabled = info.Profile != null;
-            memoryHeading.Text = info.Memory is { } count ? $"共享记忆 · {count.Count} 条" :
-                info.MemoryError?.Text ?? "共享记忆";
+            if (profileDraft.ConflictProfile is { } updated)
+                profileHeading.Text += L($"\n当前状态 · sudo {State(updated.Sudo)} · su {State(updated.Su)}",
+                    $"\nCurrent status · sudo {State(updated.Sudo)} · su {State(updated.Su)}");
+            memoryHeading.Text = info.Memory is { } count ? L($"共享记忆 · {count.Count} 条", $"Shared memory · {count.Count} entries") :
+                info.MemoryError?.Text ?? L("共享记忆", "Shared memory");
             if (queryMemory && memoryFields.Visibility == Visibility.Visible) await Search(next: false);
+            if (profileDraft.HasConflict)
+                status.Text = new HostContextError(profileDraft.CanEdit ? "revision_conflict" : "binding_conflict", null).Text;
         }
 
         async Task Search(bool next)
@@ -208,7 +233,7 @@ public sealed partial class MainWindow
             foreach (var entry in page.Entries) rows.Add(entry);
             searchCursor = page.NextCursor;
             moreSearch.IsEnabled = searchCursor != null;
-            if (rows.Count == 0) status.Text = "没有匹配的记忆。";
+            if (rows.Count == 0) status.Text = L("没有匹配的记忆。", "No matching memories.");
         }
 
         void Populate(HostMemoryEntry? entry)
@@ -229,12 +254,12 @@ public sealed partial class MainWindow
             preview.Text = "";
             editor.Visibility = Visibility.Visible;
             bool existing = entry != null;
-            string state = entry is { Archived: true } ? " · 已归档" : "";
-            editorState.Text = existing ? $"编辑记忆{state}" : "新增记忆";
+            string state = entry is { Archived: true } ? L(" · 已归档", " · archived") : "";
+            editorState.Text = existing ? L($"编辑记忆{state}", $"Edit memory{state}") : L("新增记忆", "New memory");
             saveMemory.IsEnabled = entry is not { Pinned: true };
             foreach (var input in new[] { title, category, tags, body }) input.IsReadOnly = entry is { Pinned: true };
             pin.IsEnabled = history.IsEnabled = existing;
-            pin.Content = entry is { Pinned: true } ? "解除固定" : "固定";
+            pin.Content = entry is { Pinned: true } ? L("解除固定", "Unpin") : L("固定", "Pin");
             archive.IsEnabled = entry is { Pinned: false, Archived: false };
             moreHistory.IsEnabled = false;
             restore.IsEnabled = false;
@@ -246,7 +271,7 @@ public sealed partial class MainWindow
             EnsureClean();
             if (entriesList.SelectedItem is not HostMemoryRow row)
             {
-                status.Text = "请选择要打开的记忆。";
+                status.Text = L("请选择要打开的记忆。", "Select a memory to open.");
                 return;
             }
             var entry = await source.HostMemoryRead(host.Name, Bound(), row.EntryId, null, token);
@@ -256,7 +281,8 @@ public sealed partial class MainWindow
 
         void EnsureClean()
         {
-            if (dirty) throw new HostContextDraftException("请先保存或放弃当前草稿，再打开其他条目。");
+            if (MemoryReceiptPending()) throw new HostContextApiException(new("result_unknown", null));
+            if (dirty) throw new HostContextDraftException(L("请先保存或放弃当前草稿，再打开其他条目。", "Save or discard the current draft before opening another memory."));
         }
 
         async Task<HostContextReceipt> Write(string operation, Func<string, Task<HostContextReceipt>> send)
@@ -270,7 +296,8 @@ public sealed partial class MainWindow
                 QueueHostContextSummaries(refresh: true);
                 return receipt;
             }
-            catch (ManagementResultUnknownException)
+            catch (Exception error) when (error is ManagementResultUnknownException or
+                HostContextApiException { Error.Code: "result_unknown" })
             {
                 RequireCurrent();
                 pending = (operation, id, Bound());
@@ -297,31 +324,17 @@ public sealed partial class MainWindow
 
         async Task SaveProfile()
         {
-            if (profile is not { } before) return;
-            var profileBinding = Bound();
-            string? newSudo = StateValue(sudo.SelectedIndex);
-            string? newSu = StateValue(su.SelectedIndex);
-            if (newSudo == before.Sudo) newSudo = null;
-            if (newSu == before.Su) newSu = null;
-            if (newSudo == null && newSu == null) { status.Text = "状态没有变化。"; return; }
+            if (profileDraft.Prepare(Bound()) is not { } edit) return;
             try
             {
                 await Write(DaemonClient.HostProfileOperation, async id =>
-                    (await source.HostContextUpdate(host.Name, profileBinding, before.Revision, id, newSudo, newSu, token)).Receipt);
-                await Refresh(profileSelections: true, queryMemory: false);
-                status.Text = "档案已保存。";
+                    (await source.HostContextUpdate(host.Name, edit.Binding, edit.Revision, id, edit.Sudo, edit.Su, token)).Receipt);
+                await Refresh(queryMemory: false, resetSavedProfile: true);
+                status.Text = L("档案已保存。", "Profile saved.");
             }
             catch (HostContextApiException ex) when (ex.Error.Code == "revision_conflict")
             {
-                var latest = await source.HostContextRead(host.Name, token);
-                RequireCurrent();
-                if (latest.Binding != profileBinding) throw new HostContextApiException(new("binding_conflict", null));
-                if (latest.Profile is { } updated)
-                {
-                    latestProfile = updated;
-                    useLatestProfile.IsEnabled = true;
-                    profileHeading.Text = $"当前状态 · sudo {StateLabel(updated.Sudo)} · su {StateLabel(updated.Su)}";
-                }
+                await Refresh(queryMemory: false);
                 throw;
             }
         }
@@ -331,8 +344,8 @@ public sealed partial class MainWindow
             var entry = await source.HostMemoryRead(host.Name, Bound(), receipt.EntryId!, null, token);
             RequireCurrent();
             Populate(entry);
-            await Refresh(profileSelections: false, queryMemory: true);
-            status.Text = receipt.Outcome == "applied" ? "记忆已保存。" : "记忆内容与当前版本一致。";
+            await Refresh(queryMemory: true);
+            status.Text = receipt.Outcome == "applied" ? L("记忆已保存。", "Memory saved.") : L("记忆内容与当前版本一致。", "The memory already matches the current revision.");
         }
 
         async Task ChangeMemory(string action, HostMemoryRow? restoreFrom = null)
@@ -342,7 +355,7 @@ public sealed partial class MainWindow
             if (!edit) EnsureClean();
             if (edit && string.IsNullOrWhiteSpace(title.Text))
             {
-                status.Text = "请输入记忆标题。";
+                status.Text = L("请输入记忆标题。", "Enter a memory title.");
                 title.Focus(FocusState.Programmatic);
                 return;
             }
@@ -394,63 +407,83 @@ public sealed partial class MainWindow
         {
             var reviewed = await source.HostContextReviewRoute(host.Name, token);
             RequireCurrent();
+            string defaultValue = L("默认", "default");
+            string none = L("无", "none");
             routeText.Text = string.Join("\n", reviewed.Route.Profiles.Select(item =>
-                $"{item.Name} · {item.Address} · 密钥 {item.KeyPath ?? "默认"} · 跳板 {item.JumpHost ?? "无"} · 代理 {item.ProxyId ?? "无"}")
+                $"{item.Name} · {item.Address} · {L("密钥", "key")} {item.KeyPath ?? defaultValue}" +
+                $" · {L("跳板", "jump host")} {item.JumpHost ?? none} · {L("代理", "proxy")} {item.ProxyId ?? none}")
                 .Concat(reviewed.Route.Proxies.Select(item =>
-                    $"{item.Name} ({item.Id}) · {item.Protocol} · {item.Username ?? "默认"} @ {item.Host}:{item.Port}")));
+                    $"{item.Name} ({item.Id}) · {item.Protocol} · {item.Username ?? defaultValue} @ {item.Host}:{item.Port}")));
             route = reviewed;
             confirmRoute.Visibility = Visibility.Visible;
         }
 
-        var refresh = Action("刷新资料", async () =>
+        var refresh = Action(L("刷新资料", "Refresh"), async () =>
         {
-            try { await Refresh(profileSelections: true, queryMemory: true); }
+            try { await Refresh(queryMemory: true); }
             catch (HostContextApiException ex) when (ex.Error.Code == "binding_suspended")
             {
                 routeFields.Visibility = Visibility.Visible;
                 throw;
             }
         });
-        var reviewRoute = Action("核对 SSH 路由", ReviewRoute);
-        confirmRoute = Action("确认此路由并恢复关联", async () =>
+        AutomationProperties.SetAutomationId(refresh, "HostContextRefresh");
+        var reviewRoute = Action(L("核对 SSH 路由", "Review SSH route"), ReviewRoute);
+        confirmRoute = Action(L("确认此路由并恢复关联", "Confirm route and restore association"), async () =>
         {
             if (route is not { } reviewed) return;
             await source.HostContextConfirmRoute(reviewed, token);
             RequireCurrent();
             QueueHostContextSummaries(refresh: true);
-            await Refresh(profileSelections: true, queryMemory: true);
-            status.Text = "已确认连接关联。";
+            await Refresh(queryMemory: true);
+            status.Text = L("已确认连接关联。", "Connection association confirmed.");
         });
         confirmRoute.Visibility = Visibility.Collapsed;
-        refreshReceipt = Action("查询上次写入的回执", async () =>
+        refreshReceipt = Action(L("查询上次写入的回执", "Look up the last write receipt"), async () =>
         {
             var receipt = await ReadReceipt();
             if (receipt.Operation == DaemonClient.HostMemoryOperation) await AfterMemoryWrite(receipt);
-            else await Refresh(profileSelections: true, queryMemory: false);
-            status.Text = "已核对原写入回执。";
+            else await Refresh(queryMemory: false, resetSavedProfile: true);
+            status.Text = L("已核对原写入回执。", "Original write receipt verified.");
         });
         refreshReceipt.IsEnabled = false;
-        saveProfile = Action("保存档案状态", SaveProfile);
-        useLatestProfile = Action("基于当前档案版本继续编辑", () =>
+        saveProfile = Action(L("保存档案状态", "Save profile status"), SaveProfile);
+        AutomationProperties.SetAutomationId(saveProfile, "HostProfileSave");
+        useLatestProfile = Action(L("基于当前档案版本继续编辑", "Continue from the current profile revision"), () =>
         {
-            if (profile is { } before && latestProfile is { } updated)
-            {
-                if (StateValue(sudo.SelectedIndex) == before.Sudo) sudo.SelectedIndex = StateIndex(updated.Sudo);
-                if (StateValue(su.SelectedIndex) == before.Su) su.SelectedIndex = StateIndex(updated.Su);
-                profile = updated;
-                latestProfile = null;
-                useLatestProfile.IsEnabled = false;
-                status.Text = "待保存的更正已保留。";
-            }
+            profileDraft.Rebase();
+            RenderProfileDraft();
+            status.Text = L("待保存的更正已保留。", "Your unsaved profile changes are preserved.");
             return Task.CompletedTask;
         });
-        useLatestProfile.IsEnabled = false;
-        moreSearch = Action("加载更多结果", () => Search(next: true));
+        AutomationProperties.SetAutomationId(useLatestProfile, "HostProfileRebase");
+        discardProfile = Action(L("放弃档案更正", "Discard profile changes"), () =>
+        {
+            profileDraft.Discard();
+            RenderProfileDraft();
+            status.Text = L("已放弃档案更正。", "Profile changes discarded.");
+            return Task.CompletedTask;
+        }, local: true);
+        AutomationProperties.SetAutomationId(discardProfile, "HostProfileDiscard");
+        void ProfileSelectionChanged()
+        {
+            if (fillingProfile || !profileDraft.CanEdit) return;
+            profileDraft.Sudo = StateValue(sudo.SelectedIndex);
+            profileDraft.Su = StateValue(su.SelectedIndex);
+            if (!profileDraft.IsDirty) profileDraft.Discard();
+            RenderProfileDraft();
+        }
+        sudo.SelectionChanged += (_, _) => ProfileSelectionChanged();
+        su.SelectionChanged += (_, _) => ProfileSelectionChanged();
+        RenderProfileDraft();
+        moreSearch = Action(L("加载更多结果", "Load more results"), () => Search(next: true));
         moreSearch.IsEnabled = false;
-        var add = Action("新增记忆", () => { EnsureClean(); Populate(null); return Task.CompletedTask; });
-        var open = Action("打开所选", OpenEntry);
-        saveMemory = Action("保存记忆", () => ChangeMemory(current == null ? "create" : "replace"));
-        var abandon = Action("放弃草稿", () =>
+        var add = Action(L("新增记忆", "New memory"), () => { EnsureClean(); Populate(null); return Task.CompletedTask; });
+        AutomationProperties.SetAutomationId(add, "HostMemoryAdd");
+        var open = Action(L("打开所选", "Open selected"), OpenEntry);
+        saveMemory = Action(L("保存记忆", "Save memory"), () => ChangeMemory(current == null ? "create" : "replace"));
+        AutomationProperties.SetAutomationId(saveMemory, "HostMemorySave");
+        var abandon = Action(L("放弃草稿", "Discard memory draft"), () =>
         {
             if (draftBinding == binding) Populate(current);
             else
@@ -458,9 +491,10 @@ public sealed partial class MainWindow
                 dirty = false;
                 editor.Visibility = Visibility.Collapsed;
             }
+            status.Text = L("已放弃记忆草稿。", "Memory draft discarded.");
             return Task.CompletedTask;
-        });
-        pin = Action("固定", async () =>
+        }, local: true);
+        pin = Action(L("固定", "Pin"), async () =>
         {
             EnsureClean();
             CheckDraftBinding();
@@ -471,24 +505,24 @@ public sealed partial class MainWindow
                 await AfterMemoryWrite(receipt);
             }
         });
-        archive = Action("归档当前条目", () => ChangeMemory("archive"));
-        history = Action("查看修订记录", () => Versions(next: false));
-        moreHistory = Action("加载更早修订", () => Versions(next: true));
-        var compareCurrent = Action("对照当前版本", () => Compare(null));
-        useCompared = Action("基于对照版本继续编辑", () =>
+        archive = Action(L("归档当前条目", "Archive current memory"), () => ChangeMemory("archive"));
+        history = Action(L("查看修订记录", "View revisions"), () => Versions(next: false));
+        moreHistory = Action(L("加载更早修订", "Load earlier revisions"), () => Versions(next: true));
+        var compareCurrent = Action(L("对照当前版本", "Compare with current revision"), () => Compare(null));
+        useCompared = Action(L("基于对照版本继续编辑", "Continue from the compared revision"), () =>
         {
             if (compared is { } entry)
             {
                 current = entry;
                 saveMemory.IsEnabled = !entry.Pinned;
                 foreach (var input in new[] { title, category, tags, body }) input.IsReadOnly = entry.Pinned;
-                pin.Content = entry.Pinned ? "解除固定" : "固定";
+                pin.Content = entry.Pinned ? L("解除固定", "Unpin") : L("固定", "Pin");
                 archive.IsEnabled = !entry.Pinned && !entry.Archived;
-                status.Text = "草稿已保留，下次保存以对照版本为基础。";
+                status.Text = L("草稿已保留，下次保存以对照版本为基础。", "Draft preserved. The next save uses the compared revision.");
             }
             return Task.CompletedTask;
         });
-        restore = Action("将所选修订恢复为当前版本", () =>
+        restore = Action(L("将所选修订恢复为当前版本", "Restore selected revision"), () =>
             versionsList.SelectedItem is HostContextVersion version ? ChangeMemory("restore", version.Row) : Task.CompletedTask);
         versionsList.SelectionChanged += async (_, _) =>
         {
@@ -510,21 +544,21 @@ public sealed partial class MainWindow
             text.TextChanged += (_, _) => { if (!filling) dirty = true; };
 
         foreach (var element in new UIElement[] { routeText, reviewRoute, confirmRoute }) routeFields.Children.Add(element);
-        foreach (var element in new UIElement[] { profileHeading, sudo, su, saveProfile, useLatestProfile }) profileFields.Children.Add(element);
+        foreach (var element in new UIElement[] { profileHeading, sudo, su, saveProfile, useLatestProfile, discardProfile }) profileFields.Children.Add(element);
         foreach (var element in new UIElement[] { editorState, title, category, tags, body, saveMemory, abandon,
             pin, archive, history, versionsList, moreHistory, restore, compareCurrent, preview, useCompared })
             editor.Children.Add(element);
         foreach (var element in new UIElement[] { memoryHeading, query, tagQuery, includeArchived,
-            Action("搜索记忆", () => Search(next: false)), entriesList, rowSummary, open, moreSearch, add, editor })
+            Action(L("搜索记忆", "Search memories"), () => Search(next: false)), entriesList, rowSummary, open, moreSearch, add, editor })
             memoryFields.Children.Add(element);
 
         var content = Form(status, refresh, routeFields, refreshReceipt, profileFields, memoryFields);
         dialog.Content = new ScrollViewer { Content = content, MaxHeight = 580, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        dialog.Opened += async (_, _) => await Run(() => Refresh(profileSelections: true, queryMemory: true));
+        dialog.Opened += async (_, _) => await Run(() => Refresh(queryMemory: true));
         dialog.Closing += (_, args) =>
         {
-            args.Cancel = IsCurrent() && (running || dirty);
-            if (args.Cancel && !running) status.Text = "请先保存或放弃当前草稿。";
+            args.Cancel = (IsCurrent() && running) || dirty || profileDraft.IsDirty;
+            if (args.Cancel && (!running || !IsCurrent())) status.Text = L("请先保存或放弃档案更正和记忆草稿。", "Save or discard your profile changes and memory draft first.");
         };
         dialog.Closed += (_, _) => { active = false; close.Cancel(); };
         await dialog.ShowAsync();
@@ -533,17 +567,17 @@ public sealed partial class MainWindow
     private static ComboBox Privilege(string label)
     {
         var states = new ComboBox { Header = label };
-        foreach (var value in new[] { "未知", "可用", "不可用" }) states.Items.Add(value);
+        AutomationProperties.SetAutomationId(states, $"HostProfile-{label}");
+        foreach (var value in new[] { L("未知", "Unknown"), L("可用", "Available"), L("不可用", "Unavailable") }) states.Items.Add(value);
         return states;
     }
 
     private sealed record HostContextVersion(HostMemoryRow Row, bool Current)
     {
-        public override string ToString() => $"{(Current ? "当前" : "修订")} · {Row.Revision} · {Row}";
+        public override string ToString() => $"{(Current ? L("当前", "Current") : L("修订", "Revision"))} · {Row.Revision} · {Row}";
     }
 
     private sealed class HostContextDraftException(string message) : Exception(message);
-    private static string StateLabel(string value) => value switch { "available" => "可用", "unavailable" => "不可用", _ => "未知" };
 
     private static int StateIndex(string value) => value switch { "available" => 1, "unavailable" => 2, _ => 0 };
     private static string StateValue(int index) => index switch { 1 => "available", 2 => "unavailable", _ => "unknown" };
