@@ -128,6 +128,13 @@ class Sync(unittest.TestCase):
     def add(self, s, body=BODY):
         return self.edit(s, title="交接", body=body, category="文档", tags=["服务"])
 
+    def page(self, s, **options):
+        return s.call("/host-context/memory/search", memory_selection(
+            self.info(s)["binding"], HOST, include_archived=True, **options))
+
+    def order(self, s):
+        return [row["entry_id"] for row in self.page(s)["entries"]]
+
     def read(self, s, entry, **fields):
         return s.call("/host-context/memory/read",
                       memory_selection(self.info(s)["binding"], HOST, entry_id=entry["entry_id"], **fields))
@@ -187,6 +194,56 @@ class Sync(unittest.TestCase):
         self.b.call(f"/config/snapshots/{result['backup_id']}/restore", {})
         self.assertEqual(self.read(self.b, local)["body"], "previous")
         self.assertEqual(self.info(self.b)["profile"], before["profile"])
+
+    def test_restore_preserves_memory_order_and_pages(self):
+        items = [self.add(self.a, str(i)) for i in range(4)]
+        self.edit(self.a, "archive", **entry_target(items[1]))
+        # Give the fixture a known non-UUID order regardless of random IDs.
+        self.a.stop()
+        path = self.a.directory / "host_context/memory-v1.json"
+        state = json.loads(path.read_text())
+        entries, = state["connections"].values()
+        entries.sort(key=lambda entry: entry["id"], reverse=True)
+        path.write_text(json.dumps(state))
+        self.a.start()
+        for s in self.a, self.b:
+            self.configure(s)
+        expected = self.order(self.a)
+        self.assertEqual(expected, sorted(item["entry_id"] for item in items))
+        self.a.call("/webdav/push", {"expected_target": self.target})
+        self.b.call("/webdav/restore", {"expected_target": self.target})
+        self.assertEqual(self.order(self.b), expected)
+        page = self.page(self.b, limit=2)
+        tail = self.page(self.b, limit=2, cursor=page["next_cursor"])
+        self.assertEqual([e["entry_id"] for e in page["entries"] + tail["entries"]], expected)
+        self.patch(self.a, sudo="available")
+        self.sync(self.a)
+        self.sync(self.b)
+        self.assertEqual(self.order(self.b), expected)
+
+    def test_concurrent_appends_follow_publication_order(self):
+        first = self.pair()
+        left = [self.add(self.a, str(i)) for i in range(2)]
+        right = [self.add(self.b, str(i)) for i in range(2)]
+        stable = self.page(self.a, limit=1)["next_cursor"]
+        cursor = self.page(self.b, limit=1)["next_cursor"]
+        self.sync(self.a)
+        self.sync(self.b)
+        self.sync(self.a)
+        expected = [e["entry_id"] for e in reversed([first, *left, *right])]
+        for s in self.a, self.b:
+            self.assertEqual(self.order(s), expected)
+        # A only appended. B's old offset now falls inside a different sequence.
+        tail = self.page(self.a, limit=1, cursor=stable)
+        self.assertEqual(tail["entries"][0]["entry_id"], left[0]["entry_id"])
+        rejected = self.b.call("/host-context/memory/search", memory_selection(
+            self.info(self.b)["binding"], HOST, include_archived=True, limit=1,
+            cursor=cursor), expected=400)
+        self.assertEqual(rejected["error"]["code"], "invalid_request")
+        writes = len(self.dav.writes)
+        self.sync(self.b)
+        self.sync(self.a)
+        self.assertEqual(len(self.dav.writes), writes)
 
     def test_merge_and_conflict(self):
         item = self.pair()
