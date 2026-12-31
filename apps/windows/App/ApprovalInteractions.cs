@@ -211,50 +211,7 @@ public sealed partial class MainWindow
             string action = decision ? "批准" : "拒绝";
             await ConfirmManagement($"{action}此请求？", $"确认{action}", "", async () =>
             {
-                var ct = DaemonClient.DialogCancellation.Value;
-                using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct, connection.Token);
-                budget.CancelAfter(TimeSpan.FromSeconds(10));
-                var fresh = await connection.Client.Review(budget.Token, instance);
-                if (Unavailable() || !IsCurrentReview(connection) || connection.PrivilegeApprovalIds.Contains(request.Id) ||
-                    !ApprovalInteraction.Matches(fresh, request, instance, DateTimeOffset.UtcNow))
-                    throw new InvalidOperationException("审批内容、状态、实例或有效期已变化。");
-                if (decision && fresh.Gate.Paused) throw new InvalidOperationException("执行已暂停。");
-
-                connection.Decisions.Add(request.Id, WriteStage.Sending);
-                bool sending = false;
-                try
-                {
-                    await connection.Client.DecideConfirmed(request.Id, decision, instance!.Value, budget.Token, () =>
-                    {
-                        if (request.ExpiresAt <= DateTimeOffset.UtcNow)
-                            throw new InvalidOperationException("审批已过期。");
-                        budget.Token.ThrowIfCancellationRequested();
-                        sending = true;
-                    });
-                    connection.Decisions[request.Id] = WriteStage.Acknowledged;
-                    ShowApprovalActionStatus(ApprovalLocateStatus, $"已提交{action} · 正在回查。");
-                }
-                catch (DaemonApiException ex) when (ex.StatusCode is >= HttpStatusCode.BadRequest and
-                    < HttpStatusCode.InternalServerError and not HttpStatusCode.RequestTimeout)
-                {
-                    connection.Decisions.Remove(request.Id);
-                    throw;
-                }
-                catch (Exception) when (sending)
-                {
-                    connection.Decisions[request.Id] = WriteStage.AwaitingConfirmation;
-                    connection.UncertainDecisions.Add(request.Id);
-                    ShowApprovalActionStatus(ApprovalLocateStatus, "决定结果待确认 · 正在回查请求与审计。");
-                }
-                catch
-                {
-                    connection.Decisions.Remove(request.Id);
-                    throw;
-                }
-                finally
-                {
-                    if (IsCurrentReview(connection)) _ = ReadReview(connection);
-                }
+                await SubmitReviewedDecision(connection, request, instance!.Value, decision, DaemonClient.DialogCancellation.Value);
             }, connection.Token, content: summary, target: request.Host);
         }
         catch (Exception ex)
@@ -265,6 +222,119 @@ public sealed partial class MainWindow
         finally
         {
             reviewingApprovalKeyboard = false;
+            if (!closed) UpdateCardActions(review);
+        }
+    }
+
+    private async Task SubmitReviewedDecision(ReviewConnection connection, Approval request, Guid instance,
+        bool decision, CancellationToken ct)
+    {
+        string action = decision ? "批准" : "拒绝";
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct, connection.Token);
+        budget.CancelAfter(TimeSpan.FromSeconds(10));
+        var fresh = await connection.Client.Review(budget.Token, instance);
+        if (connection.Decisions.ContainsKey(request.Id) || connection.UncertainDecisions.Contains(request.Id) || IsRewriteUncertain(connection, request.Id) || !IsCurrentReview(connection) || connection.PrivilegeApprovalIds.Contains(request.Id) ||
+            !ApprovalInteraction.Matches(fresh, request, instance, DateTimeOffset.UtcNow))
+            throw new InvalidOperationException("审批内容、状态、实例或有效期已变化。");
+        if (decision && fresh.Gate.Paused) throw new InvalidOperationException("执行已暂停。");
+
+        connection.Decisions.Add(request.Id, WriteStage.Sending);
+        bool sending = false;
+        try
+        {
+            await connection.Client.DecideConfirmed(request.Id, decision, instance, budget.Token, () =>
+            {
+                if (request.ExpiresAt <= DateTimeOffset.UtcNow)
+                    throw new InvalidOperationException("审批已过期。");
+                budget.Token.ThrowIfCancellationRequested();
+                sending = true;
+            });
+            connection.Decisions[request.Id] = WriteStage.Acknowledged;
+            ShowApprovalActionStatus(ApprovalLocateStatus, $"已提交{action} · 正在回查。");
+        }
+        catch (DaemonApiException ex) when (ex.StatusCode is >= HttpStatusCode.BadRequest and
+            < HttpStatusCode.InternalServerError and not HttpStatusCode.RequestTimeout)
+        {
+            connection.Decisions.Remove(request.Id);
+            throw;
+        }
+        catch (Exception) when (sending)
+        {
+            connection.Decisions[request.Id] = WriteStage.AwaitingConfirmation;
+            connection.UncertainDecisions.Add(request.Id);
+            ShowApprovalActionStatus(ApprovalLocateStatus, "决定结果待确认 · 正在回查请求与审计。");
+        }
+        catch
+        {
+            connection.Decisions.Remove(request.Id);
+            throw;
+        }
+        finally
+        {
+            if (IsCurrentReview(connection)) _ = ReadReview(connection);
+        }
+    }
+
+    private ContentDialog? riskPrompt;
+    private (ReviewConnection Connection, Approval Request, Guid Instance)? riskReview;
+
+    private void UpdateApprovalPrompt(ReviewConnection connection)
+    {
+        if (riskReview is { } active)
+        {
+            if (active.Connection != connection ||
+                !ApprovalPrefillStillPending(connection, active.Request, active.Instance)) riskPrompt?.Hide();
+            return;
+        }
+        if (!ApprovalActionsAvailable || !IsCurrentReview(connection) || Root.XamlRoot == null ||
+            connection is not { SnapshotError: null, Snapshot: { ApprovalInstance: Guid instance } snapshot }) return;
+        var eligible = snapshot with { Approvals = snapshot.Approvals.Where(row =>
+            !connection.PrivilegeApprovalIds.Contains(row.Id) && !connection.Decisions.ContainsKey(row.Id) &&
+            !connection.UncertainDecisions.Contains(row.Id) && !IsRewriteUncertain(connection, row.Id)).ToArray() };
+        if (ApprovalInteraction.NextPrompt(eligible, connection.PresentedPrompts, DateTimeOffset.UtcNow) is { } request)
+            _ = ShowRiskPrompt(connection, request, instance);
+    }
+
+    private async Task ShowRiskPrompt(ReviewConnection connection, Approval request, Guid instance)
+    {
+        bool critical = request.RiskLevel == "blocked";
+        var details = Form(
+            Label(critical ? "极高风险。执行可能导致连接中断、服务停止或数据丢失。请核对目标和完整命令。" : "请核对目标和完整命令。", strong: true),
+            Label($"目标 · {request.Host}  {request.Context?.HostAddress}\n来源 · {request.Context?.Source ?? "未记录"}\n" +
+                  $"有效期至 {request.ExpiresAt.ToLocalTime():HH:mm:ss} · {request.Id:D}"),
+            Label(request.Command, command: true));
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = critical ? "确认执行极高风险命令？" : "确认执行高风险命令？",
+            PrimaryButtonText = "确认批准", CloseButtonText = "拒绝执行", DefaultButton = ContentDialogButton.Close,
+            Content = new ScrollViewer { MaxHeight = 390, Content = details }
+        };
+        AutomationProperties.SetAutomationId(dialog, "CommandRiskApproval");
+        riskReview = (connection, request, instance);
+        riskPrompt = dialog;
+        editDialogOpen = true;
+        connection.PresentedPrompts.Add(request.Id);
+        try
+        {
+            using var registration = connection.Token.Register(() => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (riskPrompt == dialog) dialog.Hide();
+            }));
+            var result = await dialog.ShowThemedAsync();
+            if (!ApprovalPrefillStillPending(connection, request, instance) ||
+                connection.PrivilegeApprovalIds.Contains(request.Id) || exiting || closed) return;
+            await SubmitReviewedDecision(connection, request, instance, result == ContentDialogResult.Primary, connection.Token);
+        }
+        catch (Exception ex)
+        {
+            if (IsCurrentReview(connection))
+                ShowApprovalActionStatus(ApprovalLocateStatus, $"审批未完成 · {SharedCoreModel.ErrorText(ex)}");
+        }
+        finally
+        {
+            editDialogOpen = false;
+            riskPrompt = null;
+            riskReview = null;
             if (!closed) UpdateCardActions(review);
         }
     }

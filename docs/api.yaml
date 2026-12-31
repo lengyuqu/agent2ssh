@@ -1669,7 +1669,7 @@ components:
           description: "Host tags; any match applies the policy. Empty means every tag."
         min_risk:       { $ref: "#/components/schemas/RiskLevel", nullable: true, description: "Lowest risk level that triggers approval. Absent means any level." }
         command_pattern: { type: string, nullable: true, description: "Glob pattern (`*`, `?`) the command must match for the policy to apply" }
-        requires_approval: { type: boolean, default: true, description: "true routes the match to an approver. false makes this policy ask for nothing *and stops the search*, so a later policy that would have demanded approval is never consulted — the first matching policy decides. Neither value overrides the high-risk rule: `/exec` still demands an approval (or `force: true`) for a high-risk command, whatever a policy says." }
+        requires_approval: { type: boolean, default: true, description: "true routes the match to an approver. false makes this policy ask for nothing *and stops the search*, so a later policy that would have demanded approval is never consulted — the first matching policy decides. High-risk commands require approval by default. Force cannot replace a required decision." }
         ttl_secs:       { type: integer, nullable: true, description: "Approval TTL for requests created by this policy" }
 
     DaemonHealthSummary:
@@ -2408,7 +2408,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
     put:
       summary: Change the workspace approval posture
-      description: Requires the unrestricted admin token. The new posture applies to new requests immediately and is persisted in the same file the desktop commands read, so a daemon restart keeps it. `blocked` risk commands are still refused under every posture.
+      description: Requires the unrestricted admin token. The new posture applies to new requests immediately and is persisted in the same file the desktop commands read, so a daemon restart keeps it. Built-in critical shell commands still require a human decision. Explicit prohibitions continue to apply.
       requestBody:
         required: true
         content:
@@ -6054,7 +6054,7 @@ paths:
         Computed from the live configuration. `low`/`medium`/`high` say whether
         a human must approve at that risk level; `conditional` means a
         command-pattern policy applies, so it depends on the command. High
-        always needs approval unless the caller passes `force`. Scoped tokens
+        requires approval by default. Scoped tokens
         can only read hosts their scope allows.
       parameters:
         - name: name
@@ -12226,13 +12226,8 @@ paths:
                       Executions that went to a person for a decision. It is
                       incremented when the wait begins, before any answer, so a
                       request that is rejected, times out, or is cancelled by a
-                      shutdown all count. Executions that never ask do not:
-                      commands below the risk threshold, and high-risk commands
-                      the caller forces past the risk gate — unless an approval
-                      policy names them, because a policy asks regardless of
-                      `force`. This is therefore "how many times the daemon had
-                      to ask", not "how many approvals were granted"; the two
-                      differ by every rejection and timeout.
+                      shutdown all count. Each human review counts once, regardless of
+                      the decision. Automatic policy decisions do not count.
 
   /metrics/trend:
     get:
@@ -12308,14 +12303,14 @@ paths:
                         host_address: { type: string }
                         command:      { type: string }
                         risk_level:   { $ref: "#/components/schemas/RiskLevel" }
-                        needs_force:  { type: boolean, description: "True when the effective risk is high or blocked — the same condition that makes `/exec` demand `force: true`" }
-                        blocked:      { type: boolean, description: "True when the effective risk is `blocked`: the command cannot be executed at all" }
+                        needs_force:  { type: boolean, description: "False for daemon execution. Force cannot replace a human decision." }
+                        blocked:      { type: boolean, description: "True for a prohibition. A reviewable built-in critical command retains risk_level blocked and has blocked false." }
                         jump_host:    { type: string, nullable: true }
                         timeout_secs: { type: integer }
                   overall_risk:
                     allOf: [{ $ref: "#/components/schemas/RiskLevel" }]
-                    description: "The highest severity across the per-target `risk_level` values, with `blocked` ranking above `high` (`core.rs: max_severity`). `requires_approval` below is derived from this field, not from the individual targets, so a selection that mixes `blocked` and `high` reports `overall_risk: blocked` and `requires_approval: false` together — `blocked` is refused outright, so no approval is offered for it. Treat a `blocked` in any target as the operative answer."
-                  requires_approval: { type: boolean, description: "True only when the overall risk is `high` — this preview reports the force/approval rule and does not consult `approval_policies`, so a medium-risk command that a policy gates still answers false here while `/exec` creates an approval. Use `/approval/check` for the policy answer and this field for the risk answer." }
+                    description: "The highest severity across all targets. Check each target for explicit prohibitions."
+                  requires_approval: { type: boolean, description: "True if a target has high or reviewable critical risk. Use /approval/check for policy and posture." }
                   warnings:
                     type: array
                     items: { type: string }
@@ -12365,7 +12360,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  requires_approval: { type: boolean, description: "True when a policy in `approval_policies` matches this host/command/risk. False means no policy asks for an approval — it does **not** mean `/exec` will run unapproved: this check takes no `force` input, and `/exec` demands an approval or `force: true` for a high-risk command regardless of policies. Read it together with `risk_level`. Because `check_approval_required` stops at the first matching policy, a `false` can also come from an earlier policy matching with `requires_approval: false`: that entry does not merely abstain, it shields every policy declared after it." }
+                  requires_approval: { type: boolean, description: "True when ordinary command execution needs human review under the current rules and posture. A false value can also indicate an explicit prohibition." }
                   matched_policy:    { type: string, nullable: true }
                   risk_level:        { $ref: "#/components/schemas/RiskLevel" }
                   ttl_secs:          { type: integer, nullable: true }

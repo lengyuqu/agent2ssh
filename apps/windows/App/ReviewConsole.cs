@@ -38,6 +38,7 @@ public sealed partial class MainWindow
         internal readonly Queue<Guid> EventOrder = new();
         internal readonly HashSet<Guid> EventIds = new();
         internal readonly LinkedList<ActivityLine> Events = new();
+        internal readonly HashSet<Guid> PresentedPrompts = [];
         internal readonly ApprovalArrivals Arrivals = new();
         internal readonly string NotificationInstance = NotificationInstanceKey(client);
         internal int AuditRequest;
@@ -375,6 +376,7 @@ public sealed partial class MainWindow
         }
         if (!connection.Reading && DateTimeOffset.UtcNow >= connection.NextRead) _ = ReadReview(connection);
         TickDesktopPrivilege(connection);
+        UpdateApprovalPrompt(connection);
         UpdateCardActions(connection);
         TickManagement(connection);
         TickSharedJobs();
@@ -413,6 +415,7 @@ public sealed partial class MainWindow
                     }
                     ResolveApprovalLocation(connection);
                     LocateSystemNotification(connection);
+                    UpdateApprovalPrompt(connection);
                     NotifyApprovalArrived(connection, snapshot.Approvals
                         .Where(item => !connection.PrivilegeApprovalIds.Contains(item.Id)).ToArray());
                     UpdateService();

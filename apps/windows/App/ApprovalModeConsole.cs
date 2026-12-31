@@ -114,7 +114,7 @@ public sealed partial class MainWindow
             if (chosen == "full")
             {
                 bool confirmed = await ConfirmManagement("全部放行审批？", "切换到全部放行",
-                    "之后的命令请求会跳过审批卡。禁止规则、执行门禁、执行限额与审计仍然生效。已有待审批请求仍需处理。",
+                    "将跳过 Agent 常规审批。终端高风险与内置极高风险命令仍需确认。禁止规则、门禁、限额与审计继续生效。已有请求仍需处理。",
                     () => Task.CompletedTask, ct);
                 if (!confirmed || closed || exiting || source != client) return;
 

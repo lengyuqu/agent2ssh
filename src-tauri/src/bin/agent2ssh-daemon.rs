@@ -838,7 +838,11 @@ async fn preflight_guarded_request(
         force,
         reason,
         change_id,
-        AuthorizationUse::Exec { rewritable: false },
+        if class == ExecutionClass::Exec {
+            AuthorizationUse::Exec { rewritable: false }
+        } else {
+            AuthorizationUse::Operation
+        },
     )
     .await?;
     if let Err(error) = sftp_batch::recheck_authorized_route(host) {
@@ -956,7 +960,7 @@ async fn request_and_wait_for_approval(
     .map(|mut ctx| {
         ctx.reason = prompt.reason.clone();
         ctx.change_id = prompt.change_id.clone();
-        ctx.rewritable = rewritable;
+        ctx.rewritable = rewritable && prompt.risk != RiskLevel::Blocked;
         ctx
     });
     let approval_id = if let Some(ctx) = approval_ctx {
@@ -1085,11 +1089,12 @@ async fn authorize_command(
 }
 
 enum AuthorizationUse {
+    Operation,
     Exec { rewritable: bool },
     // Optional SSH hash acceleration may only run without an approval card.
     FileVerification,
     Task { task: Arc<exec_tasks::Task> },
-    TerminalFrame,
+    TerminalFrame(agent2ssh::ws_drain::ShutdownToken),
     LocalTerminal(LocalTerminalSession),
 }
 
@@ -1136,6 +1141,7 @@ async fn authorize_command_inner(
         _ => None,
     };
     let cancel = match &use_case {
+        AuthorizationUse::TerminalFrame(cancel) => Some(cancel.clone()),
         AuthorizationUse::LocalTerminal(session) => Some(session.closed.clone()),
         _ => task.as_ref().map(|task| task.cancel_token()),
     };
@@ -1163,9 +1169,10 @@ async fn authorize_command_inner(
             .await
         }
         AuthorizationUse::Exec { .. } | AuthorizationUse::Task { .. } => {
-            authorize_command_with_approval(input, approval).await
+            agent2ssh::execution_control::authorize_daemon_command(input, approval).await
         }
-        AuthorizationUse::TerminalFrame => authorize_terminal_command(input, approval).await,
+        AuthorizationUse::Operation => authorize_command_with_approval(input, approval).await,
+        AuthorizationUse::TerminalFrame(_) => authorize_terminal_command(input, approval).await,
         AuthorizationUse::LocalTerminal(session) => {
             agent2ssh::execution_control::authorize_local_terminal_command(
                 input,
@@ -1198,12 +1205,19 @@ async fn authorize_command_inner(
             });
             Err(err(StatusCode::BAD_REQUEST, message))
         }
-        Err(CommandAuthorizationError::ApprovalRejected) => {
-            Err(err(StatusCode::FORBIDDEN, "command rejected by approver"))
-        }
-        Err(CommandAuthorizationError::ApprovalTimedOut) => Err(err(
+        Err(CommandAuthorizationError::ApprovalRejected) => Err((
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody::coded(
+                "approval_rejected",
+                "command rejected by approver",
+            )),
+        )),
+        Err(CommandAuthorizationError::ApprovalTimedOut) => Err((
             StatusCode::REQUEST_TIMEOUT,
-            "approval request timed out",
+            Json(ErrorBody::coded(
+                "approval_timed_out",
+                "approval request timed out",
+            )),
         )),
         Err(CommandAuthorizationError::Internal(message)) => {
             Err(err(StatusCode::INTERNAL_SERVER_ERROR, message))
@@ -1688,6 +1702,7 @@ struct ExecMultiBody {
 }
 #[derive(Deserialize)]
 struct ExecCompareBody {
+    source: Option<String>,
     hosts: Vec<String>,
     command: String,
     #[serde(default)]
@@ -3923,7 +3938,7 @@ async fn exec_compare(
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     tracing::info!(hosts = ?body.hosts, command = %body.command, "exec-compare handler invoked");
     ensure_command_length(&body.command)?;
-    let source = source_from_transport();
+    let source = source_or_env_for_request(body.source, "daemon")?;
     let targets = expand_exec_targets(&body.hosts, &body.tags).map_err(|e| err(StatusCode::BAD_REQUEST,e))?;
     if targets.is_empty() {return Err(err(StatusCode::BAD_REQUEST,"no hosts matched the requested hosts or tags"));}
     let target_label = target_host_label(&body.hosts, &body.tags);
@@ -6470,12 +6485,17 @@ async fn approval_editor_preview(
     let mode = load_approval_posture();
     let matched = found.map(|i| &active[i]);
     let by_policy = matched.is_some_and(|p| p.requires_approval);
-    let blocked = risk == agent2ssh::types::RiskLevel::Blocked;
+    let blocked = risk == RiskLevel::Blocked
+        && !agent2ssh::execution_control::can_review_blocked_command(
+            &body.command,
+            target.risk_override,
+        )
+        .await;
     Ok(Json(serde_json::json!({
         "matched_index": found.map(|i| positions[i]),
         "matched_policy": matched.map(|p| &p.name),
         "policy_requires_approval": by_policy,
-        "requires_approval": !blocked && mode.requires_card(risk, by_policy, false),
+        "requires_approval": !blocked && (risk == RiskLevel::Blocked || mode.requires_card(risk, by_policy, false)),
         "risk_level": risk,
         "blocked": blocked,
         "tags": target.tags,
@@ -6500,20 +6520,21 @@ async fn approval_check(
     );
     let result = check_approval_required(&body.host, &target.tags, &body.command, risk)
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    match result {
-        Some(policy) => Ok(Json(ApprovalCheckResult {
-            requires_approval: true,
-            matched_policy: Some(policy.name),
-            risk_level: risk,
-            ttl_secs: policy.ttl_secs,
-        })),
-        None => Ok(Json(ApprovalCheckResult {
-            requires_approval: false,
-            matched_policy: None,
-            risk_level: risk,
-            ttl_secs: None,
-        })),
-    }
+    let requires_approval = if risk == RiskLevel::Blocked {
+        agent2ssh::execution_control::can_review_blocked_command(
+            &body.command,
+            target.risk_override,
+        )
+        .await
+    } else {
+        load_approval_posture().requires_card(risk, result.is_some(), false)
+    };
+    Ok(Json(ApprovalCheckResult {
+        requires_approval,
+        matched_policy: result.as_ref().map(|p| p.name.clone()),
+        risk_level: risk,
+        ttl_secs: result.and_then(|p| p.ttl_secs),
+    }))
 }
 
 // ── Risk check ───────────────────────────────────────────────────────────────
@@ -6565,16 +6586,22 @@ async fn exec_preview(
                 .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
         }
         // Multi-host preview
-        preview_exec_multi(hosts, &body.command, body.tags, body.timeout_secs)
-            .await
-            .map(Json)
-            .map_err(|e| err(StatusCode::BAD_REQUEST, e))
+        agent2ssh::core::preview_exec_multi_for_target(
+            hosts,
+            &body.command,
+            body.tags,
+            body.timeout_secs,
+            true,
+        )
+        .await
+        .map(Json)
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e))
     } else if let Some(host) = body.host {
         // Single-host preview
         let tags = host_tags(&host);
         check_daemon_scope(&auth.scope, &host, &tags, &body.command)
             .map_err(|e| err(StatusCode::FORBIDDEN, e))?;
-        preview_exec(&host, &body.command, body.timeout_secs)
+        agent2ssh::core::preview_exec_for_target(&host, &body.command, body.timeout_secs, true)
             .await
             .map(Json)
             .map_err(|e| err(StatusCode::BAD_REQUEST, e))
@@ -7298,7 +7325,13 @@ async fn run_playbook_owned(
         }
         let base_risk = effective_command_risk(&step.command_resolved).await;
         let step_risk = apply_risk_override(base_risk, playbook_risk_override);
-        if step_risk == RiskLevel::Blocked {
+        if step_risk == RiskLevel::Blocked
+            && !agent2ssh::execution_control::can_review_blocked_command(
+                &step.command_resolved,
+                playbook_risk_override,
+            )
+            .await
+        {
             append_rejected_exec_audit(
                 &source,
                 &body.host,
@@ -8640,7 +8673,17 @@ async fn terminal_broadcast_preview_results(
             },
         );
         result.risk_level = risk;
-        if risk == RiskLevel::Blocked {
+        if risk == RiskLevel::Blocked
+            && !agent2ssh::execution_control::can_review_blocked_command(
+                &request.command,
+                if endpoint.local.is_some() {
+                    None
+                } else {
+                    host_risk_override(&endpoint.host)
+                },
+            )
+            .await
+        {
             result.error = Some("command blocked by risk policy".to_string());
             results.push(result);
             continue;
@@ -8649,7 +8692,7 @@ async fn terminal_broadcast_preview_results(
             Ok(policy) => {
                 result.matched_policy = policy.as_ref().map(|item| item.name.clone());
                 result.requires_approval =
-                    policy.is_some() || (risk == RiskLevel::High && !request.force);
+                    policy.is_some() || matches!(risk, RiskLevel::High | RiskLevel::Blocked);
                 result.authorized = true;
             }
             Err(error) => result.error = Some(error.to_string()),
@@ -8765,7 +8808,7 @@ async fn terminal_broadcast_run(
             None,
             local
                 .map(AuthorizationUse::LocalTerminal)
-                .unwrap_or(AuthorizationUse::Exec { rewritable: false }),
+                .unwrap_or_else(|| AuthorizationUse::TerminalFrame(Default::default())),
         )
         .await
         {
@@ -9095,6 +9138,7 @@ async fn terminal_attach(
             source,
             s,
             terminal_id,
+            terminal_input::cancel_line_requested(&headers),
         )
     })
 }
@@ -9155,6 +9199,7 @@ async fn local_terminal_attach(
             "Local launch directory not supported",
         ));
     }
+    let cancel_line = terminal_input::cancel_line_requested(&headers);
     let plan = tokio::task::spawn_blocking(move || {
         let plan = local_pty::Plan::resolve(&host);
         #[cfg(target_os = "macos")]
@@ -9216,6 +9261,7 @@ async fn local_terminal_attach(
                 source,
                 state,
                 id,
+                cancel_line,
             )
         }))
 }
@@ -9239,6 +9285,7 @@ async fn handle_terminal(
     source: String,
     state: AppState,
     terminal_id: Uuid,
+    cancel_line: bool,
 ) {
     use agent2ssh::embedded_ssh::{spawn_terminal_bound, TerminalCommand, TerminalEvent};
     use axum::extract::ws::Message;
@@ -9490,7 +9537,7 @@ async fn handle_terminal(
                                 )).await;
                                 continue;
                             }
-                            let cancel = local.as_ref().map(|session| session.closed.clone());
+                            let cancel = local.as_ref().map(|session| session.closed.clone()).unwrap_or_default();
                             let authorization = authorize_command_inner(
                                 &auth.scope,
                                 &source,
@@ -9501,7 +9548,7 @@ async fn handle_terminal(
                                 false,
                                 None,
                                 None,
-                                local.clone().map(AuthorizationUse::LocalTerminal).unwrap_or(AuthorizationUse::TerminalFrame),
+                                local.clone().map(AuthorizationUse::LocalTerminal).unwrap_or_else(|| AuthorizationUse::TerminalFrame(cancel.clone())),
                             );
                             let Some(decision) = incoming_frames.while_connected(authorization, cancel).await else {
                                 break 'session;
@@ -9512,9 +9559,22 @@ async fn handle_terminal(
                                 }
                                 Err((_, Json(error))) => {
                                     denied = true;
+                                    // Typed characters may have reached the PTY before Enter.
+                                    // Finish clearing that line before accepting the next one.
+                                    if cancel_line && pending_input.has_editable_prefix()
+                                        && matches!(error.code.as_deref(), Some("approval_rejected" | "approval_timed_out"))
+                                    {
+                                        let (ack, result) = tokio::sync::oneshot::channel();
+                                        if terminal_tx.send(TerminalCommand::InputWithAck(vec![3], ack)).is_err()
+                                            || !matches!(result.await, Ok(Ok(()))) {
+                                            break 'session;
+                                        }
+                                        pending_input = Default::default();
+                                    }
                                     let _ = ws_tx.send(Message::Text(
                                         serde_json::json!({"type":"error","error":error.error}).to_string().into()
                                     )).await;
+                                    break;
                                 }
                             }
                         }

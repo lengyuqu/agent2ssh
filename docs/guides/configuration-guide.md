@@ -232,7 +232,7 @@ daemon 重启也会清空。现有会话继续运行，`secrets.enc` 保存的�
 - 代理密码与主机密码自动加密存入 `secrets.enc`，`hosts.json` 中只保留凭据引用。
 - CLI `host add` 当前不提供代理参数；请通过桌面端 **Proxies** 页面和主机编辑表单维护代理，或在 `hosts.json` 中手动写入 `proxies` 与主机 `proxy_id`
 - `risk_override` 设置为 `"low"` 可以降低该主机上非 `blocked` 命令的风险等级
-- `risk_override` 不能降级 `blocked` 命令；内置或用户规则判定为 `blocked` 的命令仍会被拒绝；显式审批策略、scope、gate 和限额仍会生效
+- `risk_override` 不能降级 `blocked` 命令；用户自定义禁止规则仍然拒绝。经 daemon 的普通 Shell 命令命中内置 `blocked` 时，必须逐次人工批准，scope、gate 和限额仍生效
 - SSH 握手、密码/密钥/agent 认证、agent 身份枚举与签名请求、通道建立均受会话传输超时约束。对端或 agent 不应答时返回对应操作的超时错误；agent 连接和身份枚举超时只丢弃 agent 连接，保留 SSH 连接供默认密钥回退认证，已发起 SSH 认证的签名超时则关闭 SSH 连接以避免迟到回复；服务器明确拒绝 exec、shell、PTY 或 subsystem 请求时立即返回拒绝原因，不会把请求已发送当作建立成功。
 - `env`、`role`、`owner` 和 `tags` 可用于桌面端主机视图过滤，也可用于 CLI `host list` 过滤
 - **各平台的密码学能力一致，且没有任何平台需要 OpenSSL**：SSH 传输层是 `russh`，密码学后端是 `ring`——两者都是纯 Rust，默认构建里没有 `ssh2`、`libssh2-sys` 或 `openssl-sys`，因此也没有 `libssl*.dll`/`libcrypto*.dll` 要随包分发。支持 `curve25519-sha256`、`ssh-ed25519`/ECDSA 主机密钥、`aes256-gcm` 与 `chacha20-poly1305`，并能读取 OpenSSH 私钥容器格式；Windows 与 Linux/macOS 不再有差异（旧版 Windows 构建曾用 WinCNG，只提供 `diffie-hellman-group*`，与 OpenSSH 10.0+ 交集为空，会在**认证之前**失败——那段历史已随旧后端一起消失）。用 `agent2ssh algo get` 查看本构建实际可协商的算法，用 `agent2ssh keys algorithm` 查看推荐密钥类型（该构建下为 `ed25519`）

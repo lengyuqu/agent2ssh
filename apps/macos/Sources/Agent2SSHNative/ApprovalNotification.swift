@@ -21,7 +21,8 @@ struct ApprovalNotificationPlan: Identifiable, Equatable {
     let daemonInstance: String
     let workspaceInstance: UUID
     let serviceName: String?
-    let decision: ApprovalNotificationDecision
+    var decision: ApprovalNotificationDecision
+    var automatic = false
     var registeredNotification: SystemNotifier.Route? = nil
 
     /// Match the exact request the user reviewed, including its command and context.
@@ -37,6 +38,28 @@ final class ApprovalNotificationReview {
     private(set) var submitting = false
     private var dismissed = Set<String>()
     private var readToken = UUID()
+    private var presented = Set<String>()
+
+    func nextPrompt(in pending: [Approval], now: Date = .now) -> Approval? {
+        guard plan == nil, !loading, !submitting else { return nil }
+        return pending.filter {
+            $0.status == "pending" && ($0.riskLevel == "high" || $0.riskLevel == "blocked")
+                && $0.expiresAt.map { $0 > now } == true && !presented.contains($0.id)
+        }.min { ($0.requestedDate ?? .distantFuture) < ($1.requestedDate ?? .distantFuture) }
+    }
+
+    func openPrompt(_ request: Approval, load: @MainActor () async throws -> ApprovalNotificationPlan) async throws {
+        guard nextPrompt(in: [request]) != nil else { return }
+        presented.insert(request.id)
+        try await open {
+            var candidate = try await load()
+            guard candidate.request == request else {
+                throw DaemonError(message: L("审批内容或状态已变化，请重新核对。"))
+            }
+            candidate.automatic = true
+            return candidate
+        }
+    }
 
     func visible(in pending: [Approval], now: Date = .now, inspectorVisible: Bool = false) -> Approval? {
         guard !inspectorVisible else { return nil }
@@ -71,10 +94,12 @@ final class ApprovalNotificationReview {
     func reset() {
         cancel()
         dismissed.removeAll()
+        presented.removeAll()
     }
 
-    func confirm(_ id: UUID, submit: @MainActor (ApprovalNotificationPlan) async throws -> Void) async throws {
-        guard !submitting, let plan, plan.id == id else { return }
+    func confirm(_ id: UUID, rejecting: Bool = false, submit: @MainActor (ApprovalNotificationPlan) async throws -> Void) async throws {
+        guard !submitting, var plan, plan.id == id else { return }
+        if rejecting { plan.decision = .reject }
         submitting = true
         self.plan = nil
         defer { submitting = false }

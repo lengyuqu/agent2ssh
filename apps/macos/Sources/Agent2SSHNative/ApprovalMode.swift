@@ -3,24 +3,8 @@ import Observation
 
 /// The workspace-wide approval posture for agent surfaces.
 ///
-/// This is **not** the execution gate, not a single decision, not `force`, and
-/// not terminal input. The daemon's `execution_control.rs` reads it in exactly one
-/// place, to decide `needs_approval`:
-///
-/// ```text
-/// full  → false                     (no card)
-/// auto  → risk == High              (only high still asks)
-/// ask   → policy match, or High without force
-/// ```
-///
-/// Two boundaries that are easy to get wrong, both verified against the Rust:
-///
-/// * **`blocked` is decided before the posture is read.** A blocked command is
-///   refused in all three modes; `full` is not "no oversight".
-/// * **The gate and the rate limits run before authorization.** A paused gate
-///   rejects in all three modes; switching posture cannot route around it.
-///
-/// So `full` means "skip the approval *card*", never "turn off the guards".
+/// The daemon still requires a human decision for built-in critical commands
+/// and high-risk terminal input. Explicit prohibitions remain in force.
 enum ApprovalMode: String, CaseIterable, Identifiable, Sendable {
     case ask
     case auto
@@ -44,7 +28,7 @@ enum ApprovalMode: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .ask: L("命中审批策略或高风险时请求人工确认。")
         case .auto: L("低、中风险自动放行；高风险仍需人工确认。")
-        case .full: L("跳过适用的审批卡片。已阻止的规则、执行门禁、限额和审计照常生效。")
+        case .full: L("跳过常规审批。内置极高风险命令仍需确认，已阻止的自定义规则、门禁、限额和审计仍然生效。")
         }
     }
 
@@ -53,11 +37,11 @@ enum ApprovalMode: String, CaseIterable, Identifiable, Sendable {
     var detail: String {
         switch self {
         case .ask:
-            L("按审批策略与风险等级判断：命中策略的请求、以及未加 force 的高风险命令会请求人工确认。不是所有命令都会弹卡。")
+            L("命中审批策略或被识别为高风险的命令会请求人工确认。force 不能代替人工确认。")
         case .auto:
-            L("由现有风险规则决定：低风险与中风险自动放行，高风险仍然请求人工确认。被阻止的命令在任何模式下都不会执行。")
+            L("低、中风险自动放行。高风险和内置极高风险命令会请求人工确认。自定义禁止规则仍然生效。")
         case .full:
-            L("跳过适用的审批请求，因此不会再出现审批卡片。但被阻止的命令、执行门禁暂停、执行限额和审计记录依然生效——这是「不再询问」，不是「取消全部限制」。切换模式也不会替你处理已经存在的审批请求。")
+            L("Agent 的常规审批和高风险审批会跳过。交互终端的高风险命令和所有内置极高风险命令仍需确认。切换模式不会处理已有请求。")
         }
     }
 

@@ -1070,6 +1070,7 @@ actor Daemon {
             request.setValue(Data(startDirectory.utf8).base64EncodedString(),
                              forHTTPHeaderField: "X-Agent2SSH-Local-Directory")
         }
+        request.setValue("ctrl-c", forHTTPHeaderField: "X-Agent2SSH-Cancel-Line")
         components.path = "/local-terminal"
         components.percentEncodedQuery = "host=\(DaemonSettings.pathSegment(environmentID))"
         request.url = components.url
@@ -1081,6 +1082,7 @@ actor Daemon {
         try requireRevision(revision ?? credentials?.health.revision)
         let encodedHost = DaemonSettings.pathSegment(host)
         var request = try authenticated("/terminal?host=\(encodedHost)")
+        request.setValue("ctrl-c", forHTTPHeaderField: "X-Agent2SSH-Cancel-Line")
         if let container {
             guard remoteWorkflow != nil, restoredRoute == nil, host == container.host else { throw Self.bindingChanged }
             let encoder = JSONEncoder()

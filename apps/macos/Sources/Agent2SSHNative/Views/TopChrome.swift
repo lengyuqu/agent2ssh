@@ -237,7 +237,7 @@ struct TopChrome: View {
         }
         .buttonStyle(ChromeButtonStyle())
         .fixedSize()
-        .help(L("审批模式为「完全放行」：审批卡片会被跳过，但已阻止的规则、执行门禁和审计仍然生效。点按打开审批侧栏可切回询问。"))
+        .help(L("已跳过常规审批。内置极高风险命令仍需确认。点按打开审批侧栏。"))
         .accessibilityLabel(L("审批模式为完全放行，点按打开审批侧栏"))
         .accessibilityIdentifier("approval-full-badge")
     }

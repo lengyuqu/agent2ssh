@@ -196,6 +196,14 @@ pub async fn effective_command_risk(command: &str) -> RiskLevel {
     classify_effective_risk(command, classify_risk(command)).await
 }
 
+/// Built-in danger is reviewable. An explicit operator prohibition still wins,
+/// even if the same command is also blocked by the built-in classifier.
+pub async fn can_review_blocked_command(command: &str, risk_override: Option<RiskLevel>) -> bool {
+    risk_override != Some(RiskLevel::Blocked)
+        && classify_risk(command) == RiskLevel::Blocked
+        && crate::risk_config::classify_with_user_rules(command).await != Some(RiskLevel::Blocked)
+}
+
 pub fn command_authorization_target(host: &str) -> CommandAuthorizationTarget {
     load_config()
         .ok()
@@ -463,6 +471,19 @@ where
     authorize_with_approval(input, approval, AuthorizationTarget::Exec).await
 }
 
+/// Only a live daemon can wait for a decision. In-process callers and
+/// non-command operations retain the unconditional block.
+pub async fn authorize_daemon_command<F, Fut>(
+    input: CommandAuthorizationInput<'_>,
+    approval: F,
+) -> Result<CommandAuthorization, CommandAuthorizationError>
+where
+    F: FnOnce(ApprovalPrompt) -> Fut,
+    Fut: Future<Output = Result<ApprovalOutcome, String>>,
+{
+    authorize_with_approval(input, approval, AuthorizationTarget::DaemonCommand).await
+}
+
 /// A PTY frame can contain several commands and may be withheld as a unit.
 /// Keep each decision with that frame, outside the legacy exec audit queue.
 pub async fn authorize_terminal_command<F, Fut>(
@@ -522,6 +543,7 @@ where
 #[derive(PartialEq)]
 enum AuthorizationTarget {
     Exec,
+    DaemonCommand,
     Terminal,
     LocalTerminal { risk_unclassified: bool },
 }
@@ -542,7 +564,14 @@ where
         effective_command_risk(input.command).await,
         input.risk_override,
     );
-    let remember_for_exec_audit = target == AuthorizationTarget::Exec;
+    let remember_for_exec_audit = matches!(
+        target,
+        AuthorizationTarget::Exec | AuthorizationTarget::DaemonCommand
+    );
+    let interactive = matches!(
+        target,
+        AuthorizationTarget::Terminal | AuthorizationTarget::LocalTerminal { .. }
+    );
     if !matches!(target, AuthorizationTarget::LocalTerminal { .. })
         && !host_allows_source(input.host, input.source)
     {
@@ -561,7 +590,10 @@ where
             message: format!("{message}: '{}'", input.host),
         });
     }
-    if risk == RiskLevel::Blocked {
+    if risk == RiskLevel::Blocked
+        && (target == AuthorizationTarget::Exec
+            || !can_review_blocked_command(input.command, input.risk_override).await)
+    {
         let message = "command blocked by risk policy";
         append_decided_exec_audit(
             input.source,
@@ -580,13 +612,18 @@ where
 
     let approval_policy = check_approval_required(input.host, input.tags, input.command, risk)
         .map_err(|e| CommandAuthorizationError::Internal(e.to_string()))?;
-    // Agent-surface approval posture is a workspace setting, not a hardcoded
-    // behavior: ask per policy (default), let the risk engine auto-approve
-    // low/medium, or skip cards entirely. The human path (desktop click) is
-    // unaffected — it never consults the mode.
+    // A caller's force flag is not a human decision. Retain the operator's
+    // explicit Full setting for ordinary agent High commands. Interactive
+    // terminals and reviewable Blocked commands always ask at these levels.
     let mode = crate::approval::load_approval_posture();
-    let needs_approval =
-        !input.human_approved && mode.requires_card(risk, approval_policy.is_some(), input.force);
+    let needs_approval = risk == RiskLevel::Blocked
+        || (interactive && risk == RiskLevel::High)
+        || (!input.human_approved
+            && mode.requires_card(
+                risk,
+                approval_policy.is_some(),
+                target == AuthorizationTarget::Exec && input.force,
+            ));
     if !needs_approval {
         return Ok(CommandAuthorization {
             risk,
@@ -624,6 +661,9 @@ where
         .map_err(CommandAuthorizationError::Internal)?
     {
         ApprovalOutcome::Approved => {
+            if target == AuthorizationTarget::DaemonCommand && risk == RiskLevel::Blocked {
+                crate::store::grant_blocked_command(input.host, input.command);
+            }
             if remember_for_exec_audit {
                 note_human_approval(input.host, input.command);
             }
@@ -1046,6 +1086,41 @@ mod tests {
 
         assert_eq!(result.risk, RiskLevel::Low);
         assert!(!result.approved);
+    }
+
+    #[tokio::test]
+    async fn human_permission_is_bound_to_the_invocation_target_and_command() {
+        let _dir = crate::store::TestConfigDir::new("permission-scope");
+        use crate::store::{take_blocked_command, with_exec_audit_context, ExecAuditContext};
+        let mut input = input_for(&None, "mcp", "fixture");
+        input.command = "reboot";
+        input.force = true;
+        with_exec_audit_context(ExecAuditContext::new(None), async {
+            let result = authorize_daemon_command(input.clone(), |prompt| async move {
+                assert_eq!(prompt.risk, RiskLevel::Blocked);
+                Ok(ApprovalOutcome::Approved)
+            })
+            .await
+            .unwrap();
+            assert!(result.approved_by_human);
+            assert!(!take_blocked_command("another", "reboot"));
+            assert!(!take_blocked_command("fixture", "shutdown"));
+            with_exec_audit_context(ExecAuditContext::new(None), async {
+                assert!(!take_blocked_command("fixture", "reboot"));
+            })
+            .await;
+            assert!(take_blocked_command("fixture", "reboot"));
+            assert!(!take_blocked_command("fixture", "reboot"));
+        })
+        .await;
+        input.risk_override = Some(RiskLevel::Blocked);
+        assert!(matches!(
+            authorize_daemon_command(input, |_| async {
+                panic!("explicit host block must not prompt")
+            })
+            .await,
+            Err(CommandAuthorizationError::Blocked { .. })
+        ));
     }
 
     #[tokio::test]

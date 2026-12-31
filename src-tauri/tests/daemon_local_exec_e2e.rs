@@ -127,11 +127,15 @@ fn local_exec_route_is_behind_the_auth_middleware() {
 fn local_exec_route_applies_the_risk_classifier() {
     let daemon = TestDaemon::start("risk");
 
-    // Blocked commands are refused regardless of `force`, which is the one
-    // property that makes the risk pipeline worth having on this route.
+    // An explicit prohibition cannot be turned into a prompt by force.
+    std::fs::write(
+        daemon.dir.join("risk_rules.toml"),
+        "[blocked]\npatterns = ['echo explicit-deny']",
+    )
+    .unwrap();
     let response = daemon.post_local_exec(serde_json::json!({
         "host": LOCAL_TARGET_ID,
-        "command": "echo x >/dev/sda",
+        "command": "echo explicit-deny",
         "force": true,
     }));
 
@@ -577,4 +581,143 @@ fn mcp_runs_tool_calls_concurrently() {
     let second = mcp.next_response();
     assert_eq!(second["id"], 1);
     assert!(result_text(&second).contains("slow-done"));
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_builtin_block_needs_a_fresh_human_decision_even_with_force_and_full_access() {
+    use serde_json::{json, Value};
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = TestDaemon::start("mcp-danger-review");
+    std::fs::write(
+        daemon.dir.join("approval_policies.toml"),
+        "mode = \"full\"\n",
+    )
+    .unwrap();
+    // Only the basename reaches the classifier. This absolute fixture path
+    // executes a marker writer, never the system utility.
+    let stub = daemon.dir.join("reboot");
+    let marker = daemon.dir.join("dispatch");
+    std::fs::write(
+        &stub,
+        format!("#!/bin/sh\necho once >> '{}'\n", marker.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let command = format!("'{}'", stub.display());
+    let mut mcp = McpSession::start(&daemon);
+    let client = daemon.client();
+    for (number, decision) in [(1, "reject"), (2, "approve"), (3, "reject")] {
+        mcp.call(
+            number,
+            "local_exec",
+            json!({"host":"local","command":command,"force":true}),
+        );
+        let until = Instant::now() + Duration::from_secs(8);
+        let card = loop {
+            let rows: Value = client
+                .get(daemon.url("/approvals"))
+                .bearer_auth(&daemon.token)
+                .send()
+                .unwrap()
+                .json()
+                .unwrap();
+            if let Some(row) = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["status"] == "pending")
+            {
+                break row.clone();
+            }
+            assert!(Instant::now() < until, "no pending approval: {rows}");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(card["risk_level"], "blocked");
+        assert_eq!(card["command"], command);
+        assert_eq!(card["host"], "local");
+        assert_eq!(marker.exists(), number == 3);
+        let id = card["id"].as_str().unwrap();
+        client
+            .post(daemon.url(&format!("/approvals/{id}/{decision}")))
+            .bearer_auth(&daemon.token)
+            .json(&json!({}))
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let result = mcp.next_response();
+        if decision == "approve" {
+            assert_eq!(
+                result["result"]["structuredContent"]["exit_code"], 0,
+                "{result}"
+            );
+        } else {
+            assert!(
+                result_text(&result).contains("approval_rejected"),
+                "{result}"
+            );
+        }
+    }
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "once\n");
+    let audit: Value = client
+        .get(daemon.url("/audit"))
+        .bearer_auth(&daemon.token)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    assert!(
+        audit
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["command"] == command
+                && r["decided_by"] == "human"
+                && r["decision"] == "approved"
+                && r["outcome"] == "success"
+                && r["risk_level"] == "blocked"),
+        "{audit}"
+    );
+}
+
+#[test]
+fn agent_high_risk_timeout_does_not_dispatch_or_accept_a_late_decision() {
+    use serde_json::{json, Value};
+    let daemon = TestDaemon::start("high-timeout");
+    let marker = daemon.dir.join("never-dispatched");
+    let command = format!("echo fixture-timeout > \"{}\"", marker.display());
+    std::fs::write(
+        daemon.dir.join("risk_rules.toml"),
+        "[high]\npatterns = ['echo fixture-timeout*']",
+    )
+    .unwrap();
+    std::fs::write(daemon.dir.join("approval_policies.toml"),
+        "[[policies]]\nname='short'\ncommand_pattern='echo fixture-timeout*'\nrequires_approval=true\nttl_secs=1\n").unwrap();
+    let response = daemon.post_local_exec(
+        json!({"host":"local","source":"fixture-agent","command":command,"force":true}),
+    );
+    assert_eq!(response.status(), 408, "{}", body_text(response));
+    assert!(body_text(response).contains("approval request timed out"));
+    let rows: Value = daemon
+        .client()
+        .get(daemon.url("/approvals"))
+        .bearer_auth(&daemon.token)
+        .send()
+        .unwrap()
+        .json()
+        .unwrap();
+    let card = &rows[0];
+    assert_eq!(card["risk_level"], "high");
+    assert_eq!(card["command"], command);
+    let id = card["id"].as_str().unwrap();
+    let late = daemon
+        .client()
+        .post(daemon.url(&format!("/approvals/{id}/approve")))
+        .bearer_auth(&daemon.token)
+        .json(&json!({}))
+        .send()
+        .unwrap();
+    assert_eq!(late.status(), 400);
+    assert!(!marker.exists());
 }

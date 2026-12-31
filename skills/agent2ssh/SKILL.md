@@ -93,11 +93,10 @@ Every exec result and audit entry carries a `risk_level`:
 |-------|----------|-----------|
 | `low` | `ls`, `cat`, `ps`, `df`, `grep` | Executes freely |
 | `medium` | `apt install`, `sed -i`, `git push`, `chmod` | Executes; shown in UI |
-| `high` | `sudo`, `rm -rf`, `kill -9`, `iptables` | **Requires `force: true`** |
-| `blocked` | `shutdown`, `mkfs`, `rm -rf /`, fork-bomb | **Always rejected** |
+| `high` | `sudo`, `rm -rf`, `kill -9` | Daemon asks by default. In-process requires force. |
+| `blocked` | `reboot`, `mkfs` | Built-in rules require daemon approval. Explicit bans stand. |
 
-Ask the user for confirmation before passing `force: true` on a `high`-risk command.
-Explain the exact command and its effect first.
+Never approve your own request.
 
 ## Quick Reference
 

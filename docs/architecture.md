@@ -128,16 +128,16 @@ Execution entry points resolve an effective risk before running remote work:
 |-------|----------|-----------|
 | `low` | `ls`, `cat`, `ps`, `df`, `grep` | Executes freely |
 | `medium` | `apt install`, `sed -i`, `git push`, `chmod` | Executes; shown in UI with badge |
-| `high` | `sudo`, `rm -rf`, `kill -9`, `iptables` | Requires `--force` / `force: true`, or daemon approval flow |
-| `blocked` | `shutdown`, `mkfs`, `rm -rf /`, fork-bomb | Always rejected |
+| `high` | `sudo`, `rm -rf`, `kill -9`, `iptables` | The daemon asks by default. Interactive terminals always ask. In-process execution requires force. |
+| `blocked` | `shutdown`, `mkfs`, `rm -rf /`, fork-bomb | Ordinary daemon commands require a fresh human decision. Explicit prohibitions and in-process execution still reject. |
 
-Effective risk is calculated from the built-in classifier plus user policy rules. User rules from `policy.toml` / `policy.json` or legacy `risk_rules.toml` can only raise the built-in risk. Host and playbook `risk_override` settings are trusted overrides for non-blocked commands, but `blocked` remains unconditional. Approval policies live in the same unified policy file, with legacy `approval_policies.toml` supported when no unified policy file exists.
+Effective risk is calculated from the built-in classifier plus user policy rules. User rules from `policy.toml` / `policy.json` or legacy `risk_rules.toml` can only raise the built-in risk. Host and playbook `risk_override` settings are trusted overrides for non-blocked commands, and cannot lower a built-in `blocked` classification. Approval policies live in the same unified policy file, with legacy `approval_policies.toml` supported when no unified policy file exists.
 
 Executions, completed mutation operations, and rejected attempts are appended to `~/.agent2ssh/audit.jsonl` with the risk level and source recorded. SFTP, PTY session open/write/close, port-forward add/remove, connection operations, and playbook steps are represented as operation command strings until they gain first-class policy types, so mutation paths pass through the same authorization and audit machinery. Read/list-style observation paths remain event/scope controlled and do not create operation audit entries by default.
 
-PTY session and WebSocket terminal writes are authorized at completed-line boundaries by combining any buffered pending input with the new write. Daemon-managed sessions and desktop-local sessions both use this line buffer and append operation-level audit entries for completed input. This blocks normal fragmented shell commands such as splitting `rm -rf /` across multiple writes, but it is not a full shell parser for arbitrary interactive terminal applications.
+PTY session and WebSocket terminal writes are authorized at completed-line boundaries by combining any buffered pending input with the new write. Daemon-managed sessions and desktop-local sessions both use this line buffer and append operation-level audit entries for completed input. This keeps fragmented input under the same review as a complete line. Interactive applications can interpret those keystrokes differently from a shell.
 
-For multi-host execution and playbooks, high-risk approvals are applied only to the target host or playbook step that received approval. Explicit `force` still applies to the whole requested operation when the caller chooses it and policy permits it.
+The daemon keeps a single-use permission for a built-in critical command in the invocation's task context, keyed by target and exact command. Multi-host workers inherit that context and playbook steps have separate contexts. SSH and local exec consume the permission during their second risk check. The wire request cannot supply this permission. PTY input waits on the original frame. The desktop shows pending high and critical approvals in the current window and verifies the daemon instance and pending row before sending a decision. Managed privilege tasks retain their dedicated review flow.
 
 ## Execution Control Flow
 
@@ -146,7 +146,7 @@ For multi-host execution and playbooks, high-risk approvals are applied only to 
 1. Resolve the host target, tags, and optional host/playbook `risk_override`.
 2. Enforce daemon or remote-token scope restrictions before approval is requested.
 3. Calculate effective risk from built-in rules, user rules, and trusted overrides.
-4. Reject `blocked` work immediately and write a rejected audit entry.
+4. Reject explicit prohibitions, blocked non-command operations and blocked requests without an approval handler. Ordinary daemon shell commands classified as `blocked` by built-in rules require a human decision even under `full` or `force`.
 5. Enforce approval policy or high-risk approval/force requirements.
 6. Execute the operation with approved-host or approved-step force only where applicable, then append the final audit entry for exec/mutation paths.
 

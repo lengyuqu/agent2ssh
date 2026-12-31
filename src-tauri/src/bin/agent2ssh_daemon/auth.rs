@@ -153,7 +153,11 @@ pub(super) async fn auth_middleware(
                 || path.starts_with("/remote-workflow/");
             let mut request = request;
             request.extensions_mut().insert(auth.clone());
-            let response = next.run(request).await;
+            let response = agent2ssh::store::with_exec_audit_context(
+                agent2ssh::store::ExecAuditContext::new(None),
+                next.run(request),
+            )
+            .await;
             if proxy {
                 response
             } else {

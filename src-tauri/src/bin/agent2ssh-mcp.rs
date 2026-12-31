@@ -2295,30 +2295,43 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             });
 
             let source = mcp_source();
-            let targets = agent2ssh::execution_control::expand_exec_targets(&hosts, &tags)
-                .map_err(McpError::from)?;
-            let hosts: Vec<_> = targets.into_iter().map(|(host, _)| host).collect();
-            let tags = None;
-            let approved_hosts = authorize_local_mcp_exec_targets(
-                &hosts, &tags, &command, force, None, None, &source,
+            let body = json!({"hosts":hosts,"tags":tags,"command":command,"force":force,"timeout_secs":timeout_secs,"source":source});
+            match daemon_request::<Value>(
+                reqwest::Method::POST,
+                &["exec", "compare"],
+                Some(&body),
+                "/exec/compare",
             )
-            .await?;
+            .await?
+            {
+                DaemonAttempt::Handled(result) => result,
+                DaemonAttempt::Fallback => {
+                    let targets = agent2ssh::execution_control::expand_exec_targets(&hosts, &tags)
+                        .map_err(McpError::from)?;
+                    let hosts: Vec<_> = targets.into_iter().map(|(host, _)| host).collect();
+                    let tags = None;
+                    let approved_hosts = authorize_local_mcp_exec_targets(
+                        &hosts, &tags, &command, force, None, None, &source,
+                    )
+                    .await?;
 
-            let results = exec_multi_core(ExecMultiRequest {
-                hosts,
-                command,
-                force,
-                approved_hosts,
-                timeout_secs,
-                tags,
-                reason: None,
-                change_id: None,
-                source: Some(source),
-            })
-            .await
-            .map_err(McpError::from)?;
-            let comparison = compare_exec_results(&results);
-            serde_json::to_value(comparison)?
+                    let results = exec_multi_core(ExecMultiRequest {
+                        hosts,
+                        command,
+                        force,
+                        approved_hosts,
+                        timeout_secs,
+                        tags,
+                        reason: None,
+                        change_id: None,
+                        source: Some(source),
+                    })
+                    .await
+                    .map_err(McpError::from)?;
+                    let comparison = compare_exec_results(&results);
+                    serde_json::to_value(comparison)?
+                }
+            }
         }
         McpTool::SshSftpBatch => {
             if let Some(id) = args["batch_id"]
@@ -3058,6 +3071,16 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             let uuid: uuid::Uuid = id
                 .parse()
                 .map_err(|e| McpError::internal(format!("invalid id: {e}")))?;
+            if approved
+                && approval_list().await.iter().any(|row| {
+                    row.id == uuid && matches!(row.risk_level, RiskLevel::High | RiskLevel::Blocked)
+                })
+            {
+                return Err(McpError::internal(
+                    "A person must approve this command in the desktop app",
+                )
+                .with_kind("policy_denied"));
+            }
             approval_respond(uuid, approved)
                 .await
                 .map_err(McpError::from)?;
@@ -3621,7 +3644,16 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
                     .collect()
             });
 
-            if let Some(hosts) = hosts_array {
+            if let DaemonAttempt::Handled(plan) = daemon_request::<Value>(
+                reqwest::Method::POST,
+                &["exec", "preview"],
+                Some(&args),
+                "/exec/preview",
+            )
+            .await?
+            {
+                plan
+            } else if let Some(hosts) = hosts_array {
                 let plan = preview_exec_multi(hosts, command, tags, timeout_secs)
                     .await
                     .map_err(McpError::from)?;
@@ -3661,24 +3693,28 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             let context =
                 build_approval_context_with_effective_risk(host, command, "mcp", risk, None).ok();
 
-            match result {
-                Some(policy) => json!({
-                    "requires_approval": true,
-                    "matched_policy": policy.name,
-                    "host": host,
-                    "command": command,
-                    "risk_level": risk,
-                    "ttl_secs": policy.ttl_secs,
-                    "context": context,
-                }),
-                None => json!({
-                    "requires_approval": false,
-                    "host": host,
-                    "command": command,
-                    "risk_level": risk,
-                    "context": context,
-                }),
-            }
+            let requires_approval = if risk == RiskLevel::Blocked {
+                agent2ssh::execution_control::can_review_blocked_command(
+                    command,
+                    target.risk_override,
+                )
+                .await
+            } else {
+                agent2ssh::approval::load_approval_posture().requires_card(
+                    risk,
+                    result.is_some(),
+                    false,
+                )
+            };
+            json!({
+                "requires_approval": requires_approval,
+                "matched_policy": result.as_ref().map(|policy| &policy.name),
+                "host": host,
+                "command": command,
+                "risk_level": risk,
+                "ttl_secs": result.and_then(|policy| policy.ttl_secs),
+                "context": context,
+            })
         }
         McpTool::SshHealthSnapshot => {
             let hosts: Option<Vec<String>> = args["hosts"].as_array().map(|arr| {

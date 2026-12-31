@@ -28,6 +28,17 @@ internal static class ApprovalInteractionTests
             !ApprovalInteraction.Matches(snapshot with { Approvals = [row, row] }, row, instance, now),
             "changed instance, expired and duplicate request IDs invalidate approval");
 
+        var critical = row with { Id = Guid.NewGuid(), RiskLevel = "blocked", Command = "reboot" };
+        var high = row with { Id = Guid.NewGuid(), RiskLevel = "high", RequestedAt = now.AddSeconds(1) };
+        var prompts = snapshot with { Approvals = [row, high, critical, critical with { Id = Guid.NewGuid(), Status = "rejected" }] };
+        HashSet<Guid> shown = [];
+        Check(ApprovalInteraction.NextPrompt(prompts, shown, now) == critical, "oldest live risky command opens first");
+        shown.Add(critical.Id);
+        Check(ApprovalInteraction.NextPrompt(prompts, shown, now) == high, "a refresh cannot reopen or replace a prompt");
+        Check(ApprovalInteraction.NextPrompt(prompts, shown, now.AddMinutes(5)) == null &&
+            ApprovalInteraction.NextPrompt(prompts with { ApprovalInstance = null }, shown, now) == null,
+            "expired and unbound requests do not prompt");
+
         Guid first = row.Id, second = Guid.NewGuid(), third = Guid.NewGuid();
         Guid[] visible = [first, second, third];
         Check(ApprovalInteraction.Adjacent(null, visible, 1) == first &&

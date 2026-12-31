@@ -2,6 +2,11 @@ using Agent2SSHNative;
 
 try
 {
+    if (args is ["--approval-contract"])
+    {
+        ApprovalInteractionTests.Verify();
+        return 0;
+    }
     if (args is ["--terminal-credential-contract"])
     {
         await TerminalCredentialTests.Verify();

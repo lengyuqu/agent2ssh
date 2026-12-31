@@ -409,6 +409,7 @@ internal sealed partial class DaemonClient : IDisposable
 
     private async Task Attach(ClientWebSocket socket, string path, string alias, CancellationToken ct)
     {
+        socket.Options.SetRequestHeader("X-Agent2SSH-Cancel-Line", "ctrl-c");
         socket.Options.CollectHttpResponseDetails = true;
         socket.Options.Proxy = null;
         socket.Options.SetRequestHeader("Authorization", http.DefaultRequestHeaders.Authorization!.ToString());

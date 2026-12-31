@@ -1378,6 +1378,15 @@ pub async fn preview_exec(
     command: &str,
     timeout_secs: Option<u64>,
 ) -> Result<ExecPlan> {
+    preview_exec_for_target(host, command, timeout_secs, false).await
+}
+
+pub async fn preview_exec_for_target(
+    host: &str,
+    command: &str,
+    timeout_secs: Option<u64>,
+    daemon: bool,
+) -> Result<ExecPlan> {
     validate_command_length(command)?;
     let profile = resolve_host(host)?;
     let timeout = timeout_secs.unwrap_or(60);
@@ -1391,14 +1400,20 @@ pub async fn preview_exec(
         classified_risk
     };
 
-    let needs_force = risk == RiskLevel::High || risk == RiskLevel::Blocked;
-    let blocked = risk == RiskLevel::Blocked;
+    let reviewable = daemon
+        && risk == RiskLevel::Blocked
+        && crate::execution_control::can_review_blocked_command(command, profile.risk_override)
+            .await;
+    let needs_force = !daemon && matches!(risk, RiskLevel::High | RiskLevel::Blocked);
+    let blocked = risk == RiskLevel::Blocked && !reviewable;
 
     let mut warnings = Vec::new();
     if blocked {
         warnings.push("Command is blocked and cannot be executed".to_string());
     }
-    if risk == RiskLevel::High {
+    if reviewable {
+        warnings.push("Explicit human approval required for this critical command".to_string());
+    } else if risk == RiskLevel::High && !daemon {
         warnings.push("Command requires force=true".to_string());
     }
     if let Some(ref jh) = profile.jump_host {
@@ -1419,7 +1434,7 @@ pub async fn preview_exec(
             timeout_secs: timeout,
         }],
         overall_risk: risk,
-        requires_approval: risk == RiskLevel::High,
+        requires_approval: reviewable || risk == RiskLevel::High,
         warnings,
     })
 }
@@ -1478,6 +1493,16 @@ pub async fn preview_exec_multi(
     tags: Option<Vec<String>>,
     timeout_secs: Option<u64>,
 ) -> Result<ExecPlan> {
+    preview_exec_multi_for_target(hosts, command, tags, timeout_secs, false).await
+}
+
+pub async fn preview_exec_multi_for_target(
+    hosts: Vec<String>,
+    command: &str,
+    tags: Option<Vec<String>>,
+    timeout_secs: Option<u64>,
+    daemon: bool,
+) -> Result<ExecPlan> {
     validate_command_length(command)?;
     let timeout = timeout_secs.unwrap_or(60);
 
@@ -1498,13 +1523,22 @@ pub async fn preview_exec_multi(
             classified_risk
         };
 
-        let needs_force = risk == RiskLevel::High || risk == RiskLevel::Blocked;
-        let blocked = risk == RiskLevel::Blocked;
+        let reviewable = daemon
+            && risk == RiskLevel::Blocked
+            && crate::execution_control::can_review_blocked_command(command, profile.risk_override)
+                .await;
+        let needs_force = !daemon && matches!(risk, RiskLevel::High | RiskLevel::Blocked);
+        let blocked = risk == RiskLevel::Blocked && !reviewable;
 
         if blocked {
             warnings.push(format!("Command is blocked on host '{}'", profile.name));
         }
-        if risk == RiskLevel::High {
+        if reviewable {
+            warnings.push(format!(
+                "Explicit human approval required on host '{}'",
+                profile.name
+            ));
+        } else if risk == RiskLevel::High && !daemon {
             warnings.push(format!(
                 "Command requires force=true on host '{}'",
                 profile.name
@@ -1533,7 +1567,9 @@ pub async fn preview_exec_multi(
     warnings.sort();
     warnings.dedup();
 
-    let requires_approval = overall_risk == RiskLevel::High;
+    let requires_approval = targets
+        .iter()
+        .any(|t| !t.blocked && matches!(t.risk_level, RiskLevel::High | RiskLevel::Blocked));
 
     Ok(ExecPlan {
         targets,
@@ -1748,7 +1784,14 @@ async fn exec_ssh_core_impl(
         request_risk_override.or(host.risk_override),
     );
 
-    if risk == RiskLevel::Blocked {
+    if risk == RiskLevel::Blocked
+        && (!crate::store::take_blocked_command(&request.host, &request.command)
+            || !crate::execution_control::can_review_blocked_command(
+                &request.command,
+                request_risk_override.or(host.risk_override),
+            )
+            .await)
+    {
         append_rejected_exec_audit(&request, risk, &source, "command blocked by risk policy");
         return Err(anyhow!(
             "command blocked (risk=blocked): '{}' is unconditionally dangerous",
@@ -2076,7 +2119,14 @@ async fn exec_local_core_impl(
         crate::risk_config::classify_effective_risk(&request.command, built_in_risk).await;
     let risk = apply_risk_override(classified_risk, request_risk_override);
 
-    if risk == RiskLevel::Blocked {
+    if risk == RiskLevel::Blocked
+        && (!crate::store::take_blocked_command(&request.host, &request.command)
+            || !crate::execution_control::can_review_blocked_command(
+                &request.command,
+                request_risk_override,
+            )
+            .await)
+    {
         append_rejected_exec_audit(&request, risk, &source, "command blocked by risk policy");
         return Err(anyhow!(
             "command blocked (risk=blocked): '{}' is unconditionally dangerous",

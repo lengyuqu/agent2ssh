@@ -4,8 +4,8 @@ import Testing
 
 @Suite @MainActor struct ApprovalNotificationTests {
     private func request(id: String = "request", command: String = "echo fixture",
-                         requestedAt: Date = .now, status: String = "pending") -> Approval {
-        Approval(id: id, host: "fixture-host", command: command, riskLevel: "high",
+                         requestedAt: Date = .now, risk: String = "high", status: String = "pending") -> Approval {
+        Approval(id: id, host: "fixture-host", command: command, riskLevel: risk,
                  requestedAt: APITime.string(requestedAt), ttlSecs: 60, status: status,
                  context: nil, rewrittenCommand: nil, revokedAt: nil)
     }
@@ -89,5 +89,24 @@ import Testing
         #expect(ApprovalEligibility.of(id: live.id, in: [live.withStatus("approved")], now: now) == .notPending("approved"))
         #expect(ApprovalEligibility.of(id: live.id, in: rows, busy: [live.id], now: now) == .busy)
         #expect(ApprovalEligibility.of(id: live.id, in: rows, uncertain: [live.id], now: now) == .uncertain)
+    }
+
+    @Test func automaticPromptRejectsOnlyTheDisplayedCommandAndAdvancesOnce() async throws {
+        let review = ApprovalNotificationReview()
+        let first = request(id: "first", command: "reboot", requestedAt: .now.addingTimeInterval(-2), risk: "blocked")
+        let next = request(id: "second")
+        let rows = [request(id: "low", risk: "low"), next, first, request(id: "expired", requestedAt: .distantPast)]
+        #expect(review.nextPrompt(in: rows) == first)
+        try await review.openPrompt(first) { plan(first) }
+        let frozen = try #require(review.plan)
+        #expect(frozen.automatic && review.nextPrompt(in: rows) == nil)
+        var decisions: [ApprovalNotificationPlan] = []
+        try await review.confirm(frozen.id, rejecting: true) { decisions.append($0) }
+        try await review.confirm(frozen.id) { decisions.append($0) }
+        #expect(decisions.count == 1 && decisions.first?.decision == .reject)
+        #expect(decisions.first?.request == first)
+        #expect(review.nextPrompt(in: rows) == next)
+        review.reset()
+        #expect(review.nextPrompt(in: rows) == first)
     }
 }

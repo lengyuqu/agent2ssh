@@ -80,6 +80,13 @@ while byte := os.read(0, 1):
     if mode == "bracket":
         assert received.startswith(b"\x1b[200~") and received.endswith(b"\x1b[201~")
         received = received[6:-6]
+    if mode == "danger-review":
+        # Record a synthetic command as data. Never hand it to a shell.
+        assert received == b"mkfs.agent2ssh-fixture"
+        with (root / "executed").open("ab", buffering=0) as record:
+            record.write(received + b"\n")
+        os.write(1, b"RUN:fixture\r\n")
+        continue
     assert received in (b"echo A2S_MARK", "echo A2S_MARK 中文".encode(), b"echo A2S_OTHER")
     result = subprocess.run(["/bin/sh", "-c", received.decode()], check=True, capture_output=True)
     with (root / "executed").open("ab", buffering=0) as record:
@@ -176,9 +183,10 @@ ttl_secs = 3
 
 
 class Terminal:
-    def __init__(self, stack, addr, token):
+    def __init__(self, stack, addr, token, cancel_line=False):
         # Browser-era handshake shape with query token and resize text frame.
         self.ws = websocket.create_connection(f"ws://{addr}/terminal?host=poc&token={quote(token)}",
+                                              header=["X-Agent2SSH-Cancel-Line: ctrl-c"] if cancel_line else [],
                                               timeout=2, suppress_origin=True)
         stack.callback(self.ws.close, timeout=0.2)
         self.received = bytearray()
@@ -327,11 +335,34 @@ def verify_frame_rejection_and_attribution(app):
         print("PASS rejected multi-line frame submitted nothing and leaked no approval to same-host/same-command WS or exec under auto/full/ask")
 
 
+def verify_danger_review(app):
+    with fixture(app, "danger-review") as (root, stack, _, _, addr, token, api):
+        configure(root, "full", approval=False)
+        terminal = Terminal(stack, addr, token, cancel_line=True)
+        command = b"mkfs.agent2ssh-fixture"
+        for decision in ("reject", "approve"):
+            terminal.send(command)
+            terminal.send(b"\r")
+            card = pending(api, command.decode())
+            assert not contents(root, "executed")
+            respond(api, card, decision)
+            if decision == "reject":
+                until(lambda: contents(root, "received") == command + b"\x03")
+                audit(api, command.decode(), "rejected", "human")
+        terminal.wait_output(b"RUN:fixture")
+        assert contents(root, "received") == command + b"\x03" + command + b"\r"
+        assert contents(root, "executed") == command + b"\n"
+        audit(api, command.decode(), "approved", "human", delivery=True)
+        print("PASS critical SSH line: reject cleared the prefix, one approval delivered exactly one line")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, default=DEFAULT_APP)
     parser.add_argument("--case")
     args = parser.parse_args()
+    if args.case in (None, "danger-review"):
+        verify_danger_review(args.app)
     for row in CASES:
         if args.case is None or args.case == row[0]:
             verify_case(args.app, *row)

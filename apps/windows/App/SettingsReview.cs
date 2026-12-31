@@ -149,7 +149,7 @@ public sealed partial class MainWindow
             : known ? $"当前姿态 · {approvalMode!.Title}"
             : approvalMode == null ? "尚未读取当前姿态" : $"当前姿态 · {approvalMode.Mode}（此版本无法识别）";
         reviewSettingsWarning.Text = capable && approvalMode?.IsFull == true
-            ? "当前为全部放行。审批卡会被跳过，禁止规则、执行门禁、执行限额与审计仍然生效。"
+            ? "当前跳过 Agent 常规审批。终端高风险与内置极高风险命令仍需确认。禁止规则、执行门禁、限额和审计继续生效。"
             : "";
         foreach (var (id, radio) in reviewSettingsOptions)
         {

@@ -1032,11 +1032,10 @@ pub enum ApprovalPosture {
     /// Every policy match / high-risk command pops an approval card.
     #[default]
     Ask,
-    /// The risk engine auto-approves low/medium commands; only high (and
-    /// blocked, which never reaches here) still asks for a human decision.
+    /// Auto-approve low/medium commands. High risk still requires a decision.
     Auto,
-    /// No approval cards. Blocked rules and the audit trail stay in force —
-    /// "full access" is not "no oversight".
+    /// Skip routine agent cards. Interactive high risk and built-in critical
+    /// commands are reviewed independently of posture in execution_control.
     Full,
 }
 

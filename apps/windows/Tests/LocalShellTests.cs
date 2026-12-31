@@ -68,6 +68,7 @@ internal static class LocalShellTests
             Check(req.RawUrl == $"/{(local ? "local-terminal" : "terminal")}?host={Uri.EscapeDataString(host)}", $"wrong route {req.RawUrl}");
             Check(req.Headers["Authorization"] == "Bearer synthetic" && req.Headers["x-agent2ssh-terminal-route"] == null,
                 "authentication or SSH route");
+            Check(req.Headers["X-Agent2SSH-Cancel-Line"] == "ctrl-c", "clear a partially typed line after rejection");
             Check(req.Headers["X-Agent2SSH-Workflow-Instance"] == (local ? Instance.ToString() : null), "instance binding");
             return (await ctx.AcceptWebSocketAsync(null).WaitAsync(Token)).WebSocket;
         }

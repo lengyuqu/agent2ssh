@@ -14,7 +14,7 @@ use agent2ssh::ws_drain::ShutdownToken;
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{stream::SplitStream, StreamExt};
 
-/// A local shell belongs to its socket. While a prompt is open, remember
+/// An interactive terminal belongs to its socket. While a prompt is open, remember
 /// subsequent frames in arrival order but notice a close immediately so a
 /// late approval cannot write into an abandoned terminal. Limit lookahead
 /// and let WebSocket backpressure take over when a client floods the queue.
@@ -41,11 +41,8 @@ impl SocketInput {
     pub(super) async fn while_connected<F: std::future::Future>(
         &mut self,
         authorization: F,
-        cancel: Option<ShutdownToken>,
+        cancel: ShutdownToken,
     ) -> Option<F::Output> {
-        let Some(cancel) = cancel else {
-            return Some(authorization.await);
-        };
         let size = |frame: &Message| match frame {
             Message::Text(s) => s.len(),
             Message::Binary(b) | Message::Ping(b) | Message::Pong(b) => b.len(),
@@ -331,7 +328,19 @@ pub(super) struct InputFrame {
     pub(super) matched_queries: Vec<usize>,
 }
 
+/// Native shell clients opt in to cancelling a partially typed line on denial.
+/// Raw PTY clients keep exact byte delivery. This option grants no authority.
+pub(super) fn cancel_line_requested(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get("x-agent2ssh-cancel-line")
+        .is_some_and(|value| value == "ctrl-c")
+}
+
 impl TerminalInput {
+    pub(super) fn has_editable_prefix(&self) -> bool {
+        !self.paste && self.escape.is_empty() && !self.line.is_empty()
+    }
+
     pub(super) fn project(
         &self,
         data: &[u8],

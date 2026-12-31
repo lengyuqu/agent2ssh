@@ -615,18 +615,12 @@ Agent2SSH 对每条命令进行风险分级，并根据分级结果决定是否�
 |----------|----------|----------|-----------------|
 | **low** | 直接执行 | 直接执行 | 直接执行 |
 | **medium** | 直接执行 | 直接执行 | 直接执行 |
-| **high** | 本地执行需要 `--force`；`exec --daemon <远端别名>` 可走审批 | 本地路径需要 `force: true`；只有 `ssh_exec` 传 `daemon_alias`（远端别名）时可走审批 | 可走审批，或在策略允许时使用 `force: true` |
-| **blocked** | 拒绝执行 | 拒绝执行 | 拒绝执行，并写入 blocked audit |
+| **high** | 进程内执行需要 `--force` | 默认由 daemon 请求人工确认 | 交互终端始终询问。普通 Agent 在 `full` 模式下跳过常规审批 |
+| **blocked** | 进程内拒绝 | 经 daemon 执行的普通命令可请求人工确认 | 内置极高风险命令逐次审批，自定义禁止规则仍拒绝 |
 
-**MCP 中的处理方式：** MCP 本地路径不持有 Daemon 审批队列，也没有审批处理器。要审批只有一条路：`ssh_exec` 加 `daemon_alias`（远端别名，不是 `localhost`）。`ssh_exec_multi`、`ssh_exec_compare`、`ssh_playbook_run` 等没有这个参数，命中策略时改策略或用 `ssh_exec`。
+桌面端连接到同一个 daemon 时，macOS 和 Windows 会自动弹出高风险和极高风险请求。核对来源、目标和完整命令后，选择批准或拒绝。普通命令即使携带 `force: true` 也不能代替人工确认。`full` 也不能自动批准内置 `blocked` 命令。低、中风险仍受显式审批策略及当前审批模式约束。
 
-**Daemon API 审批流程：**
-
-1. Agent 提交高风险命令且未携带 `force: true`
-2. Daemon 创建审批请求，触发 `approval_required` Webhook
-3. Daemon 阻塞等待审批结果（默认超时 300 秒）
-4. 管理员通过 API、Web 控制台或 MCP 工具批准或拒绝
-5. 批准后自动执行命令；拒绝后返回 403 错误；超时返回 408 错误
+`ssh_exec`、`ssh_exec_multi`、`ssh_exec_compare`、`local_exec` 等优先交给 daemon 执行。批准只对当前目标和当前命令生效。拒绝返回 403，超时返回 408，默认等待 300 秒。请求已发出后不要自动重试。没有可用 daemon 时，进程内路径无法发起审批，仍拒绝 `blocked` 命令。托管提权、SFTP 和其他非命令操作沿用各自的限制。
 
 **用户自定义规则：** 推荐在 `~/.agent2ssh/policy.toml` / `policy.json` 的 `[risk.*]` 区块中定义额外规则；旧版 `risk_rules.toml` 仍兼容。用户规则只能升级内置风险，降级非 `blocked` 命令需使用 host/playbook `risk_override`。详见 [配置指南](./configuration-guide.md)。
 

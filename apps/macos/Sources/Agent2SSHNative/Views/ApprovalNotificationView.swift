@@ -115,7 +115,7 @@ struct ApprovalNotificationConfirmation: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text(plan.decision.reviewTitle).font(.headline)
+                Text(plan.automatic ? L("确认执行高风险命令？") : plan.decision.reviewTitle).font(.headline)
                 Spacer()
                 AgentReferenceButton(reference: .approval(plan.request, service: plan.serviceName),
                                      identifier: "approval-notification-copy-reference")
@@ -130,6 +130,11 @@ struct ApprovalNotificationConfirmation: View {
                     } else {
                         LabeledContent(L("来源服务"), value: L("本机"))
                     }
+                    if plan.request.riskLevel == "blocked" && plan.decision.approve {
+                        Label(L("极高风险。执行可能导致连接中断、服务停止或数据丢失。请核对目标和完整命令。"),
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(plan.decision.approve ? L("批准后，原请求可按现有执行规则继续处理。")
                          : L("拒绝后，原请求将因未获批准而被拦截。"))
                         .font(.callout)
@@ -140,11 +145,11 @@ struct ApprovalNotificationConfirmation: View {
             .frame(minHeight: 220, idealHeight: 350, maxHeight: 435)
             HStack {
                 Spacer()
-                Button(L("取消"), role: .cancel, action: cancel)
+                Button(plan.automatic ? L("拒绝执行") : L("取消"), role: .cancel, action: cancel)
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("approval-notification-cancel")
                 Button(plan.decision.approve ? L("确认批准") : L("确认拒绝"),
-                       role: plan.decision.approve ? nil : .destructive, action: confirm)
+                       role: plan.decision.approve && plan.request.riskLevel != "blocked" ? nil : .destructive, action: confirm)
                     .accessibilityIdentifier("approval-notification-confirm")
             }
         }
@@ -177,7 +182,7 @@ struct ApprovalReviewDetails: View {
                     .accessibilityIdentifier("approval-review-expiration")
             }
         }
-        field(L("风险"), value: ReviewLabels.risk(request.riskLevel))
+        field(L("风险"), value: request.riskLevel == "blocked" ? L("极高风险，需明确批准") : ReviewLabels.risk(request.riskLevel))
         if let policy = request.context?.riskDetails?.matchedPolicy {
             Text(L("策略  \(policy)"))
         }

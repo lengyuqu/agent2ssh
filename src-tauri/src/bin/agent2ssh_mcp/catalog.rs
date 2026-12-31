@@ -374,7 +374,7 @@ pub(super) fn instructions(profile: &Profile, hidden_tools: usize) -> String {
          gate_paused, command_blocked, approval_rejected or policy_denied.\n\
          - Confirm with the user before passing force=true for a high-risk command. When the \
          Agent2SSH daemon is running, a command covered by an approval policy waits for the user \
-         to approve it in the app.\n\
+         to approve it in the app. Built-in blocked commands require explicit human approval.\n\
          - Managed SSH tasks require the local daemon to advertise the selected method. Use an \
          original request ID, handle approval and verification in the desktop app, and query \
          that task after a disconnect. Keep secrets and answers out of tool inputs.\n\

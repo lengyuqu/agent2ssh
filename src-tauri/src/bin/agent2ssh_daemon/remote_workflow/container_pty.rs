@@ -85,6 +85,7 @@ pub(crate) async fn attach(
                 source,
                 state,
                 id,
+                super::super::terminal_input::cancel_line_requested(&headers),
             )
         }))
 }

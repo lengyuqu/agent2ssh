@@ -1267,11 +1267,11 @@ private struct PlaybookRunSection: View {
                     .accessibilityIdentifier("playbook-run-host")
                 }
                 if workspace.remoteServiceName == nil {
-                    Toggle(L("跳过人工审批"), isOn: Binding(get: { store.runForce },
+                    Toggle(L("使用 force"), isOn: Binding(get: { store.runForce },
                                                       set: { store.runForce = $0 }))
                         .toggleStyle(.checkbox)
                         .disabled(store.running)
-                        .help(L("启用后将跳过人工审批。其他执行规则仍然适用，操作会记入审计。"))
+                        .help(L("此选项不会替代服务端要求的人工确认。操作会记入审计。"))
                         .accessibilityIdentifier("playbook-run-force")
                 }
                 Spacer()

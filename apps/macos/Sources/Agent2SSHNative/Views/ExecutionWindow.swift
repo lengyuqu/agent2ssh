@@ -681,7 +681,7 @@ private struct ExecutionRiskPanel: View {
                         Text(L("可能需要审批：请核对目标、命令及审批请求。"))
                             .font(.caption).foregroundStyle(.orange)
                     } else if force && risk.requiresApproval {
-                        Text(L("已启用跳过人工审批。其他执行规则仍然适用。"))
+                        Text(L("已启用 force。服务端仍可能要求确认。"))
                             .font(.caption).foregroundStyle(.orange)
                     }
                 } else if !risk.checking {
@@ -1160,10 +1160,10 @@ private struct ForceField: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Toggle(L("跳过人工审批"), isOn: Binding(get: { model.force }, set: { model.setForce($0) }))
+            Toggle(L("使用 force"), isOn: Binding(get: { model.force }, set: { model.setForce($0) }))
                 .toggleStyle(.checkbox)
                 .accessibilityIdentifier("exec-force")
-            Text(L("启用后将跳过人工审批。其他执行规则仍然适用，操作会记入审计。"))
+            Text(L("此选项不会替代服务端要求的人工确认。操作会记入审计。"))
                 .font(.caption2).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

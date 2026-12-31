@@ -4175,3 +4175,62 @@ fn host_context_does_not_treat_an_ordinary_login_or_output_as_identity() {
     assert_eq!(rig.proxy.accepted(), 1);
     assert!(!rig.daemon.dir.join("host_context/profiles.json").exists());
 }
+
+#[test]
+fn builtin_danger_approval_is_required_on_ssh_and_compare_before_dispatch() {
+    let Some(mut rig) = Rig::new("builtin-danger") else {
+        return;
+    };
+    // Harmless marker with a nonexistent fixture program in a branch
+    // that cannot run, classified by its basename.
+    let command = "false && mkfs.agent2ssh-fixture; echo confirmed-ssh";
+    assert_eq!(
+        agent2ssh::core::classify_risk(command),
+        agent2ssh::types::RiskLevel::Blocked
+    );
+    let preview: Value = rig
+        .api_with(
+            reqwest::Method::POST,
+            "/exec/preview",
+            Some(exec_args(command)),
+        )
+        .json()
+        .unwrap();
+    assert_eq!(preview["overall_risk"], "blocked");
+    assert_eq!(preview["targets"][0]["blocked"], false);
+    assert_eq!(preview["requires_approval"], true);
+    for (id, tool, args, decision) in [
+        (
+            1,
+            "ssh_exec_compare",
+            json!({"hosts":["fixture"],"command":command,"force":true}),
+            "reject",
+        ),
+        (2, "ssh_exec", exec_args(command), "approve"),
+        (
+            3,
+            "ssh_exec_multi",
+            json!({"hosts":["fixture"],"command":command}),
+            "approve",
+        ),
+    ] {
+        rig.mcp.call(id, tool, args);
+        let card = rig.pending_approval();
+        assert_eq!(card["command"], command);
+        assert_eq!(card["risk_level"], "blocked");
+        let route = format!("/approvals/{}/{}", card["id"].as_str().unwrap(), decision);
+        rig.api(reqwest::Method::POST, &route)
+            .error_for_status()
+            .unwrap();
+        let response = rig.mcp.next_response();
+        if decision == "reject" {
+            assert_eq!(error_code(&response), "approval_rejected");
+        } else {
+            assert!(response["result"].get("isError").is_none(), "{response}");
+            assert!(
+                response.to_string().contains("confirmed-ssh\\n"),
+                "{response}"
+            );
+        }
+    }
+}

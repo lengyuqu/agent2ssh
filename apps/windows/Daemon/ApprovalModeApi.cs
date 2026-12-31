@@ -13,7 +13,7 @@ internal sealed record ApprovalMode(string Mode)
     [
         ("ask", "逐条询问", "策略命中或高风险命令会弹出审批卡，由你决定。"),
         ("auto", "自动放行低中风险", "风险引擎自行放行低与中风险，只有高风险仍需要你决定。"),
-        ("full", "全部放行", "不再弹出任何审批卡。禁止规则与审计依然生效——放行不等于不受监督。")
+        ("full", "全部放行", "跳过 Agent 常规审批。终端高风险与内置极高风险命令仍需确认。禁止规则与审计继续生效。")
     ];
 
     internal string Title => Choices.FirstOrDefault(item => item.Id == Mode).Title ?? Mode;

@@ -90,6 +90,7 @@ impl Rig {
             .into_client_request()
             .unwrap();
         let headers = request.headers_mut();
+        headers.insert("x-agent2ssh-cancel-line", "ctrl-c".parse().unwrap());
         if let Some(value) = directory {
             headers.insert("x-agent2ssh-local-directory", value.parse().unwrap());
         }
@@ -980,4 +981,43 @@ prelude="Start-Sleep -Milliseconds 600; throw 'initialization rejected'"
             .iter()
             .any(|a| a["action"] == "terminal_send" || a["outcome"] == "success"));
     }
+}
+
+#[test]
+fn split_terminal_builtin_block_waits_for_review_and_disconnect_cancels() {
+    let rig = Rig::new();
+    if !rig.supported() {
+        return;
+    }
+    let (mut socket, _) = rig.connect();
+    // Nonexistent test command, including when the guard regresses.
+    socket
+        .send(Message::Binary(b"mkfs.".to_vec().into()))
+        .unwrap();
+    send(&mut socket, "agent2ssh-fixture");
+    wait_for(|| rig.pending().is_some());
+    let card = rig.pending().unwrap();
+    assert_eq!(card["command"], "mkfs.agent2ssh-fixture");
+    assert_eq!(card["risk_level"], "blocked");
+    let id = card["id"].as_str().unwrap();
+    rig.request(&format!("/approvals/{id}/reject"), Some(json!({})))
+        .error_for_status()
+        .unwrap();
+    loop {
+        if let Message::Text(text) = socket.read().unwrap() {
+            assert!(text.contains("command rejected by approver"), "{text}");
+            break;
+        }
+    }
+    // No manual Ctrl-C is needed. The next prompt must not contain the denied prefix.
+    send(&mut socket, "mkfs.agent2ssh-second");
+    wait_for(|| rig.pending().is_some());
+    assert_eq!(rig.pending().unwrap()["command"], "mkfs.agent2ssh-second");
+    socket.close(None).unwrap();
+    rig.idle();
+    assert!(rig.pending().is_none());
+    assert!(!rig
+        .audit()
+        .iter()
+        .any(|row| row["action"] == "terminal_send" && row["outcome"] == "submitted"));
 }

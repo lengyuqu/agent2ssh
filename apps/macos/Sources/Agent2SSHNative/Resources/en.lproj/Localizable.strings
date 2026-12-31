@@ -5958,3 +5958,16 @@
 "需要 sudo 身份验证" = "sudo verification required";
 "需要 %@ 的 su 密码" = "su password required for %@";
 "目标账户密码" = "Target Account Password";
+"确认执行高风险命令？" = "Run this high-risk command?";
+"极高风险。执行可能导致连接中断、服务停止或数据丢失。请核对目标和完整命令。" = "Critical risk. This may disconnect sessions, stop services, or destroy data. Check the target and the entire command.";
+"拒绝执行" = "Reject";
+"极高风险，需明确批准" = "Critical risk, explicit approval required";
+"跳过常规审批。内置极高风险命令仍需确认，已阻止的自定义规则、门禁、限额和审计仍然生效。" = "Skip routine approvals. Critical commands still require confirmation. Custom blocks, the execution gate, limits and auditing remain in effect.";
+"命中审批策略或被识别为高风险的命令会请求人工确认。force 不能代替人工确认。" = "Commands that match approval policies or carry high risk require a decision. The force flag cannot replace your approval.";
+"低、中风险自动放行。高风险和内置极高风险命令会请求人工确认。自定义禁止规则仍然生效。" = "Low and medium risks pass automatically. High and critical risks require a decision. Custom blocks still apply.";
+"Agent 的常规审批和高风险审批会跳过。交互终端的高风险命令和所有内置极高风险命令仍需确认。切换模式不会处理已有请求。" = "Agents skip routine and high-risk prompts. Interactive terminals still ask about high risk. Built-in critical commands always require approval. Existing requests remain pending.";
+"已跳过常规审批。内置极高风险命令仍需确认。点按打开审批侧栏。" = "Routine approvals are skipped. Critical commands still require approval. Click to open the approval sidebar.";
+"此选项不会替代服务端要求的人工确认。操作会记入审计。" = "This option cannot replace a decision required by the service. Operations are audited.";
+"已启用 force。服务端仍可能要求确认。" = "Force is on. The service may still require approval.";
+"使用 force" = "Use force";
+"force 已开启，服务端仍可能要求确认。" = "Force is on. The service may still require approval.";

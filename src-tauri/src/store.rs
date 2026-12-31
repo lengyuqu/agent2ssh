@@ -1241,6 +1241,9 @@ static GRANTED_APPROVALS: std::sync::Mutex<Vec<GrantedApproval>> =
 // one cancelled after approval) cannot consume each other's audit verdict.
 #[derive(Clone)]
 pub struct ExecAuditContext {
+    // Never consult the global audit queue for authorization. Only workers
+    // descended from this invocation may consume its one-shot permissions.
+    blocked_commands: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
     note: Option<String>,
     approvals: std::sync::Arc<std::sync::Mutex<Vec<GrantedApproval>>>,
 }
@@ -1249,12 +1252,39 @@ impl ExecAuditContext {
     pub fn new(note: Option<String>) -> Self {
         Self {
             note,
+            blocked_commands: Default::default(),
             approvals: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 }
 
 tokio::task_local! { static EXEC_TASK_AUDIT: ExecAuditContext; }
+
+pub(crate) fn grant_blocked_command(host: &str, command: &str) {
+    let _ = EXEC_TASK_AUDIT.try_with(|scope| {
+        scope
+            .blocked_commands
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((host.to_owned(), command.to_owned()));
+    });
+}
+
+pub(crate) fn take_blocked_command(host: &str, command: &str) -> bool {
+    EXEC_TASK_AUDIT
+        .try_with(|scope| {
+            let mut permits = scope
+                .blocked_commands
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(i) = permits.iter().position(|(h, c)| h == host && c == command) else {
+                return false;
+            };
+            permits.swap_remove(i);
+            true
+        })
+        .unwrap_or(false)
+}
 
 pub async fn with_exec_audit_context<F: std::future::Future>(
     context: ExecAuditContext,
@@ -1607,7 +1637,7 @@ fn derive_audit_action(command: &str) -> Option<String> {
 
 /// Finding 16: Derive the outcome from exit_code and risk_level.
 fn derive_audit_outcome(exit_code: Option<i32>, risk_level: RiskLevel) -> Option<String> {
-    if risk_level == RiskLevel::Blocked {
+    if risk_level == RiskLevel::Blocked && exit_code.is_none() {
         Some("blocked".into())
     } else {
         match exit_code {

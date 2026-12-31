@@ -641,7 +641,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_exec",
-                    "description": "Run a non-interactive command over SSH. The result is a header line (exit_code, duration_ms, risk_level, host) followed by stdout and stderr as printed; a non-zero exit code is a normal result, not an error. Output beyond max_output_bytes per stream is cut to its head and tail and the full text is saved to a local file named in the result. High-risk commands require force=true; blocked commands always fail. A failure is returned as an error result with a code in brackets (host_not_found, force_required, exec_timeout, ...) and a hint. Runs through the local Agent2SSH daemon when it is running: a command an approval policy covers then waits for a person to approve it in the desktop app, and fails with approval_rejected or approval_timed_out if they do not. Optionally forward ordinary exec to a remote daemon via daemon_alias. Set privileged=true with request_id for a managed task on the local daemon. It briefly waits and can return a task_id with in_progress=true. Use the original ID to check status or results. Complete approval or verification in the desktop app.",
+                    "description": "Run a non-interactive command over SSH. The result is a header line (exit_code, duration_ms, risk_level, host) followed by stdout and stderr as printed; a non-zero exit code is a normal result, not an error. Output beyond max_output_bytes per stream is cut to its head and tail and the full text is saved to a local file named in the result. The daemon asks for high-risk commands by default and always requires human approval for built-in blocked commands, even with force=true. Explicit prohibitions still fail. Without a daemon, blocked commands cannot run. A failure is returned as an error result with a code in brackets (host_not_found, force_required, exec_timeout, ...) and a hint. Runs through the local Agent2SSH daemon when it is running: a command an approval policy covers then waits for a person to approve it in the desktop app, and fails with approval_rejected or approval_timed_out if they do not. Optionally forward ordinary exec to a remote daemon via daemon_alias. Set privileged=true with request_id for a managed task on the local daemon. It briefly waits and can return a task_id with in_progress=true. Use the original ID to check status or results. Complete approval or verification in the desktop app.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["host", "command"],
@@ -653,7 +653,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "required_output_mode": { "type":["string","null"], "enum":["separate","combined",null], "description": "Optional required format of managed business output." },
                             "host":         { "type": "string", "description": "Host profile alias, as listed by ssh_list_hosts." },
                             "command":      { "type": "string", "description": "The command line, run by the remote user's shell." },
-                            "force":        { "type": "boolean", "description": "Set true to run high-risk commands." },
+                            "force":        { "type": "boolean", "description": "Does not replace a human decision on the daemon." },
                             "timeout_secs":     { "type": "integer", "description": "Stop waiting after N seconds (default 60). The error result carries the output printed so far. The remote process is NOT killed and may keep running; prefix the command with `timeout <secs>` when it must stop." },
                             "stdin":            { "type": "string", "description": "Pipe this string into the remote command's stdin." },
                             "max_output_bytes": { "type": "integer", "description": "How many bytes of stdout and of stderr the result carries inline (default 32768 each). Larger output keeps its head and tail; the full text is saved to a file named in the result." },
@@ -1079,7 +1079,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 },
                 {
                     "name": "ssh_approval_respond",
-                    "description": "Approve or reject a pending approval request by ID.",
+                    "description": "Respond to a pending request by ID. High-risk and critical approvals require a human decision in the desktop app.",
                     "inputSchema": {
                         "type": "object",
                         "required": ["id", "approved"],
@@ -1106,7 +1106,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "playbook": { "type": "string", "description": "Name of the playbook to run." },
                             "run_id":{"type":"string","format":"uuid"},
                             "host":     { "type": "string", "description": "Target host profile alias." },
-                            "force":    { "type": "boolean", "description": "Set true to allow high-risk steps within the playbook." },
+                            "force":    { "type": "boolean", "description": "Does not replace a human decision on the daemon." },
                             "params":   { "type": "object", "description": "Key-value parameters to substitute into step command templates ({{param_name}} syntax)." },
                             "reason":   { "type": "string", "description": "Optional reason/note for this operation (audit trail)." },
                             "change_id": { "type": "string", "description": "Optional change/ticket ID for this operation (audit trail)." }
@@ -1531,7 +1531,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "expected_program": { "type": "string", "description": "Absolute path the selected executable must match before launch. Unsupported for containers." },
                             "timeout_secs": { "type": "integer", "description": "Per-command timeout (default 60). At the deadline the process tree is killed and the error result carries the output printed so far." },
                             "max_output_bytes": { "type": "integer", "description": "How many bytes of stdout and of stderr the result carries inline (default 32768 each). Larger output keeps its head and tail; the full text is saved to a file named in the result." },
-                            "force": { "type": "boolean", "description": "Skip the approval prompt for a high-risk command." },
+                            "force": { "type": "boolean", "description": "Does not replace a human decision on the daemon." },
                             "reason": { "type": "string", "description": "Why this command runs; recorded in the audit entry." },
                             "change_id": { "type": "string", "description": "Change/ticket id for the audit entry." },
                             "side_effect": { "type": "string", "description": "What the command changes, for the audit entry." }
@@ -1582,7 +1582,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "expected_program": { "type": "string", "description": "Absolute path the selected executable must match before launch." },
                             "reuse_key": { "type": "string", "description": "Opt in to reusing a shell in this MCP instance and project. Use a distinct key for each task." },
                             "expected_session_id": { "type": "string", "description": "With reuse_key, require the original session ID. Use this when the command depends on prior shell state." },
-                            "force": { "type": "boolean", "description": "Skip the approval prompt if policy asks for one." },
+                            "force": { "type": "boolean", "description": "Does not replace a required human decision." },
                             "reason": { "type": "string", "description": "Why this session is opened; recorded in the audit entry." },
                             "change_id": { "type": "string", "description": "Change/ticket id for the audit entry." }
                         }
@@ -1600,7 +1600,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "command": { "type": "string", "description": "The command line to run inside the session's shell." },
                             "timeout_secs": { "type": "integer", "description": "Per-command timeout (default 60). A command that outlives it kills the session." },
                             "max_output_bytes": { "type": "integer", "description": "How many bytes of stdout and of stderr the result carries inline (default 32768 each). Larger output keeps its head and tail; the full text is saved to a file named in the result." },
-                            "force": { "type": "boolean", "description": "Skip the approval prompt for a high-risk command." },
+                            "force": { "type": "boolean", "description": "Does not replace a human decision on the daemon." },
                             "reason": { "type": "string", "description": "Why this command runs; recorded in the audit entry." },
                             "change_id": { "type": "string", "description": "Change/ticket id for the audit entry." },
                             "side_effect": { "type": "string", "description": "What the command changes, for the audit entry." }

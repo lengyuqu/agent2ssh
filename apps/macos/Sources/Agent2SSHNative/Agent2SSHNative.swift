@@ -367,8 +367,21 @@ struct MainWindow: View {
             .onChange(of: paneIdentities, initial: true) { _, ids in
                 layout.prunePaneHeaders(keeping: Set(ids))
             }
-            // A new approval updates badges and the notification banner. An
-            // existing task selection or terminal responder belongs to the user.
+            .onChange(of: automaticApproval, initial: true) { _, request in
+                guard let request else { return }
+                Task {
+                    do {
+                        try await approvalNotifications.openPrompt(request) {
+                            try await workspace.prepareApprovalListDecision(request, decision: .approve)
+                        }
+                    } catch { workspace.noteError(error.localizedDescription) }
+                }
+            }
+            .onChange(of: workspace.approvals) { _, pending in
+                if let plan = approvalNotifications.plan, plan.automatic, !pending.contains(plan.request) {
+                    approvalNotifications.cancel()
+                }
+            }
             .onChange(of: layout.shown(.review)) { _, shown in
                 if shown { overlays.overlayDismissed = false }
             }
@@ -379,19 +392,40 @@ struct MainWindow: View {
                 overlays.handleDockThresholdChange(canDockApproval: allowed)
             }
             .onChange(of: workspace.instanceToken) { _, _ in
-                approvalNotifications.cancel()
+                approvalNotifications.reset()
                 inspectorSection = .approvals
             }
             .sheet(item: Binding(get: { approvalNotifications.plan },
                                  set: { if $0 == nil { approvalNotifications.cancel() } })) { plan in
                 ApprovalNotificationConfirmation(plan: plan, confirm: {
-                    Task {
-                        do {
-                            try await approvalNotifications.confirm(plan.id, submit: workspace.confirmApprovalNotification)
-                        } catch { workspace.noteError(error.localizedDescription) }
+                    submitPrompt(plan, rejecting: false)
+                }, cancel: {
+                    if plan.automatic { submitPrompt(plan, rejecting: true) }
+                    else { approvalNotifications.cancel() }
+                })
+                .interactiveDismissDisabled(plan.automatic)
+                .task(id: plan.id) {
+                    guard plan.automatic, let expires = plan.request.expiresAt else { return }
+                    try? await Task.sleep(for: .seconds(max(0, expires.timeIntervalSinceNow)))
+                    if !Task.isCancelled, approvalNotifications.plan?.id == plan.id {
+                        approvalNotifications.cancel()
                     }
-                }, cancel: approvalNotifications.cancel)
+                }
             }
+    }
+
+    private var automaticApproval: Approval? {
+        guard workspace.isPresentedService, workspace.canReviewApprovalNotifications else { return nil }
+        return approvalNotifications.nextPrompt(in: workspace.approvals)
+    }
+
+    private func submitPrompt(_ plan: ApprovalNotificationPlan, rejecting: Bool) {
+        Task {
+            do {
+                try await approvalNotifications.confirm(plan.id, rejecting: rejecting,
+                                                         submit: workspace.confirmApprovalNotification)
+            } catch { workspace.noteError(error.localizedDescription) }
+        }
     }
 
     private struct PrivilegeWatch: Hashable {

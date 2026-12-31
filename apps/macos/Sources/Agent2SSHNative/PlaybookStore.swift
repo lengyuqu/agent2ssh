@@ -1672,7 +1672,7 @@ struct PlaybookRunPlan: Equatable, Identifiable, Sendable {
                 .joined(separator: "\n")
             lines.append(L("参数：\n\(rendered)"))
         }
-        lines.append(force ? L("force：已开启（会跳过应有的人工审批）") : L("force：关闭"))
+        lines.append(force ? L("force 已开启，服务端仍可能要求确认。") : L("force：关闭"))
         if let reason, !reason.isEmpty { lines.append(L("原因：\(reason)")) }
         if let changeID, !changeID.isEmpty { lines.append(L("变更编号：\(changeID)")) }
         lines.append("")
