@@ -470,9 +470,9 @@ actor Daemon {
         }
         try Task.checkCancellation()
         var request = try authenticated(route.rawValue)
-        if route.management {
-            request.setValue(scope.instance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
-        }
+        // This is the local desktop's bound admin route. A V2-imported
+        // connection can remain human-only and still have usable context here.
+        request.setValue(scope.instance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let encoder = JSONEncoder()

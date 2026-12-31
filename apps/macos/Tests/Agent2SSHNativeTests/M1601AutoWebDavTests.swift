@@ -3,7 +3,7 @@ import Testing
 @testable import Agent2SSHNative
 
 @MainActor
-private final class M1601Clock {
+final class M1601Clock {
     private struct Alarm {
         let delay: Duration
         let continuation: CheckedContinuation<Void, any Error>
