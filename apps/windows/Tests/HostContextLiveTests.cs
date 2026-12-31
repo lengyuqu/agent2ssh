@@ -58,9 +58,10 @@ internal static class HostContextLiveTests
                         Check(health.GetProperty("pid").GetInt32() == process.Id, "unexpected service on fixture port");
                         if (nativeWindows)
                         {
-                            Check(StringComparer.OrdinalIgnoreCase.Equals(
-                                Path.GetFullPath(health.GetProperty("config_dir").GetString()!),
-                                config), "health identifies the isolated config");
+                            string servedConfig = health.GetProperty("config_dir").GetString()!;
+                            if (servedConfig.StartsWith(@"\\?\", StringComparison.Ordinal)) servedConfig = servedConfig[4..];
+                            Check(StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(servedConfig), config),
+                                "health identifies the isolated config");
                             instance = health.GetProperty("instance_id").GetGuid();
                             Check(instance != Guid.Empty, "health identifies the isolated daemon instance");
                         }
