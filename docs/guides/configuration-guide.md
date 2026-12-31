@@ -6,6 +6,7 @@ Agent2SSH 的所有配置和数据文件存储在 `~/.agent2ssh/` 目录下。�
 
 ```text
 ~/.agent2ssh/
+  host_context/    # 服务内的连接绑定、档案、记忆和写入回执
   hosts.json       # 主机配置文件（自动管理）
   daemon.token     # 守护进程认证令牌（自动生成）
   daemon_tokens.toml # 可选的 scoped Bearer Token
@@ -1646,3 +1647,9 @@ shasum -a 256 -c <checksum> team-config.json
 | `AGENT2SSH_CONTAINER_RUNTIME` | CLI / 桌面 | 自动探测 | 固定容器发现使用的本地运行时：`docker`、`wslc`（Windows 的 WSL 容器 CLI）或 `apple`（Apple container）。不设时按 `docker → wslc → apple` 取第一个已安装的运行时，未安装的自动跳过；桌面端的容器面板与 e2e 脚本共用这一条选择逻辑。 |
 
 > 说明：`remotes.toml` 与 `daemon_tokens.toml` 中的 `token_env` 字段引用的是**用户自定义**的环境变量名（如示例中的 `AGENT2SSH_PROD_TOKEN`），由你自行设置，不属于上表的内置变量。
+
+## 连接档案与记忆的范围
+
+本机 daemon 分别声明 `hosts.context.v1` 与 `hosts.memory.v1`。同一服务配置下，多个 Harness 按已保存连接共享数据，主机名、标签和操作范围在返回摘要前生效。普通客户端看不到禁止 AI 使用的连接。仅桌面管理入口可固定、取消固定或核对变化后的路由。不同配置或不同账号互相隔离。改名和换密保留资料，换地址、端口、账号或删除后重建会生成新身份。不要把私有目录当作可独立复制的配置。
+
+登录身份为 `root`、`user` 或 `unknown`。普通 SSH 认证无法证实有效 UID，登录名也不能证明身份。sudo、su 各为 `available`、`unavailable` 或 `unknown`。状态无来源和历史，只作提示。空记忆返回数量 0，缺少能力时对应字段缺省，读取失败另有错误字段。档案和记忆都不改变连接凭据或命令审批。正文限 UTF-8 32 KiB，勿写入凭据。详见 [CLI 接力操作](cli-quickstart.md#连接档案和共享记忆)。

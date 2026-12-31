@@ -1,24 +1,8 @@
-//! G0 offline reference checks for HM-05. No SSH or profile-store wiring.
-
+//! Offline evidence runs through the production merger. Synthetic facts only.
+use agent2ssh::host_context::{
+    observe, HostProfileSnapshot, LoginIdentity, PrivilegeState, SudoObservation as Signal,
+};
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum LoginIdentity {
-    Root,
-    User,
-    #[default]
-    Unknown,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum PrivilegeState {
-    Available,
-    Unavailable,
-    #[default]
-    Unknown,
-}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,20 +31,24 @@ struct Observation {
 }
 
 fn fill_unknown(current: Profile, observation: Observation) -> Profile {
-    let identity = match (current.identity, observation.effective_uid) {
-        (LoginIdentity::Unknown, Some(0)) => LoginIdentity::Root,
-        (LoginIdentity::Unknown, Some(_)) => LoginIdentity::User,
-        (known, _) => known,
-    };
-    let sudo = match (current.sudo, observation.sudo) {
-        (PrivilegeState::Unknown, SudoObservation::Allowed) => PrivilegeState::Available,
-        (PrivilegeState::Unknown, SudoObservation::HostWideDenied) => PrivilegeState::Unavailable,
-        (known, _) => known,
-    };
-    Profile {
-        identity,
-        sudo,
+    let mut snapshot = HostProfileSnapshot {
+        identity: current.identity,
+        sudo: current.sudo,
         su: current.su,
+        system: None,
+        revision: "test".into(),
+    };
+    let signal = match observation.sudo {
+        SudoObservation::Allowed => Signal::Allowed,
+        SudoObservation::HostWideDenied => Signal::HostWideDenied,
+        SudoObservation::AuthenticationRequired => Signal::AuthenticationRequired,
+        SudoObservation::Inconclusive => Signal::Inconclusive,
+    };
+    observe::fill_unknown(&mut snapshot, observation.effective_uid, signal);
+    Profile {
+        identity: snapshot.identity,
+        sudo: snapshot.sudo,
+        su: snapshot.su,
     }
 }
 

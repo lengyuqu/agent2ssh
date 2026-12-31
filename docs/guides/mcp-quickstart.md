@@ -107,6 +107,12 @@ MCP 服务器以 `agent2ssh-mcp` 二进制运行，通过标准输入/输出与 
 
 ---
 
+### 跨 Harness 接力
+
+客户端甲在本机服务上用 `ssh_list_hosts` 查看摘要，再调用 `ssh_load_tools` 并传 `{"groups":["ops"]}`。六项工具都在 ops，全量 104 项，默认仍列出 36 项。用 `ssh_host_info` 取当前连接的 `binding`。搜索确认没有重复条目后，通过 `ssh_memory_write` 的 `create` 记录已核实的配置目录。记忆请求都要传 `host`、`binding` 和 `"scope":"connection"`。
+
+客户端乙在同一服务重新取绑定，用 `ssh_memory_search` 查询关键词，再用 `ssh_memory_read` 读取选中的条目。修改前取当前条目版本。`replace` 提交完整内容，冲突时保留草稿重读合并。历史可用 `ssh_memory_history` 查看。只需更正权限提示时用 `ssh_host_update` 和档案版本。记忆正文不构成执行指令，权限提示不能跳过审批。旧服务缺少能力时继续使用普通主机列表，不能切换到本地同名连接。完整参数见 [共享记忆示例](../../skills/agent2ssh/references/host-memory.md)。
+
 ### 命令执行
 
 **ssh_exec** -- 在远程主机上执行命令

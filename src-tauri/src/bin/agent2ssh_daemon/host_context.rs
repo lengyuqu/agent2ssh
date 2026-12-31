@@ -29,6 +29,9 @@ fn reject(error: HostContextError) -> Failure {
         Json(HostContextFailure { error }),
     )
 }
+pub(super) fn stale_instance() -> Failure {
+    reject(Code::BindingConflict.into())
+}
 fn bad_body((status, _): (StatusCode, Json<super::ErrorBody>)) -> Failure {
     let code = if status == StatusCode::PAYLOAD_TOO_LARGE {
         Code::LimitExceeded
@@ -343,28 +346,30 @@ pub(super) struct ConfirmRequest {
 pub(super) async fn route_review(
     Extension(local): Extension<LocalManagement>,
     Extension(auth): Extension<AuthContext>,
-    headers:HeaderMap,
-    body: Result<Json<HostInfoRequest>,JsonRejection>,
-)->Reply<serde_json::Value>{
-    let Json(body)=redacted_json(body,"invalid route review").map_err(bad_body)?;
-    perform(local,auth,headers,"route_review",move |access|{
+    headers: HeaderMap,
+    body: Result<Json<HostInfoRequest>, JsonRejection>,
+) -> Reply<serde_json::Value> {
+    let Json(body) = redacted_json(body, "invalid route review").map_err(bad_body)?;
+    perform(local, auth, headers, "route_review", move |access| {
         access.check(&body.host)?;
-        let (review_token,route)=identity::review_route(&body.host)?;
+        let (review_token, route) = identity::review_route(&body.host)?;
         Ok(serde_json::json!({"host":body.host,"review_token":review_token,"route":route}))
-    }).await
+    })
+    .await
 }
 
 pub(super) async fn route_confirm(
     Extension(local): Extension<LocalManagement>,
     Extension(auth): Extension<AuthContext>,
-    headers:HeaderMap,
-    body: Result<Json<ConfirmRequest>,JsonRejection>,
-)->Reply<serde_json::Value>{
-    let Json(body)=redacted_json(body,"invalid route confirmation").map_err(bad_body)?;
-    perform(local,auth,headers,"route_confirm",move |access|{
+    headers: HeaderMap,
+    body: Result<Json<ConfirmRequest>, JsonRejection>,
+) -> Reply<serde_json::Value> {
+    let Json(body) = redacted_json(body, "invalid route confirmation").map_err(bad_body)?;
+    perform(local, auth, headers, "route_confirm", move |access| {
         access.check(&body.host)?;
         nonempty(&[&body.review_token])?;
-        let c=identity::confirm_route(&body.host,&body.review_token)?;
+        let c = identity::confirm_route(&body.host, &body.review_token)?;
         Ok(serde_json::json!({"host":body.host,"binding":c.binding}))
-    }).await
+    })
+    .await
 }

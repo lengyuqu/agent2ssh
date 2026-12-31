@@ -10622,17 +10622,35 @@ async fn main() -> anyhow::Result<()> {
             post(host_privileges::state),
         )
         .route("/desktop/host-privileges", put(host_privileges::write))
-        .route("/host-context/summaries",post(host_context::summaries))
-        .route("/host-context/get",post(host_context::host_info))
-        .route("/host-context/patch",post(host_context::profile_patch))
-        .route("/host-context/memory/search",post(host_context::memory_search))
-        .route("/host-context/memory/read",post(host_context::memory_read))
-        .route("/host-context/memory/write",post(host_context::memory_write))
-        .route("/host-context/memory/history",post(host_context::memory_history))
-        .route("/host-context/receipts/lookup",post(host_context::receipt_lookup))
-        .route("/desktop/host-context/memory/pin",post(host_context::pin))
-        .route("/desktop/host-context/route/review", post(host_context::route_review))
-        .route("/desktop/host-context/route/confirm", post(host_context::route_confirm))
+        .route("/host-context/summaries", post(host_context::summaries))
+        .route("/host-context/get", post(host_context::host_info))
+        .route("/host-context/patch", post(host_context::profile_patch))
+        .route(
+            "/host-context/memory/search",
+            post(host_context::memory_search),
+        )
+        .route("/host-context/memory/read", post(host_context::memory_read))
+        .route(
+            "/host-context/memory/write",
+            post(host_context::memory_write),
+        )
+        .route(
+            "/host-context/memory/history",
+            post(host_context::memory_history),
+        )
+        .route(
+            "/host-context/receipts/lookup",
+            post(host_context::receipt_lookup),
+        )
+        .route("/desktop/host-context/memory/pin", post(host_context::pin))
+        .route(
+            "/desktop/host-context/route/review",
+            post(host_context::route_review),
+        )
+        .route(
+            "/desktop/host-context/route/confirm",
+            post(host_context::route_confirm),
+        )
         .route("/host-groups", get(list_host_groups).post(save_host_group))
         .route("/host-groups/{id}", delete(delete_host_group))
         .route("/keys", get(list_managed_keys))

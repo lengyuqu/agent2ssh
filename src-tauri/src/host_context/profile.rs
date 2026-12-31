@@ -277,7 +277,7 @@ impl ReceiptStore for LocalProfiles {
             return Err(Code::InvalidRequest.into());
         }
         identity::with_current(c, Some(&req.host), |root| {
-            let data = Profiles::load(root)?;
+            let data = Profiles::load(root).map_err(|_| Code::ResultUnknown)?;
             let row = data
                 .receipts
                 .get(&receipt_key(subject, &req.request_id)?)

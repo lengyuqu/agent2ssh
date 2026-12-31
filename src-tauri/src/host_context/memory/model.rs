@@ -41,8 +41,7 @@ impl State {
     }
 
     pub fn commit(&self, directory: &Path) -> HostContextResult<()> {
-        write_private_json(&directory.join(FILE_NAME), self)
-            .map_err(|_| Code::DataUnavailable.into())
+        write_private_json(&directory.join(FILE_NAME), self).map_err(|_| Code::ResultUnknown.into())
     }
 
     pub fn entries(&self, connection_id: &str) -> &[Entry] {
