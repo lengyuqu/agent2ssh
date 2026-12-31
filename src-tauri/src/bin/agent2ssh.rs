@@ -105,6 +105,8 @@ enum Commands {
     },
     /// Run one non-interactive command on an SSH host
     ///
+    /// Exit status
+    ///
     /// For ordinary exec, without --json the process uses the remote command's exit status,
     /// so 1 may mean either; with --json it is 0 whenever the command ran (read
     /// `exit_code` in the output). Agent2SSH's own failures — unknown host,
