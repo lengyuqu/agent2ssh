@@ -37,9 +37,9 @@ class Stub:
                 PRIMARY KEY (binding, entry_id, version)
             );
             CREATE TABLE IF NOT EXISTS receipts (
-                principal TEXT, binding TEXT, operation TEXT, request_id TEXT,
-                fingerprint TEXT NOT NULL, response TEXT NOT NULL,
-                PRIMARY KEY (principal, binding, operation, request_id)
+                principal TEXT, operation TEXT, request_id TEXT,
+                binding TEXT NOT NULL, fingerprint TEXT NOT NULL, response TEXT NOT NULL,
+                PRIMARY KEY (principal, operation, request_id)
             );
         """)
 
@@ -143,20 +143,23 @@ class Stub:
         is_lookup = operation == "receipt_lookup"
         write_operation = request["operation"] if is_lookup else operation
         request_id = request["request_id"]
-        key = (self.principal, binding, write_operation, request_id)
+        # The per-configuration database supplies the service namespace. The
+        # binding controls which connection can see and replay a stored receipt.
+        key = (self.principal, write_operation, request_id)
         row = self.db.execute(
-            "SELECT fingerprint, response FROM receipts WHERE principal=? AND binding=? AND operation=? AND request_id=?",
+            "SELECT binding, fingerprint, response FROM receipts WHERE principal=? AND operation=? AND request_id=?",
             key,
         ).fetchone()
         if is_lookup:
-            if row is None:
+            if row is None or row[0] != binding:
                 raise Rejected("result_unknown")
-            return json.loads(row[1])
+            return json.loads(row[2])
         fingerprint = hashlib.sha256(encode(request).encode("utf-8")).hexdigest()
         if row is not None:
-            if fingerprint != row[0]:
+            stored_binding, stored_fingerprint, stored_response = row
+            if stored_binding != binding or stored_fingerprint != fingerprint:
                 raise Rejected("request_id_conflict")
-            original = json.loads(row[1])
+            original = json.loads(stored_response)
             if operation == "profile_patch":
                 return {"profile": self.snapshot(version, profile), "receipt": original}
             return original
@@ -180,7 +183,10 @@ class Stub:
             response["revision"] = f"p{version}"
         else:
             response.update(self.memory_write(binding, request))
-        self.db.execute("INSERT INTO receipts VALUES (?, ?, ?, ?, ?, ?)", (*key, fingerprint, encode(response)))
+        self.db.execute(
+            "INSERT INTO receipts (principal, operation, request_id, binding, fingerprint, response) VALUES (?, ?, ?, ?, ?, ?)",
+            (*key, binding, fingerprint, encode(response)),
+        )
         if operation == "profile_patch":
             return {"profile": self.snapshot(version, updated), "receipt": response}
         return response

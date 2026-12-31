@@ -305,6 +305,27 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(len(restarted.call("memory_search", memory_selection(self.binding, query="运维"))["entries"]), 1)
         self.error(self.start(self.config_a).call("receipt_lookup", lookup), "result_unknown")
 
+        restarted.call("fixture_host", selection(OTHER_ACCOUNT, action="add"))
+        other_binding = restarted.call("host_info", selection(OTHER_ACCOUNT))["binding"]
+        other_lookup = {**lookup, "host": OTHER_ACCOUNT}
+        self.error(restarted.call("receipt_lookup", other_lookup), "result_unknown")
+        other_write = {**original, "host": OTHER_ACCOUNT, "binding": other_binding, "body": BODY_EDITED}
+        self.error(restarted.call("memory_write", other_write), "request_id_conflict")
+        self.error(restarted.call("receipt_lookup", other_lookup), "result_unknown")
+        self.assertEqual(
+            restarted.call("memory_search", memory_selection(other_binding, OTHER_ACCOUNT))["entries"], [],
+        )
+        self.assertEqual(restarted.call("receipt_lookup", lookup), receipt)
+
+        isolated = self.start(self.config_b, "alpha")
+        isolated.call("fixture_host", selection(action="add"))
+        self.error(isolated.call("receipt_lookup", lookup), "result_unknown")
+        isolated_binding = isolated.call("host_info", selection())["binding"]
+        isolated_receipt = isolated.call("memory_write", {**original, "binding": isolated_binding})
+        self.assertEqual(isolated_receipt.get("outcome"), "applied", isolated_receipt)
+        self.assertEqual(isolated.call("receipt_lookup", lookup), isolated_receipt)
+        self.assertEqual(restarted.call("receipt_lookup", lookup), receipt)
+
     def test_H09_rename_and_same_name_recreate(self):
         entry = self.create("old-host-memory")
         changed = self.alpha.call("profile_patch", profile_write(self.profile, "old-host-state", {"su": "available"}))
