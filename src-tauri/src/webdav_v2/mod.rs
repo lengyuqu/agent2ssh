@@ -6,9 +6,21 @@
 //! neither an operation ID nor a plan ID is an authorization grant.
 
 pub mod catalog;
+pub mod conflict;
 pub mod contract;
+// Keep the material boundary crate-private until the service coordinator
+// can supply the authorized scope. G2 exercises it through isolated stores.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "WDV-12/13 will consume the staged writes")
+)]
+pub(crate) mod credentials;
 pub mod identity;
+pub mod merge;
 pub mod settings;
+
+#[cfg(test)]
+mod interop;
 
 use std::future::Future;
 

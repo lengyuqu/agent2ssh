@@ -38,6 +38,41 @@ pub struct MaterialComparison {
     pub equal: bool,
 }
 
+impl MaterialEvidence {
+    // A comparison is valid for exactly two material versions. Reusing it
+    // after a password edit could otherwise silently advance the common base.
+    fn validate(
+        self,
+        local: Option<&Revision>,
+        remote: Option<&Revision>,
+        base: Option<&Revision>,
+    ) -> Result<(), ContractError> {
+        for (comparison, a, b) in [
+            (self.local_remote, local, remote),
+            (self.local_base, local, base),
+            (self.remote_base, remote, base),
+        ] {
+            let Some(proof) = comparison else { continue };
+            let (Some(a), Some(b)) = (a, b) else {
+                return Err(ContractError::PlanStale);
+            };
+            if !proof.matches(a.revision, b.revision) {
+                return Err(ContractError::PlanStale);
+            }
+            if !proof.equal && a.revision == b.revision {
+                return Err(ContractError::InvalidPackage);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl MaterialComparison {
+    fn matches(self, a: RevisionId, b: RevisionId) -> bool {
+        (self.first, self.second) == (a, b) || (self.first, self.second) == (b, a)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaterialSource {
     Local(ObjectRef),
@@ -285,15 +320,7 @@ fn edges(revision: &Revision) -> impl Iterator<Item = ObjectRef> + '_ {
 }
 
 fn material_state(revision: Option<&Revision>) -> Option<MaterialState> {
-    match state(revision) {
-        Some(RevisionState::Live {
-            payload:
-                ObjectPayload::Credential { material_state, .. }
-                | ObjectPayload::ManagedKey { material_state, .. },
-            ..
-        }) => Some(*material_state),
-        _ => None,
-    }
+    revision.and_then(Revision::material_state)
 }
 
 /// Build a pure candidate for a verified existing dataset. An unbound target
@@ -306,11 +333,8 @@ pub fn merge(input: MergeInput<'_>) -> Result<MergeOutput, ContractError> {
     if input.base.dataset_id != dataset {
         return Err(ContractError::TargetChanged);
     }
+    input.local.validate()?;
     let original_local = Snapshot::new(&input.local.objects, &input.local.memory_order)?;
-    original_local
-        .as_dataset(input.remote, input.remote.commit.clone())
-        .validate()?;
-    validate_materials(&original_local, &input.local.materials)?;
     let remote = Snapshot::new(&input.remote.objects, &input.remote.memory_order)?;
     let bases = base_index(input.base)?;
     verify_revision_identity(&original_local, &remote, &bases, &input.base.memory_order)?;
@@ -385,7 +409,18 @@ pub fn merge(input: MergeInput<'_>) -> Result<MergeOutput, ContractError> {
     )?;
     decisions.finish()?;
 
-    let (conflicts, dependency_groups) = describe(dataset, issues);
+    let (mut conflicts, dependency_groups) = describe(dataset, issues);
+    // Display the credential's owner for review without grouping independent
+    // owner edits (such as a rename) with the disputed password itself.
+    for conflict in &mut conflicts {
+        if conflict.reason == ConflictReason::CredentialChanged {
+            if let Some((owner, _)) = local.objects.get(&conflict.object).and_then(owned_slot) {
+                if let Err(at) = conflict.dependencies.binary_search(&owner) {
+                    conflict.dependencies.insert(at, owner);
+                }
+            }
+        }
+    }
     let mut output = build_output(
         &input,
         &original_local,
@@ -431,36 +466,6 @@ fn base_index(base: &MergeBaseline) -> Result<BTreeMap<ObjectRef, ObjectBaseline
         }
     }
     Ok(index)
-}
-
-fn validate_materials(
-    local: &Snapshot,
-    materials: &BTreeMap<ObjectRef, LocalMaterial>,
-) -> Result<(), ContractError> {
-    let mut expected = 0;
-    for (object, revision) in &local.objects {
-        let Some(state) = material_state(Some(revision)) else {
-            continue;
-        };
-        expected += 1;
-        let valid = match materials.get(object) {
-            Some(LocalMaterial::Available(_)) => state == MaterialState::Present,
-            Some(LocalMaterial::Cleared) => state == MaterialState::Cleared,
-            Some(LocalMaterial::Missing) => state == MaterialState::Missing,
-            Some(LocalMaterial::LocalOnly) => state == MaterialState::LocalOnly,
-            Some(LocalMaterial::Locked | LocalMaterial::Unreadable) => {
-                matches!(state, MaterialState::Present | MaterialState::Missing)
-            }
-            None => false,
-        };
-        if !valid {
-            return Err(ContractError::InvalidPackage);
-        }
-    }
-    if materials.len() != expected {
-        return Err(ContractError::InvalidPackage);
-    }
-    Ok(())
 }
 
 fn verify_revision_identity(
@@ -1024,6 +1029,8 @@ impl<'a> ObjectContext<'a, '_> {
         use MaterialSource as Source;
         use MaterialState::*;
         let common = self.base.and_then(|base| base.common.as_ref());
+        self.evidence
+            .validate(self.original_local, self.right, common)?;
         if common.is_some_and(|row| !live(Some(row))) {
             let deleted = self
                 .right
@@ -1234,11 +1241,7 @@ fn proves_equal(
     first: RevisionId,
     second: RevisionId,
 ) -> bool {
-    evidence.is_some_and(|e| {
-        e.equal
-            && ((e.first == first && e.second == second)
-                || (e.first == second && e.second == first))
-    })
+    evidence.is_some_and(|e| e.equal && e.matches(first, second))
 }
 
 fn same_material_binding(left: &Revision, right: &Revision) -> bool {

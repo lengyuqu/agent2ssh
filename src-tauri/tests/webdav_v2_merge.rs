@@ -434,6 +434,42 @@ fn divergent_passwords_leave_the_other_hosts_memory_free_to_publish_then_resolve
 }
 
 #[test]
+fn comparison_is_bound_to_the_observed_revisions() {
+    let host_id = object(ObjectKind::Connection, 1);
+    let login = object(ObjectKind::Credential, 2);
+    let rows = vec![
+        host(host_id, 1, &[], "alpha", "service"),
+        credential(login, 5, &[], host_id, MaterialState::Present),
+    ];
+    let local = view(rows.clone(), vec![]);
+    let remote = root(rows, vec![]);
+    for (second, error) in [
+        (4, ContractError::PlanStale),
+        (5, ContractError::InvalidPackage),
+    ] {
+        let evidence = MaterialEvidence {
+            local_remote: Some(MaterialComparison {
+                first: revision(5),
+                second: revision(second),
+                equal: false,
+            }),
+            ..Default::default()
+        };
+        let result = merge(MergeInput {
+            base: &MergeBaseline::empty(dataset_id()),
+            local: &local,
+            remote: &remote,
+            scope: &Scope::default(),
+            associations: &Associations::default(),
+            material_evidence: &BTreeMap::from([(login, evidence)]),
+            decisions: &[],
+            publication: publication(10),
+        });
+        assert_eq!(result.err(), Some(error));
+    }
+}
+
+#[test]
 fn equal_bound_comparison_preserves_the_local_value_and_missing_does_not_clear() {
     let a = object(ObjectKind::Connection, 1);
     let login = object(ObjectKind::Credential, 3);
