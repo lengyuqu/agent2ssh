@@ -6,6 +6,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
+    host_context::identity::{self, HostMarks, MarksToWrite},
     privilege_contract::{CredentialStateV1, HostPrivilegeStateV1},
     secrets::{self, HostSuStore, SecretRef},
     store_commit::sha256_bytes,
@@ -46,6 +47,7 @@ type Records = BTreeMap<String, SuRecord>;
 
 pub(crate) struct DiskConfig {
     pub(crate) config: AppConfig,
+    pub(crate) marks: HostMarks,
     su_passwords: Records,
 }
 
@@ -85,6 +87,7 @@ pub(crate) fn su_records(value: &Value) -> Result<Records> {
 
 pub(crate) fn parse_disk_config(raw: &[u8]) -> Result<DiskConfig> {
     let mut value: Value = serde_json::from_slice(raw).context("failed to parse hosts config")?;
+    let marks = HostMarks::read(&value);
     let su_passwords = su_records(&value)?;
     if !su_passwords.is_empty() {
         if let Some(hosts) = value.get_mut("hosts").and_then(Value::as_array_mut) {
@@ -96,6 +99,7 @@ pub(crate) fn parse_disk_config(raw: &[u8]) -> Result<DiskConfig> {
     let config = serde_json::from_value(value).context("failed to parse hosts config")?;
     Ok(DiskConfig {
         config: normalize_config(migrate_config(config)),
+        marks,
         su_passwords,
     })
 }
@@ -104,11 +108,12 @@ pub(crate) fn read_disk_config(path: &Path) -> Result<DiskConfig> {
     parse_disk_config(&fs::read(path).context("failed to read hosts config")?)
 }
 
-pub(super) fn read_for_save(path: &Path) -> Result<DiskConfig> {
+pub(crate) fn read_for_save(path: &Path) -> Result<DiskConfig> {
     match fs::read(path) {
         Ok(raw) => parse_disk_config(&raw),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(DiskConfig {
             config: AppConfig::default(),
+            marks: HostMarks::default(),
             su_passwords: Records::new(),
         }),
         Err(error) => Err(error).context("failed to read hosts config"),
@@ -311,8 +316,8 @@ impl DiskConfig {
         }
     }
 
-    pub(super) fn encode(&self, config: &AppConfig) -> Result<String> {
-        if self.su_passwords.is_empty() {
+    pub(super) fn encode(&self, config: &AppConfig, marks: &MarksToWrite) -> Result<String> {
+        if self.su_passwords.is_empty() && marks.is_empty() {
             return Ok(serde_json::to_string_pretty(config)?);
         }
         let mut value = serde_json::to_value(config)?;
@@ -325,6 +330,7 @@ impl DiskConfig {
                 host["su_password"] = serde_json::to_value(record)?;
             }
         }
+        identity::write_marks(&mut value, marks)?;
         Ok(serde_json::to_string_pretty(&value)?)
     }
 }

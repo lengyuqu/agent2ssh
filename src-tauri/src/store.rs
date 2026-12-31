@@ -9,6 +9,7 @@ use std::{
 };
 
 use crate::app_state::app_state;
+use crate::host_context::identity::{self, Publication, SaveIntent};
 use crate::types::{
     default_host_group, default_host_groups, AppConfig, AuditDecision, AuditEntry, AuditFilter,
     ExecResult, HostProfile, RiskLevel,
@@ -911,18 +912,63 @@ pub fn migrate_plaintext_secrets() -> Result<usize> {
 
 pub fn save_config(config: &AppConfig) -> Result<()> {
     let _guard = store_write_lock()?;
-    save_config_unlocked(config)
+    let replaced: Vec<_> = config.hosts.iter().map(|host| host.name.clone()).collect();
+    save_imported_config_unlocked(config, &replaced)
 }
 
 pub(crate) fn save_config_unlocked(config: &AppConfig) -> Result<()> {
-    save_config_inner(config, None)
+    save_config_inner(config, None, SaveIntent::Preserve)
+}
+
+pub(crate) fn save_imported_config_unlocked(config: &AppConfig, replaced: &[String]) -> Result<()> {
+    save_config_inner(config, None, SaveIntent::Replace(replaced))
+}
+
+/// Startup migration stamps only the private references. The recovered host
+/// file remains authoritative for credential references and unknown fields.
+/// The credential transaction is untouched because no credential bytes change.
+pub(crate) fn initialize_host_context() -> Result<()> {
+    let _guard = store_write_lock()?;
+    let path = config_path()?;
+    let existing = match fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(error).context("failed to read hosts config for binding initialization")
+        }
+    };
+    let previous = match &existing {
+        Some(bytes) => host_privilege::parse_disk_config(bytes)?,
+        None => host_privilege::read_for_save(&path)?,
+    };
+    let publication = Publication::prepare(&previous, &previous.config, SaveIntent::Initialize)?;
+    let updated = existing
+        .as_ref()
+        .map(|bytes| -> Result<_> {
+            let raw: serde_json::Value = serde_json::from_slice(bytes)?;
+            let mut marked = raw.clone();
+            identity::write_marks(&mut marked, &publication.marks)?;
+            Ok((marked != raw).then_some(marked))
+        })
+        .transpose()?
+        .flatten();
+    publication.publish()?;
+    if let Some(updated) = updated {
+        write_private_json(&path, &updated)?;
+        HOSTS_CACHE.invalidate();
+    }
+    Ok(())
 }
 
 pub(crate) fn save_config_with_su_unlocked(
     config: &AppConfig,
     edit: host_privilege::SuEdit<'_>,
 ) -> Result<()> {
-    save_config_inner(config, Some(edit))
+    let intent = SaveIntent::Edit {
+        from: edit.original_name.unwrap_or(edit.name),
+        to: edit.name,
+    };
+    save_config_inner(config, Some(edit), intent)
 }
 
 /// Removes the prepared temp file on every ordinary exit path except a
@@ -953,7 +999,11 @@ impl Drop for TempConfigGuard {
     }
 }
 
-fn save_config_inner(config: &AppConfig, edit: Option<host_privilege::SuEdit<'_>>) -> Result<()> {
+fn save_config_inner(
+    config: &AppConfig,
+    edit: Option<host_privilege::SuEdit<'_>>,
+    intent: SaveIntent<'_>,
+) -> Result<()> {
     ensure_config_dir()?;
     let path = config_path()?;
     let tmp_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
@@ -975,6 +1025,7 @@ fn save_config_inner(config: &AppConfig, edit: Option<host_privilege::SuEdit<'_>
 
     let mut normalized = normalize_config(config.clone());
     let mut previous = host_privilege::read_for_save(&path)?;
+    let identity = Publication::prepare(&previous, &normalized, intent)?;
     let mut log_started = false;
     let mut su_published = false;
     let write_result = (|| -> Result<()> {
@@ -1001,7 +1052,7 @@ fn save_config_inner(config: &AppConfig, edit: Option<host_privilege::SuEdit<'_>
         normalized.secrets_generation = generation_after;
         let secrets_changed = generation_after != generation_before.unwrap_or(0);
 
-        let raw = previous.encode(&normalized)?;
+        let raw = previous.encode(&normalized, &identity.marks)?;
         file.write_all(raw.as_bytes())
             .with_context(|| format!("failed to write temp config {}", tmp_path.display()))?;
         file.sync_all()
@@ -1012,6 +1063,9 @@ fn save_config_inner(config: &AppConfig, edit: Option<host_privilege::SuEdit<'_>
         // Only a save that actually changed the credential store needs a
         // two-file commit record. A hosts-only save is already covered by the
         // single atomic rename below.
+        // Publish the binding directory before the credential commit log
+        // permits recovery to make the prepared host bytes visible.
+        identity.publish()?;
         if secrets_changed {
             let secrets_hash = if let Some(store) = &su_store {
                 crate::store_commit::sha256_bytes(&store.bytes)

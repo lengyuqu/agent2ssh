@@ -56,6 +56,19 @@ pub struct ExpectedRoute {
 
 /// Construct the complete ordered route from one immutable configuration snapshot.
 pub fn route_from_config(config: &AppConfig, name: &str) -> Result<ExpectedRoute> {
+    route_from_lookup(
+        name,
+        |alias| config.hosts.iter().find(|host| host.name == alias),
+        |id| config.proxies.iter().find(|proxy| proxy.id == id),
+    )
+}
+
+/// One walker also serves callers that index all host and proxy IDs once.
+pub(crate) fn route_from_lookup<'a>(
+    name: &str,
+    host_for: impl Fn(&str) -> Option<&'a HostProfile>,
+    proxy_for: impl Fn(&str) -> Option<&'a ProxyProfile>,
+) -> Result<ExpectedRoute> {
     let mut profiles = Vec::new();
     let mut proxies = Vec::new();
     let mut seen = HashSet::new();
@@ -64,11 +77,7 @@ pub fn route_from_config(config: &AppConfig, name: &str) -> Result<ExpectedRoute
         if !seen.insert(alias.to_owned()) || seen.len() > 5 {
             bail!("cyclic or excessively deep jump host chain");
         }
-        let host = config
-            .hosts
-            .iter()
-            .find(|host| host.name == alias)
-            .with_context(|| format!("unknown host profile: {alias}"))?;
+        let host = host_for(alias).with_context(|| format!("unknown host profile: {alias}"))?;
         profiles.push(RouteHost::from(host));
         if let Some(id) = host
             .proxy_id
@@ -76,11 +85,7 @@ pub fn route_from_config(config: &AppConfig, name: &str) -> Result<ExpectedRoute
             .map(str::trim)
             .filter(|id| !id.is_empty())
         {
-            let proxy = config
-                .proxies
-                .iter()
-                .find(|proxy| proxy.id == id)
-                .with_context(|| format!("unknown proxy profile: {id}"))?;
+            let proxy = proxy_for(id).with_context(|| format!("unknown proxy profile: {id}"))?;
             proxies.push(RouteProxy::from(proxy));
         }
         next = host

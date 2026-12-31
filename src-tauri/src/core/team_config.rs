@@ -2,7 +2,10 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    store::{config_dir, load_config, save_config_unlocked, store_write_lock, write_private_text},
+    store::{
+        config_dir, load_config, save_imported_config_unlocked, store_write_lock,
+        write_private_text,
+    },
     types::HostProfile,
 };
 
@@ -90,6 +93,7 @@ pub fn import_team_config(export: &TeamConfigExport) -> Result<ImportResult> {
     let mut added = 0u32;
     let mut skipped = 0u32;
     let mut updated = 0u32;
+    let mut replaced = Vec::new();
     for host in &export.hosts {
         if let Some(existing) = config
             .hosts
@@ -126,6 +130,7 @@ pub fn import_team_config(export: &TeamConfigExport) -> Result<ImportResult> {
                     next.init_command = init_command;
                 }
                 *existing = next;
+                replaced.push(host.name.clone());
                 updated += 1;
             }
         } else {
@@ -134,7 +139,7 @@ pub fn import_team_config(export: &TeamConfigExport) -> Result<ImportResult> {
         }
     }
     config.hosts.sort_by(|a, b| a.name.cmp(&b.name));
-    save_config_unlocked(&config)?;
+    save_imported_config_unlocked(&config, &replaced)?;
 
     let config_dir = config_dir()?;
 

@@ -762,6 +762,7 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
     let mut with_password = 0;
     let mut with_passphrase = 0;
     let mut credentials_to_verify = Vec::new();
+    let mut replaced = Vec::new();
     for plan in plans {
         let d = &plan.disposition;
         match d.disposition {
@@ -775,6 +776,7 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
                     }
                 } else {
                     report.hosts_updated.push(d.alias.clone());
+                    replaced.push(d.alias.clone());
                 }
                 if d.jump_alias.is_some() {
                     report.jump_hosts_linked += 1;
@@ -905,7 +907,7 @@ pub fn import_netcatty_core(path: &Path, options: &ImportOptions) -> Result<Impo
     }
     if config_changed {
         config.hosts.sort_by(|a, b| a.name.cmp(&b.name));
-        store::save_config_unlocked(&config)?;
+        store::save_imported_config_unlocked(&config, &replaced)?;
     }
     if with_password + with_passphrase > 0 {
         let disk = store::host_privilege::read_disk_config(&config_dir.join("hosts.json"))?.config;

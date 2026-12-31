@@ -333,6 +333,7 @@ pub fn apply_restore(expected: &RestorePreview) -> Result<String> {
     let secrets_bytes = fs::read(dir.join(&current.pair.secrets_backup))?;
     let hosts_before = fs::read(&hosts_path).unwrap_or_default();
 
+    crate::host_context::identity::invalidate_for_restore_unlocked()?;
     store::write_private_bytes(&hosts_path, &hosts_bytes)
         .context("failed to restore hosts.json from the paired snapshot")?;
     if let Err(error) = store::write_private_bytes(&secrets_path, &secrets_bytes) {

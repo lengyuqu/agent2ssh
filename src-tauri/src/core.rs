@@ -269,6 +269,13 @@ fn update_host_locked(
     }
     config.hosts[original_idx] = host.clone();
     if renamed {
+        // Legacy host edits allow renaming a referenced jump. Keep the stored
+        // route pointing at the same connection in the same transaction.
+        for dependent in &mut config.hosts {
+            if dependent.jump_host.as_deref().map(str::trim) == Some(original_name) {
+                dependent.jump_host = Some(host.name.clone());
+            }
+        }
         for origin in config.netcatty_origins.values_mut() {
             if origin.alias == original_name {
                 origin.alias = host.name.clone();
