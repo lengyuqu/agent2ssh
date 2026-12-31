@@ -125,7 +125,9 @@ public sealed partial class MainWindow
             catch (HostContextApiException ex)
             {
                 if (!IsCurrent()) return;
-                status.Text = ex.Message;
+                status.Text = ex.Error.Code == "result_unknown" && pending is { } uncertain
+                    ? ex.Message + L($" 请求号 {uncertain.Id}", $" Request ID {uncertain.Id}")
+                    : ex.Message;
                 if (ex.Error.Code is "binding_conflict" or "binding_suspended")
                 {
                     binding = null;
@@ -149,6 +151,8 @@ public sealed partial class MainWindow
                 if (IsCurrent()) status.Text = ex is ManagementResultUnknownException
                     ? L("此次写入仍待确认。草稿已保留。", "This write is still unconfirmed. Your draft is preserved.")
                     : L("当前服务无法核对响应。草稿已保留。", "The service response could not be verified. Your draft is preserved.");
+                if (IsCurrent() && pending is { } uncertain)
+                    status.Text += L($" 请求号 {uncertain.Id}", $" Request ID {uncertain.Id}");
             }
             finally
             {
@@ -289,24 +293,30 @@ public sealed partial class MainWindow
         {
             if (pending.HasValue) throw new HostContextApiException(new("result_unknown", null));
             string id = Guid.NewGuid().ToString("D");
+            string expectedBinding = Bound();
             try
             {
                 var receipt = await send(id);
                 RequireCurrent();
-                QueueHostContextSummaries(refresh: true);
+                RememberWrite();
                 return receipt;
             }
             catch (Exception error) when (error is ManagementResultUnknownException or
                 HostContextApiException { Error.Code: "result_unknown" })
             {
                 RequireCurrent();
-                pending = (operation, id, Bound());
-                refreshReceipt.IsEnabled = true;
+                RememberWrite();
                 try { return await ReadReceipt(); }
                 catch (Exception ex) when (ex is HostContextApiException or System.IO.IOException or System.Net.Http.HttpRequestException or System.Text.Json.JsonException)
                 {
                     throw new HostContextApiException(new("result_unknown", null));
                 }
+            }
+
+            void RememberWrite()
+            {
+                pending = (operation, id, expectedBinding);
+                refreshReceipt.IsEnabled = true;
             }
         }
 
@@ -316,10 +326,14 @@ public sealed partial class MainWindow
             if (binding != check.Binding) throw new HostContextApiException(new("binding_conflict", null));
             var receipt = await source.HostContextReceiptLookup(host.Name, check.Operation, check.Id, token);
             RequireCurrent();
+            return receipt;
+        }
+
+        void FinishWrite()
+        {
             pending = null;
             refreshReceipt.IsEnabled = false;
             QueueHostContextSummaries(refresh: true);
-            return receipt;
         }
 
         async Task SaveProfile()
@@ -330,6 +344,7 @@ public sealed partial class MainWindow
                 await Write(DaemonClient.HostProfileOperation, async id =>
                     (await source.HostContextUpdate(host.Name, edit.Binding, edit.Revision, id, edit.Sudo, edit.Su, token)).Receipt);
                 await Refresh(queryMemory: false, resetSavedProfile: true);
+                FinishWrite();
                 status.Text = L("档案已保存。", "Profile saved.");
             }
             catch (HostContextApiException ex) when (ex.Error.Code == "revision_conflict")
@@ -345,6 +360,7 @@ public sealed partial class MainWindow
             RequireCurrent();
             Populate(entry);
             await Refresh(queryMemory: true);
+            FinishWrite();
             status.Text = receipt.Outcome == "applied" ? L("记忆已保存。", "Memory saved.") : L("记忆内容与当前版本一致。", "The memory already matches the current revision.");
         }
 
@@ -443,7 +459,11 @@ public sealed partial class MainWindow
         {
             var receipt = await ReadReceipt();
             if (receipt.Operation == DaemonClient.HostMemoryOperation) await AfterMemoryWrite(receipt);
-            else await Refresh(queryMemory: false, resetSavedProfile: true);
+            else
+            {
+                await Refresh(queryMemory: false, resetSavedProfile: true);
+                FinishWrite();
+            }
             status.Text = L("已核对原写入回执。", "Original write receipt verified.");
         });
         refreshReceipt.IsEnabled = false;
@@ -511,6 +531,7 @@ public sealed partial class MainWindow
         var compareCurrent = Action(L("对照当前版本", "Compare with current revision"), () => Compare(null));
         useCompared = Action(L("基于对照版本继续编辑", "Continue from the compared revision"), () =>
         {
+            if (MemoryReceiptPending()) throw new HostContextApiException(new("result_unknown", null));
             if (compared is { } entry)
             {
                 current = entry;
