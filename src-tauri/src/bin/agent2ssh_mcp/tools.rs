@@ -6,6 +6,12 @@ use super::McpError;
 #[allow(clippy::enum_variant_names)]
 pub(super) enum McpTool {
     SshListHosts,
+    SshHostInfo,
+    SshHostUpdate,
+    SshMemorySearch,
+    SshMemoryRead,
+    SshMemoryWrite,
+    SshMemoryHistory,
     SshListDaemons,
     SshImportConfig,
     SshAddHost,
@@ -105,6 +111,20 @@ pub(super) enum McpTool {
     ContainersStartService,
 }
 
+impl McpTool {
+    pub(super) fn is_host_context(self) -> bool {
+        matches!(
+            self,
+            Self::SshHostInfo
+                | Self::SshHostUpdate
+                | Self::SshMemorySearch
+                | Self::SshMemoryRead
+                | Self::SshMemoryWrite
+                | Self::SshMemoryHistory
+        )
+    }
+}
+
 pub(super) struct ToolCall {
     pub(super) tool: McpTool,
     pub(super) args: Value,
@@ -151,9 +171,13 @@ pub(super) fn resolve_tool_call(name: &str, mut args: Value) -> Result<ToolCall,
         .iter()
         .find(|definition| definition.get("name").and_then(Value::as_str) == Some(name))
         .ok_or_else(|| McpError::unknown_tool(name))?;
-    validate_required_args(definition, &args)?;
     let tool = tool_kind(name).ok_or_else(|| McpError::unknown_tool(name))?;
-    validate_execution_args(tool, definition, &args)?;
+    // Decode context inputs against the frozen G1 DTOs. Their argument failures
+    // use the same structured error body as daemon failures.
+    if !tool.is_host_context() {
+        validate_required_args(definition, &args)?;
+        validate_execution_args(tool, definition, &args)?;
+    }
     if tool == McpTool::SshSftpChmod {
         // The dedicated tool uses familiar octal notation. The shared file
         // operation and daemon use the numeric permission bits.
@@ -177,6 +201,12 @@ pub(super) fn resolve_tool_call(name: &str, mut args: Value) -> Result<ToolCall,
 fn tool_kind(name: &str) -> Option<McpTool> {
     match name {
         "ssh_list_hosts" => Some(McpTool::SshListHosts),
+        "ssh_host_info" => Some(McpTool::SshHostInfo),
+        "ssh_host_update" => Some(McpTool::SshHostUpdate),
+        "ssh_memory_search" => Some(McpTool::SshMemorySearch),
+        "ssh_memory_read" => Some(McpTool::SshMemoryRead),
+        "ssh_memory_write" => Some(McpTool::SshMemoryWrite),
+        "ssh_memory_history" => Some(McpTool::SshMemoryHistory),
         "ssh_list_daemons" => Some(McpTool::SshListDaemons),
         "ssh_import_config" => Some(McpTool::SshImportConfig),
         "ssh_add_host" => Some(McpTool::SshAddHost),
@@ -383,11 +413,132 @@ pub(super) fn tool_definitions() -> Vec<Value> {
     });
     let mut inventory_filters = host_filters.clone();
     inventory_filters["daemon_alias"] = json!({"type":"string","description":"Configured daemon alias. Omit for the local host registry."});
+    let context_daemon =
+        json!({"type":"string","enum":["localhost"],"description":"The local daemon by default."});
+    let context_format = json!({"type":"string","enum":["text","json","compact","summary"]});
+    let privilege = json!({"type":"string","enum":["available","unavailable","unknown"]});
+    let memory_scope = json!({"type":"string","enum":["connection"]});
+    let memory_tags = json!({"type":"array","items":{"type":"string"}});
+    let memory_limit = json!({
+        "type":"integer","minimum":1,
+        "maximum": agent2ssh::host_context::MAX_PAGE_LIMIT,
+        "default": agent2ssh::host_context::DEFAULT_PAGE_LIMIT
+    });
     json!([
                 {
                     "name": "ssh_list_hosts",
-                    "description": "List visible SSH profiles. Combine host, ip, group and keyword to narrow results. No match returns an empty list. With daemon_alias, use the remote group ID. Remote scope still applies.",
+                    "description": "List visible SSH profiles. Combine host, ip, group and keyword to narrow results. No match returns an empty list. With daemon_alias, use the remote group ID. Remote scope still applies. Local profiles include available connection context and shared memory counts when the daemon supports them.",
                     "inputSchema": { "type": "object", "properties": inventory_filters }
+                },
+                {
+                    "name": "ssh_host_info",
+                    "description": "Read the local connection binding, profile revision, sudo/su state and memory count. To query an original write receipt, give both request_id and operation.",
+                    "inputSchema": {
+                        "type": "object", "required": ["host"], "additionalProperties": false,
+                        "dependentRequired": {"request_id":["operation"], "operation":["request_id"]},
+                        "properties": {
+                            "host": {"type":"string"},
+                            "daemon_alias": context_daemon,
+                            "output_format": context_format,
+                            "request_id": {"type":"string"},
+                            "operation": {"type":"string","enum":["profile_patch","memory_write"]}
+                        }
+                    }
+                },
+                {
+                    "name": "ssh_host_update",
+                    "description": "Update the recorded sudo and/or su state using the binding and profile revision from ssh_host_info. This only saves metadata. Use a unique request_id and look up that receipt if the write result is unknown.",
+                    "inputSchema": {
+                        "type": "object", "required": ["host", "binding", "expected_revision", "request_id", "patch"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "host": {"type":"string"}, "binding": {"type":"string"},
+                            "daemon_alias": context_daemon, "output_format": context_format,
+                            "expected_revision": {"type":"string"}, "request_id": {"type":"string"},
+                            "patch": {
+                                "type":"object","minProperties":1,"additionalProperties":false,
+                                "properties":{"sudo":privilege,"su":privilege}
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "ssh_memory_search",
+                    "description": "Search visible connection memory, or pass an empty query to list it. Returns summaries and an optional next_cursor.",
+                    "inputSchema": {
+                        "type": "object", "required": ["host", "binding", "scope"], "additionalProperties": false,
+                        "properties": {
+                            "host": {"type":"string"}, "binding": {"type":"string"}, "scope": memory_scope,
+                            "daemon_alias": context_daemon, "output_format": context_format,
+                            "query": {"type":"string","default":""}, "tags": memory_tags,
+                            "include_archived": {"type":"boolean","default":false},
+                            "limit": memory_limit, "cursor": {"type":"string"}
+                        }
+                    }
+                },
+                {
+                    "name": "ssh_memory_read",
+                    "description": "Read the Markdown body and metadata for a visible memory entry. Pass revision only to read a specific historical version.",
+                    "inputSchema": {
+                        "type": "object", "required": ["host", "binding", "scope", "entry_id"], "additionalProperties": false,
+                        "properties": {
+                            "host": {"type":"string"}, "binding": {"type":"string"}, "scope": memory_scope,
+                            "daemon_alias": context_daemon, "output_format": context_format,
+                            "entry_id": {"type":"string"}, "revision": {"type":"string"}
+                        }
+                    }
+                },
+                {
+                    "name": "ssh_memory_write",
+                    "description": "Create, replace, archive or restore connection memory. Replace supplies the entire new title, body, category and tags. Body is UTF-8 Markdown up to 32 KiB. Use a unique request_id and look up that receipt if the write result is unknown.",
+                    "inputSchema": {
+                        "type": "object", "required": ["host", "binding", "scope", "action", "request_id"],
+                        "additionalProperties": false,
+                        "properties": {
+                            "host": {"type":"string"}, "binding": {"type":"string"}, "scope": memory_scope,
+                            "daemon_alias": context_daemon, "output_format": context_format,
+                            "action": {"type":"string","enum":["create","replace","archive","restore"]},
+                            "request_id": {"type":"string"},
+                            "entry_id": {"type":"string"}, "expected_revision": {"type":"string"},
+                            "restore_revision": {"type":"string"},
+                            "title": {"type":"string"}, "body": {"type":"string"},
+                            "category": {"type":"string"}, "tags": memory_tags
+                        },
+                        "oneOf": [
+                            {
+                                "properties":{"action":{"const":"create"}},
+                                "required":["title","body"],
+                                "not":{"anyOf":[{"required":["entry_id"]},{"required":["expected_revision"]},{"required":["restore_revision"]}]}
+                            },
+                            {
+                                "properties":{"action":{"const":"replace"}},
+                                "required":["entry_id","expected_revision","title","body"],
+                                "not":{"required":["restore_revision"]}
+                            },
+                            {
+                                "properties":{"action":{"const":"archive"}},
+                                "required":["entry_id","expected_revision"],
+                                "not":{"anyOf":[{"required":["title"]},{"required":["body"]},{"required":["category"]},{"required":["tags"]},{"required":["restore_revision"]}]}
+                            },
+                            {
+                                "properties":{"action":{"const":"restore"}},
+                                "required":["entry_id","expected_revision","restore_revision"],
+                                "not":{"anyOf":[{"required":["title"]},{"required":["body"]},{"required":["category"]},{"required":["tags"]}]}
+                            }
+                        ]
+                    }
+                },
+                {
+                    "name": "ssh_memory_history",
+                    "description": "List visible memory revision summaries, newest first. Use next_cursor to continue or ssh_memory_read with a revision to read its body.",
+                    "inputSchema": {
+                        "type": "object", "required": ["host", "binding", "scope", "entry_id"], "additionalProperties": false,
+                        "properties": {
+                            "host": {"type":"string"}, "binding": {"type":"string"}, "scope": memory_scope,
+                            "daemon_alias": context_daemon, "output_format": context_format,
+                            "entry_id": {"type":"string"}, "limit": memory_limit, "cursor": {"type":"string"}
+                        }
+                    }
                 },
                 {
                     "name": "ssh_list_daemons",

@@ -17,7 +17,7 @@ fn cli_bin() -> std::path::PathBuf {
 /// How many tools a default `tools/list` offers: the `core` group.
 const DEFAULT_LISTED_TOOLS: usize = 36;
 /// How many the registry holds, and `AGENT2SSH_MCP_TOOLS=all` lists.
-const ALL_TOOLS: usize = 98;
+const ALL_TOOLS: usize = 104;
 
 fn mcp_bin() -> std::path::PathBuf {
     env!("CARGO_BIN_EXE_agent2ssh-mcp").into()
@@ -1822,7 +1822,7 @@ async fn mcp_dynamic_group_load_refreshes_only_its_own_stdio_session() {
     let notice = read(&mut lines).await;
     assert_eq!(notice["method"], "notifications/tools/list_changed");
     let result = read(&mut lines).await;
-    assert_eq!(result["result"]["structuredContent"]["added_count"], 25);
+    assert_eq!(result["result"]["structuredContent"]["added_count"], 31);
     send(
         &mut stdin,
         serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/list"}),
@@ -1831,7 +1831,7 @@ async fn mcp_dynamic_group_load_refreshes_only_its_own_stdio_session() {
     let refreshed = read(&mut lines).await;
     assert_eq!(
         refreshed["result"]["tools"].as_array().unwrap().len(),
-        DEFAULT_LISTED_TOOLS + 25
+        DEFAULT_LISTED_TOOLS + 31
     );
     assert!(refreshed["result"]["tools"]
         .as_array()
@@ -1856,7 +1856,7 @@ async fn mcp_dynamic_group_load_refreshes_only_its_own_stdio_session() {
             .as_array()
             .unwrap()
             .len(),
-        DEFAULT_LISTED_TOOLS + 25
+        DEFAULT_LISTED_TOOLS + 31
     );
     for id in [8, 9] {
         send(&mut stdin, serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"ssh_load_tools","arguments":{"groups":["all","ops"]}}})).await;
