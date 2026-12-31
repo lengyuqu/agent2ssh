@@ -32,6 +32,10 @@ pub const EMBEDDED_SKILL_MD: &str = include_str!("../../skills/agent2ssh/SKILL.m
 pub const EMBEDDED_SKILL_FILES: &[(&str, &str)] = &[
     ("SKILL.md", EMBEDDED_SKILL_MD),
     (
+        "references/host-memory.md",
+        include_str!("../../skills/agent2ssh/references/host-memory.md"),
+    ),
+    (
         "references/exec.md",
         include_str!("../../skills/agent2ssh/references/exec.md"),
     ),

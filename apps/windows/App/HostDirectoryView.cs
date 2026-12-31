@@ -69,8 +69,19 @@ internal sealed class HostAttributeFilter
     private readonly Dictionary<HostAttribute, HashSet<string?>> selections = new();
 
     internal int ActiveCount => selections.Count;
-    internal void Clear() => selections.Clear();
-    internal void Clear(HostAttribute attribute) => selections.Remove(attribute);
+    internal int Revision { get; private set; }
+
+    internal void Clear()
+    {
+        if (selections.Count == 0) return;
+        selections.Clear();
+        Revision++;
+    }
+
+    internal void Clear(HostAttribute attribute)
+    {
+        if (selections.Remove(attribute)) Revision++;
+    }
 
     internal bool Contains(HostAttribute attribute, string? value) =>
         selections.TryGetValue(attribute, out var values) && values.Contains(value);
@@ -81,11 +92,11 @@ internal sealed class HostAttributeFilter
         {
             if (!selections.TryGetValue(attribute, out var values))
                 selections.Add(attribute, values = new HashSet<string?>(StringComparer.OrdinalIgnoreCase));
-            values.Add(value);
+            if (values.Add(value)) Revision++;
         }
         else if (selections.TryGetValue(attribute, out var values))
         {
-            values.Remove(value);
+            if (values.Remove(value)) Revision++;
             if (values.Count == 0) selections.Remove(attribute);
         }
     }
@@ -173,4 +184,68 @@ internal sealed record HostDirectoryView(HostSidebarGroup[] Groups, int MatchCou
 
     internal static int MoveSelection(int index, int offset, int count) =>
         count == 0 ? -1 : index < 0 ? (offset > 0 ? 0 : count - 1) : Math.Clamp(index + offset, 0, count - 1);
+}
+
+/// <summary>One batch for the rendered host scope. A settled scope is reusable
+/// across sidebar rebuilds, including the periodic retained-connection sort.</summary>
+internal sealed class HostDirectoryContext
+{
+    internal sealed record Batch(object Service, HostEntry[] Hosts, string Query, int Filters, string? Selection);
+
+    private Batch? current;
+    private bool settled;
+    private Dictionary<string, HostContextSummary> rows = new(StringComparer.Ordinal);
+    private string? failure;
+
+    internal bool HasScope => current != null;
+
+    internal void Clear()
+    {
+        current = null;
+        settled = false;
+        rows.Clear();
+        failure = null;
+    }
+
+    internal Batch? Begin(object service, IEnumerable<HostEntry> visibleHosts, string query, int filters,
+        string? selection, bool refresh)
+    {
+        var hosts = visibleHosts.OrderBy(host => host.Name, StringComparer.Ordinal).ToArray();
+        if (hosts.Length == 0)
+        {
+            Clear();
+            return null;
+        }
+        if (!refresh && current is { } prior && ReferenceEquals(prior.Service, service) &&
+            prior.Query == query && prior.Filters == filters && (settled || prior.Selection == selection) &&
+            hosts.Length == prior.Hosts.Length && !hosts.Zip(prior.Hosts).Any(pair => pair.First.ChangesConnection(pair.Second)))
+            return null;
+
+        Clear();
+        return current = new(service, hosts, query, filters, selection);
+    }
+
+    internal bool Complete(Batch batch, HostContextSummary[] summaries, string? unavailable = null)
+    {
+        if (!ReferenceEquals(batch, current)) return false;
+        var aliases = batch.Hosts.Select(host => host.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var summary in summaries)
+            if (aliases.Contains(summary.Host)) rows.TryAdd(summary.Host, summary);
+        failure = unavailable;
+        settled = true;
+        return true;
+    }
+
+    internal string? Hint(string alias)
+    {
+        if (!rows.TryGetValue(alias, out var summary)) return failure;
+        var profile = summary.Profile;
+        string? profileText = profile == null ? summary.ProfileError?.Text :
+            $"{HostContextCopy.L("登录身份", "Login identity")} {HostContextCopy.Identity(profile.Identity)}" +
+            $" · sudo {HostContextCopy.State(profile.Sudo)} · su {HostContextCopy.State(profile.Su)}";
+        string? memoryText = summary.Memory is { } count ? HostContextCopy.L($"记忆 {count.Count} 条", $"Memory entries: {count.Count}") : summary.MemoryError?.Text;
+        if (profileText == null) return memoryText;
+        return memoryText == null || memoryText == profileText ? profileText : $"{profileText}\n{memoryText}";
+    }
+
 }

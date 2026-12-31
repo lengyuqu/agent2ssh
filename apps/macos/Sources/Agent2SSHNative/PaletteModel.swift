@@ -47,6 +47,7 @@ enum PaletteDestination: Equatable {
     case monitor(ServiceMonitorSection)
     case hostConnect(String)
     case hostLocate(String)
+    case hostContext(host: String, tab: HostContextTab)
     case selectSession(UUID)
     case approval(String)
     case approvalQueue
@@ -403,6 +404,7 @@ enum McpPaletteDestination: Equatable, Sendable {
     case fileProperties
     case riskCheck
     case retainedHost
+    case hostContext(HostContextTab)
     case removeHost
     case approvalRequest
     case snippetRun
@@ -434,6 +436,7 @@ enum McpPaletteCondition: Equatable, Sendable {
     case orderedSFTP
     case fileProperties
     case hostManagement
+    case hostContext(HostContextTab)
     case localService
     case all([McpPaletteCondition])
 
@@ -486,6 +489,11 @@ enum McpPaletteCondition: Equatable, Sendable {
         case .hostManagement:
             return workspace.canWriteHosts ? Self.hostCount(1).availability(in: workspace)
                 : .disabled(L("当前 daemon 不支持写入主机"))
+        case .hostContext(let tab):
+            guard workspace.hostContextScope?.supports(tab) == true else {
+                return .disabled(L("当前服务不支持连接档案或共享记忆。"))
+            }
+            return Self.hostCount(1).availability(in: workspace)
         case .localService:
             return workspace.available ? .enabled : .disabled(L("本地 daemon 离线或尚未就绪"))
         case .all(let conditions):
@@ -513,13 +521,19 @@ enum McpPaletteDirectory {
     }
 
     /// Mirrors the full `CATALOG` in `src-tauri/src/bin/agent2ssh_mcp/catalog.rs`
-    /// (98 tools), not the 36-tool default `core` profile. The consistency test
+    /// (104 tools), not the 36-tool default `core` profile. The consistency test
     /// reads that Rust table and compares both directions with these entries.
     // These strings are resolved at runtime. Do not freeze the first locale.
     static var entries: [McpPaletteEntry] {
         [
             // Core
             host("ssh_list_hosts", L("查看主机列表"), L("列出已配置的 SSH 主机"), .overview, "", ["hosts"]),
+            host("ssh_host_info", HostContextTab.profile.title, L("查看连接档案和绑定状态"), .hostContext(.profile), "", ["profile", "sudo", "su"], .hostContext(.profile)),
+            host("ssh_host_update", L("更正连接档案"), L("更新已记录的 sudo 和 su 状态"), .hostContext(.profile), "", ["profile", "sudo", "su"], .hostContext(.profile)),
+            host("ssh_memory_search", L("搜索共享记忆"), L("在当前连接内检索记忆摘要"), .hostContext(.memory), "", ["memory", "search"], .hostContext(.memory)),
+            host("ssh_memory_read", L("读取共享记忆"), L("查看共享记忆的 Markdown 正文"), .hostContext(.memory), "", ["memory", "read"], .hostContext(.memory)),
+            host("ssh_memory_write", L("更新共享记忆"), L("新增、替换、归档或恢复记忆"), .hostContext(.memory), "", ["memory", "write"], .hostContext(.memory)),
+            host("ssh_memory_history", L("共享记忆历史"), L("查看记忆条目的历史版本"), .hostContext(.memory), "", ["memory", "history"], .hostContext(.memory)),
             host("ssh_add_host", L("新增主机"), L("添加一条 SSH 主机配置"), .newHost, "", ["host"]),
             host("ssh_exec", L("执行命令"), L("在单个主机上非交互执行命令"), .openExecution, "", ["exec", "command"]),
             host("ssh_exec_multi", L("批量执行命令"), L("在多个主机上并发执行同一命令"), .executionForm(.batch), "", ["batch", "multi"], .hostCount(2)),
@@ -605,7 +619,7 @@ enum McpPaletteDirectory {
             host("ssh_daemons_view", L("远程服务"), L("查看本地与远程服务的健康摘要"),
                  .remoteServices, L("打开远程服务面板，随后可手动刷新。"), ["daemon", "remote"]),
             host("ssh_events_subscribe", L("活动事件流"), L("查看实时活动事件"), .activity(.events), L("原生界面自动订阅事件流，无需手动调用。"), ["events"]),
-            // M03 · remaining 19 catalog tools (full 98, not the 36-tool core default)
+            // M03 · remaining 19 catalog tools (full 104, not the 36-tool core default)
             host("ssh_task_start", L("启动后台 SSH 任务"),
                  L("在 daemon 中启动可轮询的 SSH 任务并立即返回 task_id；需至少一台已配置主机"),
                  .executionForm(.single),
@@ -718,7 +732,7 @@ enum McpPaletteDirectory {
             host("ssh_load_tools", L("加载 MCP 工具组"),
                  L("列出并在当前 MCP 会话中动态加载可选工具组"),
                  .settings(.integrations),
-                 L("仅作用于当前 MCP 会话：默认列出 core 组 36 项，调用该工具或设置 AGENT2SSH_MCP_TOOLS=all 后可列出其余 62 项；不改变权限，也不改变面板的 98 项目录。"),
+                 L("仅作用于当前 MCP 会话：默认列出 core 组 36 项，调用该工具或设置 AGENT2SSH_MCP_TOOLS=all 后可列出其余 68 项；不改变权限，也不改变面板的 104 项目录。"),
                  ["load_tools", "mcp", "tools", "groups", "工具组", "动态加载"],
                  .enabled),
         ].sorted { $0.tool < $1.tool }
@@ -1123,7 +1137,7 @@ enum PaletteModel {
                 destination = map(target, tool: entry.tool, argument: request?.argument, workspace: workspace)
                 if workspace != nil, request?.argument != nil, availability.isEnabled {
                     switch (target, destination) {
-                    case (.retainedHost, .searchHosts), (.removeHost, .searchHosts):
+                    case (.retainedHost, .searchHosts), (.removeHost, .searchHosts), (.hostContext, .searchHosts):
                         availability = .disabled(L("该主机已不在当前主机列表中。"))
                     case (.snippetRun, .settings(.snippets)):
                         availability = .disabled(L("该命令片段已不存在。"))
@@ -1179,6 +1193,12 @@ enum PaletteModel {
             return .riskCheck(command: argument, host: host)
         case .fileProperties:
             return .fileProperties(host: host, path: argument)
+        case .hostContext(let tab):
+            let target = argument ?? host ?? workspace?.hosts.first?.name
+            if let target, workspace?.hosts.contains(where: { $0.name == target }) == true {
+                return .hostContext(host: target, tab: tab)
+            }
+            return .searchHosts
         case .retainedHost, .removeHost:
             let target = argument ?? host
             if let target, workspace?.hosts.contains(where: { $0.name == target }) == true {
@@ -1245,7 +1265,7 @@ private struct McpDestinationRequest {
         let argument = fields[separator...].drop(while: \.isWhitespace)
         guard !argument.isEmpty else { return nil }
         switch entry.destination {
-        case .binaryFile, .fileOperations, .fileProperties, .riskCheck, .retainedHost, .removeHost, .remoteVersionCheck,
+        case .binaryFile, .fileOperations, .fileProperties, .riskCheck, .retainedHost, .removeHost, .hostContext, .remoteVersionCheck,
              .approvalRequest, .snippetRun, .jobs(.exec), .session(.persistent), .session(.resident),
              .session(.createPersistent), .session(.createResident):
             break

@@ -1,0 +1,222 @@
+[
+  {
+    "id": "configured-root-name-only",
+    "note": "配置用户名为 root，未取得有效 UID",
+    "observation": {
+      "effective_uid": null,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "unknown",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "actual-root",
+    "note": "有效 UID 0 不说明 sudo 或 su 权限",
+    "observation": {
+      "effective_uid": 0,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "root",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "service-user",
+    "note": "服务账号的 UID 不必从 1000 开始",
+    "observation": {
+      "effective_uid": 201,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "user",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "uid-max",
+    "note": "高位非零 UID 仍为普通身份",
+    "observation": {
+      "effective_uid": 4294967294,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "user",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "password-required",
+    "note": "A 的脱敏对照。同为退出码 1，要求密码不说明是否具备权限",
+    "observation": {
+      "effective_uid": 1001,
+      "sudo": "authentication_required"
+    },
+    "expected": {
+      "identity": "user",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "host-wide-denial",
+    "note": "B 的脱敏对照。同为退出码 1，上游已确认整机拒绝",
+    "observation": {
+      "effective_uid": 1002,
+      "sudo": "host_wide_denied"
+    },
+    "expected": {
+      "identity": "user",
+      "sudo": "unavailable",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "sudo-group-only",
+    "note": "组名含 sudo，未取得整体允许结论",
+    "observation": {
+      "effective_uid": 1003,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "user",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "missing-group",
+    "note": "没有常见组名，不据此判为不可用",
+    "observation": {
+      "effective_uid": 1004,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "user",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "confirmed-allow",
+    "note": "可信适配层已有该登录账号可用的确认",
+    "observation": {
+      "effective_uid": 1005,
+      "sudo": "allowed"
+    },
+    "expected": {
+      "identity": "user",
+      "sudo": "available",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "command-restricted",
+    "note": "单条命令被拒绝不等于账号整体无权",
+    "observation": {
+      "effective_uid": 1006,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "user",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "same-status-code",
+    "note": "仅见退出码 1",
+    "observation": {
+      "effective_uid": null,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "unknown",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "localized-unknown",
+    "note": "无法确定语义的本地化消息",
+    "observation": {
+      "effective_uid": null,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "unknown",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "sftp-only",
+    "note": "仅有文件通道，不触发补充操作",
+    "observation": {
+      "effective_uid": null,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "unknown",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "password-configured",
+    "note": "已配置独立 su 凭据不证明切换身份可用",
+    "observation": {
+      "effective_uid": 2100,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "user",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "unrelated-output",
+    "note": "业务文本中出现 root 和密码提示均不采信",
+    "observation": {
+      "effective_uid": null,
+      "sudo": "inconclusive"
+    },
+    "expected": {
+      "identity": "unknown",
+      "sudo": "unknown",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "observed-denial-without-uid",
+    "note": "身份信息缺失不覆盖独立的明确拒绝信号",
+    "observation": {
+      "effective_uid": null,
+      "sudo": "host_wide_denied"
+    },
+    "expected": {
+      "identity": "unknown",
+      "sudo": "unavailable",
+      "su": "unknown"
+    }
+  },
+  {
+    "id": "sudo-result-timed-out",
+    "note": "已有可信有效 UID，权限查询结果未知",
+    "observation": {"effective_uid": 2110, "sudo": "inconclusive"},
+    "expected": {"identity": "user", "sudo": "unknown", "su": "unknown"}
+  },
+  {
+    "id": "observed-allow-without-uid",
+    "note": "可信权限结果可以独立补 sudo，登录身份仍未知",
+    "observation": {"effective_uid": null, "sudo": "allowed"},
+    "expected": {"identity": "unknown", "sudo": "available", "su": "unknown"}
+  }
+]

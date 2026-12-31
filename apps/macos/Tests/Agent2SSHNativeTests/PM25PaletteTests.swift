@@ -93,7 +93,7 @@ struct PM25PaletteTests {
         // No decision, deletion, reset or execute action destinations exist.
         for command in commands {
             switch command.destination {
-            case .module, .remote, .approval, .approvalQueue, .hostLocate, .hostConnect, .selectSession, .openExecution, .openPlaybooks,
+            case .module, .remote, .approval, .approvalQueue, .hostLocate, .hostConnect, .hostContext, .selectSession, .openExecution, .openPlaybooks,
                  .riskCheck, .fileProperties, .snippetRun,
                  .openTopology, .newHost, .importConfig, .newTunnel, .openFiles, .independentFiles, .binaryFile, .filePermissions, .orderedSFTPBatch, .executionForm, .jobs, .session, .openBroadcast,
                  .insertSnippet, .searchHosts, .toggleSidebar, .toggleApprovals, .layoutPalette,
@@ -244,14 +244,14 @@ struct PM25PaletteTests {
 
     @Test func mcpDirectoryMatchesFullRustCatalogBidirectionally() throws {
         let table = try RustCatalogReader.load()
-        // Rust registration and CATALOG must be the same complete set (98),
+        // Rust registration and CATALOG must be the same complete set (104),
         // not the 36-tool default core profile.
-        #expect(table.catalog.count == 98)
+        #expect(table.catalog.count == 104)
         #expect(table.core.count == 36)
         #expect(table.admin.count == 15)
         #expect(table.core.contains("local_task"))
         #expect(table.admin.contains("local_environment_inspect"))
-        #expect(table.registered.count == 98)
+        #expect(table.registered.count == 104)
         #expect(Set(table.catalog) == Set(table.registered), "Rust CATALOG 与注册表不一致")
         #expect(table.catalog.count == Set(table.catalog).count, "Rust CATALOG 不得重复")
 

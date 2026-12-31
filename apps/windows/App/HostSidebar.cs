@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Windows.System;
 
@@ -74,6 +77,84 @@ public sealed partial class MainWindow
         Canvas.SetZIndex(HostSidebar, docked ? 1 : 4);
         HostSidebar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
         UpdateHostSortButton(HostConnectionSnapshot() is { Length: > 0 });
+        QueueHostContextSummaries();
+    }
+
+    private readonly HostDirectoryContext hostDirectoryContext = new();
+    private CancellationTokenSource? hostContextSummaryRead;
+
+    private void QueueHostContextSummaries(bool refresh = false)
+    {
+        if (HostList == null) return;
+        bool hadScope = hostDirectoryContext.HasScope;
+        if (!closed && sidebarOpen && inventory != null && review is { } connection &&
+            ReferenceEquals(client, connection.Client) && connection.Client.HasHostContext())
+        {
+            var batch = hostDirectoryContext.Begin(connection, hostDirectory.VisibleHosts, Search.Text,
+                hostFilter.Revision, browsedHost, refresh);
+            if (batch != null)
+            {
+                hostContextSummaryRead?.Cancel();
+                var cancel = hostContextSummaryRead = CancellationTokenSource.CreateLinkedTokenSource(connection.Token);
+                ApplyHostContextHints();
+                _ = ReadHostContextSummaries(connection, batch, cancel);
+                return;
+            }
+            if (hostDirectoryContext.HasScope) return;
+        }
+        else hostDirectoryContext.Clear();
+
+        if (hadScope)
+        {
+            hostContextSummaryRead?.Cancel();
+            ApplyHostContextHints();
+        }
+    }
+
+    private async Task ReadHostContextSummaries(ReviewConnection connection, HostDirectoryContext.Batch batch,
+        CancellationTokenSource cancel)
+    {
+        try
+        {
+            // Coalesce typing and rapid selection changes before posting the batch.
+            await Task.Delay(200, cancel.Token);
+            var result = await connection.Client.HostContextList(batch.Hosts.Select(host => host.Name).ToArray(), cancel.Token);
+            if (IsCurrentReview(connection) && !cancel.IsCancellationRequested && sidebarOpen &&
+                hostDirectoryContext.Complete(batch, result.Hosts))
+                ApplyHostContextHints();
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        catch (Exception ex) when (IdentityFailure(ex))
+        {
+            if (!cancel.IsCancellationRequested) RediscoverReview(connection);
+        }
+        catch (Exception ex) when (ex is HostContextApiException or System.IO.IOException or System.IO.InvalidDataException or
+            System.Net.Http.HttpRequestException or System.Text.Json.JsonException or OperationCanceledException or ObjectDisposedException)
+        {
+            if (IsCurrentReview(connection) && !cancel.IsCancellationRequested && sidebarOpen &&
+                hostDirectoryContext.Complete(batch, [], HostContextCopy.L("连接档案与共享记忆摘要暂不可用",
+                    "Connection profile and shared memory summaries are temporarily unavailable")))
+                ApplyHostContextHints();
+        }
+        finally
+        {
+            if (ReferenceEquals(hostContextSummaryRead, cancel)) hostContextSummaryRead = null;
+            cancel.Dispose();
+        }
+    }
+
+    private void ApplyHostContextHints()
+    {
+        foreach (var item in HostList.Items.OfType<Item>())
+            if (HostList.ContainerFromItem(item) is SelectorItem container) SetHostContextHint(container, item);
+    }
+
+    private void SetHostContextHint(SelectorItem container, Item item)
+    {
+        string? context = hostDirectoryContext.Hint(item.Name);
+        string source = HostContextCopy.L("来源 · 本机", "Source · Local");
+        AutomationProperties.SetHelpText(container, context == null ? source : $"{source}\n{context}");
+        ToolTipService.SetToolTip(container, context == null ? item.Label : $"{item.Label}\n{context}");
     }
 
     private readonly HostAttributeFilter hostFilter = new();
@@ -238,6 +319,7 @@ public sealed partial class MainWindow
         UpdateHostEmpty();
         UpdateOpenHost();
         SyncPassphraseHosts();
+        QueueHostContextSummaries();
     }
 
     private ListViewItem HostGroupHeading(HostSidebarGroup group, bool filtering)
@@ -440,6 +522,7 @@ public sealed partial class MainWindow
             }
         }
         UpdateOpenHost();
+        QueueHostContextSummaries();
     }
 
     internal void HostRowChanged(ListViewBase sender, ContainerContentChangingEventArgs args)
@@ -454,8 +537,7 @@ public sealed partial class MainWindow
         }
         if (args.Item is not Item item) return;
         AutomationProperties.SetName(args.ItemContainer, item.Label);
-        AutomationProperties.SetHelpText(args.ItemContainer, "来源 · 本机");
-        ToolTipService.SetToolTip(args.ItemContainer, item.Label);
+        SetHostContextHint(args.ItemContainer, item);
         var menu = new MenuFlyout();
         var open = new MenuFlyoutItem();
         var newTab = new MenuFlyoutItem { Text = "在新标签中打开" };
@@ -467,6 +549,8 @@ public sealed partial class MainWindow
         var files = new MenuFlyoutItem { Text = "查看文件" };
         var ping = new MenuFlyoutItem { Text = "检查连通性…" };
         var edit = new MenuFlyoutItem { Text = "编辑主机" };
+        var context = new MenuFlyoutItem { Text = HostContextCopy.ContextLabel + "…" };
+        AutomationProperties.SetAutomationId(context, "SidebarHostContext");
         var retain = new MenuFlyoutItem { Text = "保持连接" };
         var fingerprint = new MenuFlyoutItem { Text = "核对指纹" };
         var trust = new MenuFlyoutItem { Text = "移除 OpenSSH 信任记录…" };
@@ -497,6 +581,7 @@ public sealed partial class MainWindow
         menu.Items.Add(files);
         menu.Items.Add(ping);
         menu.Items.Add(new MenuFlyoutSeparator());
+        if (original?.HasHostContext() == true) menu.Items.Add(context);
         menu.Items.Add(edit);
         menu.Items.Add(retain);
         menu.Items.Add(fingerprint);
@@ -522,6 +607,7 @@ public sealed partial class MainWindow
                 item.Host.Name is not ("." or "..");
             bool canWrite = live && Supports("hosts.write");
             edit.IsEnabled = canWrite;
+            context.IsEnabled = live && original?.HasHostContext() == true;
             remove.IsEnabled = canWrite && item.Host.Name is not ("." or ".." or "import");
             trust.IsEnabled = live && original!.Endpoint.IsLoopback &&
                 Supports("known-hosts.system-forget") && MayOpenServiceTools;
@@ -544,6 +630,11 @@ public sealed partial class MainWindow
         {
             if (original != null && original == client && !managementBusy && !batchMode)
                 ShowHostPing(item.Host);
+        };
+        context.Click += async (_, _) =>
+        {
+            if (original == client && original?.HasHostContext() == true && !managementBusy)
+                await OpenHostContext(item.Host);
         };
         edit.Click += async (_, _) =>
         {

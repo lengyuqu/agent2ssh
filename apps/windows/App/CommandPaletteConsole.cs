@@ -459,6 +459,8 @@ public sealed partial class MainWindow
 
     private string? PaletteToolUnavailable(string name, PaletteToolRoute route)
     {
+        if (route.Id == "nav-host-context" && client?.HasHostContext(route.Capability) != true)
+            return HostContextCopy.L("当前本机服务不支持此功能。", "The local service does not support this feature.");
         bool paneReady = !route.NeedsFilePane || currentPane is { } pane && FileApi(pane) != null;
         Func<string, bool>? supports = client is { } source ? source.Supports : null;
         var reason = route.UnavailableReason(supports, inventory?.Hosts.Length ?? 0, paneReady);
@@ -517,6 +519,11 @@ public sealed partial class MainWindow
             case "nav-tunnel-batch": OpenTunnelBatchEditor(); break;
             case "nav-sessions": ShowSessions(SessionModeMain); break;
             case "nav-occupancy": ShowSessions(SessionModeOccupancy); break;
+            case "nav-host-context":
+                if (client?.HasHostContext() != true) return new HostContextError("unsupported", null).Text;
+                if (HostList.SelectedItem is not Item hostContextItem) return HostContextCopy.L("请先在主机目录中选择一台本机服务的 SSH 主机。", "Select an SSH host in the local host directory first.");
+                _ = OpenHostContext(hostContextItem.Host);
+                break;
             case "nav-connections": ShowSessions(SessionModeConnections); break;
             case "nav-jobs": OpenPaletteJobs(0); break;
             case "nav-transfers": OpenPaletteJobs(1); break;

@@ -26,8 +26,9 @@ use crate::{
     sanitize::{analyze_command, split_commands, ShapeRisk},
     session::resolve_host,
     store::{
-        append_audit, host_privilege, list_audit_raw, load_config, save_config_unlocked,
-        save_config_with_su_unlocked, store_write_lock, write_private_text,
+        append_audit, host_privilege, list_audit_raw, load_config,
+        save_after_host_cleanup_unlocked, save_config_unlocked, save_config_with_su_unlocked,
+        store_write_lock, write_private_text,
     },
     types::{
         default_host_group, is_local_host, source_from_env, AuditEntry, AuditFilter, BatchStrategy,
@@ -269,6 +270,13 @@ fn update_host_locked(
     }
     config.hosts[original_idx] = host.clone();
     if renamed {
+        // Legacy host edits allow renaming a referenced jump. Keep the stored
+        // route pointing at the same connection in the same transaction.
+        for dependent in &mut config.hosts {
+            if dependent.jump_host.as_deref().map(str::trim) == Some(original_name) {
+                dependent.jump_host = Some(host.name.clone());
+            }
+        }
         for origin in config.netcatty_origins.values_mut() {
             if origin.alias == original_name {
                 origin.alias = host.name.clone();
@@ -664,6 +672,17 @@ fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result
     host_privilege::require_removable_su(name)
         .map_err(|error| HostWriteError::Conflict(error.to_string()))?;
 
+    // Once the user deletes the profile, a later unrelated host with the
+    // same alias must not inherit its migration identity.
+    config
+        .netcatty_origins
+        .retain(|_, origin| origin.alias != name);
+    save_after_host_cleanup_unlocked(&config, || clean_host_credentials(name, &profile))?;
+    crate::embedded_ssh::passphrase_cache_evict(&format!("host:{name}"));
+    Ok(())
+}
+
+fn clean_host_credentials(name: &str, profile: &HostProfile) -> Result<()> {
     // Order matters. The credential cleanup used to run after the configuration
     // was already saved, so any failure there left the host removed and the
     // reply ambiguous. Now the cleanup is decided first, and the configuration
@@ -673,7 +692,7 @@ fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result
     // store is locked: it refuses before it can look. So a locked store with a
     // host that *may* own credentials is a decision the caller has to make up
     // front, not a failure discovered halfway through.
-    let cleanup = remove_credentials_for(name, &profile);
+    let cleanup = remove_credentials_for(name, profile);
 
     match cleanup {
         CredentialCleanup::Done => {}
@@ -706,13 +725,6 @@ fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result
         }
     }
 
-    // Once the user deletes the profile, a later unrelated host with the
-    // same alias must not inherit its migration identity.
-    config
-        .netcatty_origins
-        .retain(|_, origin| origin.alias != name);
-    save_config_unlocked(&config)?;
-    crate::embedded_ssh::passphrase_cache_evict(&format!("host:{name}"));
     Ok(())
 }
 

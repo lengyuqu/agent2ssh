@@ -112,6 +112,8 @@ mod agent2ssh_daemon_auth;
 mod agent2ssh_daemon_trace;
 #[path = "agent2ssh_daemon/exec_tasks.rs"]
 mod exec_tasks;
+#[path = "agent2ssh_daemon/host_context.rs"]
+mod host_context;
 #[path = "agent2ssh_daemon/host_privileges.rs"]
 mod host_privileges;
 #[path = "agent2ssh_daemon/local_pty.rs"]
@@ -1932,6 +1934,8 @@ async fn health(
     capabilities.push(agent2ssh::privilege_contract::EXEC_CAPABILITY.into());
     if local.0 {
         capabilities.push(agent2ssh::privilege_contract::HOSTS_CAPABILITY.into());
+        capabilities.push(agent2ssh::host_context::routes::CONTEXT_CAPABILITY.into());
+        capabilities.push(agent2ssh::host_context::routes::MEMORY_CAPABILITY.into());
     }
     response["privilege_methods"] =
         serde_json::json!(exec_tasks::managed::standard_ssh_methods(local.0));
@@ -10454,6 +10458,11 @@ async fn main() -> anyhow::Result<()> {
     agent2ssh::daemon_control::write_daemon_pid(std::process::id())?;
     drop(token_guard);
 
+    if local_management.0 {
+        if let Err(error) = agent2ssh::host_context::identity::initialize() {
+            tracing::warn!(%error, "could not initialize connection bindings; SSH remains available");
+        }
+    }
     let limits = load_execution_limits()?;
     // T2-16: Initialize the global prompt waiter for 2FA/OTP keyboard-interactive prompts
     let prompt_waiter = agent2ssh::prompt_waiter::PromptWaiter::new();
@@ -10613,6 +10622,35 @@ async fn main() -> anyhow::Result<()> {
             post(host_privileges::state),
         )
         .route("/desktop/host-privileges", put(host_privileges::write))
+        .route("/host-context/summaries", post(host_context::summaries))
+        .route("/host-context/get", post(host_context::host_info))
+        .route("/host-context/patch", post(host_context::profile_patch))
+        .route(
+            "/host-context/memory/search",
+            post(host_context::memory_search),
+        )
+        .route("/host-context/memory/read", post(host_context::memory_read))
+        .route(
+            "/host-context/memory/write",
+            post(host_context::memory_write),
+        )
+        .route(
+            "/host-context/memory/history",
+            post(host_context::memory_history),
+        )
+        .route(
+            "/host-context/receipts/lookup",
+            post(host_context::receipt_lookup),
+        )
+        .route("/desktop/host-context/memory/pin", post(host_context::pin))
+        .route(
+            "/desktop/host-context/route/review",
+            post(host_context::route_review),
+        )
+        .route(
+            "/desktop/host-context/route/confirm",
+            post(host_context::route_confirm),
+        )
         .route("/host-groups", get(list_host_groups).post(save_host_group))
         .route("/host-groups/{id}", delete(delete_host_group))
         .route("/keys", get(list_managed_keys))

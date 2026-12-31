@@ -396,6 +396,10 @@ pub(super) async fn require_binding(
             .ok()
             .and_then(|raw| Uuid::parse_str(raw).ok());
         if expected != Some(*APPROVAL_INSTANCE) {
+            let path = request.uri().path();
+            if path.starts_with("/host-context/") || path.starts_with("/desktop/host-context/") {
+                return super::host_context::stale_instance().into_response();
+            }
             return binding_changed().into_response();
         }
         if let Some(auth) = request.extensions().get::<AuthContext>() {

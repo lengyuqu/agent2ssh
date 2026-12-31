@@ -185,6 +185,314 @@ components:
         started:      { type: boolean, description: "false when the service was already up, so nothing was spawned" }
         start_command: { type: string, nullable: true }
 
+    ContextError:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { type: string, enum: [unsupported, invalid_request, limit_exceeded, forbidden, not_found, unbound, binding_suspended, binding_conflict, revision_conflict, pinned_entry, request_id_conflict, result_unknown, data_unavailable] }
+        current_revision: { type: string, minLength: 1 }
+    ContextFailure:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { $ref: "#/components/schemas/ContextError" }
+    ContextCount:
+      type: object
+      additionalProperties: false
+      required: [count]
+      properties:
+        count: { type: integer, minimum: 0 }
+    ContextStates:
+      type: object
+      additionalProperties: false
+      required: [identity, sudo, su]
+      properties:
+        identity: { type: string, enum: [unknown, user, root] }
+        sudo: { type: string, enum: [unknown, available, unavailable] }
+        su: { type: string, enum: [unknown, available, unavailable] }
+    ContextSystem:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string }
+        version: { type: [string, "null"] }
+    ContextProfile:
+      type: object
+      additionalProperties: false
+      required: [identity, sudo, su, revision]
+      properties:
+        identity: { type: string, enum: [unknown, user, root] }
+        sudo: { type: string, enum: [unknown, available, unavailable] }
+        su: { type: string, enum: [unknown, available, unavailable] }
+        revision: { type: string, minLength: 1 }
+        system: { $ref: "#/components/schemas/ContextSystem" }
+    ContextHosts:
+      type: object
+      additionalProperties: false
+      required: [hosts]
+      properties:
+        hosts: { type: array, items: { type: string, minLength: 1 } }
+    ContextHost:
+      type: object
+      additionalProperties: false
+      required: [host]
+      properties:
+        host: { type: string, minLength: 1 }
+    ContextSummary:
+      type: object
+      additionalProperties: false
+      required: [host]
+      properties:
+        host: { type: string, minLength: 1 }
+        profile: { $ref: "#/components/schemas/ContextStates" }
+        memory: { $ref: "#/components/schemas/ContextCount" }
+        memory_error: { $ref: "#/components/schemas/ContextError" }
+        profile_error: { $ref: "#/components/schemas/ContextError" }
+    ContextSummaries:
+      type: object
+      additionalProperties: false
+      required: [hosts]
+      properties:
+        hosts: { type: array, items: { $ref: "#/components/schemas/ContextSummary" } }
+    ContextInfo:
+      type: object
+      additionalProperties: false
+      required: [host, binding]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
+        profile: { $ref: "#/components/schemas/ContextProfile" }
+        memory: { $ref: "#/components/schemas/ContextCount" }
+        memory_error: { $ref: "#/components/schemas/ContextError" }
+        profile_error: { $ref: "#/components/schemas/ContextError" }
+    ContextFields:
+      type: object
+      additionalProperties: false
+      required: []
+      minProperties: 1
+      properties:
+        sudo: { type: string, enum: [unknown, available, unavailable] }
+        su: { type: string, enum: [unknown, available, unavailable] }
+    ContextPatch:
+      type: object
+      additionalProperties: false
+      required: [host, binding, expected_revision, patch, request_id]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
+        expected_revision: { type: string, minLength: 1 }
+        patch: { $ref: "#/components/schemas/ContextFields" }
+        request_id: { type: string, minLength: 1 }
+    ContextPatchReceipt:
+      type: object
+      additionalProperties: false
+      required: [request_id, revision, outcome, operation]
+      properties:
+        request_id: { type: string, minLength: 1 }
+        revision: { type: string, minLength: 1 }
+        outcome: { type: string, enum: [applied, unchanged] }
+        operation: { type: string, enum: [profile_patch] }
+    ContextMemoryReceipt:
+      type: object
+      additionalProperties: false
+      required: [request_id, revision, outcome, operation, entry_id]
+      properties:
+        request_id: { type: string, minLength: 1 }
+        revision: { type: string, minLength: 1 }
+        outcome: { type: string, enum: [applied, unchanged] }
+        operation: { type: string, enum: [memory_write] }
+        entry_id: { type: string, minLength: 1 }
+    ContextPatchResponse:
+      type: object
+      additionalProperties: false
+      required: [profile, receipt]
+      properties:
+        profile: { $ref: "#/components/schemas/ContextProfile" }
+        receipt: { $ref: "#/components/schemas/ContextPatchReceipt" }
+    ContextLookup:
+      type: object
+      additionalProperties: false
+      required: [host, operation, request_id]
+      properties:
+        host: { type: string, minLength: 1 }
+        operation: { type: string, enum: [profile_patch, memory_write] }
+        request_id: { type: string, minLength: 1 }
+    ContextRead:
+      type: object
+      additionalProperties: false
+      required: [host, binding, scope, entry_id]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
+        scope: { type: string, enum: [connection] }
+        entry_id: { type: string, minLength: 1 }
+        revision: { type: string, minLength: 1 }
+    ContextEntry:
+      type: object
+      additionalProperties: false
+      required: [entry_id, revision, title, tags, pinned, archived, body]
+      properties:
+        entry_id: { type: string, minLength: 1 }
+        revision: { type: string, minLength: 1 }
+        title: { type: string, minLength: 1 }
+        category: { type: string }
+        tags: { type: array, items: { type: string } }
+        pinned: { type: boolean }
+        archived: { type: boolean }
+        body: { type: string }
+    ContextEntrySummary:
+      type: object
+      additionalProperties: false
+      required: [entry_id, revision, title, tags, pinned, archived, summary]
+      properties:
+        entry_id: { type: string, minLength: 1 }
+        revision: { type: string, minLength: 1 }
+        title: { type: string, minLength: 1 }
+        category: { type: string }
+        tags: { type: array, items: { type: string } }
+        pinned: { type: boolean }
+        archived: { type: boolean }
+        summary: { type: string, maxLength: 240 }
+    ContextSearch:
+      type: object
+      additionalProperties: false
+      required: [host, binding, scope]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
+        scope: { type: string, enum: [connection] }
+        query: { type: string }
+        tags: { type: array, items: { type: string } }
+        include_archived: { type: boolean }
+        limit: { type: integer, minimum: 1, maximum: 50, default: 10 }
+        cursor: { type: string, minLength: 1 }
+    ContextSearchPage:
+      type: object
+      additionalProperties: false
+      required: [entries]
+      properties:
+        entries: { type: array, items: { $ref: "#/components/schemas/ContextEntrySummary" } }
+        next_cursor: { type: string, minLength: 1 }
+    ContextHistory:
+      type: object
+      additionalProperties: false
+      required: [host, binding, scope, entry_id]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
+        scope: { type: string, enum: [connection] }
+        entry_id: { type: string, minLength: 1 }
+        limit: { type: integer, minimum: 1, maximum: 50, default: 10 }
+        cursor: { type: string, minLength: 1 }
+    ContextHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [entry_id, revisions]
+      properties:
+        entry_id: { type: string, minLength: 1 }
+        revisions: { type: array, items: { $ref: "#/components/schemas/ContextEntrySummary" } }
+        next_cursor: { type: string, minLength: 1 }
+    ContextCreate:
+      type: object
+      additionalProperties: false
+      required: [host, binding, scope, action, request_id, title, body]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
+        scope: { type: string, enum: [connection] }
+        action: { type: string, enum: [create] }
+        request_id: { type: string, minLength: 1 }
+        title: { type: string, minLength: 1 }
+        body: { type: string, description: UTF-8 Markdown up to 32768 bytes. }
+        category: { type: string }
+        tags: { type: array, items: { type: string } }
+    ContextReplace:
+      type: object
+      additionalProperties: false
+      required: [host, binding, scope, action, request_id, entry_id, expected_revision, title, body]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
+        scope: { type: string, enum: [connection] }
+        action: { type: string, enum: [replace] }
+        request_id: { type: string, minLength: 1 }
+        entry_id: { type: string, minLength: 1 }
+        expected_revision: { type: string, minLength: 1 }
+        title: { type: string, minLength: 1 }
+        body: { type: string, description: UTF-8 Markdown up to 32768 bytes. }
+        category: { type: string }
+        tags: { type: array, items: { type: string } }
+    ContextArchive:
+      type: object
+      additionalProperties: false
+      required: [host, binding, scope, action, request_id, entry_id, expected_revision]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
+        scope: { type: string, enum: [connection] }
+        action: { type: string, enum: [archive] }
+        request_id: { type: string, minLength: 1 }
+        entry_id: { type: string, minLength: 1 }
+        expected_revision: { type: string, minLength: 1 }
+    ContextRestore:
+      type: object
+      additionalProperties: false
+      required: [host, binding, scope, action, request_id, entry_id, expected_revision, restore_revision]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
+        scope: { type: string, enum: [connection] }
+        action: { type: string, enum: [restore] }
+        request_id: { type: string, minLength: 1 }
+        entry_id: { type: string, minLength: 1 }
+        expected_revision: { type: string, minLength: 1 }
+        restore_revision: { type: string, minLength: 1 }
+    ContextWrite:
+      oneOf:
+        - { $ref: "#/components/schemas/ContextCreate" }
+        - { $ref: "#/components/schemas/ContextReplace" }
+        - { $ref: "#/components/schemas/ContextArchive" }
+        - { $ref: "#/components/schemas/ContextRestore" }
+    ContextReceipt:
+      oneOf:
+        - { $ref: "#/components/schemas/ContextPatchReceipt" }
+        - { $ref: "#/components/schemas/ContextMemoryReceipt" }
+    ContextPin:
+      type: object
+      additionalProperties: false
+      required: [host, binding, entry_id, expected_revision, request_id, pinned]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
+        entry_id: { type: string, minLength: 1 }
+        expected_revision: { type: string, minLength: 1 }
+        request_id: { type: string, minLength: 1 }
+        pinned: { type: boolean }
+    ContextConfirm:
+      type: object
+      additionalProperties: false
+      required: [host, review_token]
+      properties:
+        host: { type: string, minLength: 1 }
+        review_token: { type: string, minLength: 1 }
+    ContextReview:
+      type: object
+      additionalProperties: false
+      required: [host, review_token, route]
+      properties:
+        host: { type: string, minLength: 1 }
+        review_token: { type: string, minLength: 1 }
+        route: { $ref: "#/components/schemas/ExpectedExecRoute" }
+    ContextBinding:
+      type: object
+      additionalProperties: false
+      required: [host, binding]
+      properties:
+        host: { type: string, minLength: 1 }
+        binding: { type: string, minLength: 1 }
     HostProfile:
       type: object
       required: [name, host]
@@ -3192,6 +3500,8 @@ paths:
                       compare-and-save. `secrets.unlock` enables the credential
                       status, explicit unlock and interactive SSH prompt flow. `hosts.write`
                       enables explicit host writes and read-only group and proxy choices.
+                      `hosts.context.v1` enables connection profiles and `hosts.memory.v1` enables
+                      shared connection memory. The loopback daemon supports both independently.
                       `hosts.privilege.v1` enables native su credential management on loopback.
                       `exec.privilege.v1` describes managed task protocol support independently
                       of the methods in `privilege_methods`.
@@ -3419,6 +3729,772 @@ paths:
           content:
             text/plain:
               schema: { type: string }
+
+  /host-context/summaries:
+    post:
+      summary: List visible connection metadata in one batch
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextHosts" }
+      responses:
+        "200":
+          description: List visible connection metadata in one batch
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextSummaries" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+
+  /host-context/get:
+    post:
+      summary: Read a connection binding and current profile or memory count
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextHost" }
+      responses:
+        "200":
+          description: Read a connection binding and current profile or memory count
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextInfo" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+
+  /host-context/patch:
+    post:
+      summary: Update only sudo and su hints using a revision guard
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextPatch" }
+      responses:
+        "200":
+          description: Update only sudo and su hints using a revision guard
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextPatchResponse" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+
+  /host-context/memory/search:
+    post:
+      summary: Search visible connection memory with an opaque cursor
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextSearch" }
+      responses:
+        "200":
+          description: Search visible connection memory with an opaque cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextSearchPage" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+
+  /host-context/memory/read:
+    post:
+      summary: Read one visible Markdown entry or an earlier revision
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextRead" }
+      responses:
+        "200":
+          description: Read one visible Markdown entry or an earlier revision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextEntry" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+
+  /host-context/memory/write:
+    post:
+      summary: Create, replace, archive or restore a Markdown entry
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextWrite" }
+      responses:
+        "200":
+          description: Create, replace, archive or restore a Markdown entry
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextMemoryReceipt" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+
+  /host-context/memory/history:
+    post:
+      summary: List revision summaries newest first
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextHistory" }
+      responses:
+        "200":
+          description: List revision summaries newest first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextHistoryPage" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+
+  /host-context/receipts/lookup:
+    post:
+      summary: Read the original receipt for this subject and request ID
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextLookup" }
+      responses:
+        "200":
+          description: Read the original receipt for this subject and request ID
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextReceipt" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+
+  /desktop/host-context/memory/pin:
+    post:
+      summary: Pin or unpin a memory entry after a user decision
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+        Requires the unrestricted admin token and the current workflow instance.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextPin" }
+      responses:
+        "200":
+          description: Pin or unpin a memory entry after a user decision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextMemoryReceipt" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+
+  /desktop/host-context/route/review:
+    post:
+      summary: Review a suspended route and obtain a confirmation token
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+        Requires the unrestricted admin token and the current workflow instance.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextHost" }
+      responses:
+        "200":
+          description: Review a suspended route and obtain a confirmation token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextReview" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+
+  /desktop/host-context/route/confirm:
+    post:
+      summary: Confirm the previously reviewed route for this connection
+      description: >-
+        Loopback daemon only. Access is checked against the host and operation.
+        This metadata operation issues no SSH commands.
+        Requires the unrestricted admin token and the current workflow instance.
+      parameters:
+        - name: X-Agent2SSH-Workflow-Instance
+          in: header
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ContextConfirm" }
+      responses:
+        "200":
+          description: Confirm the previously reviewed route for this connection
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextBinding" }
+        "400":
+          description: Invalid input or continuation cursor
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "401":
+          description: Missing or invalid bearer token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Operation not permitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "404":
+          description: Host or entry not visible
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "409":
+          description: The binding, revision or receipt cannot be used. Read the error code before continuing.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "413":
+          description: Body exceeds the size limit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "415":
+          description: Expected a JSON content type
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "422":
+          description: Invalid JSON fields
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "501":
+          description: Capability unavailable for the selected service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
+        "503":
+          description: Context storage unavailable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ContextFailure" }
 
   /hosts:
     get:

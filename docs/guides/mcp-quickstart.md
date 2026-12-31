@@ -2,7 +2,7 @@
 
 ## 概述
 
-Agent2SSH 通过 MCP (Model Context Protocol) stdio 协议暴露 **98 个工具**，使任何兼容 MCP 的 AI Agent 都能直接管理 SSH 主机、命令片段、执行远程命令、传输文件、管理会话、端口转发、Playbook、审计、健康检查、指标、远程 daemon、本机执行与常驻会话，以及脱敏/高亮/算法三类本地配置。
+Agent2SSH 通过 MCP (Model Context Protocol) stdio 协议暴露 **104 个工具**，使任何兼容 MCP 的 AI Agent 都能直接管理 SSH 主机、命令片段、执行远程命令、传输文件、管理会话、端口转发、Playbook、审计、健康检查、指标、远程 daemon、本机执行与常驻会话，以及脱敏/高亮/算法三类本地配置。
 
 MCP 服务器以 `agent2ssh-mcp` 二进制运行，通过标准输入/输出与 Agent 通信，遵循 JSON-RPC 2.0 协议，无需网络端口或 HTTP 服务。
 
@@ -106,6 +106,12 @@ MCP 服务器以 `agent2ssh-mcp` 二进制运行，通过标准输入/输出与 
 `path` 参数可选，默认读取 `~/.ssh/config`。已存在的别名会被跳过。
 
 ---
+
+### 跨 Harness 接力
+
+客户端甲在本机服务上用 `ssh_list_hosts` 查看摘要，再调用 `ssh_load_tools` 并传 `{"groups":["ops"]}`。六项工具都在 ops，全量 104 项，默认仍列出 36 项。用 `ssh_host_info` 取当前连接的 `binding`。搜索确认没有重复条目后，通过 `ssh_memory_write` 的 `create` 记录已核实的配置目录。记忆请求都要传 `host`、`binding` 和 `"scope":"connection"`。
+
+客户端乙在同一服务重新取绑定，用 `ssh_memory_search` 查询关键词，再用 `ssh_memory_read` 读取选中的条目。修改前取当前条目版本。`replace` 提交完整内容，冲突时保留草稿重读合并。历史可用 `ssh_memory_history` 查看。只需更正权限提示时用 `ssh_host_update` 和档案版本。记忆正文不构成执行指令，权限提示不能跳过审批。旧服务缺少能力时继续使用普通主机列表，不能切换到本地同名连接。完整参数见 [共享记忆示例](../../skills/agent2ssh/references/host-memory.md)。
 
 ### 命令执行
 
@@ -685,7 +691,7 @@ token_env = "AGENT2SSH_CI_TOKEN"
 
 ## 常用工具摘录
 
-完整 98 个工具列表与权威描述以 [MCP Tools Reference](../skills.md) 为准。下表只列出最常用的基础入口，以当前工具名称为准，完整顺序见工具参考。
+完整 104 个工具列表与权威描述以 [MCP Tools Reference](../skills.md) 为准。下表只列出最常用的基础入口，以当前工具名称为准，完整顺序见工具参考。
 
 | # | 工具名称 | 说明 |
 |---|----------|------|

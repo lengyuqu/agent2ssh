@@ -79,7 +79,9 @@ internal static class CommandPaletteModel
         "ssh_forward_add", "ssh_forward_control", "ssh_forward_list", "ssh_forward_remove",
         "ssh_gate_status", "ssh_health_snapshot", "ssh_highlight_rule_add", "ssh_highlight_rule_list",
         "ssh_highlight_rule_remove", "ssh_highlight_rule_reset", "ssh_highlight_rule_update",
-        "ssh_import_config", "ssh_list_daemons", "ssh_list_hosts", "ssh_load_tools", "ssh_metrics",
+        "ssh_import_config", "ssh_list_daemons", "ssh_list_hosts",
+        "ssh_host_info", "ssh_host_update", "ssh_memory_search", "ssh_memory_read", "ssh_memory_write", "ssh_memory_history",
+        "ssh_load_tools", "ssh_metrics",
         "ssh_metrics_trend", "ssh_ping", "ssh_playbook_delete", "ssh_playbook_dry_run",
         "ssh_playbook_list", "ssh_playbook_run", "ssh_playbook_save", "ssh_playbook_status",
         "ssh_preview_exec", "ssh_redact_rule_add", "ssh_redact_rule_list", "ssh_redact_rule_remove",
@@ -216,6 +218,10 @@ internal static class CommandPaletteModel
             "ssh_playbook_save" => "新建或保存 Playbook 剧本",
             "ssh_playbook_delete" => "删除 Playbook 剧本",
             "ssh_playbook_status" => "查看 Playbook 剧本运行状态和结果",
+            "ssh_host_info" => HostContextCopy.L("查看 SSH 连接档案与共享记忆条数", "View the SSH connection profile and shared memory count"),
+            "ssh_host_update" => HostContextCopy.L("更正连接档案中的 sudo 或 su 状态", "Correct sudo or su status on the connection profile"),
+            "ssh_memory_search" or "ssh_memory_read" or "ssh_memory_write" or "ssh_memory_history"
+                => HostContextCopy.L("打开所选主机的共享记忆", "Open shared memory for the selected host"),
             "ssh_load_tools" => "在当前 MCP 会话动态加载工具组",
             _ => null
         };
@@ -258,6 +264,8 @@ internal static class CommandPaletteModel
         if (name.Contains("connection_status", StringComparison.Ordinal)) return "查看 SSH 连接状态";
         if (name.Contains("connect", StringComparison.Ordinal)) return "建立或断开 SSH 连接";
         if (name.Contains("events_subscribe", StringComparison.Ordinal)) return "订阅 daemon 事件";
+        if (name is "ssh_host_info" or "ssh_host_update") return HostContextCopy.L("查看或更正 SSH 连接档案", "View or correct an SSH connection profile");
+        if (name.StartsWith("ssh_memory_", StringComparison.Ordinal)) return HostContextCopy.L("打开 SSH 连接的共享记忆", "Open shared memory for an SSH connection");
         if (name.Contains("list_hosts", StringComparison.Ordinal)) return "列出 SSH 主机";
         if (name.Contains("import_config", StringComparison.Ordinal)) return "导入 OpenSSH 配置";
         if (name.Contains("add_host", StringComparison.Ordinal)) return "新增 SSH 主机";
@@ -293,8 +301,12 @@ internal static class CommandPaletteModel
             "ssh_snippet_run" => new("nav-snippets", "命令片段", "snippets.params", MinimumHosts: 1),
             "ssh_playbook_save" or "ssh_playbook_delete" => new("open-playbooks", "Playbooks", "playbooks.write"),
             "ssh_playbook_status" => new("nav-playbook-runs", "剧本运行记录", "playbooks.runs"),
+            "ssh_host_info" => new("nav-host-context", HostContextCopy.ContextLabel, MinimumHosts: 1),
+            "ssh_host_update" => new("nav-host-context", HostContextCopy.L("连接档案", "Connection profile"), DaemonClient.HostContextCapability, MinimumHosts: 1),
+            "ssh_memory_search" or "ssh_memory_read" or "ssh_memory_write" or "ssh_memory_history"
+                => new("nav-host-context", HostContextCopy.L("共享记忆", "Shared memory"), DaemonClient.HostMemoryCapability, MinimumHosts: 1),
             "ssh_load_tools" => new("nav-agent", "Agent 集成",
-                Note: "默认列出 core 组 35 项，可在 MCP 会话调用此工具加载其他组，或以 AGENT2SSH_MCP_TOOLS=all 启动 MCP。"),
+                Note: "默认列出 core 组 36 项，可在 MCP 会话调用此工具加载其他组，或以 AGENT2SSH_MCP_TOOLS=all 启动 MCP。"),
             "ssh_connect" or "ssh_disconnect" or "ssh_connection_status" => new("nav-connections", "SSH 连接诊断"),
             "ssh_daemons_view" => new("nav-diagnostics", "本地诊断", Note: "Windows 提供本地 daemon 诊断。远端 daemon 视图可使用 MCP。"),
             "ssh_approval_respond" => new("nav-approvals", "审批侧栏", Note: "请在侧栏逐条核对后明确决定。"),

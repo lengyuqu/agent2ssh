@@ -151,6 +151,29 @@ agent2ssh host import-config --path /path/to/custom/ssh_config
 
 ---
 
+## 连接档案和共享记忆
+
+以下示例针对支持该能力的本机服务。先选择已保存的连接，检查摘要和同名条目，避免重复创建。每次新的逻辑写入使用新的请求号。
+
+```bash
+info=$(agent2ssh host info lab --json)
+binding=$(printf '%s' "$info" | jq -er .binding)
+agent2ssh host memory search lab --binding "$binding" --query staging --json
+```
+
+确认需要新建后，可用 `--body-file -` 从标准输入传入 Markdown，也可指定文件路径。
+
+```bash
+request=$(uuidgen)
+printf '%s\n' '预发布配置目录为 /srv/staging/config。' |
+  agent2ssh host memory write create lab --binding "$binding" --request-id "$request" \
+    --title '预发布配置' --tag staging --body-file - --json
+```
+
+若写入回包丢失，使用原主体执行 `agent2ssh host info lab --operation memory_write --request-id "$request" --json` 回查。结果仍未知时保留草稿，停止重发。编辑前用 `host memory read lab ENTRY --binding "$binding" --json` 取正文和条目版本。`write replace`、`write archive` 和 `write restore` 均需条目的 `--expected-revision`。恢复时从 `host memory history` 选择 `--restore-revision`。
+
+用户明确更正时，可用 `agent2ssh host profile set lab --binding "$binding" --expected-revision "$(printf '%s' "$info" | jq -er .profile.revision)" --request-id "$(uuidgen)" --sudo unknown --json`。未指定的 su 保持原值。档案回查的操作名是 `profile_patch`。版本冲突需重读、核对并合并。绑定变化先核对目标。
+
 ## 命令执行
 
 ### 单主机执行

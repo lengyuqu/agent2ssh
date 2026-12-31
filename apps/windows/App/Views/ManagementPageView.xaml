@@ -928,7 +928,7 @@
                                 <TextBlock Text="MCP 工具组" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{StaticResource Text1Brush}"/>
                                 <TextBlock FontSize="12" LineHeight="18" Foreground="{StaticResource Text2Brush}" TextWrapping="Wrap"
-                                           Text="客户端的 tools/list 默认列出 core 组的 35 项工具："/>
+                                           Text="客户端的 tools/list 默认列出 core 组的 36 项工具："/>
                                 <Grid ColumnSpacing="14" RowSpacing="6">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="96"/>
@@ -944,7 +944,7 @@
                                     <TextBlock Text="core" FontFamily="Cascadia Mono" FontSize="12" Foreground="{StaticResource ActionBrush}"/>
                                     <TextBlock Grid.Column="1" Text="执行、文件、会话和连接" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                                     <TextBlock Grid.Row="1" Text="ops" FontFamily="Cascadia Mono" FontSize="12" Foreground="{StaticResource ActionBrush}"/>
-                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="转发、剧本、片段和高级文件操作" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="连接档案、共享记忆、转发、剧本和高级文件操作" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                                     <TextBlock Grid.Row="2" Text="admin" FontFamily="Cascadia Mono" FontSize="12" Foreground="{StaticResource ActionBrush}"/>
                                     <TextBlock Grid.Row="2" Grid.Column="1" Text="主机、服务、审批、Webhook 和团队配置" FontSize="12" Foreground="{StaticResource Text2Brush}"/>
                                     <TextBlock Grid.Row="3" Text="rules" FontFamily="Cascadia Mono" FontSize="12" Foreground="{StaticResource ActionBrush}"/>
@@ -955,7 +955,7 @@
                                 <Border Height="1" Background="{StaticResource SettingsDividerBrush}"/>
                                 <TextBlock FontSize="11.5" LineHeight="17" Foreground="{StaticResource Text3Brush}" TextWrapping="Wrap"
                                            IsTextSelectionEnabled="True"
-                                           Text="调用 ssh_load_tools 可在当前 MCP 会话中列出或加载可选组。用 AGENT2SSH_MCP_TOOLS=all 启动 MCP 服务可列出全部工具。每次调用仍受当前服务的授权策略约束。"/>
+                                           Text="调用 ssh_load_tools 可在当前 MCP 会话中列出或加载可选组。用 AGENT2SSH_MCP_TOOLS=all 启动 MCP 服务可列出全部 104 项工具。每次调用仍受当前服务的授权策略约束。"/>
                             </StackPanel>
                         </Border>
 

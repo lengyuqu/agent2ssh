@@ -6,8 +6,8 @@ using System.Text.Json;
 namespace Agent2SSHNative;
 
 internal enum RegisteredPaletteArgument { None, Host, File, Task, Id, Name, Environment, Service, Path }
-internal enum RegisteredPaletteAccess { Bound, Management, Connection, NonFile, Advanced, Settings, Service, Container, Protocol }
-internal enum RegisteredPaletteSurface { Form, Connections, Team, Sync, Protocol }
+internal enum RegisteredPaletteAccess { Bound, Management, Connection, NonFile, Advanced, Settings, Service, Container, Protocol, LocalOnly }
+internal enum RegisteredPaletteSurface { Form, Connections, Team, Sync, Protocol, LocalOnly }
 
 internal sealed record RegisteredPaletteTool(string Name, string Label, string Group,
     RegisteredPaletteAccess Access = RegisteredPaletteAccess.Bound,
@@ -27,6 +27,12 @@ internal static class RegisteredPaletteModel
     internal static readonly RegisteredPaletteTool[] Tools =
     [
         new("ssh_list_hosts", "主机目录", "core", Argument: RegisteredPaletteArgument.Host, Surface: RegisteredPaletteSurface.Connections),
+        new("ssh_host_info", HostContextCopy.L("连接档案", "Connection profile"), "ops", RegisteredPaletteAccess.LocalOnly, RegisteredPaletteArgument.Host, Surface: RegisteredPaletteSurface.LocalOnly),
+        new("ssh_host_update", HostContextCopy.L("更正连接档案", "Correct connection profile"), "ops", RegisteredPaletteAccess.LocalOnly, RegisteredPaletteArgument.Host, DaemonClient.HostContextCapability, Surface: RegisteredPaletteSurface.LocalOnly),
+        new("ssh_memory_search", HostContextCopy.L("搜索共享记忆", "Search shared memory"), "ops", RegisteredPaletteAccess.LocalOnly, RegisteredPaletteArgument.Host, DaemonClient.HostMemoryCapability, Surface: RegisteredPaletteSurface.LocalOnly),
+        new("ssh_memory_read", HostContextCopy.L("读取共享记忆", "Read shared memory"), "ops", RegisteredPaletteAccess.LocalOnly, RegisteredPaletteArgument.Host, DaemonClient.HostMemoryCapability, Surface: RegisteredPaletteSurface.LocalOnly),
+        new("ssh_memory_write", HostContextCopy.L("编辑共享记忆", "Edit shared memory"), "ops", RegisteredPaletteAccess.LocalOnly, RegisteredPaletteArgument.Host, DaemonClient.HostMemoryCapability, Surface: RegisteredPaletteSurface.LocalOnly),
+        new("ssh_memory_history", HostContextCopy.L("共享记忆修订", "Shared memory revisions"), "ops", RegisteredPaletteAccess.LocalOnly, RegisteredPaletteArgument.Host, DaemonClient.HostMemoryCapability, Surface: RegisteredPaletteSurface.LocalOnly),
         new("ssh_add_host", "新增 SSH 主机", "core", RegisteredPaletteAccess.Management, Capabilities: "hosts.write"),
         new("ssh_exec", "单机执行", "core", Argument: RegisteredPaletteArgument.Host, Capabilities: "exec.bound_routes"),
         new("ssh_load_tools", "MCP 工具组由客户端会话加载", "core", RegisteredPaletteAccess.Protocol, Surface: RegisteredPaletteSurface.Protocol),
