@@ -466,6 +466,10 @@ final class Workspace {
     }
 
     var hostContextRefresh = UUID()
+    func hostContextDidChange() {
+        hostContextRefresh = UUID()
+        if let revision { noteLocalWebDavChange(revision: revision) }
+    }
 
     var hostContextScope: HostContextScope? {
         guard remoteServiceName == nil, available, isPresentedService,
@@ -5000,6 +5004,16 @@ extension Workspace: WebDavService {
             DesktopWebDavStatus.self, "/webdav/push", daemon: daemon, method: "POST",
             body: DesktopWebDavTargetRequest(expectedTarget: expected),
             revision: revision, timeout: 90)
+    }
+
+    func syncContext(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
+        let (daemon, revision) = try webDavService()
+        let result = try await settingsMutation(
+            DesktopWebDavStatus.self, "/webdav/push", daemon: daemon, method: "POST",
+            body: DesktopWebDavTargetRequest(expectedTarget: expected, syncContext: true),
+            revision: revision, timeout: 90)
+        if isCurrentLocalWebDavBinding(revision: revision) { hostContextRefresh = UUID() }
+        return result
     }
 
     func pull() async throws -> DesktopWebDavPullResult {

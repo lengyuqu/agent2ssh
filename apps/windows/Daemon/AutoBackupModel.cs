@@ -145,7 +145,7 @@ internal sealed class AutoBackupWrite : IDisposable
 
     internal bool Completed => completed;
 
-    internal static bool Refused(Exception? error) => error is HttpRequestException
+    internal static bool Refused(Exception? error) => error is DaemonApiException { Code: "webdav_check_failed" } || error is HttpRequestException
     {
         StatusCode: HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or
             HttpStatusCode.NotFound or HttpStatusCode.Conflict or HttpStatusCode.PreconditionFailed or

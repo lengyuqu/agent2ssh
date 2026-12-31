@@ -1920,7 +1920,7 @@ async fn health(
                          "secrets.change-password", "forwards.stats", "forwards.control", "forwards.control.save_current", "netcatty.import", "netcatty.incremental", "sftp.batch", "sftp.terminal.read", "sftp.terminal.advanced", "sftp.terminal.client_stream", "sftp.terminal.client_stream_recovery", "sftp.terminal.resume", "sftp.terminal.large_download", "sftp.retained", "sftp.content", "sftp.content.bound_route", "sftp.metadata", "sftp.file_ops", "sftp.managed_transfers", "sftp.managed_exchange", "sftp.managed_exchange_same_host", "sftp.managed_exchange_tree", "sftp.managed_batch_preview", "sftp.mkdir_exclusive", "sftp.transfer_receipts", "exec.tasks", "exec.multi_grouped", "exec.multi_tasks", "exec.multi_task_receipts", "sessions.usage", "connections.reconnect", "playbooks.runtime_variables", "playbooks.runs", "playbooks.run_receipts", "snippets.params", "sftp.batch.stop_on_error", "sftp.terminal.editor", "sftp.batch.bound_route",
                          "playbooks.write", "playbooks.documents_checked", "playbooks.run_expected",
                          "playbooks.dry_run_expected", "redact.clipboard", "sftp.terminal.directory_copy", "sftp.terminal.client_directory", "sftp.browser.attach",
-                         "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target",
+                         "config.snapshots", "config.templates", "webdav.sync", "webdav.expected_target", "webdav.host_context.v1",
                          "containers.discover", "containers.capture-target", "integrations.mcp",
                          "integrations.skills", "integrations.guided", "cli.path",
                          "approval.mode", "local-environments.list", "local-environments.shells", "exec.bound_routes", "exec.tasks.bound_routes", "exec.tasks.batch_lookup",
@@ -6837,6 +6837,14 @@ fn webdav_error(
 ) -> (StatusCode, Json<ErrorBody>) {
     use agent2ssh::desktop_webdav::DesktopWebDavError as Error;
     match error {
+        Error::CheckFailed(message) => (
+            StatusCode::FAILED_DEPENDENCY,
+            Json(ErrorBody::coded("webdav_check_failed", message)),
+        ),
+        Error::Conflict(message) => (
+            StatusCode::CONFLICT,
+            Json(ErrorBody::coded("webdav_sync_conflict", message)),
+        ),
         Error::TargetChanged => (
             StatusCode::PRECONDITION_FAILED,
             Json(ErrorBody::coded(
@@ -6938,6 +6946,8 @@ async fn webdav_test(
 
 #[derive(Deserialize)]
 struct WebDavTargetBody {
+    #[serde(default)]
+    sync_context: bool,
     expected_target: Option<agent2ssh::desktop_webdav::ExpectedWebDavTarget>,
 }
 
@@ -6949,8 +6959,9 @@ async fn webdav_push_handler(
     REQUEST_COUNT.fetch_add(1, Ordering::Relaxed);
     require_admin(&auth)?;
     let request = optional_webdav_body::<WebDavTargetBody>(&body)?;
-    agent2ssh::desktop_webdav::desktop_push(
+    agent2ssh::desktop_webdav::desktop_upload(
         request.as_ref().and_then(|b| b.expected_target.as_ref()),
+        request.as_ref().is_some_and(|b| b.sync_context),
     )
     .await
     .map(Json)

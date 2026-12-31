@@ -14506,6 +14506,11 @@ paths:
         the same encrypted JSON snapshot the desktop app uploads, PUTs it to
         `remote_path` as `application/octet-stream`, and updates status.
         Clients with `webdav.expected_target` send the confirmed destination.
+        The encrypted snapshot can carry host-context.v1.json with per-connection profiles
+        and memory histories. With webdav.host_context.v1 and sync_context=true, read and
+        compare the remote snapshot before writing. Merge compatible changes for the same
+        connection only. Ordinary configuration is never restored automatically.
+        An unchanged or download-only cycle returns last_action=sync without a PUT.
         Legacy clients may omit the body. Malformed nonempty bodies return 400.
       requestBody:
         required: false
@@ -14515,9 +14520,13 @@ paths:
               type: object
               properties:
                 expected_target: { $ref: "#/components/schemas/DesktopWebDavTarget" }
+                sync_context:
+                  type: boolean
+                  default: false
+                  description: "Opt in to automatic reconciliation. Requires expected_target."
       responses:
         "200":
-          description: Upload succeeded; status updated.
+          description: Upload verified or context synchronized. Status updated.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DesktopWebDavStatus" }
@@ -14551,7 +14560,12 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: A required credential exists in the vault but the vault is locked.
+          description: The vault is locked, or webdav_sync_conflict requires reconciliation of the local and remote copies.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "424":
+          description: "webdav_check_failed. Automatic preflight could not read the remote. No PUT was sent."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }

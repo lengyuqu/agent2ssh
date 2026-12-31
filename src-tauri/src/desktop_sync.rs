@@ -1,15 +1,16 @@
 //! Validation and recovery of the desktop's encrypted JSON snapshot format.
 use crate::{
+    host_context::identity::portable,
     store::{config_dir, hosts_file_lock, write_private_bytes},
-    webdav_sync::{create_sync_backup, restore_config_snapshot_unlocked, SYNCABLE_FILES},
+    webdav_sync::{create_backup_unlocked, rollback_backup_unlocked, SYNCABLE_FILES},
 };
 use anyhow::{anyhow, bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, path::Path};
 
 pub const MAX_BACKUP_BYTES: usize = 20 * 1024 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct Snapshot {
     version: u32,
     #[serde(rename = "exportedAt")]
@@ -17,7 +18,7 @@ pub struct Snapshot {
     files: Vec<SnapshotFile>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct SnapshotFile {
     path: String,
     content: String,
@@ -45,7 +46,74 @@ pub fn decode(password: &str, encrypted: &[u8]) -> Result<Snapshot> {
 }
 
 impl Snapshot {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn capture() -> Result<Self> {
+        let _guard = hosts_file_lock()?;
+        let contents = crate::webdav_sync::capture_unlocked(MAX_BACKUP_BYTES)?;
+        if contents.is_empty() {
+            bail!("no Agent2SSH configuration files are available to sync");
+        }
+        let files = contents
+            .into_iter()
+            .map(|(path, data)| {
+                Ok(SnapshotFile {
+                    bytes: data.len() as u64,
+                    content: String::from_utf8(data)?,
+                    path,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            version: 1,
+            exported_at: chrono::Utc::now().to_rfc3339(),
+            files,
+        })
+    }
+
+    pub(crate) fn encode(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec_pretty(self)?;
+        if bytes.len() > MAX_BACKUP_BYTES {
+            bail!("cloud backup exceeds the 20 MiB limit");
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn context(&self) -> Result<Option<portable::Document>> {
+        portable::decode_files(
+            self.files
+                .iter()
+                .map(|f| (f.path.as_str(), f.content.as_bytes())),
+        )
+    }
+
+    pub(crate) fn replace_context(&mut self, doc: &portable::Document) -> Result<()> {
+        let file = self
+            .files
+            .iter_mut()
+            .find(|f| f.path == portable::FILE)
+            .context("missing host context")?;
+        let content = serde_json::to_string(doc)?;
+        file.bytes = content.len() as u64;
+        file.content = content;
+        self.context()?;
+        Ok(())
+    }
+
+    pub(crate) fn digest(&self, include_context: bool) -> String {
+        let mut files = Vec::new();
+        for file in &self.files {
+            if !include_context && file.path == portable::FILE {
+                continue;
+            }
+            files.push(crate::webdav_sync::WebDavSyncFile {
+                path: file.path.clone(),
+                bytes: file.bytes,
+                sha256: crate::store_commit::sha256_bytes(file.content.as_bytes()),
+            });
+        }
+        crate::webdav_sync::portable_config_digest(&files)
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.version != 1 {
             bail!("unsupported desktop backup version: {}", self.version);
         }
@@ -56,7 +124,9 @@ impl Snapshot {
         }
         let mut names = HashSet::new();
         for file in &self.files {
-            if !SYNCABLE_FILES.contains(&file.path.as_str()) || !names.insert(&file.path) {
+            if (file.path != portable::FILE && !SYNCABLE_FILES.contains(&file.path.as_str()))
+                || !names.insert(&file.path)
+            {
                 bail!("unsupported or duplicate backup file: {}", file.path);
             }
             if file.bytes != file.content.len() as u64 {
@@ -74,6 +144,7 @@ impl Snapshot {
                     .with_context(|| format!("invalid TOML in {}", file.path))?;
             }
         }
+        self.context()?;
         Ok(())
     }
 
@@ -84,10 +155,23 @@ impl Snapshot {
     /// Returns the undo snapshot id. Failures after the first write roll back
     /// through the same local snapshot mechanism exposed by the desktop.
     pub fn restore(&self) -> Result<String> {
+        self.restore_checked(None)
+    }
+
+    pub(crate) fn restore_checked(&self, expected: Option<&str>) -> Result<String> {
         // Phase 0: a cloud restore writes hosts.json directly. Hold the same
         // `.hosts.lock` as `save_config` for the *whole* attempt, including the
         // rollback, so no host edit can interleave with the multi-file write.
         let _guard = hosts_file_lock()?;
+        if let Some(expected) = expected {
+            let contents = crate::webdav_sync::capture_unlocked(usize::MAX)?;
+            let current = crate::webdav_sync::portable_config_digest(
+                &crate::webdav_sync::manifest(&contents),
+            );
+            if expected != current {
+                bail!("sync conflict: local changes arrived while downloading the backup");
+            }
+        }
         self.restore_with(write_private_bytes)
     }
 
@@ -119,19 +203,24 @@ impl Snapshot {
                 "restore desktop cloud snapshot",
             )?;
         }
-        let backup = create_sync_backup(Some("pre-cloud-restore"))?;
+        let backup = create_backup_unlocked(Some("pre-cloud-restore"))?;
         let id = backup
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or_else(|| anyhow!("invalid recovery snapshot id"))?
             .to_owned();
-        if dir.join("hosts.json").exists()
-            || self.files.iter().any(|file| file.path == "hosts.json")
-        {
-            crate::host_context::identity::invalidate_for_restore_unlocked()?;
-        }
+        let context = self.context()?;
+        let old_hosts = fs::read(dir.join("hosts.json")).ok();
+        let hosts = self
+            .files
+            .iter()
+            .find(|f| f.path == "hosts.json")
+            .map(|f| f.content.as_bytes());
         let applied = (|| -> Result<()> {
             for file in &self.files {
+                if file.path == portable::FILE {
+                    continue;
+                }
                 write(&dir.join(&file.path), file.content.as_bytes())?;
             }
             for name in &scope {
@@ -139,10 +228,16 @@ impl Snapshot {
                     fs::remove_file(dir.join(name))?;
                 }
             }
+            if let Some(doc) = context.as_ref() {
+                portable::apply(doc, true)?;
+            } else if old_hosts.as_deref() != hosts {
+                portable::reconcile_legacy(old_hosts.as_deref())?;
+            }
+            crate::store::refresh_resolved_credentials();
             Ok(())
         })();
         if let Err(error) = applied {
-            return match restore_config_snapshot_unlocked(&id) {
+            return match rollback_backup_unlocked(&backup,&dir) {
                 Ok(_) => Err(anyhow!("cloud restore failed; previous configuration restored: {error:#}")),
                 Err(rollback) => Err(anyhow!("cloud restore failed: {error:#}; rollback failed: {rollback:#}; recovery snapshot: {id}")),
             };
@@ -246,6 +341,70 @@ mod tests {
             "enabled = false"
         );
         assert!(!dir.join("execution_limits.toml").exists());
+    }
+
+    #[test]
+    fn legacy_backups_preserve_only_proven_bindings_and_context_is_checked_before_write() {
+        use crate::host_context::{
+            identity::{initialize, LocalBindings},
+            profile::LocalProfiles,
+            BindingResolver, PrivilegePatch, PrivilegeState, ProfileChange, ProfileStore,
+        };
+        let dir = crate::store::TestConfigDir::new("webdav-context-binding");
+        let path = dir.join("hosts.json");
+        fs::write(
+            &path,
+            r#"{"hosts":[{"name":"a","host":"192.0.2.2","user":"alice"}]}"#,
+        )
+        .unwrap();
+        initialize().unwrap();
+        let store = LocalProfiles::default();
+        let target = store.target("a").unwrap();
+        let known = store
+            .merge_profile(
+                &target,
+                ProfileChange::Manual(PrivilegePatch {
+                    sudo: Some(PrivilegeState::Available),
+                    su: None,
+                }),
+            )
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut malformed = Snapshot::capture().unwrap();
+        let hosts = malformed
+            .files
+            .iter_mut()
+            .find(|f| f.path == "hosts.json")
+            .unwrap();
+        hosts.content = hosts.content.replace("alice", "other");
+        assert!(malformed
+            .restore()
+            .unwrap_err()
+            .to_string()
+            .contains("route mismatch"));
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(store.read_profile(&target.connection).unwrap(), known);
+        let mut original: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        original["hosts"][0]["role"] = "new role".into();
+        snapshot(&[("hosts.json", &original.to_string())])
+            .restore()
+            .unwrap();
+        let refreshed = LocalBindings.resolve_binding("a").unwrap();
+        assert_eq!(refreshed.connection_id, target.connection.connection_id);
+        assert_ne!(refreshed.binding, target.connection.binding);
+        assert_eq!(store.read_profile(&refreshed).unwrap(), known);
+        original["hosts"][0]["user"] = "bob".into();
+        snapshot(&[("hosts.json", &original.to_string())])
+            .restore()
+            .unwrap();
+        assert!(store.read_profile(&refreshed).is_err());
+        initialize().unwrap();
+        let fresh = LocalBindings.resolve_binding("a").unwrap();
+        assert_ne!(fresh.connection_id, refreshed.connection_id);
+        assert_eq!(
+            store.read_profile(&fresh).unwrap().sudo,
+            PrivilegeState::Unknown
+        );
     }
 
     #[test]

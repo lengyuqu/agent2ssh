@@ -290,7 +290,7 @@ export default function App() {
       if (!config.enabled || !config.url.trim() || !config.remotePath.trim()) {
         return;
       }
-      const status = await api.pushWebDavSync();
+      const status = await api.pushWebDavSync(true);
       // The command resolves even when the upload fails, so failure has to be
       // read off the status — `catch` never fires for a rejected sync.
       if (status.lastSuccess === false) {

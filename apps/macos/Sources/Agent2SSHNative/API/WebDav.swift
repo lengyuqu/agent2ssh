@@ -91,6 +91,7 @@ struct DesktopWebDavTarget: Encodable, Equatable, Sendable {
 
 struct DesktopWebDavTargetRequest: Encodable, Sendable {
     let expectedTarget: DesktopWebDavTarget
+    var syncContext: Bool? = nil
 }
 
 struct DesktopWebDavRestoreRequest: Encodable, Equatable, Sendable {

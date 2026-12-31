@@ -12,10 +12,10 @@
 //! Both the WebDAV HTTP password and the sync encryption password are kept in
 //! the credential vault; the config file only stores non-secret fields.
 
+mod context_sync;
 use crate::desktop_sync::Snapshot;
 use crate::secrets;
 use crate::store::{config_dir, lock_config_file, restrict_file_to_owner, write_private_bytes};
-use crate::webdav_sync::SYNCABLE_FILES;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -90,14 +90,6 @@ pub struct WebDavSyncStatus {
     pub sync_summary: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WebDavSyncFile {
-    path: String,
-    content: String,
-    bytes: u64,
-}
-
 // Includes automatic uploads: a restore cannot overlap a desktop upload.
 static DESKTOP_SYNC_OPERATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -162,7 +154,23 @@ impl WebDavSyncStatus {
 }
 
 pub(crate) fn portable_sync_summary() -> (Option<String>, String, String) {
+    let previous = context_sync::last_digest(&load_webdav_sync_config_core());
     match crate::webdav_sync::current_portable_config_digest() {
+        Ok(current) if previous.is_some() => {
+            if Some(&current) == previous.as_ref() {
+                (
+                    Some(current),
+                    "in_sync".into(),
+                    "Matches the last desktop backup.".into(),
+                )
+            } else {
+                (
+                    Some(current),
+                    "local_ahead".into(),
+                    "Local data changed since the last desktop backup.".into(),
+                )
+            }
+        }
         Ok(current) => match crate::webdav_sync::load_local_sync_marker() {
             Ok(Some(marker)) if crate::webdav_sync::sync_marker_digest(&marker) == current => (
                 Some(current),
@@ -263,6 +271,21 @@ pub(crate) fn load_webdav_sync_status_core(config: &WebDavSyncConfig) -> WebDavS
         serde_json::from_str(&raw).unwrap_or_else(|_| WebDavSyncStatus::from_config(config));
     status.configured = config.configured();
     status.enabled = config.enabled;
+    (
+        status.portable_digest,
+        status.sync_state,
+        status.sync_summary,
+    ) = portable_sync_summary();
+    if status.last_success == Some(false)
+        && status
+            .last_message
+            .as_deref()
+            .is_some_and(|m| m.starts_with("sync conflict:"))
+    {
+        status.sync_state = "diverged".into();
+        status.sync_summary =
+            "Automatic sync stopped. Review both copies before replacing either one.".into();
+    }
     status
 }
 
@@ -443,46 +466,6 @@ pub(crate) async fn propfind_webdav_parent(
     }
 }
 
-pub(crate) fn build_webdav_sync_payload() -> Result<(Vec<u8>, usize), String> {
-    let dir = config_dir().map_err(|e| e.to_string())?;
-    let mut files = Vec::new();
-    let limit = crate::desktop_sync::MAX_BACKUP_BYTES;
-    let mut content_bytes = 0u64;
-    // Single source of truth for the portable config file list: `webdav_sync::SYNCABLE_FILES`.
-    for name in SYNCABLE_FILES {
-        let path = dir.join(name);
-        if !path.is_file() {
-            continue;
-        }
-        let size = fs::metadata(&path).map_err(|e| e.to_string())?.len();
-        if size > (limit as u64).saturating_sub(content_bytes) {
-            return Err("cloud backup exceeds the 20 MiB limit".into());
-        }
-        content_bytes += size;
-        let content = fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read sync file {name}: {e}"))?;
-        files.push(WebDavSyncFile {
-            path: (*name).to_string(),
-            bytes: content.len() as u64,
-            content,
-        });
-    }
-    if files.is_empty() {
-        return Err("no Agent2SSH configuration files are available to sync".to_string());
-    }
-    let file_count = files.len();
-    let payload = serde_json::json!({
-        "version": 1,
-        "exportedAt": chrono::Utc::now().to_rfc3339(),
-        "files": files,
-    });
-    let bytes = serde_json::to_vec_pretty(&payload).map_err(|e| e.to_string())?;
-    if bytes.len() > limit {
-        return Err("cloud backup exceeds the 20 MiB limit".into());
-    }
-    Ok((bytes, file_count))
-}
-
 fn sync_password_for(action: &str) -> Result<String, String> {
     if let Some(value) =
         secrets::get_secret(DESKTOP_SYNC_PASSWORD_ACCOUNT).filter(|value| !value.is_empty())
@@ -527,14 +510,56 @@ pub(crate) async fn test_webdav_sync_inner(
 pub(crate) async fn push_webdav_sync_inner(
     config: &WebDavSyncConfig,
 ) -> Result<WebDavSyncStatus, String> {
+    upload(config, false).await
+}
+
+async fn upload(config: &WebDavSyncConfig, automatic: bool) -> Result<WebDavSyncStatus, String> {
     require_webdav_config(config, true)?;
     ensure_http_credentials_available(config)?;
     // Resolve the vault entry before collecting files or making any request.
     // An old enabled configuration with no sync password must fail closed.
-    let password = sync_password_for("uploading")?;
-    let (payload, file_count) = build_webdav_sync_payload()?;
+    let password = zeroize::Zeroizing::new(sync_password_for("uploading")?);
+    let mut snapshot = Snapshot::capture().map_err(|e| e.to_string())?;
+    let original = snapshot.digest(true);
+    let mut condition = None;
+    let mut recheck = None;
+    if automatic {
+        let validator = context_sync::validator(config, &original).map_err(|e| e.to_string())?;
+        match read_remote(config, validator.as_deref())
+            .await
+            .map_err(|e| format!("WebDAV preflight failed: {e}"))?
+        {
+            RemoteBackup::Unchanged => {
+                context_sync::check_current(&original).map_err(|e| e.to_string())?;
+                return Ok(synchronized(config));
+            }
+            RemoteBackup::Missing => {
+                condition = Some((reqwest::header::IF_NONE_MATCH, String::from("*")))
+            }
+            RemoteBackup::Found(bytes, etag) => {
+                let (bytes, remote) = decode_remote(password.to_string(), bytes).await?;
+                context_sync::merge(config, &mut snapshot, &remote).map_err(|e| e.to_string())?;
+                if snapshot.digest(true) == remote.digest(true) {
+                    // The periodic poll may only need to apply a remote edit.
+                    // No PUT, fresh encryption or upload receipt in that case.
+                    context_sync::finish(config, &original, &snapshot, etag)
+                        .map_err(|e| e.to_string())?;
+                    return Ok(synchronized(config));
+                }
+                if let Some(tag) = etag.filter(|s| s.starts_with('"') && s.ends_with('"')) {
+                    condition = Some((reqwest::header::IF_MATCH, tag));
+                } else {
+                    // Match the versioned CLI's best-effort fallback when
+                    // a server does not provide a strong entity tag.
+                    recheck = Some(bytes);
+                    condition = Some((reqwest::header::IF_MATCH, String::from("*")));
+                }
+            }
+        }
+    }
+    let file_count = snapshot.file_count();
+    let payload = snapshot.encode().map_err(|e| e.to_string())?;
     let payload = tokio::task::spawn_blocking(move || {
-        let password = zeroize::Zeroizing::new(password);
         let plaintext = zeroize::Zeroizing::new(payload);
         crate::backup_crypto::encrypt_backup(password.as_bytes(), &plaintext)
             .map_err(|e| e.to_string())
@@ -553,17 +578,53 @@ pub(crate) async fn push_webdav_sync_inner(
     ensure_webdav_collections(&client, config).await?;
     let target_url = webdav_target_url(config)?;
     let uploaded_bytes = payload.len() as u64;
-    let response = webdav_request_auth(client.put(target_url.clone()), config)
+    let expected = crate::store_commit::sha256_bytes(&payload);
+    let mut request = webdav_request_auth(client.put(target_url.clone()), config);
+    if let Some(bytes) = recheck {
+        let observed = read_remote(config, None)
+            .await
+            .map_err(|e| format!("WebDAV preflight failed: {e}"))?;
+        if !matches!(observed,RemoteBackup::Found(latest,_) if latest==bytes) {
+            return Err("sync conflict: remote backup changed during upload".into());
+        }
+    }
+    if let Some((name, tag)) = condition {
+        context_sync::check_current(&original).map_err(|e| e.to_string())?;
+        request = request.header(name, tag);
+    }
+    let response = request
         .header("Content-Type", "application/octet-stream")
         .body(payload)
         .send()
         .await
         .map_err(|e| describe_request_error("WebDAV upload failed", &e))?;
     let status = response.status();
+    if automatic && status == reqwest::StatusCode::PRECONDITION_FAILED {
+        return Err("sync conflict: WebDAV backup changed during upload".into());
+    }
     if !status.is_success() {
         return Err(format!(
             "WebDAV upload failed: HTTP {status} at {target_url}"
         ));
+    }
+    // A 2xx response alone does not prove that the server stored the full
+    // ciphertext. Never advance the anchor after a truncated or raced write.
+    let tag =
+        match read_remote(config, None).await? {
+            RemoteBackup::Found(bytes, tag)
+                if crate::store_commit::sha256_bytes(&bytes) == expected =>
+            {
+                tag
+            }
+            _ => return Err(
+                "WebDAV upload verification failed: stored backup differs, check the remote copy"
+                    .into(),
+            ),
+        };
+    if automatic {
+        context_sync::finish(config, &original, &snapshot, tag).map_err(|e| e.to_string())?;
+    } else if let Err(e) = context_sync::remember(config, &snapshot, tag) {
+        eprintln!("Could not record WebDAV backup baseline: {e}");
     }
     let (portable_digest, sync_state, sync_summary) = portable_sync_summary();
     Ok(WebDavSyncStatus {
@@ -581,6 +642,15 @@ pub(crate) async fn push_webdav_sync_inner(
         sync_state,
         sync_summary,
     })
+}
+
+fn synchronized(config: &WebDavSyncConfig) -> WebDavSyncStatus {
+    let mut status = WebDavSyncStatus::from_config(config);
+    status.last_action = Some("sync".into());
+    status.last_sync_at = Some(Utc::now().to_rfc3339());
+    status.last_success = Some(true);
+    status.last_message = Some("Connection profiles and memory are in sync.".into());
+    status
 }
 
 pub fn get_webdav_sync_config() -> WebDavSyncConfigView {
@@ -603,9 +673,18 @@ pub async fn test_webdav_sync() -> Result<WebDavSyncStatus, String> {
 }
 
 pub async fn push_webdav_sync() -> Result<WebDavSyncStatus, String> {
+    push_with_mode(false).await
+}
+
+pub async fn push_with_mode(sync_context: bool) -> Result<WebDavSyncStatus, String> {
     let _operation = DESKTOP_SYNC_OPERATION.lock().await;
     let config = load_webdav_sync_config_core();
-    let status = match push_webdav_sync_inner(&config).await {
+    let result = if sync_context {
+        upload(&config, true).await
+    } else {
+        push_webdav_sync_inner(&config).await
+    };
+    let status = match result {
         Ok(status) => status,
         Err(err) => webdav_failure_status(&config, "upload", err),
     };
@@ -619,14 +698,46 @@ pub(crate) async fn fetch_desktop_backup(
     require_webdav_config(config, false)?;
     ensure_http_credentials_available(config)?;
     let password = zeroize::Zeroizing::new(sync_password_for("downloading")?);
+    let RemoteBackup::Found(encrypted, _) = read_remote(config, None).await? else {
+        return Err("WebDAV download failed: HTTP 404 Not Found".into());
+    };
+    decode_remote(password.to_string(), encrypted).await
+}
+
+enum RemoteBackup {
+    Missing,
+    Unchanged,
+    Found(Vec<u8>, Option<String>),
+}
+
+async fn read_remote(
+    config: &WebDavSyncConfig,
+    validator: Option<&str>,
+) -> Result<RemoteBackup, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
-    let mut response = webdav_request_auth(client.get(webdav_target_url(config)?), config)
+    let mut request = webdav_request_auth(client.get(webdav_target_url(config)?), config)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache");
+    if let Some(tag) = validator {
+        request = request.header(reqwest::header::IF_NONE_MATCH, tag);
+    }
+    let mut response = request
         .send()
         .await
         .map_err(|e| describe_request_error("WebDAV download failed", &e))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(RemoteBackup::Missing);
+    }
+    if validator.is_some() && response.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(RemoteBackup::Unchanged);
+    }
+    let etag = response
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|s| s.to_str().ok())
+        .map(str::to_owned);
     if !response.status().is_success() {
         return Err(format!(
             "WebDAV download failed: HTTP {}",
@@ -648,6 +759,13 @@ pub(crate) async fn fetch_desktop_backup(
         }
         encrypted.extend_from_slice(&chunk);
     }
+    Ok(RemoteBackup::Found(encrypted, etag))
+}
+async fn decode_remote(
+    password: String,
+    encrypted: Vec<u8>,
+) -> Result<(Vec<u8>, Snapshot), String> {
+    let password = zeroize::Zeroizing::new(password);
     tokio::task::spawn_blocking(move || {
         let snapshot = crate::desktop_sync::decode(&password, &encrypted)
             .map_err(|e| format!("Invalid cloud backup: {e:#}"))?;
@@ -661,7 +779,13 @@ pub(crate) async fn recover_desktop_backup(
     config: &WebDavSyncConfig,
     output: Option<PathBuf>,
 ) -> Result<WebDavRecoveryResult, String> {
+    let expected = if output.is_none() {
+        Some(crate::webdav_sync::current_portable_config_digest().map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     let (encrypted, snapshot) = fetch_desktop_backup(config).await?;
+    let target_config = config.clone();
     let config_root = config_dir()
         .map_err(|e| e.to_string())?
         .canonicalize()
@@ -688,7 +812,10 @@ pub(crate) async fn recover_desktop_backup(
                 backup_id: None,
             })
         } else {
-            let backup_id = snapshot.restore().map_err(|e| format!("{e:#}"))?;
+            let backup_id = snapshot
+                .restore_checked(expected.as_deref())
+                .map_err(|e| format!("{e:#}"))?;
+            let _ = context_sync::remember(&target_config, &snapshot, None);
             Ok(WebDavRecoveryResult {
                 file_count,
                 local_path: None,
@@ -743,6 +870,8 @@ pub async fn restore_webdav_sync() -> Result<WebDavRecoveryResult, String> {
 pub enum DesktopWebDavError {
     /// The confirmed remote destination no longer matches the saved settings.
     TargetChanged,
+    Conflict(String),
+    CheckFailed(String),
     /// The request or saved configuration is invalid (400).
     Invalid(String),
     /// A credential write/read needs an unlocked vault (409).
@@ -758,6 +887,7 @@ pub enum DesktopWebDavError {
 impl std::fmt::Display for DesktopWebDavError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Conflict(message) | Self::CheckFailed(message) => f.write_str(message),
             Self::TargetChanged => f.write_str("WebDAV target changed since confirmation"),
             Self::Invalid(message)
             | Self::Locked(message)
@@ -1032,6 +1162,8 @@ fn update_config_core(update: WebDavConfigUpdate) -> Result<WebDavSyncConfig, De
             "failed to save WebDAV config: {error}"
         )));
     }
+    // Status captures a new, coherent snapshot and acquires .hosts.lock.
+    drop(_hosts_guard);
     let mut status = load_webdav_sync_status_core(&next);
     status.configured = next.configured();
     status.enabled = next.enabled;
@@ -1101,6 +1233,12 @@ pub fn desktop_apply_config_update(
 }
 
 fn classify_config_error(message: String) -> DesktopWebDavError {
+    if message.starts_with("WebDAV preflight failed:") {
+        return DesktopWebDavError::CheckFailed(message);
+    }
+    if message.starts_with("sync conflict:") {
+        return DesktopWebDavError::Conflict(message);
+    }
     let lower = message.to_ascii_lowercase();
     if lower.contains("locked") {
         return DesktopWebDavError::Locked(message);
@@ -1177,9 +1315,19 @@ fn confirmed_config(
 pub async fn desktop_push(
     expected: Option<&ExpectedWebDavTarget>,
 ) -> Result<DesktopWebDavStatus, DesktopWebDavError> {
+    desktop_upload(expected, false).await
+}
+
+pub async fn desktop_upload(
+    expected: Option<&ExpectedWebDavTarget>,
+    automatic: bool,
+) -> Result<DesktopWebDavStatus, DesktopWebDavError> {
+    if automatic && expected.is_none() {
+        return Err(DesktopWebDavError::TargetChanged);
+    }
     let _operation = DESKTOP_SYNC_OPERATION.lock().await;
     let config = confirmed_config(expected)?;
-    match push_webdav_sync_inner(&config).await {
+    match upload(&config, automatic).await {
         Ok(status) => Ok(save_status_success(&config, status).into()),
         Err(message) => {
             save_status_failure(&config, "upload", &message);
@@ -1283,6 +1431,8 @@ pub async fn desktop_restore(
 ) -> Result<DesktopWebDavRestoreResult, DesktopWebDavError> {
     let _operation = DESKTOP_SYNC_OPERATION.lock().await;
     let config = confirmed_config(expected)?;
+    let expected_digest = crate::webdav_sync::current_portable_config_digest()
+        .map_err(|e| DesktopWebDavError::Storage(e.to_string()))?;
     let (snapshot, source, used_download) = if let Some(id) = download_id {
         validate_download_id(id)?;
         let path = downloads_dir()?.join(format!("{id}.backup"));
@@ -1322,14 +1472,24 @@ pub async fn desktop_restore(
     };
     let file_count = snapshot.file_count();
     let config_for_status = config.clone();
-    let restored = tokio::task::spawn_blocking(move || snapshot.restore())
-        .await
-        .map_err(|error| DesktopWebDavError::Storage(error.to_string()))?;
+    let target_config = config.clone();
+    let restored = tokio::task::spawn_blocking(move || {
+        let id = snapshot.restore_checked(Some(&expected_digest))?;
+        if let Err(e) = context_sync::remember(&target_config, &snapshot, None) {
+            eprintln!("Could not record WebDAV restore baseline: {e}");
+        }
+        Ok::<_, anyhow::Error>(id)
+    })
+    .await
+    .map_err(|error| DesktopWebDavError::Storage(error.to_string()))?;
     let backup_id = match restored {
         Ok(backup_id) => backup_id,
         Err(error) => {
             let message = format!("{error:#}");
             save_status_failure(&config_for_status, "restore", &message);
+            if message.starts_with("sync conflict:") {
+                return Err(DesktopWebDavError::Conflict(message));
+            }
             return Err(DesktopWebDavError::Storage(message));
         }
     };

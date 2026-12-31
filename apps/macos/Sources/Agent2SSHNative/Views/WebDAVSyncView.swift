@@ -186,6 +186,10 @@ struct WebDAVSyncView: View {
                 .accessibilityIdentifier("webdav-auto-backup")
             NoticeLineView(text: store.autoBackupState.message, error: store.autoBackupState.isError,
                            identifier: "webdav-auto-status")
+            if store.supportsContextSync {
+                Text(L("自动同步同一连接的档案和记忆（含历史）。普通配置仅备份，不会自动恢复。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if store.autoBackupNeedsReview {
                 Button(L("读取状态以核对上传")) { Task { await store.reviewAutoBackup() } }
                     .disabled(store.busy != nil || store.loading)

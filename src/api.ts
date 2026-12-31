@@ -200,7 +200,7 @@ export const api = {
     invoke<WebDavSyncConfig>("set_webdav_sync_config", { config }),
   getWebDavSyncStatus: () => invoke<WebDavSyncStatus>("get_webdav_sync_status"),
   testWebDavSync: () => invoke<WebDavSyncStatus>("test_webdav_sync"),
-  pushWebDavSync: () => invoke<WebDavSyncStatus>("push_webdav_sync"),
+  pushWebDavSync: (syncContext = false) => invoke<WebDavSyncStatus>("push_webdav_sync", { syncContext }),
   downloadWebDavSync: (outputPath: string) => invoke<WebDavRecoveryResult>("download_webdav_sync", { outputPath }),
   restoreWebDavSync: () => invoke<WebDavRecoveryResult>("restore_webdav_sync"),
 

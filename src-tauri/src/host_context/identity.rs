@@ -29,6 +29,9 @@ use crate::{
     types::{AppConfig, HostProfile, ProxyProfile, ProxyProtocol},
 };
 
+#[path = "portable.rs"]
+pub(crate) mod portable;
+
 const DIRECTORY: &str = "host_context";
 const RECORDS_FILE: &str = "bindings.json";
 const RECOVERY_NAMESPACE: &str = ".host-context-namespace";

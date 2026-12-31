@@ -5971,3 +5971,7 @@
 "已启用 force。服务端仍可能要求确认。" = "Force is on. The service may still require approval.";
 "使用 force" = "Use force";
 "force 已开启，服务端仍可能要求确认。" = "Force is on. The service may still require approval.";
+
+"自动同步同一连接的档案和记忆（含历史）。普通配置仅备份，不会自动恢复。" = "Automatically sync profiles and memory, including history, for the same connection. Other settings are backed up and only restored manually.";
+
+"WebDAV 同步冲突。已保留两端数据，请先下载并核对远端备份。" = "WebDAV sync conflict. Both copies were kept. Download and review the remote backup first.";

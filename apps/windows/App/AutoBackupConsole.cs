@@ -98,6 +98,7 @@ public sealed partial class MainWindow
         {
             autoBackupProfile = new AutoBackupProfile(source.BackupConfigDirectory);
             ReloadAutoBackupPreference();
+            if (source.Supports("webdav.host_context.v1")) autoSchedule.Note("启动检查");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -268,23 +269,31 @@ public sealed partial class MainWindow
                 {
                     ct.ThrowIfCancellationRequested();
                     Interlocked.Exchange(ref sent, 1);
-                });
+                }, syncContext: binding.Health.Capabilities?.Contains("webdav.host_context.v1") == true);
             }
             catch (Exception error) { refusal = error; }
             bool uploaded = status != null && WebDavModel.UploadConfirmed(view.Target, status);
             bool targetChanged = refusal is HttpRequestException { StatusCode: HttpStatusCode.PreconditionFailed };
-            bool definitive = uploaded || Volatile.Read(ref sent) == 0 || AutoBackupWrite.Refused(refusal);
+            bool synchronized = status is { LastAction: "sync", LastSuccess: true }
+                && status.LastRemotePath == view.Target.RemotePath;
+            bool definitive = synchronized || uploaded || Volatile.Read(ref sent) == 0 || AutoBackupWrite.Refused(refusal);
             var outcome = write.Resolve(definitive, targetChanged);
             if (autoBackupProfile == profile)
             {
                 AdoptAutoBackupPreference(outcome);
-                autoBackupNotice = uploaded ? $"已自动上传加密备份 · {DateTime.Now:g} · {status!.LastUploadedBytes} 字节。"
+                autoBackupNotice = synchronized ? $"连接档案与共享记忆已同步 · {DateTime.Now:g}" : uploaded ? $"已自动上传加密备份 · {DateTime.Now:g} · {status!.LastUploadedBytes} 字节。"
+                    : refusal is DaemonApiException { Code: "webdav_sync_conflict" }
+                        ? "WebDAV 同步冲突。请先下载并核对远端备份。"
                     : targetChanged || !definitive ? null
                     : "自动备份未上传。请检查本机 daemon、WebDAV 配置与访问权限。";
                 if (AutoBackupCurrent(source, ct))
                 {
                     if (targetChanged) webDavNeedsRefresh = true;
-                    if (uploaded) webDavView = view with { Status = status! };
+                    if (uploaded || synchronized)
+                    {
+                        webDavView = view with { Status = status! };
+                        QueueHostContextSummaries(refresh: true);
+                    }
                 }
             }
         }
@@ -361,6 +370,8 @@ public sealed partial class MainWindow
             string extra = previous.Pause == AutoBackupPause.OutcomeUnknown
                 ? "\n请先在原目标核对上次可能已写入的备份。确认后，后续配置变更或周期会安排新的上传。" : "";
             string body = $"{targetText}\n\n本机便携配置变更后及每十分钟安排加密上传。上传会覆盖该路径的同名备份。{extra}";
+            if (original.Health.Capabilities?.Contains("webdav.host_context.v1") == true)
+                body += "\n自动合并同一连接的档案和共享记忆（含历史）。普通配置需手动恢复。";
             bool enabled = false;
             await ConfirmManagement("启用本机 WebDAV 自动备份？", "启用自动备份", body, async () =>
             {
@@ -382,6 +393,7 @@ public sealed partial class MainWindow
                 var consent = new AutoBackupPreference(AutoBackupProfile.Fingerprint(target), true, AutoBackupPause.None);
                 lease.Save(consent);
                 AdoptAutoBackupPreference(consent);
+                if (source.Supports("webdav.host_context.v1")) autoSchedule.Note("启用检查");
                 autoBackupReviewed = null;
                 WebDavQuickSyncUnknown = false;
                 enabled = true;

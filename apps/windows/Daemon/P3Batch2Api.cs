@@ -75,7 +75,7 @@ internal sealed record DesktopWebDavConfigView(
 // Only the four non-secret, saved values compared by desktop_webdav::confirmed_config.
 internal sealed record WebDavTarget(string Url, string Username, string RemotePath, bool Enabled)
 {
-    internal JsonObject Request(string? downloadId = null)
+    internal JsonObject Request(string? downloadId = null, bool syncContext = false)
     {
         var body = new JsonObject
         {
@@ -84,6 +84,7 @@ internal sealed record WebDavTarget(string Url, string Username, string RemotePa
                 ["url"] = Url, ["username"] = Username, ["remote_path"] = RemotePath, ["enabled"] = Enabled
             }
         };
+        if (syncContext) body["sync_context"] = true;
         if (downloadId != null)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(downloadId);
@@ -208,9 +209,12 @@ internal sealed partial class DaemonClient
             workflowInstance: instance);
 
     internal Task<DesktopWebDavStatus> PushWebDav(WebDavTarget target, CancellationToken ct,
-        Guid? instance = null, Action? sending = null) =>
-        Manage<DesktopWebDavStatus>(HttpMethod.Post, "webdav/push", target.Request(), ct,
+        Guid? instance = null, Action? sending = null, bool syncContext = false)
+    {
+        var request = target.Request(syncContext: syncContext);
+        return Manage<DesktopWebDavStatus>(HttpMethod.Post, "webdav/push", request, ct,
             workflowInstance: instance, sending: sending);
+    }
 
     internal Task<DesktopWebDavPullResult> PullWebDav(CancellationToken ct) =>
         Manage<DesktopWebDavPullResult>(HttpMethod.Post, "webdav/pull", new JsonObject(), ct);

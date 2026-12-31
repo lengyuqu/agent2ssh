@@ -2,7 +2,7 @@
 //! write receipts. The identity transaction serializes reads and writes with
 //! host lifecycle changes across processes.
 
-mod model;
+pub(super) mod model;
 mod page;
 
 use serde::Serialize;

@@ -334,6 +334,7 @@ public sealed partial class MainWindow
             pending = null;
             refreshReceipt.IsEnabled = false;
             QueueHostContextSummaries(refresh: true);
+            NotifyBackupChange("连接档案或共享记忆");
         }
 
         async Task SaveProfile()

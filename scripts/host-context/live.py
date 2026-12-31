@@ -767,7 +767,7 @@ class Acceptance(unittest.TestCase):
             self.assertTrue(context_tools <= all_names, context_tools - all_names)
             self.assertTrue(default <= all_names)
 
-    def test_H12_context_survives_audit_clear_and_stays_out_of_snapshots(self):
+    def test_H12_context_survives_audit_clear_and_private_snapshot_restore(self):
         marker = "HM-SYNTHETIC-COMMAND-MARKER"
         # This is a deliberately inert Markdown example, never sent as a command.
         effect = self.root / "unexpected-markdown-effect"
@@ -801,9 +801,17 @@ class Acceptance(unittest.TestCase):
         self.assertNotIn("host_context", json.dumps(snapshot))
         for path in (self.a.directory / "backups" / snapshot["id"]).rglob("*"):
             if path.is_file():
-                self.assertNotIn(marker.encode(), path.read_bytes())
+                if path.name == "host-context.v1.json":
+                    self.assertIn(marker.encode(), path.read_bytes())
+                    data = json.loads(path.read_bytes())
+                    for field in ["cursor_key", "receipts", "installation", "binding", "trust"]:
+                        self.assertNotIn(f'"{field}":', json.dumps(data))
+                else:
+                    self.assertNotIn(marker.encode(), path.read_bytes())
+        self.assertIn("host-context.v1.json", snapshot["files"])
+        self.create("after-snapshot")
         self.a.call(f"/config/snapshots/{snapshot['id']}/restore", {})
-        self.error(self.info(), "binding_suspended")
+        self.assertEqual(self.info()["memory"], {"count": 1})
         for operation, request_id in [("profile_patch", "kept-su"), ("memory_write", "command-as-text")]:
             self.error(self.alpha.call("receipt_lookup", selection(
                 HOST, operation=operation, request_id=request_id,
@@ -812,7 +820,8 @@ class Acceptance(unittest.TestCase):
         self.a.start()
         fresh = self.info()
         self.assertNotEqual(fresh["binding"], self.binding)
-        self.assertEqual((fresh["profile"]["su"], fresh["memory"]), ("unknown", {"count": 0}))
+        self.assertEqual((fresh["profile"]["su"], fresh["memory"]), ("unavailable", {"count": 1}))
+        self.assertEqual(self.read(created, binding=fresh["binding"])["body"], body)
         self.error(self.read(created), "binding_conflict")
         self.assertFalse((self.a.directory / "secrets.enc").exists())
         self.assertFalse(effect.exists())

@@ -2,6 +2,12 @@ using Agent2SSHNative;
 
 try
 {
+    if (args is ["--webdav-contract"])
+    {
+        AutoBackupTests.Verify();
+        WebDavQuickSyncTests.Verify();
+        return 0;
+    }
     if (args is ["--approval-contract"])
     {
         ApprovalInteractionTests.Verify();

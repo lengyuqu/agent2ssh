@@ -1,3 +1,4 @@
+use crate::host_context::identity::portable;
 use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
@@ -663,25 +664,53 @@ fn sync_summary(state: SyncState) -> &'static str {
     }
 }
 
-pub fn collect_sync_files() -> Result<Vec<WebDavSyncFile>> {
+/// The caller owns .hosts.lock. Capture once so a concurrent edit cannot
+/// change an uploaded object between its digest and its encryption.
+pub(crate) fn capture_unlocked(limit: usize) -> Result<Vec<(String, Vec<u8>)>> {
     let dir = config_dir()?;
-    let mut files = Vec::new();
-    for rel in SYNCABLE_FILES {
-        let path = dir.join(rel);
+    let mut contents = Vec::new();
+    let mut available = limit;
+    for name in SYNCABLE_FILES {
+        let path = dir.join(name);
         if !path.is_file() {
             continue;
         }
-
+        if fs::metadata(&path)?.len() > available as u64 {
+            anyhow::bail!("cloud backup exceeds the 20 MiB limit");
+        }
         let bytes =
             fs::read(&path).with_context(|| format!("failed to read {}", path.display()))?;
-        files.push(WebDavSyncFile {
-            path: (*rel).to_string(),
-            bytes: bytes.len() as u64,
-            sha256: hash_bytes(&bytes),
-        });
+        available = available
+            .checked_sub(bytes.len())
+            .context("cloud backup exceeds the 20 MiB limit")?;
+        contents.push((name.to_string(), bytes));
     }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(files)
+    if let Some(doc) = portable::export()? {
+        let bytes = serde_json::to_vec(&doc)?;
+        anyhow::ensure!(
+            bytes.len() <= available,
+            "cloud backup exceeds the 20 MiB limit"
+        );
+        contents.push((portable::FILE.to_owned(), bytes));
+    }
+    contents.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(contents)
+}
+
+pub(crate) fn manifest(contents: &[(String, Vec<u8>)]) -> Vec<WebDavSyncFile> {
+    contents
+        .iter()
+        .map(|(path, data)| WebDavSyncFile {
+            path: path.clone(),
+            bytes: data.len() as u64,
+            sha256: hash_bytes(data),
+        })
+        .collect()
+}
+
+pub fn collect_sync_files() -> Result<Vec<WebDavSyncFile>> {
+    let _guard = hosts_file_lock()?;
+    Ok(manifest(&capture_unlocked(usize::MAX)?))
 }
 
 /// A remote marker may only reference files we know how to sync.
@@ -690,7 +719,10 @@ pub fn collect_sync_files() -> Result<Vec<WebDavSyncFile>> {
 /// by an older build still pulls; [`applied_sync_files`] then keeps them out of
 /// the applied set, so tolerating them never writes them into the config dir.
 fn validate_remote_file(path: &str) -> Result<()> {
-    if SYNCABLE_FILES.contains(&path) || is_legacy_unsyncable_remote_file(path) {
+    if path == portable::FILE
+        || SYNCABLE_FILES.contains(&path)
+        || is_legacy_unsyncable_remote_file(path)
+    {
         Ok(())
     } else {
         Err(anyhow!(
@@ -716,6 +748,11 @@ fn applied_sync_files(files: &[WebDavSyncFile]) -> Vec<WebDavSyncFile> {
 /// "pre-restore" or a user-supplied snapshot name, V4-3); it does not affect
 /// which files get backed up.
 pub fn create_sync_backup(label: Option<&str>) -> Result<PathBuf> {
+    let _guard = hosts_file_lock()?;
+    create_backup_unlocked(label)
+}
+
+pub(crate) fn create_backup_unlocked(label: Option<&str>) -> Result<PathBuf> {
     ensure_config_dir()?;
     let dir = config_dir()?;
     let sync_id = uuid::Uuid::new_v4().simple().to_string();
@@ -749,6 +786,10 @@ pub fn create_sync_backup(label: Option<&str>) -> Result<PathBuf> {
         copied.push((*rel).to_string());
     }
 
+    if let Some(doc) = portable::export()? {
+        write_private_bytes(&backup.join(portable::FILE), &serde_json::to_vec(&doc)?)?;
+        copied.push(portable::FILE.to_string());
+    }
     let backup_manifest = serde_json::json!({
         "created_at": Utc::now(),
         "source": dir,
@@ -794,7 +835,10 @@ fn read_backup_manifest(dir: &Path) -> Result<ConfigSnapshotInfo> {
         // Local backups also contain the local version marker. Remote
         // manifests have a different allowlist (including ignored legacy
         // names), so their validation cannot be reused here.
-        if !SYNCABLE_FILES.contains(&name.as_str()) && name != SYNC_VERSION_FILE {
+        if !SYNCABLE_FILES.contains(&name.as_str())
+            && name != SYNC_VERSION_FILE
+            && name != portable::FILE
+        {
             return Err(anyhow!("snapshot contains unsupported file: {name}"));
         }
         if !seen.insert(name) {
@@ -931,10 +975,16 @@ fn apply_snapshot_contents_unlocked(
     {
         crate::config_pair::guard_restore(bytes, "restore config snapshot")?;
     }
-    if info.files.iter().any(|name| name == "hosts.json") || dest_dir.join("hosts.json").exists() {
-        crate::host_context::identity::invalidate_for_restore_unlocked()?;
-    }
+    let doc = portable::decode_files(contents.iter().map(|(k, v)| (k.as_str(), v.as_slice())))?;
+    let old_hosts = fs::read(dest_dir.join("hosts.json")).ok();
+    let hosts = contents
+        .iter()
+        .find(|(k, _)| k == "hosts.json")
+        .map(|(_, b)| b.as_slice());
     for (rel, bytes) in contents {
+        if rel == portable::FILE {
+            continue;
+        }
         let dest = dest_dir.join(rel);
         write_private_bytes(&dest, bytes)
             .with_context(|| format!("failed to restore {}", dest.display()))?;
@@ -947,7 +997,17 @@ fn apply_snapshot_contents_unlocked(
             )
         })?;
     }
+    if let Some(doc) = doc {
+        portable::apply(&doc, true)?;
+    } else if old_hosts.as_deref() != hosts {
+        portable::reconcile_legacy(old_hosts.as_deref())?;
+    }
+    crate::store::refresh_resolved_credentials();
     Ok(())
+}
+
+pub(crate) fn rollback_backup_unlocked(backup: &Path, dir: &Path) -> Result<()> {
+    restore_new_snapshot_unlocked(&read_backup_manifest(backup)?, dir)
 }
 
 /// Best-effort restore of a snapshot that was just created by this process;
@@ -960,6 +1020,9 @@ fn restore_new_snapshot_unlocked(info: &ConfigSnapshotInfo, dest_dir: &Path) -> 
     let contents = read_snapshot_contents(&source_dir, info)?;
     ensure_config_dir()?;
     for (rel, bytes) in &contents {
+        if rel == portable::FILE {
+            continue;
+        }
         let dest = dest_dir.join(rel);
         write_private_bytes(&dest, bytes)
             .with_context(|| format!("failed to roll back {}", dest.display()))?;
@@ -979,6 +1042,16 @@ fn restore_new_snapshot_unlocked(info: &ConfigSnapshotInfo, dest_dir: &Path) -> 
             }
         }
     }
+    // A failed context publish already restored the local stores. Rebuild
+    // only if this rollback follows a template that revoked associations.
+    if let Some(doc) =
+        portable::decode_files(contents.iter().map(|(k, v)| (k.as_str(), v.as_slice())))?
+    {
+        if portable::export()?.as_ref() != Some(&doc) {
+            portable::apply(&doc, true)?;
+        }
+    }
+    crate::store::refresh_resolved_credentials();
     Ok(())
 }
 
@@ -1021,7 +1094,7 @@ fn restore_config_snapshot_detailed_unlocked(id: &str) -> Result<ConfigSnapshotR
     {
         crate::config_pair::guard_restore(bytes, "restore config snapshot")?;
     }
-    let rollback_dir = create_sync_backup(Some("pre-restore"))?;
+    let rollback_dir = create_backup_unlocked(Some("pre-restore"))?;
     let rollback_snapshot = read_backup_manifest(&rollback_dir)?;
     if let Err(error) = apply_snapshot_contents_unlocked(&dest_dir, &info, &contents) {
         let rollback = restore_new_snapshot_unlocked(&rollback_snapshot, &dest_dir);
@@ -1073,7 +1146,7 @@ pub fn apply_config_template(files: &[(String, String)]) -> Result<ConfigSnapsho
     if let Some((_, content)) = files.iter().find(|(name, _)| name == "hosts.json") {
         crate::config_pair::guard_restore(content.as_bytes(), "apply config template")?;
     }
-    let pre_apply = create_named_snapshot("pre-template")?;
+    let pre_apply = read_backup_manifest(&create_backup_unlocked(Some("pre-template"))?)?;
     ensure_config_dir()?;
     let dir = config_dir()?;
     if files.iter().any(|(name, _)| name == "hosts.json") {
@@ -1211,7 +1284,11 @@ async fn sync_push<R: SyncRemote>(
     let remote_info = get_remote_marker(remote).await?;
     let remote_marker = remote_info.as_ref().map(|(marker, _)| marker);
     let local_marker = load_local_sync_marker()?;
-    let files = collect_sync_files()?;
+    let contents = {
+        let _guard = hosts_file_lock()?;
+        capture_unlocked(usize::MAX)?
+    };
+    let files = manifest(&contents);
     let local_digest = portable_config_digest(&files);
     let state = classify_sync_state(&local_digest, local_marker.as_ref(), remote_marker);
     if !force
@@ -1232,20 +1309,26 @@ async fn sync_push<R: SyncRemote>(
         files.clone(),
     );
 
-    let dir = config_dir()?;
-    for file in &files {
-        let bytes = fs::read(dir.join(&file.path))?;
+    for (file, (_, bytes)) in files.iter().zip(&contents) {
         // sync_password is mandatory (checked at the top of sync_push), so
         // every uploaded object is encrypted.
-        let upload_bytes = crate::backup_crypto::encrypt_backup(sync_password.as_bytes(), &bytes)
+        let upload_bytes = crate::backup_crypto::encrypt_backup(sync_password.as_bytes(), bytes)
             .with_context(|| format!("failed to encrypt {}", file.path))?;
+        let object_path = remote_object_path(&new_marker, file);
+        let expected = hash_bytes(&upload_bytes);
         remote
-            .write(
-                &remote_object_path(&new_marker, file),
-                upload_bytes,
-                RemoteWriteCondition::Missing,
-            )
+            .write(&object_path, upload_bytes, RemoteWriteCondition::Missing)
             .await?;
+        // Publish no new marker until all immutable objects can be read back.
+        let saved = remote
+            .read(&object_path)
+            .await?
+            .context("WebDAV upload verification failed: missing object")?;
+        anyhow::ensure!(
+            hash_bytes(&saved.bytes) == expected,
+            "WebDAV upload verification failed for {}",
+            file.path
+        );
     }
     let condition = match remote_info {
         None => RemoteWriteCondition::Missing,
@@ -1268,13 +1351,19 @@ async fn sync_push<R: SyncRemote>(
             RemoteWriteCondition::Any
         }
     };
+    let marker_bytes = serde_json::to_vec_pretty(&new_marker)?;
+    let expected = hash_bytes(&marker_bytes);
     remote
-        .write(
-            SYNC_VERSION_FILE,
-            serde_json::to_vec_pretty(&new_marker)?,
-            condition,
-        )
+        .write(SYNC_VERSION_FILE, marker_bytes, condition)
         .await?;
+    let confirmed = remote
+        .read(SYNC_VERSION_FILE)
+        .await?
+        .context("WebDAV upload verification failed: missing marker")?;
+    anyhow::ensure!(
+        hash_bytes(&confirmed.bytes) == expected,
+        "sync conflict: remote marker did not match the committed upload"
+    );
     let marker_path = write_local_marker(&new_marker)?;
 
     Ok(WebDavSyncResult {
@@ -1305,7 +1394,9 @@ async fn sync_pull<R: SyncRemote>(
     let (remote_marker, _) = get_remote_marker(remote)
         .await?
         .ok_or_else(|| anyhow!("remote sync marker does not exist; run push first"))?;
+    let mut seen = HashSet::new();
     for file in &remote_marker.files {
+        anyhow::ensure!(seen.insert(&file.path), "duplicate remote sync file");
         validate_remote_file(&file.path)?;
     }
     let applied_files = applied_sync_files(&remote_marker.files);
@@ -1331,6 +1422,12 @@ async fn sync_pull<R: SyncRemote>(
             .read(&remote_object_path(&remote_marker, file))
             .await?
             .ok_or_else(|| anyhow!("remote sync file is missing: {}", file.path))?;
+        if file.path == portable::FILE
+            && (sync_password.is_none()
+                || !crate::backup_crypto::is_encrypted_backup(&object.bytes))
+        {
+            anyhow::bail!("host context requires an encrypted WebDAV object");
+        }
         let plaintext = if let Some(pw) = sync_password {
             if crate::backup_crypto::is_encrypted_backup(&object.bytes) {
                 crate::backup_crypto::decrypt_backup(pw.as_bytes(), &object.bytes)
@@ -1363,45 +1460,8 @@ async fn sync_pull<R: SyncRemote>(
         return Err(anyhow!("sync conflict: remote marker changed during pull"));
     }
 
-    // Phase 0: pull rewrites hosts.json without going through `save_config`.
-    // `webdav_pull` already holds `.sync.lock`; the order is always
-    // sync -> hosts -> secrets, never the reverse, so no ABBA deadlock.
-    let backup = {
-        let _hosts_guard = hosts_file_lock()?;
-        if let Some((_, plaintext)) = downloaded.iter().find(|(path, _)| path == "hosts.json") {
-            crate::config_pair::guard_restore(plaintext, "apply WebDAV pull")?;
-        }
-        let backup = create_sync_backup(None)?;
-        let dir = config_dir()?;
-        let remote_paths: HashSet<String> =
-            applied_files.iter().map(|file| file.path.clone()).collect();
-
-        let replaces_hosts = downloaded.iter().any(|(path, _)| path == "hosts.json");
-        let removes_hosts = !remote_paths.contains("hosts.json") && dir.join("hosts.json").exists();
-        if replaces_hosts || removes_hosts {
-            crate::host_context::identity::invalidate_for_restore_unlocked()?;
-        }
-
-        for (path, plaintext) in downloaded {
-            let dest = dir.join(&path);
-            write_private_bytes(&dest, &plaintext)
-                .with_context(|| format!("failed to restore {}", dest.display()))?;
-        }
-
-        for rel in SYNCABLE_FILES {
-            if remote_paths.contains(*rel) {
-                continue;
-            }
-            let local = dir.join(rel);
-            if local.exists() {
-                fs::remove_file(&local).with_context(|| {
-                    format!("failed to remove stale local file {}", local.display())
-                })?;
-            }
-        }
-        backup
-    };
-
+    // Include the marker in the same rollback scope as the restored data.
+    portable::decode_files(downloaded.iter().map(|(k, v)| (k.as_str(), v.as_slice())))?;
     let local_marker = WebDavSyncMarker {
         schema_version: remote_marker.schema_version.max(2),
         direction: "pull".into(),
@@ -1413,7 +1473,35 @@ async fn sync_pull<R: SyncRemote>(
         object_prefix: remote_marker.object_prefix.clone(),
         ..remote_marker.clone()
     };
-    let marker_path = write_local_marker(&local_marker)?;
+    downloaded.push((
+        SYNC_VERSION_FILE.to_owned(),
+        serde_json::to_vec_pretty(&local_marker)?,
+    ));
+    let marker_path = local_marker_path()?;
+    let backup = {
+        let _hosts_guard = hosts_file_lock()?;
+        if portable_config_digest(&manifest(&capture_unlocked(usize::MAX)?)) != local_digest {
+            anyhow::bail!("sync conflict: local data changed during pull");
+        }
+        if let Some((_, bytes)) = downloaded.iter().find(|(path, _)| path == "hosts.json") {
+            crate::config_pair::guard_restore(bytes, "apply WebDAV pull")?;
+        }
+        let backup = create_backup_unlocked(None)?;
+        let rollback = read_backup_manifest(&backup)?;
+        let incoming = ConfigSnapshotInfo {
+            id: local_marker.sync_id.clone(),
+            label: None,
+            created_at: None,
+            files: downloaded.iter().map(|(k, _)| k.clone()).collect(),
+        };
+        let dir = config_dir()?;
+        if let Err(error) = apply_snapshot_contents_unlocked(&dir, &incoming, &downloaded) {
+            restore_new_snapshot_unlocked(&rollback, &dir)
+                .context("WebDAV pull rollback failed")?;
+            return Err(error);
+        }
+        backup
+    };
 
     Ok(WebDavSyncResult {
         direction: "pull".into(),

@@ -70,7 +70,7 @@ python3 -B scripts/host-context/live.py --helpers /path/to/src-tauri/target/debu
 - H09 验证改名、密钥和密码轮换、换登录账号、同名重建，以及陈旧句柄拒绝。
 - H10 验证令牌范围、隐藏历史、命名服务和断线。代理模拟没有 v1 能力的发现响应。
 - H11 验证 100 条配置的一次摘要、长正文、多页搜索、体积限制以及默认和完整 MCP 目录。
-- H12 验证审计清空、配置导出、快照及恢复后的绑定和内容独立性。
+- H12 验证审计清空、配置导出、本机快照恢复后内容保持、旧绑定和旧回执失效。
 
 ## 首次登录与托管任务的补充回归
 
@@ -95,3 +95,7 @@ python3 -B scripts/host-context/compat.py --helpers /path/to/candidate --baselin
 用新 CLI、MCP 访问旧 daemon，再用旧客户端访问已有一条记忆的新服务。普通列表应可用，旧服务不能因读取而生成绑定。比较默认名称集合、全量新增六项及前后程序哈希。输出可保存为 JSON，不含账户或令牌。
 
 以上均不替代两款实际 Harness 的独立会话接力、人工审批与原生窗口验收。
+
+## WebDAV 备份与自动同步
+
+在构建三件套后运行 `python3 -B scripts/host-context/webdav.py --helpers src-tauri/target/debug`。使用 Python 3.11+、两个独立配置、真实 daemon 和 CLI、只监听 127.0.0.1 的内存 WebDAV 服务。测试仅在本地子进程显式允许回环 HTTP。覆盖密文上传、下载与恢复、撤销、状态合并、历史、配置隔离、同条分叉、ETag 竞争、无 ETag 回查、短写及中途本地编辑。不会访问已配置的 WebDAV 目标。

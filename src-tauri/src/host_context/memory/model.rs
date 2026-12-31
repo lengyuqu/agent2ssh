@@ -18,7 +18,7 @@ const FILE_NAME: &str = "memory-v1.json";
 /// One service owns the file. These records are all for the memory_write
 /// operation. Within that namespace, only subject and request ID key a receipt.
 #[derive(Serialize, Deserialize)]
-pub(super) struct State {
+pub(in crate::host_context) struct State {
     pub cursor_key: Uuid,
     pub connections: BTreeMap<String, Vec<Entry>>,
     pub receipts: BTreeMap<String, BTreeMap<String, RecordedWrite>>,
@@ -52,15 +52,16 @@ impl State {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct RecordedWrite {
+pub(in crate::host_context) struct RecordedWrite {
     pub connection_id: String,
     pub binding: String,
     pub digest: String,
     pub receipt: MemoryWriteReceipt,
 }
 
-#[derive(Serialize, Deserialize)]
-pub(super) struct Entry {
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::host_context) struct Entry {
     pub id: String,
     pub first: Revision,
     pub later: Vec<Revision>,
@@ -107,15 +108,17 @@ impl Entry {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct Content {
+#[serde(deny_unknown_fields)]
+pub(in crate::host_context) struct Content {
     pub title: String,
     pub body: String,
     pub category: Option<String>,
     pub tags: Vec<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct Revision {
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::host_context) struct Revision {
     pub id: String,
     pub content: Content,
     pub pinned: bool,

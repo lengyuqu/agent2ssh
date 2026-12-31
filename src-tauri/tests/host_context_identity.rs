@@ -467,7 +467,7 @@ fn export(dir: &Path, hosts: &Path) {
             .iter()
             .map(|file| file.path.as_str())
             .collect::<Vec<_>>(),
-        ["hosts.json"]
+        ["host-context.v1.json", "hosts.json"]
     );
     assert!(disk(hosts)["hosts"][0][MARK].is_object());
     let team = serde_json::to_vec(&core::export_team_config().unwrap()).unwrap();
@@ -500,7 +500,8 @@ fn import(dir: &Path, hosts: &Path) {
     assert_eq!(fs::read_to_string(hosts).unwrap(), foreign);
     binding_error(ALIAS, Code::BindingSuspended);
     webdav_sync::restore_config_snapshot(&snapshot.id).unwrap();
-    binding_error(ALIAS, Code::BindingSuspended);
+    assert_eq!(live(ALIAS).connection_id, local.connection_id);
+    assert_ne!(live(ALIAS).binding, local.binding);
     stale(&local, None);
     initialize().unwrap();
 

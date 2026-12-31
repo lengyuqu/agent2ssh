@@ -9,6 +9,13 @@ internal static class AutoBackupTests
 {
     internal static void Verify()
     {
+        var target = new WebDavTarget("https://example.invalid", "fixture", "backup.a2s", true);
+        Check(!target.Request().ContainsKey("sync_context"), "manual backup stays explicit");
+        var automatic = target.Request(syncContext: true);
+        Check(automatic["sync_context"]?.GetValue<bool>() == true && automatic.ContainsKey("expected_target"),
+            "automatic requests include the checked destination and merge intent");
+        Check(AutoBackupWrite.Refused(new DaemonApiException("unreachable before PUT", HttpStatusCode.FailedDependency, "webdav_check_failed")),
+            "read-only failures can be retried on the next tick");
         VerifySchedule();
         VerifyProfile();
         VerifyMutationRoutes();

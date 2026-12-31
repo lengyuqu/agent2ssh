@@ -2277,8 +2277,8 @@ pub async fn test_webdav_sync() -> Result<WebDavSyncStatus, String> {
 }
 
 #[tauri::command]
-pub async fn push_webdav_sync() -> Result<WebDavSyncStatus, String> {
-    crate::desktop_webdav::push_webdav_sync().await
+pub async fn push_webdav_sync(sync_context: Option<bool>) -> Result<WebDavSyncStatus, String> {
+    crate::desktop_webdav::push_with_mode(sync_context.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -3355,7 +3355,13 @@ mod tests {
                         assert_eq!(headers["content-type"], "application/octet-stream");
                         *captured.lock().unwrap() = Some(body.to_vec());
                     }
-                    StatusCode::CREATED
+                    if method == Method::GET {
+                        return (
+                            StatusCode::OK,
+                            captured.lock().unwrap().clone().unwrap_or_default(),
+                        );
+                    }
+                    (StatusCode::CREATED, Vec::new())
                 }
             },
         ));

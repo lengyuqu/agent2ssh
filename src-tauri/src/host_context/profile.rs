@@ -13,8 +13,8 @@ use HostContextErrorCode as Code;
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Profiles {
-    profiles: BTreeMap<String, HostProfileSnapshot>,
+pub(super) struct Profiles {
+    pub(super) profiles: BTreeMap<String, HostProfileSnapshot>,
     receipts: BTreeMap<String, RecordedPatch>,
 }
 
@@ -40,7 +40,7 @@ fn receipt_key(subject: &WriteSubject, id: &str) -> HostContextResult<String> {
 }
 
 impl Profiles {
-    fn load(root: &Path) -> HostContextResult<Self> {
+    pub(super) fn load(root: &Path) -> HostContextResult<Self> {
         match fs::read(root.join(FILE)) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Code::DataUnavailable.into()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::default()),
@@ -48,7 +48,7 @@ impl Profiles {
         }
     }
 
-    fn save(&self, root: &Path) -> HostContextResult<()> {
+    pub(super) fn save(&self, root: &Path) -> HostContextResult<()> {
         write_private_json(&root.join(FILE), self).map_err(|_| Code::ResultUnknown.into())
     }
 

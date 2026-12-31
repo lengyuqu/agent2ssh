@@ -82,7 +82,7 @@ struct HostContextSheet: View {
         .interactiveDismissDisabled(!canClose)
         .task { if current { await model.load(tab) } }
         .onChange(of: tab) { _, tab in run { await model.load(tab) } }
-        .onChange(of: model.changeCount) { _, _ in workspace.hostContextRefresh = UUID() }
+        .onChange(of: model.changeCount) { _, _ in workspace.hostContextDidChange() }
         .confirmationDialog(L("关闭档案和共享记忆？"), isPresented: $confirmClose, titleVisibility: .visible) {
             Button(L("关闭并丢弃草稿"), role: .destructive) { dismiss() }
         } message: {

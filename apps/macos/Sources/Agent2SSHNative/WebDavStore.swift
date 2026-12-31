@@ -10,12 +10,16 @@ protocol WebDavService: AnyObject {
     func test() async throws -> DesktopWebDavStatus
     func test(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus
     func push(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus
+    func syncContext(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus
     func pull() async throws -> DesktopWebDavPullResult
     func pull(expected: DesktopWebDavTarget) async throws -> DesktopWebDavPullResult
     func restore(downloadId: String?, expected: DesktopWebDavTarget?) async throws -> DesktopWebDavRestoreResult
 }
 
 extension WebDavService {
+    func syncContext(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
+        try await push(expected: expected)
+    }
     func test(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus { try await test() }
     func pull(expected: DesktopWebDavTarget) async throws -> DesktopWebDavPullResult { try await pull() }
 }
@@ -137,6 +141,8 @@ final class WebDavStore {
     var hasSavedPassword: Bool { config?.passwordConfigured == true }
     var hasSavedSyncPassword: Bool { config?.syncPasswordConfigured == true }
 
+    var supportsContextSync: Bool { capabilities.contains("webdav.host_context.v1") }
+
     var canConfirmRemoteTarget: Bool {
         supportsWebDAV && capabilities.contains("webdav.expected_target")
     }
@@ -191,6 +197,7 @@ final class WebDavStore {
         case running
         case saved(Date)
         case failed
+        case conflict
         case draft
         case unsupported
         case targetChanged
@@ -203,6 +210,7 @@ final class WebDavStore {
             case .running: L("正在自动备份…")
             case .saved(let time): L("最近一次自动备份成功：\(time.formatted())")
             case .failed: L("自动备份失败。请检查连接及 WebDAV 状态。")
+            case .conflict: L("WebDAV 同步冲突。已保留两端数据，请先下载并核对远端备份。")
             case .draft: L("有未保存的修改，自动备份已暂停。")
             case .unsupported: L("当前本机服务无法校验 WebDAV 目标。升级服务后可用。")
             case .targetChanged: L("保存的 WebDAV 目标已变化。请核对并重新开启自动备份。")
@@ -211,7 +219,7 @@ final class WebDavStore {
         }
 
         var isError: Bool {
-            self == .failed || self == .targetChanged || self == .outcomeUnknown
+            self == .failed || self == .conflict || self == .targetChanged || self == .outcomeUnknown
         }
     }
 
@@ -863,6 +871,9 @@ final class WebDavStore {
             return
         }
         guard intervalTask == nil else { return }
+        // On enable/rebind inspect the remote before the first local edit.
+        // A pending load or confirmation will release the queued check.
+        if supportsContextSync { noteAutoBackupChange() }
         let sleep = self.sleep
         intervalTask = Task { [weak self] in
             do {
@@ -925,7 +936,13 @@ final class WebDavStore {
             return
         }
         do {
-            let result = try await service.push(expected: DesktopWebDavTarget(latest))
+            let target = DesktopWebDavTarget(latest)
+            let result: DesktopWebDavStatus
+            if supportsContextSync {
+                result = try await service.syncContext(expected: target)
+            } else {
+                result = try await service.push(expected: target)
+            }
             guard current == epoch else { return }
             status = result
             if result.lastSuccess == nil {
@@ -946,7 +963,7 @@ final class WebDavStore {
                 suspendAutoBackup(.outcomeUnknown)
             } else {
                 _ = writeAutoBackupConsent(consent)
-                autoBackupResult = .failed
+                autoBackupResult = (error as? DaemonError)?.code == "webdav_sync_conflict" ? .conflict : .failed
             }
         }
     }

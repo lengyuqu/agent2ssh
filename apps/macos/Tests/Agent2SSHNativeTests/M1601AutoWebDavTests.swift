@@ -48,6 +48,7 @@ private final class M1601WebDav: WebDavService {
     var mayRun = true
     var holdNextUpload = false
     var uploadContinuation: CheckedContinuation<Void, Never>?
+    private(set) var syncCount = 0
     private(set) var pushes: [DesktopWebDavTarget] = []
 
     func config() async throws -> DesktopWebDavConfigView {
@@ -61,6 +62,11 @@ private final class M1601WebDav: WebDavService {
     }
 
     func test() async throws -> DesktopWebDavStatus { status() }
+
+    func syncContext(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
+        syncCount += 1
+        return try await push(expected: expected)
+    }
 
     func push(expected: DesktopWebDavTarget) async throws -> DesktopWebDavStatus {
         pushes.append(expected)
@@ -176,6 +182,34 @@ struct M1601AutoWebDavTests {
         f.store.reset()
         await f.bind()
         #expect(!f.store.autoBackupEnabled)
+    }
+
+    @Test func checkRemoteOnEnableAndRebindOnlyWithConsent() async throws {
+        let f = try M1601Fixture()
+        defer { f.cleanUp() }
+        let capabilities = M1601Fixture.capabilities.union(["webdav.host_context.v1"])
+        await f.bind(capabilities: capabilities)
+        #expect(f.webdav.syncCount == 0)
+        try await f.enable()
+        try await f.debounce()
+        try await M1601Fixture.waitFor { f.webdav.syncCount == 1 && f.store.busy == nil }
+        f.store.reset()
+        await f.bind(capabilities: capabilities)
+        try await f.debounce()
+        try await M1601Fixture.waitFor { f.webdav.syncCount == 2 && f.store.busy == nil }
+        f.store.noteAutoBackupChange()
+        f.store.noteAutoBackupChange()
+        try await f.debounce()
+        try await M1601Fixture.waitFor { f.webdav.syncCount == 3 && f.store.busy == nil }
+        let target = try #require(f.webdav.pushes.last)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        for sync in [true, nil] {
+            let body = DesktopWebDavTargetRequest(expectedTarget: target, syncContext: sync)
+            let object = try #require(JSONSerialization.jsonObject(with: encoder.encode(body)) as? [String: Any])
+            #expect(object["sync_context"] as? Bool == sync)
+            #expect(object["expected_target"] != nil)
+        }
     }
 
     @Test func changesCoalesceAndAnIntervalUsesTheSameNonReentrantPath() async throws {
