@@ -67,6 +67,9 @@ struct HostContextSheet: View {
             HStack {
                 if model.working { ProgressView().controlSize(.small) }
                 Spacer()
+                Button(L("刷新")) { run { await model.refresh(tab) } }
+                    .disabled(!current || model.working || model.bindingChanged || model.pending != nil)
+                    .accessibilityIdentifier("host-context-refresh")
                 Button(L("关闭")) {
                     if canClose { dismiss() } else { confirmClose = true }
                 }
@@ -154,9 +157,6 @@ struct HostContextSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
             }
-        }
-        if model.issue != nil, !model.bindingChanged {
-            Button(L("刷新")) { run { await model.refresh(tab) } }.disabled(model.working)
         }
     }
 
