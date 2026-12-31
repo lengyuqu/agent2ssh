@@ -331,6 +331,75 @@ class Regressions(Exchange):
         self.stable()
         self.assertEqual(self.writes(), before + 2)
 
+    def test_pending_deletions_and_clear_survive_peer_rotation(self):
+        a, b = self.a, self.b
+        a.put_host({**PROFILE, "password": uuid4().hex}, original=HOST)
+        other = {**PROFILE, "name": "second", "user": "other"}
+        a.put_host({**other, "password": uuid4().hex}, original="second")
+        a.call("/snippets", {"name": "gone", "command": "echo fixture"})
+        a.call(
+            "/proxies",
+            {
+                "name": "only",
+                "id": "agent",
+                "host": "192.0.2.33",
+                "port": 8118,
+                "protocol": "http",
+                "password": uuid4().hex,
+            },
+        )
+        self.join()
+        a.put_host({**PROFILE, "password": ""}, original=HOST)
+        a.call("/snippets/gone", method="DELETE")
+        a.call("/hosts/second", method="DELETE")
+        a.call("/proxies/agent", method="DELETE")
+        self.reconnect(a)
+        req = self.request(self.plan(a))
+        # The peer rotates immediately after the cloud write, before A has a receipt.
+        self.dav.lose_readback = True
+        first = self.action(a, "apply", req)
+        self.assertEqual(first["status"], "outcome_unknown")
+        self.dav.fail_read = False
+        key = uuid4().hex
+        self.assertEqual(
+            self.action(
+                b,
+                "rotate",
+                {
+                    "operation_id": str(uuid4()),
+                    "expected_target": self.targets[b],
+                    "new_sync_password": key,
+                },
+            )["status"],
+            "completed",
+        )
+        self.apply(b, self.plan(b))
+        self.reconnect(a)
+        self.action(
+            a,
+            "config",
+            {
+                "enabled": True,
+                "url": self.url + "/",
+                "remote_path": HEAD,
+                "sync_password": key,
+            },
+            method="PUT",
+        )
+        res = self.action(a, "operations/" + req["operation_id"])
+        self.assertEqual(res["remote"]["status"], "verified_head")
+        self.apply(a, self.plan(a))
+        for s in [a, b]:
+            self.reconnect(s)
+            self.assertFalse(self.hosts(s)[HOST].get("password"))
+            self.assertNotIn("second", self.hosts(s))
+            self.assertEqual(s.call("/proxies"), [])
+            self.assertEqual(s.call("/snippets"), [])
+        self.stable()
+        self.assertEqual(
+            self.writes(), 3
+        )  # Initial join, original publication and rotation.
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
