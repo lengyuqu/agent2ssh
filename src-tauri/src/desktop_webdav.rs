@@ -1862,10 +1862,10 @@ impl TargetSource for SavedDatasetSource {
     }
 
     fn connect(&self, expected: &DatasetTarget) -> Result<TargetSecrets, DatasetError> {
+        let (http, sync, generation) = self.credentials(expected)?;
         if dataset_rotation::has_active_rotation(&self.root, expected)? {
             return Err(DatasetError::LocalRecoveryRequired);
         }
-        let (http, sync, generation) = self.credentials(expected)?;
         let http_password = if expected.username.is_empty() {
             None
         } else {
@@ -1940,7 +1940,9 @@ pub async fn save_dataset_config(
     let _serial =
         crate::webdav_v2::operations::OperationStore::lock_root(dataset_operation_root(&root))
             .await?;
-    if let Ok(current) = dataset_target_at(&root, service_id, instance) {
+    if let Ok(current) =
+        DatasetConfig::load(&root).and_then(|config| config.target(service_id, instance))
+    {
         if dataset_rotation::has_active_rotation(&root, &current)? {
             return Err(DatasetError::LocalRecoveryRequired);
         }
