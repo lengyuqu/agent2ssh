@@ -752,6 +752,10 @@ class Acceptance(unittest.TestCase):
                 self.assertNotIn(marker.encode(), path.read_bytes())
         self.a.call(f"/config/snapshots/{snapshot['id']}/restore", {})
         self.error(self.info(), "binding_suspended")
+        for operation, request_id in [("profile_patch", "kept-su"), ("memory_write", "command-as-text")]:
+            self.error(self.alpha.call("receipt_lookup", selection(
+                HOST, operation=operation, request_id=request_id,
+            )), "result_unknown")
         self.a.stop()
         self.a.start()
         fresh = self.info()

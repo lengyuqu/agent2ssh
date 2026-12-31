@@ -299,3 +299,54 @@ fn permission_snapshot_excludes_host_writes_and_rechecks_next_request() {
         },
     );
 }
+
+#[test]
+fn normalized_first_connection_only_commits_once_and_does_not_infer_su() {
+    isolated(
+        "normalized_first_connection_only_commits_once_and_does_not_infer_su",
+        |dir| {
+            let profiles = LocalProfiles::default();
+            let target = profiles.target("other").unwrap();
+            let observation = |uid, sudo| FirstConnectionObservation {
+                target: target.clone(),
+                effective_uid: uid,
+                sudo,
+            };
+            profiles
+                .observe_first_connection(observation(
+                    None,
+                    SudoObservation::AuthenticationRequired,
+                ))
+                .unwrap();
+            assert!(!dir.join("host_context/profiles.json").exists());
+            let gate = Barrier::new(2);
+            let submit = || {
+                gate.wait();
+                profiles
+                    .observe_first_connection(observation(Some(0), SudoObservation::Inconclusive))
+            };
+            thread::scope(|scope| {
+                let first = scope.spawn(submit);
+                let second = scope.spawn(submit);
+                let results = [first.join().unwrap(), second.join().unwrap()];
+                assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+                assert_eq!(
+                    results.iter().find_map(|r| r.as_ref().err()).unwrap().code,
+                    Code::RevisionConflict
+                );
+            });
+            let profile = profiles.read_profile(&target.connection).unwrap();
+            assert_eq!(
+                (profile.identity, profile.sudo, profile.su),
+                (LoginIdentity::Root, Unknown, Unknown)
+            );
+            assert_eq!(
+                profiles
+                    .read_profile(&profiles.target("root").unwrap().connection)
+                    .unwrap()
+                    .identity,
+                LoginIdentity::Unknown
+            );
+        },
+    );
+}

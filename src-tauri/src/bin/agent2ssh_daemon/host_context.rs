@@ -318,7 +318,12 @@ pub(super) async fn receipt_lookup(
     perform(local, auth, headers, "receipt_lookup", move |access| {
         access.check(&body.host)?;
         nonempty(&[&body.request_id])?;
-        let c = access.view.resolve_binding(&body.host)?;
+        // A visible alias may be awaiting review after a restore. Without
+        // a confirmed binding we cannot establish the original write outcome.
+        let c = access
+            .view
+            .resolve_binding(&body.host)
+            .map_err(|_| Code::ResultUnknown)?;
         match body.operation {
             WriteOperation::ProfilePatch => {
                 access.profiles().lookup_receipt(&access.subject, &c, &body)

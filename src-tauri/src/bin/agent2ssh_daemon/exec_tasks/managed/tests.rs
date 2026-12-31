@@ -816,7 +816,19 @@ async fn launch_read_and_audit_use_real_daemon_components_with_mock_worker() {
         return;
     }
 
+    use agent2ssh::host_context::{identity, PrivilegeState, ProfileStore};
     let config = agent2ssh::store::config_dir().unwrap();
+    agent2ssh::core::add_host_core(agent2ssh::types::HostProfile {
+        name: "fixture".into(),
+        host: "192.0.2.8".into(),
+        user: Some("login-fixture".into()),
+        group: "default".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    identity::initialize().unwrap();
+    let profiles = LocalProfiles::default();
+    let target = profiles.target("fixture").unwrap();
     let state = AppState {
         token: "synthetic-daemon-token".into(),
         limiter: Arc::new(tokio::sync::Mutex::new(
@@ -902,6 +914,7 @@ async fn launch_read_and_audit_use_real_daemon_components_with_mock_worker() {
     assert_eq!(waiting["command_started"], "no");
     assert!(waiting.get("approval_id").is_none());
     assert_eq!(dispatched.load(Ordering::SeqCst), 0);
+    assert_eq!(profiles.target("fixture").unwrap(), target);
     proceed.send("SYNTHETIC_AUTH08_ANSWER_MARKER").unwrap();
     assert!(
         state
@@ -949,10 +962,14 @@ async fn launch_read_and_audit_use_real_daemon_components_with_mock_worker() {
     .0;
     assert_eq!(first, second);
     assert_eq!(first["stdout"]["text"], "hunk");
-    let stopped = stop_task(State(state), Extension(owner()), Path(task_id.clone()))
-        .await
-        .unwrap()
-        .0;
+    let stopped = stop_task(
+        State(state.clone()),
+        Extension(owner()),
+        Path(task_id.clone()),
+    )
+    .await
+    .unwrap()
+    .0;
     assert_eq!(stopped["status"], "failed");
     let audit = std::fs::read_to_string(agent2ssh::store::audit_path().unwrap()).unwrap();
     assert!(!audit.contains("SYNTHETIC_AUTH08_ANSWER_MARKER"));
@@ -982,6 +999,53 @@ async fn launch_read_and_audit_use_real_daemon_components_with_mock_worker() {
     assert_eq!(metadata["approval_id"], serde_json::json!(approval));
     assert_eq!(metadata["authentication"], "accepted");
     assert!(metadata["wait_ms"].is_number());
+    let updated = profiles.read_profile(&target.connection).unwrap();
+    assert_eq!(updated.su, PrivilegeState::Available);
+    assert_eq!(updated.sudo, PrivilegeState::Unknown);
+    let before = profiles.target("fixture").unwrap();
+    assert_ne!(target.expected_revision, before.expected_revision);
+    let replay = start(&state, owner(), submission("wire-task"), |_| async {
+        panic!("terminal receipt launched a worker");
+    })
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(replay["created"], false);
+    assert_eq!(profiles.target("fixture").unwrap(), before);
+
+    // A writeback failure after the reservation cannot change the business result.
+    let path = config.join("host_context/profiles.json");
+    let failed_write = start(
+        &state,
+        owner(),
+        submission("failed-profile-write"),
+        move |worker| async move {
+            release_business(&worker);
+            worker.business_started().unwrap();
+            std::fs::write(path, b"{").unwrap();
+            WorkResult::Exited(0)
+        },
+    )
+    .await
+    .unwrap()
+    .0;
+    assert!(
+        state
+            .drain_registry
+            .wait_until_empty(Duration::from_secs(5))
+            .await
+    );
+    let result = task_result(
+        State(state),
+        Extension(owner()),
+        Path(failed_write["task_id"].as_str().unwrap().to_owned()),
+    )
+    .await
+    .unwrap()
+    .0;
+    assert_eq!(result["result"]["exit_code"], 0);
+    assert!(result["error"].is_null());
+    assert!(profiles.read_profile(&target.connection).is_err());
 }
 
 #[tokio::test]
