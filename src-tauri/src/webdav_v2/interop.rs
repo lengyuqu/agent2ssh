@@ -4,6 +4,7 @@ use super::{
     catalog::{self, CaptureOptions, CatalogState, MaterialProjection},
     contract::*,
     credentials::{CredentialBinding, CredentialEdit, CredentialSnapshot, CredentialWrite},
+    envelope::{decrypt_payload, encrypt_payload},
     merge::{merge, Associations, MaterialSource, MergeBaseline, MergeInput, Publication},
     settings::PreferenceSupport,
 };
@@ -231,6 +232,21 @@ fn stage_on_empty_peer(payload: EncryptedPayload, secret: &str) {
 #[test]
 fn two_independent_stores_exchange_a_login_without_publishing() {
     let secret = Uuid::new_v4().to_string();
-    let payload = observe_source(&secret, DatasetId::new());
+    let id = DatasetId::new();
+    let password = Uuid::new_v4();
+    let original = observe_source(&secret, id);
+    let encrypted = encrypt_payload(password.as_bytes(), &original).unwrap();
+    assert!(!encrypted
+        .windows(secret.len())
+        .any(|w| w == secret.as_bytes()));
+    let payload = decrypt_payload(
+        password.as_bytes(),
+        &encrypted,
+        PackageKind::SyncHead {},
+        Some(id),
+    )
+    .unwrap();
+    assert!(original.dataset == payload.dataset);
+    drop(original);
     stage_on_empty_peer(payload, &secret);
 }

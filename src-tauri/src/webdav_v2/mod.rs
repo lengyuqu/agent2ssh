@@ -15,6 +15,11 @@ pub mod contract;
     expect(dead_code, reason = "WDV-12/13 will consume the staged writes")
 )]
 pub(crate) mod credentials;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "WDV-11/13 will select the V2 reader and writer")
+)]
+pub(crate) mod envelope;
 pub mod identity;
 pub mod merge;
 pub mod settings;

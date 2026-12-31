@@ -530,10 +530,6 @@ fn valid_parents<T: Ord>(id: T, parents: &[T]) -> bool {
 
 // These types are consumed by the envelope and storage adapters. No generic
 // backup reader or client DTO should deserialize or expose them.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "WDV-05 wires the envelope reader")
-)]
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EncryptedPayload {
@@ -554,10 +550,6 @@ pub enum PackageKind {
     Backup { backup_id: BackupId },
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "WDV-05 wires the envelope reader")
-)]
 #[derive(Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SecretMaterial {
@@ -567,10 +559,6 @@ pub(crate) struct SecretMaterial {
 }
 
 impl EncryptedPayload {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "WDV-05 wires the envelope reader")
-    )]
     pub(crate) fn validate(&self) -> Result<(), ContractError> {
         self.dataset.validate()?;
         let expected: BTreeSet<_> = self
