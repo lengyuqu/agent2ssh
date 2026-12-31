@@ -107,9 +107,7 @@ pub fn save_snippets(snippets: &[Snippet]) -> Result<()> {
     save_snippets_unlocked(snippets)
 }
 
-pub(crate) fn save_snippets_unlocked(snippets: &[Snippet]) -> Result<()> {
-    ensure_config_dir()?;
-    let path = config_dir()?.join(SNIPPETS_FILE);
+fn encode_snippets(snippets: &[Snippet]) -> Result<Vec<u8>> {
     let validated = snippets
         .iter()
         .cloned()
@@ -123,13 +121,19 @@ pub(crate) fn save_snippets_unlocked(snippets: &[Snippet]) -> Result<()> {
     {
         return Err(anyhow!("duplicate snippet name: {duplicate}"));
     }
-    let json = serde_json::to_string_pretty(&validated)?;
+    Ok(serde_json::to_vec_pretty(&validated)?)
+}
+
+pub(crate) fn save_snippets_unlocked(snippets: &[Snippet]) -> Result<()> {
+    ensure_config_dir()?;
+    let path = config_dir()?.join(SNIPPETS_FILE);
+    let json = encode_snippets(snippets)?;
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("snippets path has no parent directory"))?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)
         .context("failed to create temporary snippets file")?;
-    temp.write_all(json.as_bytes())
+    temp.write_all(&json)
         .context("failed to write temporary snippets file")?;
     temp.as_file_mut()
         .sync_all()
@@ -214,15 +218,34 @@ pub fn remove_snippet(name: &str) -> Result<bool> {
     if name.chars().count() > MAX_NAME_CHARS || name.chars().any(char::is_control) {
         return Err(anyhow!("invalid snippet name"));
     }
-    let _guard = snippet_write_lock()?;
-    let mut snippets = load_snippets()?;
-    let before = snippets.len();
-    snippets.retain(|s| s.name != name);
-    let removed = snippets.len() < before;
-    if removed {
-        save_snippets_unlocked(&snippets)?;
+    let _hosts = crate::store::store_write_lock()?;
+    let remaining = || -> Result<Option<Vec<Snippet>>> {
+        let mut snippets = load_snippets()?;
+        let before = snippets.len();
+        snippets.retain(|snippet| snippet.name != name);
+        Ok((snippets.len() < before).then_some(snippets))
+    };
+    use crate::webdav_v2::{contract::ObjectKind, definition_removals};
+    if definition_removals::has_state(&config_dir()?)? {
+        if let Some(removed) = definition_removals::delete_definition_file(
+            ObjectKind::Snippet,
+            name,
+            SNIPPETS_FILE,
+            || {
+                remaining()?
+                    .map(|snippets| encode_snippets(&snippets))
+                    .transpose()
+            },
+        )? {
+            return Ok(removed);
+        }
     }
-    Ok(removed)
+    let _guard = snippet_write_lock()?;
+    if let Some(snippets) = remaining()? {
+        save_snippets_unlocked(&snippets)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// Merge snippets additively by name (used by sync import).

@@ -881,6 +881,21 @@ fn delete_proxy(id: &str, require_unlocked: bool) -> Result<bool> {
         )
         .into());
     }
+    if let Some(proxy) = config.proxies.iter().find(|proxy| proxy.id == id) {
+        let referenced = config.hosts.iter().any(|host| {
+            host.proxy_id
+                .as_deref()
+                .is_some_and(|reference| reference.trim() == id)
+        });
+        if crate::webdav_v2::definition_removals::delete_host_definition(
+            crate::webdav_v2::contract::ObjectKind::Proxy,
+            id,
+            Some(proxy),
+            referenced,
+        )? {
+            return Ok(true);
+        }
+    }
     let before = config.proxies.len();
     config.proxies.retain(|proxy| proxy.id != id);
     let removed = config.proxies.len() != before;
@@ -940,6 +955,14 @@ fn delete_host_group(id: &str, match_name: bool) -> Result<bool> {
     };
     if target_id == default_host_group() {
         return Err(anyhow!("default group cannot be deleted"));
+    }
+    if crate::webdav_v2::definition_removals::delete_host_definition(
+        crate::webdav_v2::contract::ObjectKind::Group,
+        &target_id,
+        None,
+        false,
+    )? {
+        return Ok(true);
     }
     let before = config.groups.len();
     config.groups.retain(|group| group.id != target_id);

@@ -39,6 +39,8 @@ pub(super) struct Replica {
     // Random local slot references, never a password-derived identifier.
     pub markers: BTreeMap<ObjectId, Vec<String>>,
     pub tombstones: Vec<Revision>,
+    #[serde(default)]
+    pub pending_definition_removals: Vec<Revision>,
     pub confirmed: Option<CommitId>,
     pub applied: BTreeSet<OperationId>,
 }
@@ -55,6 +57,7 @@ impl Replica {
             materials: vec![],
             markers: BTreeMap::new(),
             tombstones: vec![],
+            pending_definition_removals: vec![],
             confirmed: None,
             applied: BTreeSet::new(),
         }
@@ -391,6 +394,7 @@ impl LocalStore {
             .objects
             .extend(replica.tombstones.iter().cloned());
         super::removals::project(root, &replica, &mut local.view)?;
+        super::definition_removals::project(&replica, &mut local.view);
         // Local-only AI and risk settings must not block an explicit
         // association, or require expanding the user's synchronization scope.
         if !scope.0.contains(&ObjectKind::BehaviorSetting) {
@@ -465,6 +469,17 @@ impl LocalDataset for LocalStore {
                 replica.baseline = baseline.clone();
                 replica.confirmed = commit.verified_head;
             }
+            replica.pending_definition_removals.retain(|pending| {
+                !commit
+                    .operations
+                    .upsert_objects
+                    .iter()
+                    .any(|row| row.object == pending.object)
+                    && !replica.baseline.common_objects().any(|row| {
+                        row.object == pending.object
+                            && matches!(row.state, RevisionState::Tombstone { .. })
+                    })
+            });
             replica.generation = replica
                 .generation
                 .checked_add(1)

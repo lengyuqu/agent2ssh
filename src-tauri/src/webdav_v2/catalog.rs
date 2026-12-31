@@ -128,8 +128,36 @@ impl CatalogState {
         });
     }
 
+    pub(super) fn definition_identity(
+        &self,
+        kind: ObjectKind,
+        locator: &str,
+        incarnation: Option<Uuid>,
+    ) -> Option<ObjectRef> {
+        self.slots
+            .iter()
+            .find(|slot| {
+                slot.kind == kind
+                    && slot.name == locator
+                    && slot.observed
+                    && slot.incarnation == incarnation
+            })
+            .map(|slot| slot.row.object)
+    }
+
     pub(super) fn retire(&mut self, object: ObjectRef) {
-        self.slots.retain(|s| s.row.object != object);
+        self.slots.retain_mut(|slot| {
+            if slot.row.object != object {
+                return true;
+            }
+            if super::definition_removals::tracked(object.kind) {
+                // The retired locator seeds a distinct UUID if it is reused,
+                // including recreation before the next inventory scan.
+                slot.observed = false;
+                return true;
+            }
+            false
+        });
         self.effective_connections.retain(|r| r.object != object);
     }
 
@@ -1056,9 +1084,8 @@ fn read_connections(
             return Err(ContractError::InvalidPackage);
         }
         let address = normalize_address(&proxy.host).ok_or(ContractError::InvalidPackage)?;
-        let incarnation = Some(stable_id(
-            "local-proxy",
-            &(proxy.protocol, &address, proxy.port, &proxy.username),
+        let incarnation = Some(super::definition_removals::proxy_incarnation(
+            proxy, &address,
         ));
         let object = catalog.object(ObjectKind::Proxy, &proxy.id, incarnation, None);
         catalog.insert(

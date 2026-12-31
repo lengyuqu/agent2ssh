@@ -757,6 +757,7 @@ impl CredentialSnapshot {
                 edits,
                 files,
                 &Default::default(),
+                &[],
             )
         })
     }
@@ -768,6 +769,7 @@ impl CredentialSnapshot {
         projected_hosts: &[u8],
         edits: &[CredentialEdit<'_>],
         operations: &super::merge::LocalOperations,
+        retired_proxies: &[&str],
     ) -> Result<StagedCredentials> {
         Self::stage_locked(
             self,
@@ -776,6 +778,7 @@ impl CredentialSnapshot {
             edits,
             LocalFiles::read()?,
             operations,
+            retired_proxies,
         )
     }
 
@@ -786,6 +789,7 @@ impl CredentialSnapshot {
         edits: &[CredentialEdit<'_>],
         files: LocalFiles,
         operations: &super::merge::LocalOperations,
+        retired_proxies: &[&str],
     ) -> Result<StagedCredentials> {
         if matches!(
             self.operation,
@@ -808,6 +812,9 @@ impl CredentialSnapshot {
         let mut store = files.unlocked_store()?.ok_or(Error::NeedsCredentials)?;
         if before.config.secrets_generation > store.generation() {
             return Err(Error::NeedsCredentials);
+        }
+        for name in retired_proxies {
+            remove_proxy_password(&before, &mut store, name, self.includes_credentials)?;
         }
         let before = retire_slots(
             &mut prior,
@@ -917,6 +924,49 @@ impl CredentialSnapshot {
             ciphertext,
         })
     }
+}
+
+fn remove_proxy_password(
+    before: &DiskConfig,
+    store: &mut PortableSecretStore,
+    name: &str,
+    includes_credentials: bool,
+) -> Result<()> {
+    let slot = Slot::Proxy(name.into());
+    if let Reference::Tagged(reference) = slot.reference(before)? {
+        if !includes_credentials {
+            return Err(Error::NeedsCredentials);
+        }
+        store.read(&slot, reference, before.config.secrets_generation)?;
+        store.remove(&slot);
+    }
+    Ok(())
+}
+
+/// Stage the credential cleanup for a local business deletion. The caller
+/// owns both locks and stages the same proxy's removal from the host file.
+pub(super) fn stage_proxy_password_removal(
+    root: &Path,
+    writes: &mut super::transaction::WriteSet,
+    hosts: &[u8],
+    output: &mut Value,
+    name: &str,
+) -> Result<()> {
+    let disk = parse_disk_config(hosts).map_err(|_| Error::LocalRecoveryRequired)?;
+    if matches!(
+        Slot::Proxy(name.into()).reference(&disk)?,
+        Reference::Missing
+    ) {
+        return Ok(());
+    }
+    let bytes = fs::read(root.join(secrets::SECRETS_FILE)).map_err(|_| Error::NeedsCredentials)?;
+    let mut store = PortableSecretStore::open(&bytes)?;
+    remove_proxy_password(&disk, &mut store, name, true)?;
+    if let Some((generation, bytes)) = store.finish()? {
+        output["secrets_generation"] = generation.into();
+        writes.replace(secrets::SECRETS_FILE, bytes)?;
+    }
+    Ok(())
 }
 
 /// Unlink only the locally verified slots of explicitly retired owners.
