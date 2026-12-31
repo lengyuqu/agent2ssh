@@ -320,7 +320,7 @@ impl Dataset {
         Self::validate_graph(&self.objects, &self.memory_order)
     }
 
-    fn validate_graph(
+    pub(super) fn validate_graph(
         rows: &[Revision],
         memory_order: &[MemoryOrder],
     ) -> Result<(), ContractError> {

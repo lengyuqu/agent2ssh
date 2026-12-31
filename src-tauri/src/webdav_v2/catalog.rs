@@ -60,7 +60,56 @@ pub struct CatalogState {
     effective_connections: Vec<Revision>,
 }
 
+pub(super) fn default_group_ref(dataset: DatasetId) -> ObjectRef {
+    ObjectRef {
+        kind: ObjectKind::Group,
+        id: ObjectId::try_from(stable_id("dataset-default-group", &dataset))
+            .expect("nonzero group identity"),
+    }
+}
+
 impl CatalogState {
+    pub(super) fn locators(&self) -> BTreeMap<ObjectRef, String> {
+        self.slots
+            .iter()
+            .filter(|s| s.observed)
+            .map(|s| (s.row.object, s.name.clone()))
+            .collect()
+    }
+
+    /// Persist the accepted identities with the same transaction as the disk
+    /// projection. Keep typed key links separate from the hosts.json scan.
+    pub(super) fn adopt(&mut self, row: &Revision, name: String, incarnation: Option<Uuid>) {
+        let kind = row.object.kind;
+        self.slots
+            .retain(|s| s.row.object != row.object && !(s.kind == kind && s.name == name));
+        let mut raw = row.clone();
+        if kind == ObjectKind::Connection {
+            self.effective_connections
+                .retain(|r| r.object != row.object);
+            self.effective_connections.push(row.clone());
+            if let RevisionState::Live { references, .. } = &mut raw.state {
+                references.retain(|l| l.relation != LinkKind::ManagedKey);
+            }
+        }
+        self.slots.push(Slot {
+            kind,
+            name,
+            incarnation,
+            row: raw,
+            observed: true,
+        });
+    }
+
+    pub(super) fn retire(&mut self, object: ObjectRef) {
+        self.slots.retain(|s| s.row.object != object);
+        self.effective_connections.retain(|r| r.object != object);
+    }
+
+    pub(super) fn set_orders(&mut self, orders: Vec<MemoryOrder>) {
+        self.orders = orders;
+    }
+
     pub fn empty(config_space_id: ConfigSpaceId, dataset_id: DatasetId) -> Self {
         Self {
             config_space_id,
@@ -435,6 +484,10 @@ impl Catalog<'_> {
         incarnation: Option<Uuid>,
         native: Option<ObjectId>,
     ) -> ObjectRef {
+        // The reserved default group has no device-specific identity.
+        if kind == ObjectKind::Group && name == "default" {
+            return default_group_ref(self.options.dataset_id);
+        }
         let previous = self.previous.get(&(kind, name.to_owned()));
         let native = native.filter(|native| {
             previous.is_none_or(|slot| {
@@ -832,7 +885,7 @@ fn add_context(
             current = Some((revision.id, parents, fields));
             parents = vec![revision.id];
         }
-        if let Some((id, parents, fields)) = current {
+        if let Some((id, mut parents, fields)) = current {
             if let Some(previous) = catalog.previous.get(&(ObjectKind::Memory, name.clone())) {
                 if let Some(prior) = super::identity::fields(&previous.row)
                     .and_then(|fields| fields.get("history"))
@@ -842,16 +895,28 @@ fn add_context(
                         .iter()
                         .filter_map(|row| Some((row.get("revision")?.as_str()?, row)))
                         .collect();
-                    for row in &history {
+                    // The live store is linear. Retain the actual parents of
+                    // imported merges when reading their local projection.
+                    for row in &mut history {
                         let id = row
                             .get("revision")
                             .and_then(Value::as_str)
                             .ok_or(ContractError::InvalidPackage)?;
-                        if known.get(id).is_some_and(|old| **old != json!(row)) {
-                            return Err(ContractError::InvalidPackage);
+                        if let Some(known_row) = known.get(id) {
+                            row.insert(
+                                "parentRevisions".into(),
+                                known_row["parentRevisions"].clone(),
+                            );
+                            if **known_row != json!(row) {
+                                return Err(ContractError::InvalidPackage);
+                            }
                         }
                     }
                 }
+            }
+            if let Some(tip) = history.last() {
+                parents = serde_json::from_value(tip["parentRevisions"].clone())
+                    .map_err(|_| ContractError::InvalidPackage)?;
             }
             let mut fields = settings::fields(fields)?;
             fields.insert("connectionEpoch".into(), json!(mark.epoch));

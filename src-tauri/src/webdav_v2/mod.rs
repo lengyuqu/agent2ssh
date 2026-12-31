@@ -1,30 +1,26 @@
 //! Transport-independent boundary for a single selected WebDAV service.
 //!
-//! The G2 components are usable independently. The daemon does not register
-//! V2 routes, advertise the capability, or change either legacy path. Construct
+//! The local service binds each plan to its target and subject. Construct
 //! the service in the caller's authorized configuration and subject scope;
 //! neither an operation ID nor a plan ID is an authorization grant.
 
 pub mod catalog;
 pub mod conflict;
 pub mod contract;
+pub(crate) mod coordinator;
+pub mod downloads;
+pub(crate) mod local;
+mod migration;
+pub(crate) mod operations;
+mod projection;
+mod restore;
+pub(crate) mod state;
+pub mod transaction;
 // Keep the material boundary crate-private until the service coordinator
 // can supply the authorized scope. G2 exercises it through isolated stores.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "WDV-12/13 will consume the staged writes")
-)]
 pub(crate) mod credentials;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "WDV-11/13 will select the V2 reader and writer")
-)]
 pub(crate) mod envelope;
 pub mod identity;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "WDV-12/13 will consume the staged key pairs")
-)]
 pub(crate) mod managed_keys;
 pub mod merge;
 pub mod remote;

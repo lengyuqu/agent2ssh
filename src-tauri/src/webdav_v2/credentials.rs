@@ -397,52 +397,89 @@ impl CredentialSnapshot {
         catalog_hosts: Option<&[u8]>,
         bindings: Vec<CredentialBinding>,
     ) -> Result<Self> {
-        scope.validate()?;
         with_local_files(|files| {
-            if files.hosts_bytes() != catalog_hosts {
-                return Err(Error::PlanStale);
+            Self::capture_locked(
+                config_space,
+                operation,
+                scope,
+                catalog_hosts,
+                bindings,
+                files,
+            )
+        })
+    }
+
+    /// The transaction already owns both the hosts and credential locks.
+    pub(crate) fn capture_under_locks(
+        config_space: ConfigSpaceId,
+        operation: Operation,
+        scope: &Scope,
+        catalog_hosts: Option<&[u8]>,
+        bindings: Vec<CredentialBinding>,
+    ) -> Result<Self> {
+        Self::capture_locked(
+            config_space,
+            operation,
+            scope,
+            catalog_hosts,
+            bindings,
+            LocalFiles::read()?,
+        )
+    }
+
+    fn capture_locked(
+        config_space: ConfigSpaceId,
+        operation: Operation,
+        scope: &Scope,
+        catalog_hosts: Option<&[u8]>,
+        bindings: Vec<CredentialBinding>,
+        files: LocalFiles,
+    ) -> Result<Self> {
+        scope.validate()?;
+
+        if files.hosts_bytes() != catalog_hosts {
+            return Err(Error::PlanStale);
+        }
+        let disk = files.disk()?;
+        let store = files.unlocked_store();
+        let mut entries = BTreeMap::new();
+        let mut claimed = BTreeSet::new();
+        let mut purposes = BTreeSet::new();
+        for binding in bindings {
+            binding.validate()?;
+            if !purposes.insert((binding.owner, binding.purpose.clone())) {
+                return Err(Error::InvalidRequest);
             }
-            let disk = files.disk()?;
-            let store = files.unlocked_store();
-            let mut entries = BTreeMap::new();
-            let mut claimed = BTreeSet::new();
-            let mut purposes = BTreeSet::new();
-            for binding in bindings {
-                binding.validate()?;
-                if !purposes.insert((binding.owner, binding.purpose.clone())) {
-                    return Err(Error::InvalidRequest);
-                }
-                let material = if binding.available_in_scope(scope) {
-                    if binding
-                        .slots
-                        .iter()
-                        .any(|slot| !claimed.insert(slot.clone()))
-                    {
-                        return Err(Error::InvalidRequest);
-                    }
-                    match read_binding(&binding, &disk, &store) {
-                        Reading::Value(_) => LocalMaterial::Available(SecretHandle::new()),
-                        Reading::Cleared => LocalMaterial::Cleared,
-                        Reading::Missing => LocalMaterial::Missing,
-                        Reading::Locked => LocalMaterial::Locked,
-                        Reading::Unreadable => LocalMaterial::Unreadable,
-                    }
-                } else {
-                    LocalMaterial::LocalOnly
-                };
-                if entries
-                    .insert(binding.object, Observed { binding, material })
-                    .is_some()
+            let material = if binding.available_in_scope(scope) {
+                if binding
+                    .slots
+                    .iter()
+                    .any(|slot| !claimed.insert(slot.clone()))
                 {
                     return Err(Error::InvalidRequest);
                 }
+                match read_binding(&binding, &disk, &store) {
+                    Reading::Value(_) => LocalMaterial::Available(SecretHandle::new()),
+                    Reading::Cleared => LocalMaterial::Cleared,
+                    Reading::Missing => LocalMaterial::Missing,
+                    Reading::Locked => LocalMaterial::Locked,
+                    Reading::Unreadable => LocalMaterial::Unreadable,
+                }
+            } else {
+                LocalMaterial::LocalOnly
+            };
+            if entries
+                .insert(binding.object, Observed { binding, material })
+                .is_some()
+            {
+                return Err(Error::InvalidRequest);
             }
-            Ok(Self {
-                config_space,
-                operation,
-                preimage: files.preimage(),
-                entries,
-            })
+        }
+        Ok(Self {
+            config_space,
+            operation,
+            preimage: files.preimage(),
+            entries,
         })
     }
 
@@ -455,6 +492,40 @@ impl CredentialSnapshot {
             Some(LocalMaterial::Unreadable) => LocalMaterial::Unreadable,
             Some(LocalMaterial::Missing) | None => LocalMaterial::Missing,
         }
+    }
+
+    /// Under the snapshot locks, bind the local version marker to a value
+    /// for one operation. Only the local side table retains the random tags.
+    pub(super) fn collect_under_locks(
+        &self,
+    ) -> Result<BTreeMap<ObjectRef, (Vec<String>, Option<Zeroizing<String>>)>> {
+        let files = LocalFiles::read()?;
+        if self.preimage != files.preimage() {
+            return Err(Error::PlanStale);
+        }
+        let disk = files.disk()?;
+        let store = files.unlocked_store();
+        let mut values = BTreeMap::new();
+        for (&object, entry) in &self.entries {
+            let value = match entry.material {
+                LocalMaterial::Available(_) => match read_binding(&entry.binding, &disk, &store) {
+                    Reading::Value(value) => Some(value),
+                    _ => return Err(Error::PlanStale),
+                },
+                _ => None,
+            };
+            let tags = entry
+                .binding
+                .slots
+                .iter()
+                .filter_map(|s| match s.reference(&disk) {
+                    Ok(Reference::Tagged(value)) => Some(value.to_owned()),
+                    _ => None,
+                })
+                .collect();
+            values.insert(object, (tags, value));
+        }
+        Ok(values)
     }
 
     pub(crate) fn export(&self, object: ObjectRef, handle: SecretHandle) -> Result<SecretMaterial> {
@@ -657,6 +728,26 @@ impl CredentialSnapshot {
         projected_hosts: &[u8],
         edits: &[CredentialEdit<'_>],
     ) -> Result<StagedCredentials> {
+        self.with_current(|files| Self::stage_locked(self, space, projected_hosts, edits, files))
+    }
+
+    /// The transaction already owns both the hosts and credential locks.
+    pub(crate) fn stage_under_locks(
+        &self,
+        space: ConfigSpaceId,
+        projected_hosts: &[u8],
+        edits: &[CredentialEdit<'_>],
+    ) -> Result<StagedCredentials> {
+        Self::stage_locked(self, space, projected_hosts, edits, LocalFiles::read()?)
+    }
+
+    fn stage_locked(
+        &self,
+        space: ConfigSpaceId,
+        projected_hosts: &[u8],
+        edits: &[CredentialEdit<'_>],
+        files: LocalFiles,
+    ) -> Result<StagedCredentials> {
         if matches!(
             self.operation,
             Operation::UploadOnly | Operation::CreateBackup | Operation::ReplaceRemote
@@ -666,82 +757,80 @@ impl CredentialSnapshot {
         if space != self.config_space {
             return Err(Error::PlanStale);
         }
-        self.with_current(|files| {
-            let before = files.disk()?;
-            let prior: Value = serde_json::from_slice(files.hosts_bytes().unwrap_or(b"{}"))
-                .map_err(|_| Error::LocalRecoveryRequired)?;
-            let projected =
-                parse_disk_config(projected_hosts).map_err(|_| Error::InvalidRequest)?;
-            let mut hosts: Value =
-                serde_json::from_slice(projected_hosts).map_err(|_| Error::InvalidRequest)?;
-            let mut store = files.unlocked_store()?.ok_or(Error::NeedsCredentials)?;
-            if before.config.secrets_generation > store.generation() {
-                return Err(Error::NeedsCredentials);
+        if files.preimage() != self.preimage {
+            return Err(Error::PlanStale);
+        }
+        let before = files.disk()?;
+        let prior: Value = serde_json::from_slice(files.hosts_bytes().unwrap_or(b"{}"))
+            .map_err(|_| Error::LocalRecoveryRequired)?;
+        let projected = parse_disk_config(projected_hosts).map_err(|_| Error::InvalidRequest)?;
+        let mut hosts: Value =
+            serde_json::from_slice(projected_hosts).map_err(|_| Error::InvalidRequest)?;
+        let mut store = files.unlocked_store()?.ok_or(Error::NeedsCredentials)?;
+        if before.config.secrets_generation > store.generation() {
+            return Err(Error::NeedsCredentials);
+        }
+        let mut changed_objects = BTreeSet::new();
+        let mut edited_slots = BTreeSet::new();
+        for edit in edits {
+            if !changed_objects.insert(edit.revision.object) {
+                return Err(Error::InvalidRequest);
             }
-            let mut changed_objects = BTreeSet::new();
-            let mut edited_slots = BTreeSet::new();
-            for edit in edits {
-                if !changed_objects.insert(edit.revision.object) {
-                    return Err(Error::InvalidRequest);
-                }
-                let entry = self
-                    .entries
-                    .get(&edit.revision.object)
-                    .ok_or(Error::InvalidRequest)?;
-                if matches!(entry.material, LocalMaterial::LocalOnly) {
-                    return Err(Error::InvalidRequest);
-                }
-                let state = entry.binding.incoming_state(edit.revision, edit.material)?;
-                let desired = match (state, edit.write, edit.material) {
-                    (MaterialState::Missing | MaterialState::LocalOnly, _, _) => continue,
-                    (
-                        MaterialState::Present,
-                        CredentialWrite::Fill | CredentialWrite::Replace,
-                        Some(material),
-                    ) => Some(material.value.as_str()),
-                    (MaterialState::Cleared, CredentialWrite::Clear, None) => None,
-                    _ => return Err(Error::InvalidRequest),
-                };
-                entry.binding.validate_attachments(&before.config)?;
-                entry.binding.validate_attachments(&projected.config)?;
-                for slot in &entry.binding.slots {
-                    if !same_lifecycle(slot, &prior, &hosts) {
-                        return Err(Error::NeedsCredentials);
-                    }
-                    stage_slot(
-                        slot,
-                        (&before, &projected),
-                        &prior,
-                        &mut hosts,
-                        &mut store,
-                        edit.write,
-                        desired,
-                    )?;
-                    edited_slots.insert(slot.clone());
-                }
+            let entry = self
+                .entries
+                .get(&edit.revision.object)
+                .ok_or(Error::InvalidRequest)?;
+            if matches!(entry.material, LocalMaterial::LocalOnly) {
+                return Err(Error::InvalidRequest);
             }
-            validate_unedited(&prior, &before, &hosts, &projected, &edited_slots)?;
-            let current_generation = store.generation();
-            hosts["secrets_generation"] = current_generation.into();
-            let staged_hosts =
-                serde_json::to_vec_pretty(&hosts).map_err(|_| Error::InvalidRequest)?;
-            let staged_disk =
-                parse_disk_config(&staged_hosts).map_err(|_| Error::InvalidRequest)?;
-            validate_pair(&hosts, &staged_disk, &store)?;
-
-            let sealed = store.finish()?;
-            let (generation, ciphertext) = match sealed {
-                Some((generation, ciphertext)) => (generation, Some(ciphertext)),
-                None => (current_generation, None),
+            let state = entry.binding.incoming_state(edit.revision, edit.material)?;
+            let desired = match (state, edit.write, edit.material) {
+                (MaterialState::Missing | MaterialState::LocalOnly, _, _) => continue,
+                (
+                    MaterialState::Present,
+                    CredentialWrite::Fill | CredentialWrite::Replace,
+                    Some(material),
+                ) => Some(material.value.as_str()),
+                (MaterialState::Cleared, CredentialWrite::Clear, None) => None,
+                _ => return Err(Error::InvalidRequest),
             };
-            hosts["secrets_generation"] = generation.into();
-            Ok(StagedCredentials {
-                config_space: space,
-                preimage: files.preimage(),
-                generation,
-                hosts: serde_json::to_vec_pretty(&hosts).map_err(|_| Error::InvalidRequest)?,
-                ciphertext,
-            })
+            entry.binding.validate_attachments(&before.config)?;
+            entry.binding.validate_attachments(&projected.config)?;
+            for slot in &entry.binding.slots {
+                if !same_lifecycle(slot, &prior, &hosts) {
+                    return Err(Error::NeedsCredentials);
+                }
+                stage_slot(
+                    slot,
+                    (&before, &projected),
+                    &prior,
+                    &mut hosts,
+                    &mut store,
+                    edit.write,
+                    desired,
+                )?;
+                edited_slots.insert(slot.clone());
+            }
+        }
+        validate_unedited(&prior, &before, &hosts, &projected, &edited_slots)?;
+        let current_generation = store.generation();
+        hosts["secrets_generation"] = current_generation.into();
+        let staged_hosts = serde_json::to_vec_pretty(&hosts).map_err(|_| Error::InvalidRequest)?;
+        let staged_disk = parse_disk_config(&staged_hosts).map_err(|_| Error::InvalidRequest)?;
+        validate_pair(&hosts, &staged_disk, &store)?;
+
+        let sealed = store.finish()?;
+        let (generation, ciphertext) = match sealed {
+            Some((generation, ciphertext)) => (generation, Some(ciphertext)),
+            None => (current_generation, None),
+        };
+        hosts["secrets_generation"] = generation.into();
+        Ok(StagedCredentials {
+            config_space: space,
+            preimage: files.preimage(),
+            generation,
+            hosts: serde_json::to_vec_pretty(&hosts).map_err(|_| Error::InvalidRequest)?,
+            ciphertext,
         })
     }
 }

@@ -592,3 +592,78 @@ pub(crate) fn reconcile_legacy(previous: Option<&[u8]>) -> Result<()> {
     directory.records = kept;
     directory.publish(&root)
 }
+
+/// Project only local identity data. Input IDs and epochs have been validated
+/// by the caller; trust and binding handles never come from a peer. The caller
+/// owns the hosts and trust locks and journals both returned files together.
+pub(crate) fn stage_dataset_bindings(
+    hosts: &mut Value,
+    requested: &BTreeMap<String, (Uuid, Uuid)>,
+    restoring: bool,
+) -> Result<(Uuid, Vec<u8>)> {
+    let root = absolute_root()?;
+    let old = Directory::read(&root)?;
+    let namespace = old
+        .as_ref()
+        .map(|d| d.namespace)
+        .or(Directory::recovery_namespace(&root)?)
+        .unwrap_or_else(Uuid::new_v4);
+    let mut next = Directory::new(&root, Some(namespace));
+    let mut marks = MarksToWrite::new();
+    for (alias, &(connection_id, epoch)) in requested {
+        ensure!(
+            !connection_id.is_nil() && !epoch.is_nil(),
+            "invalid connection identity"
+        );
+        marks.insert(
+            alias.clone(),
+            DiskMark {
+                namespace,
+                connection_id,
+                epoch,
+            },
+        );
+    }
+    write_marks(hosts, &marks)?;
+    let disk = host_privilege::parse_disk_config(&serde_json::to_vec(hosts)?)?;
+    let index = RouteIndex::new(&disk.config);
+    let trust = context_trust_unlocked()?;
+    ensure!(
+        disk.config.hosts.len() == marks.len(),
+        "ambiguous local projection"
+    );
+    for host in &disk.config.hosts {
+        let mark = *marks.get(&host.name).context("missing identity")?;
+        let route = route_for(&disk, &index, host, &trust);
+        ensure!(route.hops.is_some(), "incomplete route");
+        let prior = old
+            .as_ref()
+            .and_then(|d| d.records.get(&mark.connection_id));
+        let reuse = prior.filter(|r| r.mark == mark && r.route == route);
+        ensure!(
+            prior.is_none() || reuse.is_some(),
+            "connection identity changed"
+        );
+        let binding = reuse
+            .filter(|_| !restoring)
+            .map(|r| r.binding)
+            .unwrap_or_else(Uuid::new_v4);
+        let suspended = reuse.is_some_and(|r| r.suspended);
+        ensure!(
+            next.records
+                .insert(
+                    mark.connection_id,
+                    Record {
+                        alias: host.name.clone(),
+                        mark,
+                        binding,
+                        route,
+                        suspended
+                    }
+                )
+                .is_none(),
+            "duplicate connection identity"
+        );
+    }
+    Ok((namespace, serde_json::to_vec_pretty(&next)?))
+}
