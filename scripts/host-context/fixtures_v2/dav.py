@@ -80,6 +80,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(412)
                 return
             mode = s.next_put.pop(self.path, None)
+            if mode == "late-precondition":
+                self.reply(412)
+                return
             if mode == "short":
                 data = data[:len(data) // 2]
             tag = s.replace(self.path, data)

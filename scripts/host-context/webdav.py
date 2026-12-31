@@ -407,6 +407,9 @@ class Sync(unittest.TestCase):
             if short_write:
                 self.assertNotEqual(result.returncode,0)
                 self.assertIn("upload verification failed", result.stdout+result.stderr)
+                self.assertEqual(json.loads(result.stdout)["error"]["code"], "webdav_upload_verification_failed")
+                self.assertNotIn(self.url, result.stdout + result.stderr)
+                self.assertNotIn(self.password, result.stdout + result.stderr)
                 return
             self.assertEqual(result.returncode, 0, result.stdout[:400]+result.stderr[:400])
             return json.loads(result.stdout)

@@ -7563,6 +7563,13 @@ fn legacy_webdav_error(error: anyhow::Error) -> webdav_v2_cli::Failure {
             "sync_conflict",
             "V1 sync data changed or diverged. Review WebDAV legacy status before trying again.",
         )
+    } else if message.starts_with("WebDAV upload verification failed") {
+        // Keep the legacy short-write diagnostic without echoing a remote
+        // file name, URL or server-supplied response.
+        Failure::new(
+            "webdav_upload_verification_failed",
+            "WebDAV upload verification failed. Check the remote V1 backup before retrying.",
+        )
     } else if message.starts_with("refusing to push configuration without a sync password") {
         Failure::new(
             "needs_credentials",

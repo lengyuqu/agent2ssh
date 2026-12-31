@@ -595,6 +595,16 @@ class Matrix(unittest.TestCase):
         self.v2(b, "apply", stale, expected=409, code="remote_changed")
         self.assertEqual(self.head_counts(), before)
 
+        # A late precondition failure arrives after all preview and readback
+        # checks. It must never be retried with an unconditional publication.
+        before = self.head_counts(), self.dav.fingerprint(HEAD)
+        self.dav.next_put[HEAD] = "late-precondition"
+        failed = self.v2(b, "apply", self.request(self.plan(b)), expected=(200, 409))
+        self.assertEqual(failed.get("error") or failed.get("code"), "remote_changed")
+        self.assertEqual(self.head_counts(), (before[0][0] + 1, before[0][1]))
+        self.assertEqual(self.dav.fingerprint(HEAD), before[1])
+        self.assertEqual(self.dav.events["PUT", HEAD, 412], 1)
+
         for mode in ("weak", "missing"):
             with self.subTest(validator=mode):
                 self.dav.validators[HEAD] = mode
@@ -610,7 +620,8 @@ class Matrix(unittest.TestCase):
         self.dav.ignore_conditions = False
 
         for status, product_code, http in ((401, "access_denied", 403), (403, "access_denied", 403),
-                                          (404, "remote_missing", 409), (503, "unreachable", 502)):
+                                          (404, "remote_missing", 409), (304, "unreachable", 502),
+                                          (503, "unreachable", 502)):
             with self.subTest(remote_status=status):
                 self.dav.read_errors[HEAD] = status
                 before = self.head_counts(), self.dav.fingerprint(HEAD)
@@ -628,6 +639,43 @@ class Matrix(unittest.TestCase):
         self.no_write_round(a, b)
         self.report(stale_plan_rejected=True, unsafe_validators_refused=3, absent_and_foreign_refused=True)
 
+    @staticmethod
+    def replica_state(service):
+        root = service.directory / "webdav-v2" / "state"
+        return {p.name: sha256(p.read_bytes()).digest() for p in root.glob("*.bin")}
+
+    def test_t12_verified_remote_and_failed_local_commit(self):
+        a = self.device("blocked")
+        self.put(a, HOST)
+        request = self.request(self.plan(a, "join"))
+        directory = a.directory / "webdav-v2" / "state"
+        publish = self.dav.replace
+
+        def block_local_state(path, data):
+            tag = publish(path, data)
+            if path == HEAD:
+                # Prevent state installation after the DAV commit. This is a
+                # fresh fixture with no previous local side table.
+                directory.write_bytes(b"simulated unavailable directory")
+            return tag
+
+        with patch.object(self.dav, "replace", side_effect=block_local_state):
+            receipt = self.v2(a, "apply", request)
+        self.assertEqual(receipt["status"], "recovery_required")
+        self.assertEqual(receipt["remote"]["status"], "verified_head")
+        self.assertEqual(receipt["local"], "recovery_required")
+        self.assertEqual(self.head_counts(), (1, 1))
+        self.assertTrue(directory.is_file())
+        directory.unlink()
+        self.reconnect(a)
+        confirmed = self.v2(a, "operations/" + request["operation_id"])
+        expect_outcome(confirmed, "completed", True)
+        self.assertTrue(self.replica_state(a))
+        self.assertEqual(self.v2(a, "apply", request), confirmed)
+        self.no_write_round(a)
+        self.assertEqual(self.head_counts(), (1, 1))
+        self.report(verified_remote=True, local_recovery=True, additional_puts=0)
+
     def test_t10_t12_short_write_and_failed_readback(self):
         for fault in ("short", "lose"):
             with self.subTest(fault=fault):
@@ -636,12 +684,12 @@ class Matrix(unittest.TestCase):
                 self.put(a, HOST)
                 self.dav.next_put[path] = fault
                 request = self.request(self.plan(a, "join"))
-                baseline_before = snapshot(a.directory / "webdav-v2" / "state", ("baseline.json",))
+                baseline_before = self.replica_state(a)
                 receipt = self.v2(a, "apply", request)
                 expect_outcome(receipt, "outcome_unknown", False)
                 self.assertEqual(self.dav.attempts[path], 1)
                 self.assertEqual(self.dav.commits[path], 1)
-                self.assertEqual(snapshot(a.directory / "webdav-v2" / "state", ("baseline.json",)), baseline_before)
+                self.assertEqual(self.replica_state(a), baseline_before)
                 self.dav.read_errors.clear()
                 self.reconnect(a)
                 resolved = self.v2(a, "operations/" + request["operation_id"])
