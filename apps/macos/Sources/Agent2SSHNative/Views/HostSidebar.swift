@@ -48,6 +48,47 @@ struct HostSidebar: View {
     private var filter: HostAttributeFilter { filters.current.attributes }
     private var revealedGroup: String? { filters.current.revealedGroup }
     @State private var scrollRequest: Workspace.HostReveal?
+    @State private var contextSummaries: [String: HostContextList.Row] = [:]
+    @State private var contextBatch: ContextBatch?
+
+    private struct ContextBatch: Hashable {
+        let scope: HostContextScope
+        let aliases: [String]
+        let refresh: UUID
+    }
+
+    private func summaryBatch(_ results: HostDirectory) -> ContextBatch? {
+        guard let scope = workspace.hostContextScope, !results.matches.isEmpty else { return nil }
+        return .init(scope: scope, aliases: results.matches.map(\.name).sorted(),
+                     refresh: workspace.hostContextRefresh)
+    }
+
+    private func loadContext(_ batch: ContextBatch?) async {
+        contextBatch = nil
+        contextSummaries = [:]
+        guard let batch, let api = workspace.hostContextAPI(for: batch.scope) else { return }
+        let rows: [HostContextList.Row]
+        do {
+            rows = try await api.summaries(batch.aliases).hosts
+        } catch {
+            guard !Task.isCancelled else { return }
+            let issue = (error as? HostContextIssue) ?? .init(code: "data_unavailable")
+            rows = batch.aliases.map { name in
+                .init(host: name, profile: nil, memory: nil,
+                      profileError: batch.scope.context ? issue : nil,
+                      memoryError: batch.scope.memory ? issue : nil)
+            }
+        }
+        guard !Task.isCancelled, summaryBatch(directory) == batch else { return }
+        contextSummaries = Dictionary(rows.map { ($0.host, $0) }, uniquingKeysWith: { first, _ in first })
+        contextBatch = batch
+    }
+
+    private func contextAction(_ tab: HostContextTab, host: Host) {
+        guard let scope = workspace.hostContextScope, scope.supports(tab),
+              let api = workspace.hostContextAPI(for: scope) else { return }
+        action = .context(host, api, tab)
+    }
     private var foldedGroups: Set<String> {
         var groups = layout.profile.foldedGroups
         if let revealedGroup { groups.remove(revealedGroup) }
@@ -166,6 +207,7 @@ struct HostSidebar: View {
             }
         }
         .nativeSidebarTheme()
+        .task(id: summaryBatch(results)) { await loadContext(summaryBatch(results)) }
         .onChange(of: workspace.hostReveal, initial: true) { _, request in
             guard let request, !request.openTerminal,
                   workspace.presentedHostRevealID != request.id, request.alias == workspace.selected,
@@ -931,6 +973,12 @@ struct HostSidebar: View {
         .disabled(!workspace.available)
         .accessibilityIdentifier("host-playbooks-\(host.name)")
         Divider()
+        if let scope = workspace.hostContextScope {
+            ForEach(HostContextTab.allCases.filter(scope.supports)) { tab in
+                Button(tab.title) { contextAction(tab, host: host) }
+                    .accessibilityIdentifier("host-context-\(tab.rawValue)-\(host.name)")
+            }
+        }
         if workspace.canWriteHosts { Button(L("编辑主机…")) { action = .edit(host) } }
         if workspace.canCheckFingerprint { Button(L("检查指纹…")) { action = .fingerprint(host) } }
         if workspace.canForgetSystemTrust && workspace.isPresentedService {
@@ -1053,6 +1101,34 @@ struct HostSidebar: View {
             }
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
+            if let scope = workspace.hostContextScope {
+                let summary = contextBatch == summaryBatch(directory) ? contextSummaries[host.name] : nil
+                HStack(spacing: 10) {
+                    if scope.context {
+                        Button(L("连接档案"), systemImage: "person.text.rectangle") {
+                            contextAction(.profile, host: host)
+                        }
+                        .help(summary?.profileError?.localizedDescription ?? L("连接档案"))
+                        .accessibilityIdentifier("selected-host-context-profile")
+                    }
+                    if scope.memory {
+                        Button(summary?.memory.map { L("共享记忆 · \($0.count)") } ?? L("共享记忆"),
+                               systemImage: "note.text") {
+                            contextAction(.memory, host: host)
+                        }
+                        .help(summary?.memoryError?.localizedDescription ?? L("共享记忆"))
+                        .accessibilityIdentifier("selected-host-context-memory")
+                    }
+                }
+                .buttonStyle(.borderless).font(.caption)
+                if let profile = summary?.profile {
+                    Text("\(profile.identity.title) · sudo \(profile.sudo.title) · su \(profile.su.title)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let error = summary?.profileError ?? summary?.memoryError {
+                    Text(error.localizedDescription).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             HStack {
                 if workspace.canWriteHosts {
                     Button(L("编辑"), systemImage: "pencil") { action = .edit(host) }

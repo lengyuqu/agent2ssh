@@ -112,7 +112,7 @@ struct RemoteManagementView: View {
             case .edit(let host): HostEditor(workspace: workspace, original: host)
             case .delete(let host): HostDeleteSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
             case .fingerprint(let host): HostFingerprintSheet(workspace: workspace, host: host, revision: workspace.hostRevision)
-            case .importConfig, .importNetcatty: EmptyView()
+            case .importConfig, .importNetcatty, .context: EmptyView()
             }
         }
         .sheet(item: $importKind) { kind in

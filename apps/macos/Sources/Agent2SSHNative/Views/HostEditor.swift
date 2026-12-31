@@ -4,11 +4,13 @@ import UniformTypeIdentifiers
 
 enum HostAction: Identifiable {
     case create, edit(Host), delete(Host), importConfig, importNetcatty, fingerprint(Host)
+    case context(Host, HostContextAPI, HostContextTab)
 
     var id: String {
         switch self {
         case .create: "create"
         case let .edit(host): "edit-\(host.name)"
+        case let .context(host, api, tab): "context-\(api.scope.workspace)-\(host.name)-\(tab.rawValue)"
         case let .delete(host): "delete-\(host.name)"
         case .importConfig: "import"
         case .importNetcatty: "import-netcatty"
@@ -33,6 +35,7 @@ struct HostEditor: View {
     @State private var discardRequested = false
     @State private var current: Host?
     @State private var showConflict = false
+    @State private var hostContextTab: HostContextTab?
     @State private var advanced = false
     @State private var choosingKey = false
     @State private var choosingManagedKey = false
@@ -158,6 +161,16 @@ struct HostEditor: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(draft.original == nil ? L("新增主机") : L("编辑主机")).font(.title2.bold())
                 .padding([.top, .horizontal], 18)
+            if draft.original != nil, let scope = workspace.hostContextScope,
+               scope.workspace == instance, scope.revision == revision {
+                HStack {
+                    ForEach(HostContextTab.allCases.filter(scope.supports)) { tab in
+                        Button(tab.title) { hostContextTab = tab }
+                    }
+                }
+                .buttonStyle(.borderless)
+                .padding(.horizontal, 18).padding(.top, 7)
+            }
             Form {
                 if let service = workspace.remoteServiceName {
                     Text(L("远程服务 · \(service)")).foregroundStyle(.secondary)
@@ -328,6 +341,13 @@ struct HostEditor: View {
             }
             .padding(24).frame(width: 340)
             .onExitCommand { confirmingDiscard = false }
+        }
+        .sheet(item: $hostContextTab) { tab in
+            if let original = draft.original, let scope = workspace.hostContextScope,
+               scope.workspace == instance, scope.revision == revision,
+               let api = workspace.hostContextAPI(for: scope) {
+                HostContextSheet(workspace: workspace, host: original, api: api, tab: tab)
+            }
         }
         .task {
             do { (groups, proxies) = try await loadChoices(revision) }

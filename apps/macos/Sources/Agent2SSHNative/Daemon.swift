@@ -454,6 +454,52 @@ actor Daemon {
         _ = try requireHostPrivilegeBinding(scope)
     }
 
+    /// Every host context route belongs to the current loopback service.
+    /// Mutations have one dispatch and use the wire error envelope so a
+    /// precondition conflict differs from an uncertain write.
+    func hostContext<Response: Decodable & Sendable, Body: Encodable & Sendable>(
+        _ route: HostContextRoute, _ body: Body, scope: HostContextScope
+    ) async throws -> Response {
+        try requireRevision(scope.revision)
+        guard remoteWorkflow == nil, let health = credentials?.health,
+              health.instanceId == scope.instance, route.supported(scope) else {
+            throw HostContextIssue(code: "unsupported")
+        }
+        if route.changesState || route.management {
+            _ = try await verifyReviewBinding(revision: scope.revision)
+        }
+        try Task.checkCancellation()
+        var request = try authenticated(route.rawValue)
+        if route.management {
+            request.setValue(scope.instance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
+        }
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        request.httpBody = try encoder.encode(body)
+        let uncertain = HostContextIssue(code: route.changesState || route == .receipt
+                                         ? "result_unknown" : "data_unavailable")
+        let result: (Data, URLResponse)
+        do {
+            result = try await http.data(for: request)
+            try requireRevision(scope.revision)
+        } catch {
+            throw uncertain
+        }
+        let (data, response) = result
+        guard let reply = response as? HTTPURLResponse else { throw uncertain }
+        guard (200..<300).contains(reply.statusCode) else {
+            if let issue = HostContextIssue.parse(data) { throw issue }
+            if [401, 403].contains(reply.statusCode) { throw HostContextIssue(code: "forbidden") }
+            let legacyCode = (try? JSONDecoder().decode(HostPrivilegeErrorCode.self, from: data))?.code
+            if legacyCode == "remote_instance_changed" { throw HostContextIssue(code: "binding_conflict") }
+            throw uncertain
+        }
+        guard let value = try? Self.decode(Response.self, from: data) else { throw uncertain }
+        return value
+    }
+
     private struct HostPrivilegeErrorCode: Decodable {
         let code: String?
     }

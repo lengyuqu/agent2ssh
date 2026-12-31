@@ -465,6 +465,24 @@ final class Workspace {
         return .init(workspace: instanceToken, revision: revision, daemonInstanceID: instance)
     }
 
+    var hostContextRefresh = UUID()
+
+    var hostContextScope: HostContextScope? {
+        guard remoteServiceName == nil, available, isPresentedService,
+              let revision = hostRevision, let health = daemonHealth,
+              let instance = health.instanceId, !instance.isEmpty else { return nil }
+        let context = health.supports(HostContextScope.contextCapability)
+        let memory = health.supports(HostContextScope.memoryCapability)
+        guard context || memory else { return nil }
+        return .init(workspace: instanceToken, revision: revision, instance: instance,
+                     context: context, memory: memory)
+    }
+
+    func hostContextAPI(for scope: HostContextScope) -> HostContextAPI? {
+        guard scope == hostContextScope, let daemon else { return nil }
+        return .init(daemon: daemon, scope: scope)
+    }
+
     var privilegeHostScope: PrivilegeDesktopScope? {
         guard privilegeHostAdapter != nil, canWriteHosts, canEditCredentials,
               daemonHealth?.instanceId.flatMap(UUID.init(uuidString:)) != nil else { return nil }

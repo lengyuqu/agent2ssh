@@ -546,6 +546,12 @@ enum RemotePaletteModel {
             "local_environment_inspect": L("请在所选服务的执行环境目录查看环境，或用该服务的 CLI 查询程序版本。"),
             "ssh_load_tools": L("此工具只更改 MCP 客户端会话中加载的工具组。"),
             "ssh_events_subscribe": L("此工具维护 MCP 客户端会话的事件订阅和游标。"),
+            "ssh_host_info": L("连接档案与共享记忆仅在本机服务可用。"),
+            "ssh_host_update": L("连接档案与共享记忆仅在本机服务可用。"),
+            "ssh_memory_search": L("连接档案与共享记忆仅在本机服务可用。"),
+            "ssh_memory_read": L("连接档案与共享记忆仅在本机服务可用。"),
+            "ssh_memory_write": L("连接档案与共享记忆仅在本机服务可用。"),
+            "ssh_memory_history": L("连接档案与共享记忆仅在本机服务可用。"),
         ]
     }
 
