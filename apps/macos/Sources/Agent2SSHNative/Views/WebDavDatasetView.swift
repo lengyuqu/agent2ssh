@@ -8,6 +8,8 @@ struct WebDavDatasetView: View {
     @State private var legacyDownloadID = ""
     @State private var legacyCliURL = ""
     @State private var showLegacy = false
+    @State private var showsReplacement = false
+    @State private var replacementScope: Set<WebDavDatasetKind> = []
 
     var body: some View {
         SettingsScrollReader {
@@ -30,6 +32,10 @@ struct WebDavDatasetView: View {
             if let id = store.palettePreviewID { await store.openPalettePreview(id) }
         }
         .onDisappear { store.cancelConfirmations() }
+        .onChange(of: store.download?.downloadId) { _, _ in
+            showsReplacement = false
+            replacementScope.removeAll()
+        }
         .onChange(of: workspace.isPresentedService) { _, presented in
             if !presented { store.cancelConfirmations() }
         }
@@ -163,10 +169,16 @@ struct WebDavDatasetView: View {
             if store.showsAuto {
                 Toggle(L("本机 V2 自动同步"), isOn: Binding(
                     get: { store.autoEnabled }, set: { value in Task { await store.setAutomatic(value) } }))
-                    .disabled(!store.canToggleAuto)
+                    .disabled(!store.canToggleAuto || store.automaticNeedsDeletionReview)
                     .accessibilityIdentifier("webdav-v2-auto")
                 Text(L("手动确认同步范围后可启用。启动、变更后和每隔 10 分钟检查，自动合并无冲突的变更。"))
                     .font(.caption).foregroundStyle(.secondary)
+                if store.automaticNeedsDeletionReview {
+                    Label(L("计划包含删除。自动同步已暂停，请预览并确认后继续。"),
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange)
+                        .accessibilityIdentifier("webdav-v2-auto-deletion-review")
+                }
                 if store.automaticRequested && !store.autoEnabled {
                     Button(L("关闭自动同步")) { Task { await store.setAutomatic(false) } }
                         .disabled(!store.canToggleAuto)
@@ -241,7 +253,36 @@ struct WebDavDatasetView: View {
                 Button(L("预览合并恢复…")) { Task { await store.prepare(.restoreMerge) } }
                     .disabled(!store.canAct)
                     .accessibilityIdentifier("webdav-v2-restore")
+                replacementOptions
             }
+        }
+    }
+
+    private var replacementOptions: some View {
+        DisclosureGroup(L("替换选定范围"), isExpanded: $showsReplacement) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L("恢复选中的本机数据。预览会列出拟删除项与需要逐项确认的冲突。"))
+                    .font(.caption).foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), alignment: .leading)], alignment: .leading) {
+                    ForEach(WebDavDatasetKind.scope(credentials: true), id: \.self) { kind in
+                        Toggle(kind.title, isOn: Binding(
+                            get: { replacementScope.contains(kind) },
+                            set: {
+                                if $0 { replacementScope.insert(kind) }
+                                else { replacementScope.remove(kind) }
+                            }
+                        ))
+                        .accessibilityIdentifier("webdav-v2-replace-scope-\(kind.rawValue)")
+                    }
+                }
+                Button(L("预览替换恢复…")) {
+                    let selected = replacementScope
+                    Task { await store.prepare(.restoreReplaceScope, replacementScope: selected) }
+                }
+                .disabled(!store.canAct || replacementScope.isEmpty)
+                .accessibilityIdentifier("webdav-v2-restore-replace")
+            }
+            .padding(.top, 4)
         }
     }
 
@@ -306,6 +347,10 @@ struct WebDavDatasetView: View {
             Text(plan.operation.title).font(.headline)
             Text(workspace.settingsConfirmation(plan.expectedTarget.displayDestination))
                 .font(.callout).textSelection(.enabled)
+            if plan.operation == .restoreReplaceScope {
+                Text(L("确认后会替换所选本机范围，并暂停自动同步。可撤销本机应用。"))
+                    .font(.caption).foregroundStyle(.orange)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(L("范围：\(plan.scope.map(\.title).joined(separator: "、"))"))
@@ -325,7 +370,10 @@ struct WebDavDatasetView: View {
                 Button(L("取消"), role: .cancel) { store.cancelConfirmations() }
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("webdav-v2-cancel")
-                Button(L("确认并应用")) { Task { await store.applyPreview(plan.id) } }
+                Button(plan.operation == .restoreReplaceScope ? L("确认替换") : L("确认并应用"),
+                       role: plan.operation == .restoreReplaceScope ? .destructive : nil) {
+                    Task { await store.applyPreview(plan.id) }
+                }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("webdav-v2-apply")
             }

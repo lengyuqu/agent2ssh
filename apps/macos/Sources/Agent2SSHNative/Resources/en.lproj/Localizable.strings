@@ -6081,3 +6081,10 @@
 "预览首次接入…" = "Preview initial join…";
 "其他设备轮换后，可填写新口令重新接入。主动更换口令请使用 V2 专用轮换。" = "Enter a new passphrase to rejoin after another device rotates it. Use the dedicated V2 rotation to change a working passphrase.";
 "已验证新口令。请预览并确认重新接入。" = "New passphrase verified. Preview and confirm to rejoin.";
+"替换恢复选定范围" = "Replace selected scope from backup";
+"替换选定范围" = "Replace selected scope";
+"恢复选中的本机数据。预览会列出拟删除项与需要逐项确认的冲突。" = "Restore the selected local data. The preview lists proposed deletions and conflicts to resolve individually.";
+"预览替换恢复…" = "Preview replacement restore…";
+"确认后会替换所选本机范围，并暂停自动同步。可撤销本机应用。" = "Confirmation replaces the selected local scope and pauses automatic sync. You can undo the local application.";
+"确认替换" = "Confirm replacement";
+"计划包含删除。自动同步已暂停，请预览并确认后继续。" = "Automatic sync paused because the plan includes deletions. Preview and confirm to continue.";

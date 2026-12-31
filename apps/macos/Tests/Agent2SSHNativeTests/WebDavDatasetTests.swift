@@ -10,6 +10,7 @@ private final class DatasetFixture: WebDavDatasetService {
     let choice = WebDavDatasetChoice(type: .useRemote, target: nil)
     var path = "dataset-v2/test/head.a2ssh-v2"
     var work = true
+    var deletions = 0
     var showConflict = false
     var applyStatus: WebDavDatasetReceipt.Status = .completed
     var dropApply = false
@@ -52,7 +53,7 @@ private final class DatasetFixture: WebDavDatasetService {
         return .init(planId: UUID(), operation: request.operation, expectedTarget: target, datasetId: datasetID,
                      scope: request.scope, createdAt: "", expiresAt: "",
                      changes: .init(received: work ? 1 : 0, published: 0, merged: 0, unchanged: 1,
-                                    conflicts: conflicts.count, needsCredentials: 1, needsConfirmation: 0, deletions: 0),
+                                    conflicts: conflicts.count, needsCredentials: 1, needsConfirmation: 0, deletions: deletions),
                      conflicts: conflicts)
     }
 
@@ -163,6 +164,56 @@ struct WebDavDatasetTests {
             #expect(store.needsTargetReview)
             #expect(!store.autoEnabled)
             #expect(store.primaryAction == .join)
+        }
+    }
+
+    @Test func automaticDeletionWaitsForManualPreviewAndConfirmation() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            await store.prepare(.join)
+            await store.applyPreview(try #require(store.preview?.id))
+            await store.setAutomatic(true)
+            service.deletions = 1
+            await store.runAutomatic()
+            #expect(service.sent.count == 1)
+            #expect(store.automaticRequested)
+            #expect(!store.autoEnabled)
+            #expect(store.automaticNeedsDeletionReview)
+            await store.prepare(.sync)
+            await store.applyPreview(try #require(store.preview?.id))
+            #expect(service.sent.count == 2)
+            #expect(store.autoEnabled)
+            #expect(!store.automaticNeedsDeletionReview)
+        }
+    }
+
+    @Test func replacingASelectedScopeBindsTheDownloadChoicesAndUndoToThePlan() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            await store.prepare(.restoreReplaceScope, replacementScope: [.memory])
+            #expect(service.requested.isEmpty)
+            await store.getBackup(id: UUID())
+            await store.prepare(.restoreReplaceScope)
+            #expect(service.requested.isEmpty)
+            await store.prepare(.restoreMerge)
+            #expect(service.requested.last?.scope.contains(.credential) == true)
+            store.cancelConfirmations()
+            service.showConflict = true
+            await store.prepare(.restoreReplaceScope, replacementScope: [.memory])
+            let plan = try #require(store.preview?.plan)
+            #expect(service.requested.last?.downloadId == store.download?.downloadId)
+            #expect(service.requested.last?.scope == [.memory])
+            let conflict = try #require(plan.conflicts.first)
+            store.choose(service.choice, for: conflict, planId: plan.id)
+            await store.applyPreview(plan.id)
+            #expect(service.sent.last?.confirmedScope == [.memory])
+            #expect(service.sent.last?.decisions.first?.choice == service.choice)
+            store.prepareUndo()
+            #expect(store.undoConfirmation?.id == service.sent.last?.operationId)
         }
     }
 

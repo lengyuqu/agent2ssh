@@ -68,6 +68,7 @@ final class WebDavDatasetStore {
     private(set) var receipt: WebDavDatasetReceipt?
     private(set) var pending: Pending?
     private(set) var includeCredentials = true
+    private(set) var automaticNeedsDeletionReview = false
     private(set) var palettePreviewID: UUID?
     @ObservationIgnored private var consumedPalettePreview: UUID?
 
@@ -80,7 +81,8 @@ final class WebDavDatasetStore {
     var primaryAction: WebDavDatasetAction { joined ? .sync : .join }
     var legacyAutoActive: Bool { legacyAutoEnabled?() == true }
     var autoEnabled: Bool {
-        showsAuto && joined && enrollment?.automatic == true && enrollment?.scope == selectedScope && !autoPaused
+        showsAuto && joined && enrollment?.automatic == true && enrollment?.scope == selectedScope
+            && !autoPaused && !automaticNeedsDeletionReview
     }
     var automaticRequested: Bool { showsAuto && enrollment?.automatic == true }
     var hasModal: Bool { preview != nil || undoConfirmation != nil }
@@ -171,6 +173,7 @@ final class WebDavDatasetStore {
         pending = nil
         enrollment = nil
         includeCredentials = true
+        automaticNeedsDeletionReview = false
         palettePreviewID = nil
     }
 
@@ -280,6 +283,7 @@ final class WebDavDatasetStore {
                 if let enrollmentKey { defaults.removeObject(forKey: enrollmentKey) }
                 enrollment = nil
                 includeCredentials = true
+                automaticNeedsDeletionReview = false
                 status = nil
                 backups = nil
                 download = nil
@@ -313,25 +317,30 @@ final class WebDavDatasetStore {
         await prepare(primaryAction)
     }
 
-    func prepare(_ action: WebDavDatasetAction) async {
+    func prepare(_ action: WebDavDatasetAction, replacementScope: Set<WebDavDatasetKind> = []) async {
+        let scope = action == .restoreReplaceScope
+            ? WebDavDatasetKind.scope(credentials: true).filter(replacementScope.contains)
+            : selectedScope
+        let downloadId = action.isRestore ? download?.downloadId : nil
         guard canAct, (!action.isSync || canPreviewSync), let target = config?.expectedTarget,
-              action != .restoreMerge || download != nil,
+              !scope.isEmpty, !action.isRestore || downloadId != nil,
               let (service, current) = begin() else { return }
         defer { finish(current) }
         do {
-            let plan = try await makePlan(action, target: target, using: service, current: current)
+            let plan = try await makePlan(action, target: target, scope: scope, downloadId: downloadId,
+                                          using: service, current: current)
             guard current == epoch, available else { return }
             preview = .init(plan: plan)
         } catch { report(error, current: current) }
     }
 
     private func makePlan(_ action: WebDavDatasetAction, target: WebDavDatasetTarget,
+                          scope: [WebDavDatasetKind], downloadId: UUID? = nil,
                           using service: any WebDavDatasetService, current: UUID) async throws -> WebDavDatasetPlan {
         try await verify(target, service: service, current: current)
-        let scope = selectedScope
         let existingDataset = action == .sync && joined ? enrollment?.dataset : nil
         let plan = try await service.datasetPlan(.init(operation: action, expectedTarget: target,
-            datasetId: existingDataset, scope: scope, downloadId: action == .restoreMerge ? download?.downloadId : nil))
+            datasetId: existingDataset, scope: scope, downloadId: downloadId))
         guard current == epoch, available else { throw CancellationError() }
         guard plan.expectedTarget == target, plan.operation == action, Set(plan.scope) == Set(scope),
               existingDataset == nil || plan.datasetId == existingDataset else { throw Issue.targetChanged }
@@ -359,6 +368,7 @@ final class WebDavDatasetStore {
         defer { finish(current) }
         do {
             try await verify(preview.plan.expectedTarget, service: service, current: current)
+            if preview.plan.operation == .restoreReplaceScope { disableAutomatic() }
             try await apply(preview.plan, choices: preview.choices, using: service, current: current)
         } catch { report(error, current: current) }
     }
@@ -410,6 +420,7 @@ final class WebDavDatasetStore {
         }
         if let operation, operation.sync, [.completed, .partial].contains(reply.status),
            let dataset, let target = config?.expectedTarget, target.fingerprint == operation.target {
+            automaticNeedsDeletionReview = false
             let wasAutomatic = autoEnabled && joined
             saveEnrollment(.init(target: operation.target, dataset: dataset, scope: operation.scope,
                                  automatic: wasAutomatic))
@@ -537,6 +548,7 @@ final class WebDavDatasetStore {
     }
 
     private func disableAutomatic() {
+        automaticNeedsDeletionReview = false
         guard var enrollment, enrollment.automatic else { return }
         enrollment.automatic = false
         saveEnrollment(enrollment)
@@ -546,7 +558,8 @@ final class WebDavDatasetStore {
     func setAutomatic(_ enabled: Bool) async {
         guard canToggleAuto, let target = config?.expectedTarget else { return }
         if !enabled { disableAutomatic(); return }
-        guard !legacyAutoActive, let (service, current) = begin() else { return }
+        guard !legacyAutoActive, !automaticNeedsDeletionReview,
+              let (service, current) = begin() else { return }
         defer { finish(current) }
         do {
             try await verify(target, service: service, current: current)
@@ -563,9 +576,13 @@ final class WebDavDatasetStore {
               let (service, current) = begin() else { return }
         defer { finish(current) }
         do {
-            let plan = try await makePlan(.sync, target: target, using: service, current: current)
+            let plan = try await makePlan(.sync, target: target, scope: selectedScope,
+                                          using: service, current: current)
             guard autoEnabled, !legacyAutoActive else { return }
-            if plan.changes.hasWork {
+            if plan.changes.deletions > 0 {
+                receipt = nil
+                automaticNeedsDeletionReview = true
+            } else if plan.changes.hasWork {
                 try await apply(plan, choices: [:], using: service, current: current)
             } else {
                 receipt = nil
