@@ -100,8 +100,20 @@ final class WebDavDatasetStore {
             && (automaticRequested || (canPreviewSync && joined && enrollment?.scope == selectedScope))
     }
     var canLookup: Bool { available && !working && legacyWriting?() != true }
+    // An uncertain publish may have been followed by rotation on a peer.
+    // Keep the target, HTTP credentials and original operation ID pinned.
+    private var pendingAllowsSave: Bool {
+        guard let pending else { return true }
+        guard !pending.isUndo, let config, config.syncPasswordConfigured,
+              config.expectedTarget.fingerprint == pending.target,
+              let replacement = draft.syncPassword, !replacement.isEmpty else { return false }
+        var unchanged = WebDavDatasetUpdate(config)
+        unchanged.syncPassword = replacement
+        return draft == unchanged
+    }
+
     var canSave: Bool {
-        isLocal && available && !working && !hasModal && pending == nil && legacyWriting?() != true
+        isLocal && available && !working && !hasModal && pendingAllowsSave && legacyWriting?() != true
             && config != nil && dirty && !draft.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !draft.remotePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -274,12 +286,25 @@ final class WebDavDatasetStore {
         if request.clearPassword || request.password?.isEmpty == true { request.password = nil }
         if request.syncPassword?.isEmpty == true { request.syncPassword = nil }
         let reconnecting = config?.syncPasswordConfigured == true && request.syncPassword != nil
+        let outstanding = pending
         do {
+            if let outstanding {
+                guard let expected = config?.expectedTarget else { throw Issue.targetChanged }
+                try await verify(expected, service: service, current: current)
+                guard pending?.id == outstanding.id, pendingAllowsSave else { throw Issue.targetChanged }
+            }
             let saved = try await service.datasetUpdate(request)
             guard current == epoch, available else { return }
+            if let outstanding, saved.expectedTarget.fingerprint != outstanding.target {
+                throw Issue.targetChanged
+            }
             dirty = false
             adopt(saved)
             if reconnecting {
+                if let outstanding {
+                    await lookup(outstanding.id, using: service, current: current)
+                    guard current == epoch, available else { return }
+                }
                 if let enrollmentKey { defaults.removeObject(forKey: enrollmentKey) }
                 enrollment = nil
                 includeCredentials = true
@@ -287,14 +312,18 @@ final class WebDavDatasetStore {
                 status = nil
                 backups = nil
                 download = nil
-                notice = L("已验证新口令。请预览并确认重新接入。")
+                if pending == nil { notice = L("已验证新口令。请预览并确认重新接入。") }
             } else {
                 if request.password != nil || request.clearPassword || request.syncPassword != nil {
                     disableAutomatic()
                 }
                 notice = L("已保存 V2 配置。")
             }
-        } catch { report(error, current: current) }
+        } catch {
+            if outstanding != nil, current == epoch, let code = (error as? DaemonError)?.code {
+                self.error = Issue.message(code)
+            } else { report(error, current: current) }
+        }
     }
 
     private func verify(_ expected: WebDavDatasetTarget, service: any WebDavDatasetService,

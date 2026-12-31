@@ -281,6 +281,38 @@ struct WebDavDatasetTests {
         }
     }
 
+    @Test func pendingPublishAllowsOnlyPassphraseRejoinAndLooksUpOriginalID() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            await store.prepare(.join)
+            await store.applyPreview(try #require(store.preview?.id))
+            await store.setAutomatic(true)
+            service.applyStatus = .outcomeUnknown
+            await store.prepare(.sync)
+            await store.applyPreview(try #require(store.preview?.id))
+            let original = try #require(store.pending?.id)
+            store.edit(\.syncPassword, "synthetic replacement")
+            store.edit(\.remotePath, "dataset-v2/other/head.a2ssh-v2")
+            #expect(!store.canSave)
+            store.edit(\.remotePath, service.path)
+            store.edit(\.password, "other HTTP password")
+            #expect(!store.canSave)
+            store.edit(\.password, nil)
+            #expect(store.canSave)
+            service.applyStatus = .blocked
+            await store.save()
+            #expect(service.updates.count == 1)
+            #expect(store.receipt?.operationId == original)
+            #expect(store.pending == nil)
+            #expect(!store.automaticRequested)
+            #expect(store.primaryAction == .join)
+            #expect(store.canPreviewSync)
+            #expect(service.sent.count == 2)
+        }
+    }
+
     @Test func lostApplyReplySurvivesRebindAndOnlyLooksUpTheOriginalOperation() async throws {
         try await isolated { defaults in
             let service = DatasetFixture()

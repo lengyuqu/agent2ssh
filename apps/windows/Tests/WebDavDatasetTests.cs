@@ -22,6 +22,17 @@ internal static class WebDavDatasetTests
             new(0, 1, 0, 0, 1, 1, 0, 0), [conflict]);
         plan.Check(request);
         var operation = Guid.NewGuid();
+        var localRoute = new DatasetRoute(target.ServiceInstanceId, target.ServiceInstanceId, "", "fixture", "fixture");
+        var saved = new DatasetConfig(target, true, true);
+        var pending = new DatasetJournalEntry(operation, plan.PlanId, localRoute.ServiceBinding, target.Fingerprint, false);
+        var rejoin = new DatasetSettings(true, target.Url, target.Username, target.RemotePath, null, "synthetic", false, false);
+        Check(saved.CanRejoin(localRoute, pending, rejoin), "recover pending operation using a verified new passphrase");
+        Check(!saved.CanRejoin(localRoute, pending, rejoin with { Password = "http-change" }) &&
+              !saved.CanRejoin(localRoute, pending, rejoin with { RemotePath = "other" }) &&
+              !saved.CanRejoin(localRoute, pending with { Undo = true }, rejoin) &&
+              !saved.CanRejoin(localRoute with { ServiceInstance = Guid.NewGuid() }, pending, rejoin) &&
+              !saved.CanRejoin(localRoute, pending with { Service = "other" }, rejoin),
+              "pending operation never permits target, login, service, instance or undo changes");
         var apply = plan.Confirm(operation, [new(conflict.ConflictId, keep)], now);
         using var wire = JsonDocument.Parse(JsonSerializer.Serialize(apply, DatasetModel.Json));
         var choice = wire.RootElement.GetProperty("decisions")[0].GetProperty("choice");

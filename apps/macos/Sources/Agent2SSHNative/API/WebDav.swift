@@ -144,7 +144,7 @@ struct WebDavDatasetConfig: Decodable, Sendable {
     let syncPasswordConfigured: Bool
 }
 
-struct WebDavDatasetUpdate: Encodable, Sendable {
+struct WebDavDatasetUpdate: Encodable, Sendable, Equatable {
     var enabled = false
     var url = ""
     var username = ""

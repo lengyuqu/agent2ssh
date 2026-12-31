@@ -30,6 +30,14 @@ internal sealed record DatasetConfig([property: JsonRequired] DatasetTarget Expe
     [property: JsonRequired] bool PasswordConfigured, [property: JsonRequired] bool SyncPasswordConfigured)
 {
     internal bool Ready => ExpectedTarget.Enabled && SyncPasswordConfigured;
+
+    // Keep both service and target fixed until the original receipt resolves.
+    internal bool CanRejoin(DatasetRoute route, DatasetJournalEntry pending, DatasetSettings draft) =>
+        route.Local && Ready && !pending.Undo && route.ServiceInstance == ExpectedTarget.ServiceInstanceId &&
+        pending.Service == route.ServiceBinding && pending.Target == ExpectedTarget.Fingerprint &&
+        !string.IsNullOrEmpty(draft.SyncPassword) && draft == new DatasetSettings(
+            ExpectedTarget.Enabled, ExpectedTarget.Url, ExpectedTarget.Username, ExpectedTarget.RemotePath,
+            null, draft.SyncPassword, false, false);
 }
 
 internal sealed record DatasetSettings(bool Enabled, string Url, string Username, string RemotePath,

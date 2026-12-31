@@ -6088,3 +6088,4 @@
 "确认后会替换所选本机范围，并暂停自动同步。可撤销本机应用。" = "Confirmation replaces the selected local scope and pauses automatic sync. You can undo the local application.";
 "确认替换" = "Confirm replacement";
 "计划包含删除。自动同步已暂停，请预览并确认后继续。" = "Automatic sync paused because the plan includes deletions. Preview and confirm to continue.";
+"结果待确认时只能更新原目标的同步口令。验证通过后会回查原操作。" = "While the result is pending, only the sync passphrase for the original target can change. The app will look up the original operation after verification.";

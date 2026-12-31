@@ -293,9 +293,11 @@ internal sealed class WebDavDatasetDialog
         bool available = loaded && !busy && Current;
         bool ready = available && config?.Ready == true && !Dirty;
         bool canWrite = ready && pending == null && readFailure == null;
-        saveButton.IsEnabled = available && route.Local && Dirty && pending == null && readFailure == null;
+        saveButton.IsEnabled = available && route.Local && Dirty && readFailure == null &&
+            (pending == null || config?.CanRejoin(route, pending, Draft) == true);
         discardButton.IsEnabled = !busy && route.Local && Dirty;
-        pendingText.Text = pending == null ? "" : $"操作 {pending.OperationId} 的结果待回查。请在原目标打开操作回查。";
+        pendingText.Text = pending == null ? "" : $"操作 {pending.OperationId} 的结果待回查。请在原目标打开操作回查。"
+            + (route.Local && !pending.Undo ? "如其他设备已轮换口令，仅填写新同步口令并保存，验证后会回查原操作。" : "");
         pendingText.Visibility = pending == null ? Visibility.Collapsed : Visibility.Visible;
         planButton.IsEnabled = canWrite;
         applyButton.IsEnabled = canWrite && plan != null;
@@ -419,12 +421,21 @@ internal sealed class WebDavDatasetDialog
             !string.IsNullOrEmpty(destination.UserInfo) || !string.IsNullOrEmpty(destination.Query) || !string.IsNullOrEmpty(destination.Fragment) ||
             string.IsNullOrWhiteSpace(proposed.RemotePath))
             throw new InvalidOperationException("请输入完整的 WebDAV URL 和独立 V2 同步头路径。");
+        using var lease = automatic?.Lock();
+        var outstanding = journal.Read();
+        if (outstanding != pending || outstanding != null && config?.CanRejoin(route, outstanding, proposed) != true)
+            throw new InvalidOperationException("请回查原操作，或只更新同一目标的同步口令。");
         var latest = await client.DatasetConfigView(route, Token);
         if (latest != config || !Current || proposed != Draft) throw new DaemonInstanceChangedException();
         var persisted = await client.SaveDataset(route, proposed with
         {
             Url = proposed.Url.Trim(), Username = proposed.Username.Trim(), RemotePath = proposed.RemotePath.Trim()
         }, Token);
+        if (proposed.SyncPassword != null || latest?.ExpectedTarget != persisted.ExpectedTarget)
+        {
+            if (lease?.Read().Dataset.HasValue == true) lease.Save(AutoBackupPreference.Off);
+            confirmedSync = null;
+        }
         if (!Current) return;
         var observed = await client.DatasetConfigView(route, Token);
         if (!Current || observed != persisted) throw new DaemonInstanceChangedException();
@@ -434,7 +445,12 @@ internal sealed class WebDavDatasetDialog
         downloadId.Text = downloadText.Text = "";
         backups.Items.Clear();
         Invalidate();
-        await ReadStatus();
+        if (outstanding != null)
+        {
+            var receipt = await journal.Lookup(client, route, persisted.ExpectedTarget, outstanding.OperationId, Token);
+            if (Current) await ShowReceipt(receipt);
+        }
+        else await ReadStatus();
     }
 
     private async Task LoadHistory()

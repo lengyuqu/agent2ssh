@@ -100,7 +100,10 @@ struct WebDavDatasetView: View {
                                 text: secret(\.syncPassword))
                         .accessibilityIdentifier("webdav-v2-sync-password")
                 }
-                if config.syncPasswordConfigured {
+                if store.pending?.isUndo == false {
+                    Text(L("结果待确认时只能更新原目标的同步口令。验证通过后会回查原操作。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if config.syncPasswordConfigured {
                     Text(L("其他设备轮换后，可填写新口令重新接入。主动更换口令请使用 V2 专用轮换。"))
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("webdav-v2-sync-password-state")
