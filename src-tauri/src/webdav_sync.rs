@@ -1253,6 +1253,135 @@ fn remote_object_path(marker: &WebDavSyncMarker, file: &WebDavSyncFile) -> Strin
         .unwrap_or_else(|| format!("{REMOTE_FILES_DIR}/{}", file.path))
 }
 
+/// Read-only import from one historical CLI marker. Its storage schema is
+/// independent of the dataset protocol. No requests or legacy writes occur here.
+pub(crate) struct HistoricalMarker(WebDavSyncMarker);
+
+impl HistoricalMarker {
+    pub(crate) fn decode(raw: &[u8]) -> Result<Self, crate::webdav_v2::contract::ContractError> {
+        use crate::webdav_v2::contract::{
+            ContractError as Error, ENVELOPE_MAGIC, MAX_PACKAGE_BYTES,
+        };
+        if raw.len() > MAX_PACKAGE_BYTES {
+            return Err(Error::PackageTooLarge);
+        }
+        if raw.starts_with(ENVELOPE_MAGIC) {
+            return Err(Error::UnsupportedSchema);
+        }
+        let marker: WebDavSyncMarker =
+            serde_json::from_slice(raw).map_err(|_| Error::InvalidPackage)?;
+        match (marker.schema_version, marker.object_prefix.as_deref()) {
+            (1, None) => {}
+            (2, Some(prefix))
+                if uuid::Uuid::parse_str(&marker.sync_id).is_ok()
+                    && prefix == format!("{REMOTE_VERSIONS_DIR}/{}-", marker.sync_id) => {}
+            (0 | 1 | 2, _) => return Err(Error::InvalidPackage),
+            _ => return Err(Error::UnsupportedSchema),
+        }
+        let mut paths = HashSet::new();
+        for file in &marker.files {
+            if !paths.insert(&file.path)
+                || validate_remote_file(&file.path).is_err()
+                || validate_digest_format(&file.sha256).is_err()
+            {
+                return Err(Error::InvalidPackage);
+            }
+        }
+        if marker.global_version == 0
+            || marker
+                .digest
+                .as_ref()
+                .is_some_and(|digest| *digest != portable_config_digest(&marker.files))
+        {
+            return Err(Error::InvalidPackage);
+        }
+        let mut size = 0u64;
+        for file in marker
+            .files
+            .iter()
+            .filter(|file| !is_legacy_unsyncable_remote_file(&file.path))
+        {
+            size = size.checked_add(file.bytes).ok_or(Error::PackageTooLarge)?;
+            if size > MAX_PACKAGE_BYTES as u64 {
+                return Err(Error::PackageTooLarge);
+            }
+        }
+        if paths
+            .iter()
+            .all(|path| is_legacy_unsyncable_remote_file(path))
+        {
+            return Err(Error::InvalidPackage);
+        }
+        Ok(Self(marker))
+    }
+
+    fn files(&self) -> impl Iterator<Item = &WebDavSyncFile> {
+        self.0
+            .files
+            .iter()
+            .filter(|file| !is_legacy_unsyncable_remote_file(&file.path))
+    }
+
+    pub(crate) fn object_paths(&self) -> Vec<String> {
+        self.files()
+            .map(|file| remote_object_path(&self.0, file))
+            .collect()
+    }
+
+    pub(crate) fn read(
+        &self,
+        objects: &std::collections::BTreeMap<String, Vec<u8>>,
+        password: Option<&str>,
+    ) -> Result<crate::desktop_sync::Snapshot, crate::webdav_v2::contract::ContractError> {
+        use crate::backup_crypto::{self, ENCRYPTED_MAGIC, ENVELOPE_OVERHEAD};
+        use crate::webdav_v2::contract::{
+            ContractError as Error, ENVELOPE_MAGIC, MAX_PACKAGE_BYTES,
+        };
+        use zeroize::Zeroizing;
+
+        let mut downloaded = Vec::new();
+        for file in self.files() {
+            let object = objects
+                .get(&remote_object_path(&self.0, file))
+                .ok_or(Error::InvalidPackage)?;
+            if object.len() > MAX_PACKAGE_BYTES + ENCRYPTED_MAGIC.len() + ENVELOPE_OVERHEAD {
+                return Err(Error::PackageTooLarge);
+            }
+            if object.starts_with(ENVELOPE_MAGIC) {
+                return Err(Error::UnsupportedSchema);
+            }
+            let plaintext = if backup_crypto::is_encrypted_backup(object) {
+                if object.len() as u64
+                    != file.bytes + (ENCRYPTED_MAGIC.len() + ENVELOPE_OVERHEAD) as u64
+                {
+                    return Err(Error::InvalidPackage);
+                }
+                let password = password
+                    .filter(|value| !value.is_empty())
+                    .ok_or(Error::AuthenticationFailed)?;
+                Zeroizing::new(
+                    backup_crypto::decrypt_backup(password.as_bytes(), object)
+                        .map_err(|_| Error::AuthenticationFailed)?,
+                )
+            } else {
+                if file.path == portable::FILE
+                    || self.0.schema_version == 2
+                    || object.len() as u64 != file.bytes
+                {
+                    return Err(Error::InvalidPackage);
+                }
+                Zeroizing::new(object.clone())
+            };
+            if plaintext.len() as u64 != file.bytes || hash_bytes(&plaintext) != file.sha256 {
+                return Err(Error::InvalidPackage);
+            }
+            downloaded.push((file.path.clone(), plaintext));
+        }
+        crate::desktop_sync::Snapshot::from_history_files(self.0.updated_at, downloaded)
+            .map_err(|_| Error::InvalidPackage)
+    }
+}
+
 pub async fn webdav_push(options: WebDavSyncOptions) -> Result<WebDavSyncResult> {
     let _guard = sync_lock()?;
     let config = resolve_config(&options)?;
