@@ -74,6 +74,10 @@ Where conditions are ignored, unavailable or unverified, support reading, planni
 
 Once admitted under the operation lock, a plan cannot be used with a different operation ID. Submit an identical request to recover the original outcome. This rule also covers immutable backup creation, which leaves the shared head unchanged.
 
+When the original bytes are no longer current, read-only operation lookup may verify an authenticated direct successor in the same dataset. Its parent IDs must include the original candidate. For records with a known candidate generation, the successor must have the next generation for a single parent, or a strictly greater generation for a merge. An unrelated head, an unverifiable intermediate link or an incorrect key leaves the outcome unknown. Backups still require the exact published bytes.
+
+After verified passphrase rejoin, use the same operation ID. If publication is proven but replaying the old local plan is unsafe, `status=blocked`, `remote.status=verified_head`, `sync_effect=uploaded`, `local=not_required` and `error=plan_stale` end the pending request. The current local files and prior baseline remain intact. Obtain a fresh plan and review the changes.
+
 Before sending a publication, persist the operation ID, request identity, bound old head, candidate ID and scope. Verify stored bytes, authenticated package and commit identity by read-back before applying local changes. A lost reply, unreadable read-back or incomplete write yields `outcome_unknown`. Query by operation ID and resume only when the same publication or a provable successor is observed. Preserve local edits made while resolving an uncertain result. A verified head with uncommitted local changes requires recovery. Preserve sufficient original and candidate state for a safe replan or replay of the local transaction. Run the transaction after releasing network/user waits and let the local recovery protocol publish one consistent generation. Never advance a common baseline based solely on HTTP success.
 
 | Error class | Service result |

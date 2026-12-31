@@ -59,7 +59,7 @@ Run `agent2ssh local exec --host local:pwsh --cwd . "git status --short"` from a
 
 ### WebDAV V2 sync and backups
 
-**Preview build.** WebDAV V2 has pending acceptance tests and is suitable only for trials on isolated configurations and a dedicated test target. Explicitly cleared SSH login passwords and deleted groups, proxies, snippets or playbooks can return on the next sync. If saving a host's deletion record fails, the host can disappear locally despite the error and return on sync. If a write's outcome is unknown, resolve its original receipt before rotating the passphrase on any device. Rotation can leave that receipt unresolved. Windows native acceptance is pending.
+**Preview build.** Use an isolated configuration and a dedicated target until physical cross-device and Windows acceptance is complete. Explicit password clears and deletions propagate on sync. Review pending changes before applying them. If a peer rotates the passphrase during an uncertain write, enter the verified new passphrase for the original target and look up the original operation ID. A verified upload with `plan_stale` requires a fresh preview before applying any local changes.
 
 V2 syncs connections, groups, proxies, supported preferences, snippets, playbooks, profiles and shared memory. The default scope also includes usable connection credentials and exportable managed keys. Each device seals received credentials into its own unlocked vault and confirms SSH host trust locally. Review imported connections, routes and AI access before use. Select behavior settings explicitly when you need them. [Scope and exclusions](docs/webdav-v2/objects.md)
 

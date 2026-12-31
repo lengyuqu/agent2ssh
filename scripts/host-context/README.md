@@ -150,7 +150,7 @@ jq -e --arg id "$conflict_id" '
 ' plan.json > decision.json
 ```
 
-如果 `apply` 断线、报告 `outcome_unknown` 或等待本地恢复，先回查保存的原请求 ID 与原服务，同一数据集的其他设备也应暂缓轮换同步口令。若另一设备先轮换，原操作可能一直无法回查。需要重送原请求时，应保留原计划 ID、范围、该决定及请求 ID。若计划明确失效且该请求未提交，重新预览后再申请新 ID。
+如果 `apply` 断线、报告 `outcome_unknown` 或等待本机恢复，先在原服务回查保存的请求 ID。若另一台设备已经轮换口令，请保持原目标、账号及 HTTP 凭据不变，只填写新的同步口令。服务会读取同一个头，确认原同步口令失效且新口令能认证该数据集，再保存并回查原请求。命令行需手动执行 `operation --request-id` 回查。若当前已认证的头明确以原候选提交为父提交，回执可以确认原上传。此时如返回 `blocked`、`remote.status=verified_head` 和 `error=plan_stale`，说明旧计划不宜继续应用到本机。重新预览和确认同步，按需重新开启自动同步。缺少可证明的关联时保留未知状态，勿盲目补发。
 
 ### 迁移 V1、创建和恢复历史备份
 
@@ -209,11 +209,14 @@ cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features 
 python3 -B scripts/host-context/webdav.py --helpers src-tauri/target/debug
 python3 -B scripts/host-context/webdav_v2_baseline.py --helpers src-tauri/target/debug
 python3 -B scripts/host-context/webdav_v2_daemon.py --helpers src-tauri/target/debug
+python3 -B scripts/host-context/webdav_v2_p1.py --helpers src-tauri/target/debug
 python3 -B scripts/host-context/webdav_v2_cli.py --helpers src-tauri/target/debug
 python3 -m venv /tmp/agent2ssh-wdv-venv
 /tmp/agent2ssh-wdv-venv/bin/python -m pip install 'paramiko==4.0.0'
 /tmp/agent2ssh-wdv-venv/bin/python -B scripts/host-context/webdav_v2.py --helpers src-tauri/target/debug \
   --legacy-helpers /path/to/previous
 ```
+
+G5 回归脚本 `webdav_v2_p1.py` 使用两个真实 daemon，验证密码清除与补录、四种定义删除、带密码代理同名重建、组成员并发移动、写入中断与重试、轮换口令后的原请求回查。两个依赖目录写权限的测试需要非 root 的 POSIX 环境。Rust 事务测试另在落盘中途终止子进程，核对重启恢复结果。
 
 V1 基线的跨库恢复和全量冲突拒绝是预期结果，应核对拒绝原因及零 PUT。V2 增加各端独立凭据库、真实合成 SSH 认证、分项冲突、条件竞争和中断恢复等断言。跨设备验收需在两台实际设备使用测试账号、专用 WebDAV 目录和独立配置，记录候选构建 SHA、数据集和提交 ID、脱敏对象数量、认证结果及读写次数。检查首次接入、离线并改、单条冲突时无关记忆能继续同步、重启后收敛，并在最终无变更轮次验证零 PUT。须等待一次完整的后台同步周期，期间不点立即同步。未执行的设备、提供商或后台周期逐项标为待验。Windows 需在实际 Windows 主机运行原生脚本。 [Windows 验收命令](../../apps/windows/README.md#webdav-v2-多端同步)
