@@ -1,0 +1,816 @@
+{
+  "version": 1,
+  "capabilities": [
+    "hosts.context.v1",
+    "hosts.memory.v1"
+  ],
+  "limits": {
+    "default_page_limit": 10,
+    "max_page_limit": 50,
+    "max_summary_chars": 240,
+    "max_body_bytes": 32768
+  },
+  "routes": [
+    {
+      "operation": "summaries",
+      "method": "POST",
+      "path": "/host-context/summaries",
+      "capability": "either"
+    },
+    {
+      "operation": "host_info",
+      "method": "POST",
+      "path": "/host-context/get",
+      "capability": "either"
+    },
+    {
+      "operation": "profile_patch",
+      "method": "POST",
+      "path": "/host-context/patch",
+      "capability": "context"
+    },
+    {
+      "operation": "memory_search",
+      "method": "POST",
+      "path": "/host-context/memory/search",
+      "capability": "memory"
+    },
+    {
+      "operation": "memory_read",
+      "method": "POST",
+      "path": "/host-context/memory/read",
+      "capability": "memory"
+    },
+    {
+      "operation": "memory_write",
+      "method": "POST",
+      "path": "/host-context/memory/write",
+      "capability": "memory"
+    },
+    {
+      "operation": "memory_history",
+      "method": "POST",
+      "path": "/host-context/memory/history",
+      "capability": "memory"
+    },
+    {
+      "operation": "receipt_lookup",
+      "method": "POST",
+      "path": "/host-context/receipts/lookup",
+      "capability": "by_write_operation"
+    }
+  ],
+  "mcp_group": "ops",
+  "tools": [
+    {
+      "mcp": "ssh_host_info",
+      "cli": "host info",
+      "route": "host_info"
+    },
+    {
+      "mcp": "ssh_host_update",
+      "cli": "host profile set",
+      "route": "profile_patch"
+    },
+    {
+      "mcp": "ssh_memory_search",
+      "cli": "host memory search",
+      "route": "memory_search"
+    },
+    {
+      "mcp": "ssh_memory_read",
+      "cli": "host memory read",
+      "route": "memory_read"
+    },
+    {
+      "mcp": "ssh_memory_write",
+      "cli": "host memory write",
+      "route": "memory_write"
+    },
+    {
+      "mcp": "ssh_memory_history",
+      "cli": "host memory history",
+      "route": "memory_history"
+    }
+  ],
+  "legacy": {
+    "capabilities": [],
+    "hosts": [
+      {
+        "name": "lab-a",
+        "host": "192.0.2.44",
+        "user": "lab-operator",
+        "port": 22,
+        "group": "lab",
+        "tags": [
+          "example"
+        ]
+      },
+      {
+        "name": "lab-b",
+        "host": "192.0.2.44",
+        "user": "lab-reader",
+        "port": 22,
+        "group": "lab",
+        "tags": [
+          "example"
+        ]
+      }
+    ]
+  },
+  "enriched_host_list": [
+    {
+      "name": "lab-a",
+      "host": "192.0.2.44",
+      "user": "lab-operator",
+      "port": 22,
+      "group": "lab",
+      "tags": [
+        "example"
+      ],
+      "profile": {
+        "identity": "user",
+        "sudo": "available",
+        "su": "unknown"
+      },
+      "memory": {
+        "count": 2
+      }
+    },
+    {
+      "name": "lab-b",
+      "host": "192.0.2.44",
+      "user": "lab-reader",
+      "port": 22,
+      "group": "lab",
+      "tags": [
+        "example"
+      ],
+      "profile": {
+        "identity": "unknown",
+        "sudo": "unknown",
+        "su": "unknown"
+      },
+      "memory": {
+        "count": 0
+      }
+    }
+  ],
+  "success": {
+    "summaries": {
+      "request": {
+        "hosts": [
+          "lab-a",
+          "lab-b"
+        ]
+      },
+      "response": {
+        "hosts": [
+          {
+            "host": "lab-a",
+            "profile": {
+              "identity": "user",
+              "sudo": "available",
+              "su": "unknown"
+            },
+            "memory": {
+              "count": 2
+            }
+          },
+          {
+            "host": "lab-b",
+            "profile": {
+              "identity": "unknown",
+              "sudo": "unknown",
+              "su": "unknown"
+            },
+            "memory": {
+              "count": 0
+            }
+          }
+        ]
+      }
+    },
+    "host_info": {
+      "request": {
+        "host": "lab-a"
+      },
+      "response": {
+        "host": "lab-a",
+        "binding": "b1",
+        "profile": {
+          "revision": "r4",
+          "identity": "user",
+          "sudo": "available",
+          "su": "unknown",
+          "system": {
+            "name": "Example Linux",
+            "version": "1"
+          }
+        },
+        "memory": {
+          "count": 2
+        }
+      }
+    },
+    "profile_patch": {
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available"
+        }
+      },
+      "response": {
+        "profile": {
+          "revision": "r5",
+          "identity": "user",
+          "sudo": "available",
+          "su": "available"
+        },
+        "receipt": {
+          "operation": "profile_patch",
+          "request_id": "example-profile-1",
+          "outcome": "applied",
+          "revision": "r5"
+        }
+      }
+    },
+    "memory_search": {
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "scope": "connection",
+        "query": "部署",
+        "tags": [
+          "部署"
+        ],
+        "include_archived": false,
+        "limit": 1
+      },
+      "response": {
+        "entries": [
+          {
+            "entry_id": "e7",
+            "revision": "v2",
+            "title": "部署目录",
+            "category": "维护",
+            "tags": [
+              "部署"
+            ],
+            "pinned": false,
+            "archived": false,
+            "summary": "主服务在 /srv/example。"
+          }
+        ],
+        "next_cursor": "search-next-1"
+      }
+    },
+    "memory_read": {
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "scope": "connection",
+        "entry_id": "e7"
+      },
+      "response": {
+        "entry_id": "e7",
+        "revision": "v2",
+        "title": "部署目录",
+        "category": "维护",
+        "tags": [
+          "部署"
+        ],
+        "pinned": false,
+        "archived": false,
+        "body": "主服务在 /srv/example。\n\n- 测试实例使用独立目录。"
+      }
+    },
+    "memory_write": {
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "scope": "connection",
+        "action": "replace",
+        "entry_id": "e7",
+        "expected_revision": "v2",
+        "request_id": "example-entry-1",
+        "title": "部署目录",
+        "body": "主服务在 /srv/example。\n\n- 测试实例使用独立目录。\n- 生产和测试使用不同日志。",
+        "category": "维护",
+        "tags": [
+          "部署"
+        ]
+      },
+      "response": {
+        "operation": "memory_write",
+        "request_id": "example-entry-1",
+        "outcome": "applied",
+        "revision": "v3",
+        "entry_id": "e7"
+      }
+    },
+    "memory_history": {
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "scope": "connection",
+        "entry_id": "e7",
+        "limit": 1
+      },
+      "response": {
+        "entry_id": "e7",
+        "revisions": [
+          {
+            "entry_id": "e7",
+            "revision": "v2",
+            "title": "部署目录",
+            "category": "维护",
+            "tags": [
+              "部署"
+            ],
+            "pinned": false,
+            "archived": false,
+            "summary": "主服务在 /srv/example。"
+          }
+        ],
+        "next_cursor": "history-next-1"
+      }
+    },
+    "receipt_lookup": {
+      "request": {
+        "host": "lab-a",
+        "operation": "profile_patch",
+        "request_id": "example-profile-1"
+      },
+      "response": {
+        "operation": "profile_patch",
+        "request_id": "example-profile-1",
+        "outcome": "applied",
+        "revision": "r5"
+      }
+    }
+  },
+  "component_reads": {
+    "context_only": {
+      "host": "lab-b",
+      "binding": "b2",
+      "profile": {
+        "revision": "r1",
+        "identity": "unknown",
+        "sudo": "unknown",
+        "su": "unknown"
+      }
+    },
+    "memory_only": {
+      "host": "lab-b",
+      "binding": "b2",
+      "memory": {
+        "count": 0
+      }
+    },
+    "memory_read_failed": {
+      "host": "lab-a",
+      "binding": "b1",
+      "profile": {
+        "revision": "r4",
+        "identity": "user",
+        "sudo": "available",
+        "su": "unknown"
+      },
+      "memory_error": {
+        "code": "data_unavailable"
+      }
+    }
+  },
+  "other_writes": {
+    "profile_reset": {
+      "host": "lab-a",
+      "binding": "b1",
+      "expected_revision": "r5",
+      "request_id": "example-profile-2",
+      "patch": {
+        "sudo": "unknown"
+      }
+    },
+    "create": {
+      "host": "lab-a",
+      "binding": "b1",
+      "scope": "connection",
+      "action": "create",
+      "request_id": "example-create-1",
+      "title": "检查约定",
+      "body": "先检查配置。",
+      "tags": []
+    },
+    "archive": {
+      "host": "lab-a",
+      "binding": "b1",
+      "scope": "connection",
+      "action": "archive",
+      "request_id": "example-archive-1",
+      "entry_id": "e7",
+      "expected_revision": "v3"
+    },
+    "restore": {
+      "host": "lab-a",
+      "binding": "b1",
+      "scope": "connection",
+      "action": "restore",
+      "request_id": "example-restore-1",
+      "entry_id": "e7",
+      "expected_revision": "v4",
+      "restore_revision": "v2"
+    },
+    "memory_receipt_lookup": {
+      "request": {
+        "host": "lab-a",
+        "operation": "memory_write",
+        "request_id": "example-entry-1"
+      },
+      "response": {
+        "operation": "memory_write",
+        "request_id": "example-entry-1",
+        "outcome": "applied",
+        "revision": "v3",
+        "entry_id": "e7"
+      }
+    }
+  },
+  "failures": [
+    {
+      "case": "unsupported_service",
+      "http_status": 501,
+      "response": {
+        "error": {
+          "code": "unsupported"
+        }
+      }
+    },
+    {
+      "case": "invalid_write",
+      "http_status": 400,
+      "response": {
+        "error": {
+          "code": "invalid_request"
+        }
+      }
+    },
+    {
+      "case": "body_over_limit",
+      "http_status": 413,
+      "response": {
+        "error": {
+          "code": "limit_exceeded"
+        }
+      }
+    },
+    {
+      "case": "visible_but_read_only",
+      "http_status": 403,
+      "response": {
+        "error": {
+          "code": "forbidden"
+        }
+      }
+    },
+    {
+      "case": "hidden_or_missing_entry",
+      "http_status": 404,
+      "response": {
+        "error": {
+          "code": "not_found"
+        }
+      }
+    },
+    {
+      "case": "unmigrated_host",
+      "http_status": 409,
+      "response": {
+        "error": {
+          "code": "unbound"
+        }
+      }
+    },
+    {
+      "case": "route_needs_confirmation",
+      "http_status": 409,
+      "response": {
+        "error": {
+          "code": "binding_suspended"
+        }
+      }
+    },
+    {
+      "case": "stale_binding",
+      "http_status": 409,
+      "response": {
+        "error": {
+          "code": "binding_conflict"
+        }
+      }
+    },
+    {
+      "case": "parallel_editor",
+      "http_status": 409,
+      "response": {
+        "error": {
+          "code": "revision_conflict",
+          "current_revision": "v3"
+        }
+      }
+    },
+    {
+      "case": "fixed_entry",
+      "http_status": 409,
+      "response": {
+        "error": {
+          "code": "pinned_entry"
+        }
+      }
+    },
+    {
+      "case": "same_request_id_different_content",
+      "http_status": 409,
+      "response": {
+        "error": {
+          "code": "request_id_conflict"
+        }
+      }
+    },
+    {
+      "case": "missing_receipt",
+      "http_status": 409,
+      "response": {
+        "error": {
+          "code": "result_unknown"
+        }
+      }
+    },
+    {
+      "case": "unavailable_store",
+      "http_status": 503,
+      "response": {
+        "error": {
+          "code": "data_unavailable"
+        }
+      }
+    }
+  ],
+  "invalid_requests": [
+    {
+      "operation": "profile_patch",
+      "case": "source",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available",
+          "source": "hypothetical"
+        }
+      }
+    },
+    {
+      "operation": "profile_patch",
+      "case": "observed_at",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available",
+          "observed_at": "untrusted-time"
+        }
+      }
+    },
+    {
+      "operation": "profile_patch",
+      "case": "author",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available",
+          "author": "hypothetical"
+        }
+      }
+    },
+    {
+      "operation": "profile_patch",
+      "case": "evidence",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available",
+          "evidence": "hypothetical"
+        }
+      }
+    },
+    {
+      "operation": "profile_patch",
+      "case": "confidence",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available",
+          "confidence": 0.9
+        }
+      }
+    },
+    {
+      "operation": "profile_patch",
+      "case": "permission_history",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available",
+          "permission_history": []
+        }
+      }
+    },
+    {
+      "operation": "profile_patch",
+      "case": "password",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available",
+          "password": "SYNTHETIC-MARKER"
+        }
+      }
+    },
+    {
+      "operation": "profile_patch",
+      "case": "user",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available",
+          "user": "other-account"
+        }
+      }
+    },
+    {
+      "operation": "profile_patch",
+      "case": "identity",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available",
+          "identity": "root"
+        }
+      }
+    },
+    {
+      "operation": "profile_patch",
+      "case": "su",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": null
+        }
+      }
+    },
+    {
+      "operation": "profile_patch",
+      "case": "sudo",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "expected_revision": "r4",
+        "request_id": "example-profile-1",
+        "patch": {
+          "su": "available",
+          "sudo": "tentative"
+        }
+      }
+    },
+    {
+      "operation": "memory_write",
+      "case": "server_scope",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "scope": "server",
+        "action": "replace",
+        "entry_id": "e7",
+        "expected_revision": "v2",
+        "request_id": "example-entry-1",
+        "title": "部署目录",
+        "body": "主服务在 /srv/example。\n\n- 测试实例使用独立目录。\n- 生产和测试使用不同日志。",
+        "category": "维护",
+        "tags": [
+          "部署"
+        ]
+      }
+    },
+    {
+      "operation": "memory_write",
+      "case": "pin",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "scope": "connection",
+        "action": "replace",
+        "entry_id": "e7",
+        "expected_revision": "v2",
+        "request_id": "example-entry-1",
+        "title": "部署目录",
+        "body": "主服务在 /srv/example。\n\n- 测试实例使用独立目录。\n- 生产和测试使用不同日志。",
+        "category": "维护",
+        "tags": [
+          "部署"
+        ],
+        "pinned": true
+      }
+    },
+    {
+      "operation": "memory_write",
+      "case": "wrong_action_field",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "scope": "connection",
+        "action": "replace",
+        "entry_id": "e7",
+        "expected_revision": "v2",
+        "request_id": "example-entry-1",
+        "title": "部署目录",
+        "body": "主服务在 /srv/example。\n\n- 测试实例使用独立目录。\n- 生产和测试使用不同日志。",
+        "category": "维护",
+        "tags": [
+          "部署"
+        ],
+        "restore_revision": "v1"
+      }
+    },
+    {
+      "operation": "memory_write",
+      "case": "credential_reference",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "scope": "connection",
+        "action": "replace",
+        "entry_id": "e7",
+        "expected_revision": "v2",
+        "request_id": "example-entry-1",
+        "title": "部署目录",
+        "body": "主服务在 /srv/example。\n\n- 测试实例使用独立目录。\n- 生产和测试使用不同日志。",
+        "category": "维护",
+        "tags": [
+          "部署"
+        ],
+        "credential": "SYNTHETIC-MARKER"
+      }
+    },
+    {
+      "operation": "memory_write",
+      "case": "host_edit",
+      "request": {
+        "host": "lab-a",
+        "binding": "b1",
+        "scope": "connection",
+        "action": "replace",
+        "entry_id": "e7",
+        "expected_revision": "v2",
+        "request_id": "example-entry-1",
+        "title": "部署目录",
+        "body": "主服务在 /srv/example。\n\n- 测试实例使用独立目录。\n- 生产和测试使用不同日志。",
+        "category": "维护",
+        "tags": [
+          "部署"
+        ],
+        "address": "192.0.2.77"
+      }
+    }
+  ]
+}
