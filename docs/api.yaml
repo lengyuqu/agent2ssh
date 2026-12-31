@@ -14640,7 +14640,11 @@ paths:
       summary: Save the local daemon's WebDAV V2 target
       description: >-
         Requires the unrestricted admin token and the current daemon instance.
-        Available at the loopback daemon's own management endpoint. Registered-service proxies refuse this operation. Omitted password values retain them. Clear flags explicitly remove passwords. Replacement values are write-only.
+        Available at the loopback daemon's own management endpoint. Registered-service proxies refuse this operation. Omitted passwords retain their current values. Only the HTTP password can be cleared.
+        The active sync passphrase requires rotation. To rejoin after rotation on another device,
+        send the new sync password alone with the unchanged target. The daemon must verify the
+        new passphrase against the same shared head that rejected the old one. No remote writes
+        occur during rejoin. Replacement values are write-only.
       requestBody:
         required: true
         content:
@@ -14710,7 +14714,7 @@ paths:
       summary: Preview a WebDAV V2 operation
       description: >-
         Requires the unrestricted admin token and the current daemon instance.
-        Confirms the saved target and returns a short-lived plan, changes and redacted conflicts. This preview does not apply business changes. The peer's expected_target must be passed through unchanged when using a registered service.
+        Confirms the saved target and returns a short-lived, single-use plan, changes and redacted conflicts. This preview does not apply business changes. The peer's expected_target must be passed through unchanged when using a registered service.
       requestBody:
         required: true
         content:

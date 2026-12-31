@@ -1931,6 +1931,47 @@ pub fn dataset_config_view(
     dataset_config_result(saved_dataset_target(service_id, instance)?)
 }
 
+/// A peer can rotate the collection while this installation is offline.
+/// Rejoin only with proof from the same authenticated head. A working
+/// passphrase can only be changed by the separately journaled rotation.
+async fn verify_peer_rotation(
+    root: &Path,
+    target: &DatasetTarget,
+    replacement: &str,
+) -> Result<(), DatasetError> {
+    use crate::webdav_v2::{
+        coordinator::LocalDataset, envelope::verifier, local::LocalStore, remote::Remote,
+    };
+    let source = SavedDatasetSource::new(
+        root.to_owned(),
+        target.service_id.clone(),
+        target.service_instance_id,
+    );
+    let current = source.connect(target)?;
+    let binding = LocalStore::new(root.to_owned(), target.service_id.clone()).binding(target)?;
+    let remote = Remote::bind(
+        target,
+        target,
+        binding.config_space_id,
+        current.http_password.as_deref().map(String::as_str),
+        std::time::Duration::from_secs(20),
+    )?;
+    let old = verifier(current.sync_password.as_bytes());
+    let new = verifier(replacement.as_bytes());
+    remote
+        .read_head(
+            binding.dataset_id,
+            &|bytes, kind, expected| match old(bytes, kind, expected) {
+                Ok(_) => Err(DatasetError::InvalidRequest),
+                Err(DatasetError::AuthenticationFailed) => new(bytes, kind, expected),
+                Err(error) => Err(error),
+            },
+        )
+        .await?
+        .ok_or(DatasetError::RemoteMissing)?;
+    source.check_generation(target, current.generation)
+}
+
 pub async fn save_dataset_config(
     service_id: &str,
     instance: ServiceInstanceId,
@@ -1964,11 +2005,18 @@ pub async fn save_dataset_config(
         }
         if let Some(value) = request.sync_password {
             let prior = Zeroizing::new(secrets::get_secret(&sync).ok_or(DatasetError::Locked)?);
-            if !dataset_rotation::same_password(&prior, &value) {
-                return Err(DatasetError::InvalidRequest);
+            if dataset_rotation::same_password(&prior, &value) {
+                None
+            } else {
+                if value.is_empty() || request.clear_password || request.password.is_some() {
+                    return Err(DatasetError::InvalidRequest);
+                }
+                verify_peer_rotation(&root, &target, &value).await?;
+                Some(value)
             }
+        } else {
+            None
         }
-        None
     } else {
         request.sync_password
     };

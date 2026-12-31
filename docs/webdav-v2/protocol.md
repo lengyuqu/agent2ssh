@@ -43,7 +43,7 @@ JSON client DTO fields and enumerations use snake_case. Enabling `webdav.dataset
 
 | Endpoint | Contract |
 | --- | --- |
-| `GET /webdav/v2/config` and `PUT /webdav/v2/config` | Read the saved target and credential presence. Save settings through local management. An existing passphrase change requires rotation. |
+| `GET /webdav/v2/config` and `PUT /webdav/v2/config` | Read the saved target and credential presence. Save settings through local management. Use rotation to change an active passphrase. A second device may save the new passphrase after the same encrypted head rejects the old one and verifies the replacement for the bound dataset. |
 | `GET /webdav/v2/backups` | Discover snapshots with WebDAV Depth 1. Each returned ID, time and commit comes from a verified backup. Enter an ID directly if the server does not implement listing. |
 | `POST /webdav/v2/undo` | Supply the saved target and original operation ID. Undo applies to the selected installation only and requires the latest unchanged transaction. A retry returns the prior result until the next local application. |
 | `POST /webdav/v2/download` | Select a V2 backup ID, a previous desktop download ID or the configured legacy CLI URL. A verified download creates a scoped encrypted copy for a future plan. |
@@ -71,6 +71,8 @@ JSON client DTO fields and enumerations use snake_case. Enabling `webdav.dataset
 Use `If-None-Match: *` to create a head only for an explicitly confirmed, unbound empty target. Use `If-Match` with a strong ETag on a known head. Revalidate on 412 and retire outdated decisions. A bound head that goes missing is `remote_missing`. A different dataset is `target_changed`. A cached 304 is usable only when the service, target, dataset, common baseline, local generation, material visibility and unresolved items allow it.
 
 Where conditions are ignored, unavailable or unverified, support reading, planning, receiving and independent backups at fresh opaque addresses with read-back. Block sync-head publication and report `conditional_write_unsupported`. A second GET is verification of the observed value. The concurrency guarantee comes from conditional writes.
+
+Once admitted under the operation lock, a plan cannot be used with a different operation ID. Submit an identical request to recover the original outcome. This rule also covers immutable backup creation, which leaves the shared head unchanged.
 
 Before sending a publication, persist the operation ID, request identity, bound old head, candidate ID and scope. Verify stored bytes, authenticated package and commit identity by read-back before applying local changes. A lost reply, unreadable read-back or incomplete write yields `outcome_unknown`. Query by operation ID and resume only when the same publication or a provable successor is observed. Preserve local edits made while resolving an uncertain result. A verified head with uncommitted local changes requires recovery. Preserve sufficient original and candidate state for a safe replan or replay of the local transaction. Run the transaction after releasing network/user waits and let the local recovery protocol publish one consistent generation. Never advance a common baseline based solely on HTTP success.
 

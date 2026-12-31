@@ -24,6 +24,22 @@ const STATE_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456
 const STATE_VALUE: &str = "wdv-fixture-private-target-state";
 
 pub(super) fn checkpoint(stage: &str) -> anyhow::Result<()> {
+    // The fixture runs in its own process. Fail just one staged write so
+    // the durable rollback can proceed, including on a second writer start.
+    if stage == "staged-hosts.json" {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static FAILED: AtomicBool = AtomicBool::new(false);
+        let fault = match std::env::var(ROLE).as_deref() {
+            Ok("disk-full") => Some(std::io::ErrorKind::StorageFull),
+            Ok("permission-denied") => Some(std::io::ErrorKind::PermissionDenied),
+            _ => None,
+        };
+        if let Some(kind) = fault {
+            if !FAILED.swap(true, Ordering::SeqCst) {
+                return Err(std::io::Error::from(kind).into());
+            }
+        }
+    }
     if std::env::var(KILL_POINT).as_deref() == Ok(stage) {
         let root = store::config_dir()?;
         fs::write(root.join("checkpoint.tmp"), stage)?;
@@ -138,6 +154,7 @@ fn child() {
     match role.as_str() {
         "seed" => seed(&root),
         "apply" => apply().unwrap(),
+        "disk-full" | "permission-denied" => assert_eq!(apply(), Err(Error::LocalRecoveryRequired)),
         "old" => observe(&root, false),
         "new" => observe(&root, true),
         "recover" => recover().unwrap(),
@@ -338,4 +355,17 @@ fn mismatched_pair_never_gets_a_publication_journal() {
     run(root, "bad-tag");
     assert!(!root.join(DIRECTORY).join(CONTROL).exists());
     run(root, "old");
+}
+
+#[test]
+fn staged_storage_errors_restore_the_old_pair_and_allow_a_retry() {
+    for role in ["disk-full", "permission-denied"] {
+        let fixture = fixture();
+        let root = fixture.path();
+        run(root, role);
+        run(root, "recover");
+        run(root, "old");
+        run(root, "apply");
+        run(root, "new");
+    }
 }

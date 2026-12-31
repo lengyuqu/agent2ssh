@@ -304,6 +304,40 @@ class Matrix(unittest.TestCase):
                       "host_key_algorithm": received["hostKeyAlgorithm"],
                       "fingerprint_sha256": received["fingerprintSha256"]})
 
+    def test_t03_independent_su_slot(self):
+        a, b = self.device("a"), self.device("b")
+        self.put(a, HOST, password=self.secret("login also used for sudo"))
+        route = "/desktop/host-privileges"
+
+        def state(service):
+            return self.call(service, route + "/state", {"host": HOST})
+
+        def replace():
+            host = next(h for h in self.call(a, "/hosts") if h["name"] == HOST)
+            request = {"intent": "update", "original_name": HOST, "expected": host, "host": host}
+            self.call(a, route, {"write": request, "expected_revision": state(a)["revision"],
+                      "action": "replace", "replacement": self.secret(str(uuid4()))}, method="PUT")
+
+        def references(service):
+            host = self.file_hosts(service)[HOST]
+            return host["password"], host["su_password"]["credential"]["reference"]
+
+        replace()
+        for service in a, b:
+            self.apply(service, operation="join")
+            self.assertEqual(state(service)["su_password"], "configured")
+        original = references(b)
+        self.assertTrue(len(set(original + references(a))) == 4)
+        replace()
+        self.apply(a, verified=True)
+        self.apply(b, verified=False)
+        self.reconnect(b)
+        self.assertEqual(state(b)["su_password"], "configured")
+        changed = references(b)
+        self.assertTrue(changed[0] == original[0] and changed[1] != original[1])
+        self.no_write_round(a, b)
+        self.report(su_configured=True, separate_slots=True, login_unchanged=True)
+
     def test_t03_protected_key_collision_and_lock(self):
         from base64 import b64decode
         from cryptography.hazmat.primitives import serialization as enc

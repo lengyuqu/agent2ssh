@@ -302,6 +302,8 @@ class Exchange(Sync):
     def test_passphrase_rotation(self):
         a = self.a
         self.apply(a, self.plan(a, "join"))
+        b = self.b
+        self.apply(b, self.plan(b, "join"))
         key = uuid4().hex
         op = {"operation_id": str(uuid4()), "expected_target": self.targets[a]}
         result = self.action(a, "rotate", {**op, "new_sync_password": key})
@@ -317,6 +319,18 @@ class Exchange(Sync):
         self.assertGreater(old["objects"], 0)
         self.apply(a, self.plan(a))
         self.assertEqual(self.writes(), 2)
+
+        # A second installation must be able to adopt the verified new
+        # passphrase without initiating a second rotation or publishing.
+        settings = {"enabled": True, "url": self.url + "/", "remote_path": HEAD}
+        before = list(self.dav.writes)
+        wrong = self.action(b, "config", {**settings, "sync_password": uuid4().hex},
+                            method="PUT", expected=400)
+        self.assertEqual(wrong["code"], "authentication_failed")
+        self.action(b, "config", {**settings, "sync_password": key}, method="PUT")
+        self.reconnect(b)
+        self.assertEqual(self.apply(b, self.plan(b))["sync_effect"], "unchanged")
+        self.assertEqual(self.dav.writes, before)
 
     def test_recover_verified_write_after_restart(self):
         a, b = self.a, self.b
