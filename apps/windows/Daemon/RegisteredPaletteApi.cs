@@ -22,6 +22,7 @@ internal sealed record RegisteredPaletteScope(RegisteredConnectionBinding Bindin
     internal string? Refusal(RegisteredPaletteTool tool)
     {
         if (tool.Surface == RegisteredPaletteSurface.Protocol) return null;
+        if (tool.Access == RegisteredPaletteAccess.LocalOnly) return "连接档案与共享记忆当前仅支持本机服务。";
         string? upstream = tool.Access switch
         {
             RegisteredPaletteAccess.Management => "remote.workflow.management",
