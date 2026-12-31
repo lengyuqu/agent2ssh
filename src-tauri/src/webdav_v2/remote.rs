@@ -351,11 +351,24 @@ impl Remote {
         verify: &Verify<'_>,
         check_current: impl FnOnce() -> Result<(), ContractError> + Send,
     ) -> Result<RemoteProgress, ContractError> {
+        self.publish_checked_with(prepared, verify, verify, check_current)
+            .await
+    }
+
+    /// A passphrase rotation authenticates the prior head with the current
+    /// credential and verifies the published bytes with the next credential.
+    pub(crate) async fn publish_checked_with(
+        &self,
+        prepared: PreparedPublication,
+        verify_current: &Verify<'_>,
+        verify_candidate: &Verify<'_>,
+        check_current: impl FnOnce() -> Result<(), ContractError> + Send,
+    ) -> Result<RemoteProgress, ContractError> {
         let PreparedPublication { record, bytes } = prepared;
         self.check_record(&record, false)?;
         let url = self.object_url(record.kind)?;
         let condition = if let Some(prior_head) = &record.prior_head {
-            let condition = self.check_head(prior_head, verify).await?;
+            let condition = self.check_head(prior_head, verify_current).await?;
             if matches!(prior_head, RecordedHead::NewTarget) {
                 self.ensure_collections(&self.head).await?;
             }
@@ -377,10 +390,12 @@ impl Remote {
             Err(error) => return Err(error),
         };
         match status {
-            status if status.is_success() => Ok(self.verify_published(&url, &record, verify).await),
+            status if status.is_success() => {
+                Ok(self.verify_published(&url, &record, verify_candidate).await)
+            }
             StatusCode::PRECONDITION_FAILED | StatusCode::NOT_FOUND | StatusCode::CONFLICT => {
                 if let Some(prior_head) = &record.prior_head {
-                    self.check_head(prior_head, verify).await?;
+                    self.check_head(prior_head, verify_current).await?;
                 }
                 if status == StatusCode::PRECONDITION_FAILED {
                     Err(ContractError::RemoteChanged)

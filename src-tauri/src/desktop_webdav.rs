@@ -13,10 +13,12 @@
 //! the credential vault; the config file only stores non-secret fields.
 
 mod context_sync;
+mod dataset_rotation;
 use crate::desktop_sync::Snapshot;
 use crate::secrets;
 use crate::store::{config_dir, lock_config_file, restrict_file_to_owner, write_private_bytes};
 use chrono::Utc;
+pub use dataset_rotation::{rotate_dataset_passphrase, DatasetRotation, DatasetRotationReceipt};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -1860,6 +1862,9 @@ impl TargetSource for SavedDatasetSource {
     }
 
     fn connect(&self, expected: &DatasetTarget) -> Result<TargetSecrets, DatasetError> {
+        if dataset_rotation::has_active_rotation(&self.root, expected)? {
+            return Err(DatasetError::LocalRecoveryRequired);
+        }
         let (http, sync, generation) = self.credentials(expected)?;
         let http_password = if expected.username.is_empty() {
             None
@@ -1935,6 +1940,11 @@ pub async fn save_dataset_config(
     let _serial =
         crate::webdav_v2::operations::OperationStore::lock_root(dataset_operation_root(&root))
             .await?;
+    if let Ok(current) = dataset_target_at(&root, service_id, instance) {
+        if dataset_rotation::has_active_rotation(&root, &current)? {
+            return Err(DatasetError::LocalRecoveryRequired);
+        }
+    }
     let config = DatasetConfig {
         enabled: request.enabled,
         url: dataset_base(&request.url)?.to_string(),
@@ -1946,9 +1956,23 @@ pub async fn save_dataset_config(
     ensure_dataset_isolated(&root, &target)?;
 
     let (http, sync) = dataset_credential_accounts(&target)?;
+    let sync_password = if secrets::secret_exists(&sync) {
+        if request.clear_sync_password {
+            return Err(DatasetError::InvalidRequest);
+        }
+        if let Some(value) = request.sync_password {
+            let prior = Zeroizing::new(secrets::get_secret(&sync).ok_or(DatasetError::Locked)?);
+            if !dataset_rotation::same_password(&prior, &value) {
+                return Err(DatasetError::InvalidRequest);
+            }
+        }
+        None
+    } else {
+        request.sync_password
+    };
     let changes = [
         (&http, request.password, request.clear_password),
-        (&sync, request.sync_password, request.clear_sync_password),
+        (&sync, sync_password, request.clear_sync_password),
     ];
     if changes.iter().any(|(_, value, clear)| {
         value
@@ -1992,7 +2016,7 @@ pub async fn save_dataset_config(
         };
         originals.push((*account, old));
     }
-    if !operations.is_empty() && !secrets::is_unlocked() && !secrets::try_unlock_from_env() {
+    if !operations.is_empty() && !secrets::can_store_credentials() {
         return Err(DatasetError::Locked);
     }
     let publish = || -> Result<(), DatasetError> {
