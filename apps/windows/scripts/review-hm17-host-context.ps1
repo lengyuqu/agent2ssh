@@ -39,8 +39,8 @@ foreach ($file in 'Agent2SSHNative.exe', 'Agent2SSHNative.dll', 'tools/agent2ssh
 
 Push-Location (Split-Path $PSScriptRoot)
 try {
-    dotnet run --project Tests/VtTests.csproj -p:PortablePrivilegeTests=true -- --host-context-contract
-    dotnet run --project Tests/VtTests.csproj -p:PortablePrivilegeTests=true --no-build -- --host-context-windows $daemonPath
+    dotnet run --project Tests/VtTests.csproj -- --host-context-contract
+    dotnet run --project Tests/VtTests.csproj --no-build -- --host-context-windows $daemonPath
 } finally { Pop-Location }
 if ($PackageOnly) {
     'PENDING native WinUI interaction, UI language, IME and DPI'
@@ -84,7 +84,8 @@ function Start-FixtureProcess([string]$Executable) {
 function Api([string]$Route, $Body) {
     $request = @{
         Uri = "http://$address/$Route"; Method = 'Post'; NoProxy = $true; TimeoutSec = 3
-        Headers = @{ Authorization = "Bearer $token" }; ContentType = 'application/json; charset=utf-8'
+        Headers = @{ Authorization = "Bearer $token"; 'X-Agent2SSH-Workflow-Instance' = $health.instance_id }
+        ContentType = 'application/json; charset=utf-8'
         Body = ($Body | ConvertTo-Json -Depth 9 -Compress)
     }
     Invoke-RestMethod @request
@@ -98,15 +99,46 @@ function Wait-Probe([scriptblock]$Probe, [string]$Reason) {
     } while ($watch.Elapsed.TotalSeconds -lt 12)
     throw $Reason
 }
-function Find-Control($Property, [string]$Value) {
-    $condition = [Windows.Automation.PropertyCondition]::new($Property, $Value)
+function Find-Control([string]$Id) {
+    $condition = [Windows.Automation.PropertyCondition]::new($ae::AutomationIdProperty, $Id)
     foreach ($child in $desktop.FindAll($children, $processCondition)) {
         $node = $child.FindFirst($descendants, $condition)
-        if ($node -and !$node.Current.IsOffscreen) { return $node }
+        if ($node) { return $node }
     }
 }
-function Invoke-Button([string]$Name) {
-    $button = Wait-Probe { Find-Control ($ae::NameProperty) $Name } "Missing fixture action: $Name"
+function Show-Control([string]$Id) {
+    $control = Wait-Probe { Find-Control $Id } "Missing fixture control: $Id"
+    if ($control.Current.IsOffscreen) {
+        $pattern = $null
+        if ($control.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) {
+            $pattern.ScrollIntoView()
+        } else {
+            $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+            for ($parent = $walker.GetParent($control); $parent -and $parent.Current.ProcessId -eq $app.Id;
+                $parent = $walker.GetParent($parent)) {
+                $pattern = $null
+                if (!$parent.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -or
+                    !$pattern.Current.VerticallyScrollable) { continue }
+                $target = $control.Current.BoundingRectangle
+                $viewport = $parent.Current.BoundingRectangle
+                $direction = if (!$target.IsEmpty -and $target.Bottom -lt $viewport.Top) { 'SmallDecrement' } else { 'SmallIncrement' }
+                for ($i = 0; $i -lt 30 -and $control.Current.IsOffscreen; $i++) {
+                    $pattern.Scroll('NoAmount', $direction)
+                    Start-Sleep -Milliseconds 70
+                    $control = Find-Control $Id
+                }
+                break
+            }
+        }
+    }
+    Wait-Probe {
+        $node = Find-Control $Id
+        if ($node -and !$node.Current.IsOffscreen -and $node.Current.IsEnabled) { $node }
+    } "Fixture control is not ready: $Id"
+}
+function Invoke-Button([string]$Id, [string]$ExpectedName) {
+    $button = Show-Control $Id
+    if ($button.Current.Name -cne $ExpectedName) { throw "Unexpected localized control for $Language at $Id" }
     $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
@@ -119,7 +151,7 @@ try {
         if ($daemon.HasExited) { throw "Fixture daemon exited $($daemon.ExitCode)" }
         try { Invoke-RestMethod "http://$address/health" -NoProxy -TimeoutSec 1 } catch { $null }
     } 'Fixture daemon did not become ready'
-    if ($health.pid -ne $daemon.Id -or $health.config_dir -ne $fixture -or !$health.instance_id -or
+    if ($health.pid -ne $daemon.Id -or $health.config_dir.Replace('\\?\', '') -ne $fixture -or !$health.instance_id -or
         $daemon.MainModule.FileName -ne $daemonPath) { throw 'Unexpected daemon identity' }
     $info = Api 'host-context/get' @{ host = $alias }
 
@@ -146,7 +178,7 @@ try {
     if ($hwnd -eq [IntPtr]::Zero -or [Hm17Desktop]::GetForegroundWindow() -ne $hwnd -or
         $ae::FocusedElement.Current.ProcessId -ne $app.Id) { throw 'Fixture window did not receive keyboard focus' }
     [Windows.Forms.SendKeys]::SendWait('+{F10}')
-    $menu = Wait-Probe { Find-Control ($ae::AutomationIdProperty) 'SidebarHostContext' } 'Host context menu did not open'
+    $menu = Show-Control 'SidebarHostContext'
     $labels = if ($Language -eq 'zh') {
         @{ Menu = '连接档案与共享记忆…'; Add = '新增记忆'; Title = '标题'; Save = '保存记忆' }
     } else {
@@ -154,14 +186,14 @@ try {
     }
     if ($menu.Current.Name -cne $labels.Menu) { throw "Unexpected localized menu for $Language" }
     $menu.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-    $null = Wait-Probe { Find-Control ($ae::AutomationIdProperty) 'HostContextStatus' } 'Host profile dialog did not open'
-    Invoke-Button $labels.Add
-    $title = Wait-Probe { Find-Control ($ae::NameProperty) $labels.Title } 'Memory title was not accessible'
-    $body = Wait-Probe { Find-Control ($ae::AutomationIdProperty) 'HostMemoryBody' } 'Memory body was not accessible'
+    $null = Show-Control 'HostContextStatus'
+    Invoke-Button 'HostMemoryAdd' $labels.Add
+    $title = Show-Control 'HostMemoryTitle'
     $title.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('HM-17 synthetic WinUI')
+    $body = Show-Control 'HostMemoryBody'
     $markdown = '中文 Markdown HM-17' + [char]10 + [char]10 + ('long text ' * 1024)
     $body.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($markdown)
-    Invoke-Button $labels.Save
+    Invoke-Button 'HostMemorySave' $labels.Save
     $entry = Wait-Probe {
         $page = Api 'host-context/memory/search' @{
             host = $alias; binding = $info.binding; scope = 'connection'; query = 'HM-17 synthetic WinUI'; limit = 10
