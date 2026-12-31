@@ -2,7 +2,7 @@
 //!
 //! Every tool in a `tools/list` answer is paid for in the model's context on
 //! every turn of every session, whether or not it is ever called. The registry
-//! holds 98 tools and an agent that runs
+//! holds 104 tools and an agent that runs
 //! commands and moves files uses a couple of dozen of them. The rest (redaction
 //! and highlight rules, SSH algorithm preferences, team-config sync, webhook
 //! setup, metrics) are configuration a person does in the desktop app.
@@ -62,7 +62,7 @@ impl Group {
     fn summary(self) -> &'static str {
         match self {
             Group::Core => "running commands, files, sessions, connections",
-            Group::Ops => "port forwards, playbooks, snippets, recursive delete, preview/compare",
+            Group::Ops => "connection profiles, shared memory, port forwards, playbooks, snippets, recursive delete, preview/compare",
             Group::Admin => {
                 "hosts, daemons, local environments, approvals, webhooks, team config sync"
             }
@@ -154,6 +154,12 @@ const CATALOG: &[(&str, Group, u8)] = &[
     ("ssh_snippet_save", Ops, ADD | IDEM | LOCAL),
     ("ssh_snippet_delete", Ops, IDEM | LOCAL),
     ("containers_start_service", Ops, ADD | IDEM | LOCAL),
+    ("ssh_host_info", Ops, RO | LOCAL),
+    ("ssh_host_update", Ops, ADD | IDEM | LOCAL),
+    ("ssh_memory_search", Ops, RO | LOCAL),
+    ("ssh_memory_read", Ops, RO | LOCAL),
+    ("ssh_memory_write", Ops, ADD | IDEM | LOCAL),
+    ("ssh_memory_history", Ops, RO | LOCAL),
     // ── Admin ───────────────────────────────────────────────────────────────
     ("local_environment_inspect", Admin, RO | LOCAL),
     ("ssh_list_daemons", Admin, RO | LOCAL),
@@ -359,6 +365,8 @@ pub(super) fn instructions(profile: &Profile, hidden_tools: usize) -> String {
     let mut text = String::from(
         "Agent2SSH runs commands and moves files on the user's SSH hosts, and with local_exec on \
          this machine. Hosts are addressed by alias; start with ssh_list_hosts.\n\
+         - For local connection profiles and shared memory, start with the summaries in \
+         ssh_list_hosts. Use ssh_load_tools with the ops group to discover the detailed tools.\n\
          - ssh_exec answers with a header line (exit_code, duration, risk) and then the output as \
          printed. A non-zero exit code is a normal result. Output past max_output_bytes keeps its \
          head and tail; the full text is saved to a local file named in the result.\n\
@@ -486,14 +494,14 @@ mod tests {
             updated,
             listed_tools(definitions.clone(), &Profile::parse(Some("ops")))
         );
-        assert_eq!(updated.len() - old.len(), 25);
+        assert_eq!(updated.len() - old.len(), 31);
         assert_eq!(listed_tools(definitions.clone(), &another), old);
         assert!(updated
             .iter()
             .any(|tool| tool["name"] == "ssh_forward_list"));
         assert_eq!(
             listed_tools(definitions, &Profile::parse(Some("all"))).len(),
-            98
+            104
         );
     }
 

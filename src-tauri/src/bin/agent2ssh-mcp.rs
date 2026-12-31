@@ -57,10 +57,14 @@ use std::net::IpAddr;
 mod agent2ssh_mcp_auth;
 #[path = "agent2ssh_mcp/catalog.rs"]
 mod agent2ssh_mcp_catalog;
+#[path = "agent2ssh_mcp/host_context.rs"]
+mod agent2ssh_mcp_host_context;
 #[path = "agent2ssh_mcp/output.rs"]
 mod agent2ssh_mcp_output;
 #[path = "agent2ssh_mcp/tools.rs"]
 mod agent2ssh_mcp_tools;
+#[path = "agent2ssh/host_context_client.rs"]
+mod host_context_client;
 #[path = "agent2ssh/privileged_task_client.rs"]
 mod privileged_task_client;
 
@@ -1729,6 +1733,9 @@ fn project_managed_task(value: Value) -> std::result::Result<Value, McpError> {
 async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
     let args = call.args;
     let tool = call.tool;
+    if tool.is_host_context() {
+        return agent2ssh_mcp_host_context::call(tool, args).await;
+    }
     let inline_cap = agent2ssh_mcp_output::inline_output_cap(&args);
     let output_format = agent2ssh_mcp_output::OutputFormat::from_args(&args)?;
     let payload = match tool {
@@ -1964,14 +1971,21 @@ async fn call_tool(call: ToolCall) -> std::result::Result<Value, McpError> {
             } else {
                 filter.local_hosts()?
             };
-            serde_json::to_value(
-                hosts
-                    .into_iter()
-                    .filter(|row| filter.matches(&row.name, Some(row)))
-                    .map(HostProfile::redacted_for_transport)
-                    .collect::<Vec<_>>(),
-            )?
+            let hosts: Vec<_> = hosts
+                .into_iter()
+                .filter(|row| filter.matches(&row.name, Some(row)))
+                .map(HostProfile::redacted_for_transport)
+                .collect();
+            let summaries =
+                host_context_client::list_summaries(args["daemon_alias"].as_str(), &hosts).await;
+            host_context_client::list_payload(&hosts, &summaries)?
         }
+        McpTool::SshHostInfo
+        | McpTool::SshHostUpdate
+        | McpTool::SshMemorySearch
+        | McpTool::SshMemoryRead
+        | McpTool::SshMemoryWrite
+        | McpTool::SshMemoryHistory => unreachable!("host context tools are dispatched above"),
         McpTool::SshListDaemons => {
             serde_json::to_value(list_daemons_core().map_err(McpError::from)?)?
         }

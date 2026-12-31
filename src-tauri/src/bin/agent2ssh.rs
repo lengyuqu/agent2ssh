@@ -65,6 +65,10 @@ use zeroize::Zeroizing;
 
 #[path = "agent2ssh/completion.rs"]
 mod agent2ssh_completion;
+#[path = "agent2ssh/host_context_cli.rs"]
+mod host_context_cli;
+#[path = "agent2ssh/host_context_client.rs"]
+mod host_context_client;
 #[path = "agent2ssh/privileged_cli.rs"]
 mod privileged_cli;
 #[path = "agent2ssh/privileged_task_client.rs"]
@@ -765,6 +769,18 @@ enum KeyCommands {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 enum HostCommands {
+    /// Read a connection profile or look up a write receipt.
+    Info(host_context_cli::Info),
+    /// Update the recorded state of sudo and su.
+    Profile {
+        #[command(subcommand)]
+        command: host_context_cli::ProfileCommands,
+    },
+    /// Read or write connection-scoped shared memory.
+    Memory {
+        #[command(subcommand)]
+        command: host_context_cli::MemoryCommands,
+    },
     List {
         #[arg(long)]
         env: Option<String>,
@@ -2595,6 +2611,18 @@ fn main() -> std::process::ExitCode {
                         eprintln!("{key}={value}");
                     }
                 }
+            } else if let Some(failure) =
+                error.downcast_ref::<agent2ssh::host_context::HostContextError>()
+            {
+                eprintln!("Error: {failure}");
+                if let Some(revision) = &failure.current_revision {
+                    eprintln!("Current revision: {revision}");
+                }
+                if failure.code == agent2ssh::host_context::HostContextErrorCode::ResultUnknown {
+                    eprintln!(
+                        "Look up the original request with host info --request-id and --operation."
+                    );
+                }
             } else {
                 eprintln!("Error: {error:?}");
             }
@@ -2657,6 +2685,9 @@ fn cli_host_suggestions(
 }
 
 fn failure_json(error: &anyhow::Error) -> String {
+    if let Some(failure) = error.downcast_ref::<agent2ssh::host_context::HostContextError>() {
+        return serde_json::json!({"error": failure}).to_string();
+    }
     let message = format!("{error:#}");
     let mut detail = serde_json::json!({"code":agent2ssh::error_codes::code_for_message(&message),"message":message});
     if let Some(failure) = error.downcast_ref::<LocalProgramError>() {
@@ -3108,6 +3139,9 @@ async fn async_main() -> Result<()> {
             }
         },
         Commands::Host { command } => match command {
+            HostCommands::Info(command) => command.run(daemon_alias.as_deref()).await?,
+            HostCommands::Profile { command } => command.run(daemon_alias.as_deref()).await?,
+            HostCommands::Memory { command } => command.run(daemon_alias.as_deref()).await?,
             HostCommands::List {
                 env,
                 role,
@@ -3121,48 +3155,45 @@ async fn async_main() -> Result<()> {
                     owner,
                     tag,
                 };
-                // If --daemon is set and remote, forward via HTTP
-                if let Some(ref alias) = daemon_alias {
-                    if alias != "localhost" {
-                        let (url, token, scope) = get_daemon_with_scope(alias)?;
-                        let token = token
-                            .ok_or_else(|| anyhow::anyhow!("no token for daemon '{alias}'"))?;
-                        let hosts = agent2ssh::remote::remote_hosts(&url, &token)
-                            .await?
-                            .into_iter()
-                            .filter(|host| {
-                                scope.as_ref().is_none_or(|scope| {
-                                    agent2ssh::remote::daemon_scope_allows_host(
-                                        scope, &host.name, &host.tags,
-                                    )
-                                })
+                let remote = daemon_alias
+                    .as_deref()
+                    .filter(|alias| *alias != "localhost");
+                let hosts: Vec<_> = if let Some(alias) = remote {
+                    let (url, token, scope) = get_daemon_with_scope(alias)?;
+                    let token =
+                        token.ok_or_else(|| anyhow::anyhow!("no token for daemon '{alias}'"))?;
+                    let hosts = agent2ssh::remote::remote_hosts(&url, &token)
+                        .await?
+                        .into_iter()
+                        .filter(|host| {
+                            scope.as_ref().is_none_or(|scope| {
+                                agent2ssh::remote::daemon_scope_allows_host(
+                                    scope, &host.name, &host.tags,
+                                )
                             })
-                            .map(HostProfile::redacted_for_transport)
-                            .collect();
-                        let hosts = filter_hosts(hosts, &filter);
-                        if json {
-                            println!("{}", serde_json::to_string_pretty(&hosts)?);
-                        } else if hosts.is_empty() {
-                            println!("No hosts configured on daemon '{alias}'.");
-                        } else {
-                            for host in hosts {
-                                print_host_row(&host);
-                            }
-                        }
-                        return Ok(());
-                    }
+                        })
+                        .collect();
+                    filter_hosts(hosts, &filter)
+                } else {
+                    list_hosts_filtered_core(&filter)?
                 }
-                let hosts: Vec<_> = list_hosts_filtered_core(&filter)?
-                    .into_iter()
-                    .map(HostProfile::redacted_for_transport)
-                    .collect();
+                .into_iter()
+                .map(HostProfile::redacted_for_transport)
+                .collect();
+                let summaries =
+                    host_context_client::list_summaries(daemon_alias.as_deref(), &hosts).await;
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&hosts)?);
+                    let payload = host_context_client::list_payload(&hosts, &summaries)?;
+                    println!("{}", serde_json::to_string_pretty(&payload)?);
                 } else if hosts.is_empty() {
-                    println!("No hosts configured.");
+                    match remote {
+                        Some(alias) => println!("No hosts configured on daemon '{alias}'."),
+                        None => println!("No hosts configured."),
+                    }
                 } else {
                     for host in hosts {
-                        print_host_row(&host);
+                        let summary = summaries.get(&host.name);
+                        print_host_row(&host, summary);
                     }
                 }
             }
@@ -7080,7 +7111,7 @@ fn clean_optional(value: Option<String>) -> Option<String> {
         .filter(|item| !item.is_empty())
 }
 
-fn print_host_row(host: &HostProfile) {
+fn print_host_row(host: &HostProfile, summary: Option<&agent2ssh::host_context::HostSummary>) {
     let target = format!(
         "{}{}:{}",
         host.user
@@ -7102,6 +7133,28 @@ fn print_host_row(host: &HostProfile) {
     }
     if !host.tags.is_empty() {
         metadata.push(format!("tags={}", host.tags.join(",")));
+    }
+
+    if let Some(summary) = summary {
+        if let Some(profile) = summary.profile {
+            let profile = serde_json::json!(profile);
+            for field in ["identity", "sudo", "su"] {
+                if let Some(state) = profile[field].as_str() {
+                    metadata.push(format!("{field}={state}"));
+                }
+            }
+        }
+        if let Some(memory) = summary.memory {
+            metadata.push(format!("memory={}", memory.count));
+        }
+        for (field, error) in [
+            ("profile_error", &summary.profile_error),
+            ("memory_error", &summary.memory_error),
+        ] {
+            if let Some(error) = error {
+                metadata.push(format!("{field}={}", error.code.as_str()));
+            }
+        }
     }
 
     if metadata.is_empty() {
