@@ -66,7 +66,9 @@ public sealed partial class SettingsOverlayView : UserControl
     private void RefreshWebDavClick(object sender, RoutedEventArgs e) => owner?.RefreshWebDavClick(sender, e);
     private void TestWebDavClick(object sender, RoutedEventArgs e) => owner?.TestWebDavClick(sender, e);
     private void PushWebDavClick(object sender, RoutedEventArgs e) => owner?.PushWebDavClick(sender, e);
-    private void SyncWebDavClick(object sender, RoutedEventArgs e) => owner?.OpenWebDavQuickSync();
+    private void SyncWebDavClick(object sender, RoutedEventArgs e) => owner?.OpenWebDavQuickSync(legacy: true);
+    private void OpenWebDavDatasetClick(object sender, RoutedEventArgs e) => owner?.OpenWebDavQuickSync(dataset: true);
+    private void ImportWebDavDatasetClick(object sender, RoutedEventArgs e) => owner?.OpenDatasetFromLegacyDownload();
     private void PullWebDavClick(object sender, RoutedEventArgs e) => owner?.PullWebDavClick(sender, e);
     private void RestoreWebDavDownloadClick(object sender, RoutedEventArgs e) => owner?.RestoreWebDavDownloadClick(sender, e);
     private void RestoreWebDavLatestClick(object sender, RoutedEventArgs e) => owner?.RestoreWebDavLatestClick(sender, e);

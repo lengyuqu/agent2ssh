@@ -470,9 +470,9 @@ actor Daemon {
         }
         try Task.checkCancellation()
         var request = try authenticated(route.rawValue)
-        if route.management {
-            request.setValue(scope.instance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
-        }
+        // This is the local desktop's bound admin route. A V2-imported
+        // connection can remain human-only and still have usable context here.
+        request.setValue(scope.instance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let encoder = JSONEncoder()
@@ -771,10 +771,13 @@ actor Daemon {
 
     private func read<T: Decodable>(
         _ type: T.Type, _ path: String, query: [URLQueryItem], revision: UUID?,
-        timeout: TimeInterval? = nil
+        timeout: TimeInterval? = nil, localWorkflowInstance: String? = nil
     ) async throws -> T {
         try requireRevision(revision)
         var request = try authenticated(path)
+        if let localWorkflowInstance {
+            request.setValue(localWorkflowInstance, forHTTPHeaderField: "X-Agent2SSH-Workflow-Instance")
+        }
         if let timeout { request.timeoutInterval = timeout }
         if !query.isEmpty {
             var url = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
@@ -951,6 +954,45 @@ actor Daemon {
         try await mutateInternal(type, path, method: method, body: body, query: query,
                                  revision: revision, timeout: timeout, preserveHTTPError: true,
                                  approvalInstance: approvalInstance)
+    }
+
+    private func webDavDatasetInstance(revision: UUID) throws -> String? {
+        try requireRevision(revision)
+        guard let health = credentials?.health, health.supports(DaemonWebDavDatasetAPI.capability),
+              let instance = health.instanceId, let id = UUID(uuidString: instance)
+        else { throw Self.bindingChanged }
+        if let remoteWorkflow {
+            guard id == remoteWorkflow.instance else { throw Self.bindingChanged }
+            // The broker authenticates the peer and supplies the peer instance header.
+            return nil
+        }
+        return instance
+    }
+
+    func webDavDatasetRead<T: Decodable & Sendable>(
+        _ type: T.Type, _ resource: String, revision: UUID, timeout: TimeInterval
+    ) async throws -> T {
+        let instance = try webDavDatasetInstance(revision: revision)
+        let path = "/webdav/v2/" + resource
+        do {
+            return try await read(type, path, query: [], revision: revision, timeout: timeout,
+                                  localWorkflowInstance: instance)
+        } catch let error as DaemonError where error.status == 401 && remoteWorkflow == nil {
+            let health = try await prepare()
+            guard health.revision == revision else { throw Self.bindingChanged }
+            return try await read(type, path, query: [], revision: revision, timeout: timeout,
+                                  localWorkflowInstance: instance)
+        }
+    }
+
+    func webDavDatasetSend<T: Decodable & Sendable>(
+        _ type: T.Type, _ resource: String, method: String, body: any Encodable & Sendable,
+        revision: UUID, timeout: TimeInterval
+    ) async throws -> T {
+        let instance = try webDavDatasetInstance(revision: revision)
+        return try await mutateInternal(type, "/webdav/v2/" + resource, method: method, body: body,
+                                        query: [], revision: revision, timeout: timeout,
+                                        preserveHTTPError: true, localWorkflowInstance: instance)
     }
 
     private func mutateInternal<T: Decodable & Sendable>(

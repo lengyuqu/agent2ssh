@@ -203,6 +203,7 @@ pub fn discard_preview() -> Result<DiscardPreview> {
 }
 
 pub fn preview_discard() -> Result<DiscardPreview> {
+    let _hosts = store::lock_config_file_shared(".hosts.lock")?;
     let preview = discard_preview()?;
     audit(
         "discard-pending",
@@ -218,8 +219,8 @@ pub fn apply_discard(expected: &DiscardPreview) -> Result<String> {
     if !expected.has_pending {
         bail!("no pending config commit to discard");
     }
-    // Take the raw file lock rather than `hosts_file_lock()`: the latter runs
-    // `recover()`, which is precisely what is refusing writes in this state.
+    // The ordinary advisory lock gate recovers V2; only hosts_file_lock also
+    // recovers the legacy journal that this command may need to discard.
     let _guard = store::lock_config_file(".hosts.lock")?;
     let current = discard_preview()?;
     if !current.has_pending {
@@ -300,6 +301,7 @@ pub fn restore_preview(index: usize) -> Result<RestorePreview> {
 }
 
 pub fn preview_restore(index: usize) -> Result<RestorePreview> {
+    let _hosts = store::lock_config_file_shared(".hosts.lock")?;
     let preview = restore_preview(index)?;
     audit(
         "restore-pair",

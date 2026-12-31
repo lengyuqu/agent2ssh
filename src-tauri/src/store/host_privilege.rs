@@ -6,14 +6,14 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    host_context::identity::{self, HostMarks, MarksToWrite},
+    host_context::identity::{self, HostMarks, Publication},
     privilege_contract::{CredentialStateV1, HostPrivilegeStateV1},
     secrets::{self, HostSuStore, SecretRef},
     store_commit::sha256_bytes,
     types::{AppConfig, HostProfile},
 };
 
-use super::{config_path, migrate_config, normalize_config};
+use super::{config_path, migrate_config, normalize_config, password_clear};
 
 mod use_binding;
 pub use use_binding::{HostCredentialBinding, HostCredentialError};
@@ -49,6 +49,7 @@ pub(crate) struct DiskConfig {
     pub(crate) config: AppConfig,
     pub(crate) marks: HostMarks,
     su_passwords: Records,
+    pub(crate) password_clears: password_clear::Records,
 }
 
 pub(crate) fn su_records(value: &Value) -> Result<Records> {
@@ -89,6 +90,7 @@ pub(crate) fn parse_disk_config(raw: &[u8]) -> Result<DiskConfig> {
     let mut value: Value = serde_json::from_slice(raw).context("failed to parse hosts config")?;
     let marks = HostMarks::read(&value);
     let su_passwords = su_records(&value)?;
+    let password_clears = password_clear::Records::read(&value);
     if !su_passwords.is_empty() {
         if let Some(hosts) = value.get_mut("hosts").and_then(Value::as_array_mut) {
             for host in hosts.iter_mut().filter_map(Value::as_object_mut) {
@@ -101,6 +103,7 @@ pub(crate) fn parse_disk_config(raw: &[u8]) -> Result<DiskConfig> {
         config: normalize_config(migrate_config(config)),
         marks,
         su_passwords,
+        password_clears,
     })
 }
 
@@ -115,6 +118,7 @@ pub(crate) fn read_for_save(path: &Path) -> Result<DiskConfig> {
             config: AppConfig::default(),
             marks: HostMarks::default(),
             su_passwords: Records::new(),
+            password_clears: password_clear::Records::default(),
         }),
         Err(error) => Err(error).context("failed to read hosts config"),
     }
@@ -196,6 +200,47 @@ pub(crate) struct SuEdit<'a> {
 }
 
 impl DiskConfig {
+    /// Preserve explicit clears and check the endpoint of saved references.
+    /// The caller still checks the credential generation and slot tag.
+    pub(crate) fn portable_su_reference(&self, host: &HostProfile) -> Result<Option<Option<&str>>> {
+        let Some(record) = self.su_passwords.get(&host.name) else {
+            return Ok(None);
+        };
+        match record.credential.as_ref() {
+            Some(binding) if binding.endpoint == endpoint(host)? => {
+                Ok(Some(Some(&binding.reference)))
+            }
+            Some(_) => bail!("the su credential belongs to a different endpoint"),
+            None => Ok(Some(None)),
+        }
+    }
+
+    /// Build only the disk-only record. Synchronization must never call the
+    /// ordinary credential-use path or the host writer to stage a su change.
+    pub(crate) fn portable_su_record(
+        host: &HostProfile,
+        reference: Option<String>,
+    ) -> Result<Value> {
+        let credential = reference
+            .map(|reference| -> Result<SuBinding> {
+                if !matches!(
+                    secrets::parse_secret_ref(&reference),
+                    Some(SecretRef::Tagged(_))
+                ) {
+                    bail!("invalid staged su credential reference");
+                }
+                Ok(SuBinding {
+                    reference,
+                    endpoint: endpoint(host)?,
+                })
+            })
+            .transpose()?;
+        Ok(serde_json::to_value(SuRecord {
+            revision: Uuid::new_v4(),
+            credential,
+        })?)
+    }
+
     /// Check before the legacy delete path cleans up login credentials.
     pub(crate) fn require_removable_su(&self, name: &str) -> Result<()> {
         let referenced = self
@@ -316,10 +361,12 @@ impl DiskConfig {
         }
     }
 
-    pub(super) fn encode(&self, config: &AppConfig, marks: &MarksToWrite) -> Result<String> {
-        if self.su_passwords.is_empty() && marks.is_empty() {
-            return Ok(serde_json::to_string_pretty(config)?);
-        }
+    pub(super) fn encode(
+        &self,
+        config: &AppConfig,
+        binding: &Publication,
+        clear: Option<password_clear::Edit<'_>>,
+    ) -> Result<String> {
         let mut value = serde_json::to_value(config)?;
         let hosts = value
             .get_mut("hosts")
@@ -330,7 +377,9 @@ impl DiskConfig {
                 host["su_password"] = serde_json::to_value(record)?;
             }
         }
-        identity::write_marks(&mut value, marks)?;
+        identity::write_marks(&mut value, &binding.marks)?;
+        self.password_clears
+            .encode(&mut value, config, binding, clear);
         Ok(serde_json::to_string_pretty(&value)?)
     }
 }

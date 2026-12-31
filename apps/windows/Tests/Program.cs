@@ -6,6 +6,12 @@ try
     {
         AutoBackupTests.Verify();
         WebDavQuickSyncTests.Verify();
+        WebDavDatasetTests.Verify();
+        return 0;
+    }
+    if (args is ["--webdav-v2-live", var datasetDaemon, var datasetCli, var datasetPython, var datasetFixture])
+    {
+        await WebDavDatasetTests.Live(datasetDaemon, datasetCli, datasetPython, datasetFixture);
         return 0;
     }
     if (args is ["--approval-contract"])
@@ -81,6 +87,7 @@ try
     Console.WriteLine("PASS B18 registered PTY route and reuse checks");
     AutoBackupTests.Verify();
     Console.WriteLine("PASS B17 auto backup scheduling and preference isolation");
+    WebDavDatasetTests.Verify();
     RegisteredTeamTests.Verify();
     RegisteredSyncTests.Verify();
     Console.WriteLine("PASS B17 team and sync models");

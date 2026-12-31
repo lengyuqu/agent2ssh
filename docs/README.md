@@ -24,6 +24,7 @@ This tree keeps documents that describe the current product. Completed plans, de
 - [MCP tools](skills.md) — the 104 tools; `tools/list` offers the 36 `core` tools unless `AGENT2SSH_MCP_TOOLS=all`
 - [Skill distribution](skill-distribution.md) — install, update, and uninstall the bundled Agent Skill
 - [API contract](api.yaml) — daemon HTTP and WebSocket. A new daemon route and its `paths:` entry land together
+- WebDAV V2 development contracts · [Protocol](webdav-v2/protocol.md) · [Object mapping](webdav-v2/objects.md) · [Local storage](webdav-v2/storage.md). The daemon does not yet advertise V2.
 - [Known issues](KNOWN-ISSUES.md) — current limits and unverified ranges
 - [Native builds](RELEASE.md) — client versions, CI artifacts and verification
 - Windows WinUI development notes · [Round 1](windows-winui-polish.md) · [Round 2](windows-winui-polish-round2.md) · [Round 3](windows-winui-polish-round3.md)

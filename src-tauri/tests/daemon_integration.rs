@@ -2794,6 +2794,11 @@ fn handler_item<'a>(daemon: &'a str, handler: &str) -> Option<&'a str> {
             include_str!("../src/bin/agent2ssh_daemon/host_privileges.rs"),
             format!("\npub(super) async fn {name}("),
         )
+    } else if let Some(name) = handler.strip_prefix("webdav_dataset::") {
+        (
+            include_str!("../src/bin/agent2ssh_daemon/webdav_dataset.rs"),
+            format!("\npub(super) async fn {name}("),
+        )
     } else if let Some(name) = handler.strip_prefix("exec_tasks::managed::") {
         (
             include_str!("../src/bin/agent2ssh_daemon/exec_tasks/managed.rs"),

@@ -31,6 +31,7 @@ use crate::app_state::app_state;
 use crate::store::{
     config_dir, ensure_config_dir, lock_config_file, restrict_file_to_owner, FileLockGuard,
 };
+use crate::webdav_v2::contract::ContractError as PortableError;
 
 /// Encrypted credential file under the config dir.
 pub const SECRETS_FILE: &str = "secrets.enc";
@@ -316,7 +317,7 @@ fn activate_thread_local_key() {
 
 // ── Test backend ──────────────────────────────────────────────────────────────
 
-fn backend_is_memory() -> bool {
+pub(crate) fn backend_is_memory() -> bool {
     // Thread-local override takes priority (used by tests).
     #[cfg(test)]
     if let Some(val) = THREAD_BACKEND.with(|b| *b.borrow()) {
@@ -1934,6 +1935,39 @@ impl HostSuStore {
         Ok(())
     }
 
+    pub(crate) fn clear_password(
+        &mut self,
+        account: &str,
+        reference: Option<&str>,
+        generation: u64,
+    ) -> Result<bool> {
+        match reference.and_then(parse_secret_ref) {
+            Some(SecretRef::Tagged(_)) => {
+                let entry = bound_password_entry(
+                    &self.store,
+                    account,
+                    reference.expect("tagged reference"),
+                    generation,
+                )?;
+                decrypt_v2_secret(&self.key, account, entry)?;
+            }
+            Some(SecretRef::Bare) => {
+                let entry = self
+                    .store
+                    .entries
+                    .get(account)
+                    .context("missing saved password")?;
+                decrypt_v2_secret(&self.key, account, entry)?;
+            }
+            Some(_) => anyhow::bail!("invalid saved password reference"),
+            None if self.store.entries.contains_key(account) => {
+                anyhow::bail!("unexpected saved password without a matching reference");
+            }
+            None => {}
+        }
+        Ok(self.store.entries.remove(account).is_some())
+    }
+
     pub(crate) fn seal_host_or_proxy(&mut self, account: &str, password: &str) -> Result<String> {
         if let Some(entry) = self.store.entries.get(account) {
             if decrypt_v2_secret(&self.key, account, entry)?.as_str() == password {
@@ -1948,17 +1982,10 @@ impl HostSuStore {
     }
 
     fn seal_new_version(&mut self, account: String, password: &str) -> Result<String> {
-        let (nonce, ciphertext) = encrypt_entry(&self.key.key, &account, password.as_bytes())?;
-        let tag = new_content_tag()?;
-        self.store.entries.insert(
-            account,
-            EncryptedEntry {
-                nonce: b64().encode(nonce),
-                ciphertext: b64().encode(ciphertext),
-                tag: tag.clone(),
-            },
-        );
-        Ok(tagged_secret_ref(&tag))
+        let entry = encrypt_secret_version(&self.key, &account, password)?;
+        let reference = tagged_secret_ref(&entry.tag);
+        self.store.entries.insert(account, entry);
+        Ok(reference)
     }
 
     pub(crate) fn rename(&mut self, from: &str, to: &str, reference: &str) -> Result<String> {
@@ -1974,17 +2001,7 @@ impl HostSuStore {
     }
 
     pub(crate) fn prepare(mut self) -> Result<PreparedHostSuStore> {
-        self.store.entries.remove(ROTATED_EMPTY_STORE_ACCOUNT);
-        if !self.store.entries.contains_key(KEY_CHECK_ACCOUNT) {
-            let (account, entry) = key_check_entry(&self.key.key)?;
-            self.store.entries.insert(account, entry);
-        }
-        add_empty_store_rotation_check(&mut self.store.entries, &self.key.key)?;
-        self.store.generation = self
-            .store
-            .generation
-            .checked_add(1)
-            .context("credential store generation exhausted")?;
+        finalize_v2_change(&mut self.store, &self.key)?;
         Ok(PreparedHostSuStore {
             generation: self.store.generation,
             bytes: serde_json::to_vec_pretty(&self.store)?,
@@ -1997,6 +2014,141 @@ impl HostSuStore {
 impl PreparedHostSuStore {
     pub(crate) fn publish(&self) -> Result<()> {
         atomic_write_file(&self.path, &self.bytes)
+    }
+}
+
+fn encrypt_secret_version(key: &StoreKey, account: &str, password: &str) -> Result<EncryptedEntry> {
+    let (nonce, ciphertext) = encrypt_entry(&key.key, account, password.as_bytes())?;
+    Ok(EncryptedEntry {
+        nonce: b64().encode(nonce),
+        ciphertext: b64().encode(ciphertext),
+        tag: new_content_tag()?,
+    })
+}
+
+fn finalize_v2_change(store: &mut EncryptedStoreV2, key: &StoreKey) -> Result<()> {
+    store.entries.remove(ROTATED_EMPTY_STORE_ACCOUNT);
+    if !store.entries.contains_key(KEY_CHECK_ACCOUNT) {
+        let (account, entry) = key_check_entry(&key.key)?;
+        store.entries.insert(account, entry);
+    }
+    add_empty_store_rotation_check(&mut store.entries, &key.key)?;
+    store.generation = store
+        .generation
+        .checked_add(1)
+        .context("credential store generation exhausted")?;
+    Ok(())
+}
+
+/// Only these four purposes are part of the portable credential boundary.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PortableSecretSlot {
+    Login(String),
+    Su(String),
+    Proxy(String),
+    Passphrase(String),
+}
+
+impl PortableSecretSlot {
+    fn account(&self) -> String {
+        match self {
+            Self::Login(alias) => host_account(alias),
+            Self::Su(alias) => host_su_account(alias),
+            Self::Proxy(id) => proxy_account(id),
+            Self::Passphrase(alias) => host_passphrase_account(alias),
+        }
+    }
+}
+
+/// The V2 adapter opens an exact file snapshot under the credential leaf lock.
+/// This type only mutates its in-memory ciphertext copy and cannot publish it.
+pub(crate) struct PortableSecretStore {
+    store: EncryptedStoreV2,
+    key: StoreKey,
+    changed: bool,
+}
+
+impl PortableSecretStore {
+    pub(crate) fn open(raw: &[u8]) -> std::result::Result<Self, PortableError> {
+        fn invalid(_: anyhow::Error) -> PortableError {
+            PortableError::NeedsCredentials
+        }
+
+        let salt = std::str::from_utf8(raw)
+            .map_err(|_| PortableError::NeedsCredentials)
+            .and_then(|raw| decode_store_salt(raw).map_err(invalid))?;
+        let key = cached_store_key()
+            .filter(|key| key.salt == salt)
+            .ok_or(PortableError::Locked)?;
+        let store = read_unlocked_v2(raw, &key).map_err(invalid)?;
+        if store.version != 2 {
+            return Err(PortableError::NeedsCredentials);
+        }
+        Ok(Self {
+            store,
+            key,
+            changed: false,
+        })
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.store.generation
+    }
+
+    pub(crate) fn contains(&self, slot: &PortableSecretSlot) -> bool {
+        self.store.entries.contains_key(&slot.account())
+    }
+
+    pub(crate) fn read(
+        &self,
+        slot: &PortableSecretSlot,
+        reference: &str,
+        generation: u64,
+    ) -> std::result::Result<zeroize::Zeroizing<String>, PortableError> {
+        let account = slot.account();
+        let entry = bound_password_entry(&self.store, &account, reference, generation)
+            .map_err(|_| PortableError::NeedsCredentials)?;
+        let value = decrypt_v2_secret(&self.key, &account, entry)
+            .map_err(|_| PortableError::NeedsCredentials)?;
+        if value.is_empty() || is_secret_ref(&value) {
+            return Err(PortableError::NeedsCredentials);
+        }
+        Ok(value)
+    }
+
+    pub(crate) fn seal(
+        &mut self,
+        slot: &PortableSecretSlot,
+        value: &str,
+    ) -> std::result::Result<String, PortableError> {
+        let account = slot.account();
+        let entry = encrypt_secret_version(&self.key, &account, value)
+            .map_err(|_| PortableError::LocalRecoveryRequired)?;
+        let reference = tagged_secret_ref(&entry.tag);
+        self.store.entries.insert(account, entry);
+        self.changed = true;
+        Ok(reference)
+    }
+
+    pub(crate) fn remove(&mut self, slot: &PortableSecretSlot) {
+        self.changed |= self.store.entries.remove(&slot.account()).is_some();
+    }
+
+    pub(crate) fn finish(mut self) -> std::result::Result<Option<(u64, Vec<u8>)>, PortableError> {
+        if !self.changed {
+            return Ok(None);
+        }
+        finalize_v2_change(&mut self.store, &self.key)
+            .map_err(|_| PortableError::LocalRecoveryRequired)?;
+        let bytes = serde_json::to_vec_pretty(&self.store)
+            .map_err(|_| PortableError::LocalRecoveryRequired)?;
+        Ok(Some((self.store.generation, bytes)))
+    }
+}
+
+impl Drop for PortableSecretStore {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.key.key);
     }
 }
 

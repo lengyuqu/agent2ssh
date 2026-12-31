@@ -100,7 +100,7 @@ public sealed partial class MainWindow
         {
             autoBackupProfile = new AutoBackupProfile(source.BackupConfigDirectory);
             ReloadAutoBackupPreference();
-            if (source.Supports("webdav.host_context.v1")) autoSchedule.Note("启动检查");
+            if (autoBackupPreference.Dataset.HasValue || source.Supports("webdav.host_context.v1")) autoSchedule.Note("启动检查");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -125,7 +125,8 @@ public sealed partial class MainWindow
         try
         {
             var current = profile.Read();
-            if (current != autoBackupPreference)
+            if ((current with { Scope = null }) != (autoBackupPreference with { Scope = null }) ||
+                !(current.Scope ?? []).SequenceEqual(autoBackupPreference.Scope ?? []))
             {
                 autoBackupNotice = null;
                 if (current != autoBackupReviewed) autoBackupReviewed = null;
@@ -162,7 +163,7 @@ public sealed partial class MainWindow
         string action = preference.Scheduled ? "关闭自动备份" : unknown ? "核对后重新启用…" : "启用自动备份…";
         if (!Equals(autoBackupToggle.Content, action)) autoBackupToggle.Content = action;
         autoBackupToggle.IsEnabled = !WebDavOperationBusy && !editDialogOpen && gateDialog == null &&
-            autoBackupProfile != null && (!enable
+            autoBackupProfile != null && (preference.Dataset.HasValue ? preference.Scheduled : !enable
                 ? preference.Scheduled
                 : AutoBackupCanRead && !WebDavFormEdited() && !webDavNeedsRefresh &&
                     autoBackupSource!.Supports("webdav.expected_target") && webDavView is { } view && WebDavModel.UploadBlock(view) == null);
@@ -177,6 +178,7 @@ public sealed partial class MainWindow
                 AutoBackupPause.OutcomeUnknown => autoBackupNotice ?? "上次 WebDAV 写入结果未知，自动备份已暂停。请只读回查并在原目标核对。",
                 AutoBackupPause.TargetChanged => autoBackupNotice ?? "已保存的 WebDAV 目标已变更，自动备份已暂停。请核对后重新启用。",
                 _ when preference.Scheduled && !AutoBackupCanRead => "自动备份已暂停。本机 daemon 当前离线。",
+                _ when preference.Dataset.HasValue => autoBackupNotice ?? "本机 V2 自动同步已启用。打开 V2 查看目标、操作回执和待处理项目。",
                 _ when preference.Scheduled && !autoBackupSource!.Supports("webdav.expected_target") =>
                     "自动备份已暂停。本机 daemon 版本过旧，请升级。",
                 _ when preference.Scheduled && (WebDavFormEdited() || webDavNeedsRefresh) => WebDavModel.DraftNotice,
@@ -191,7 +193,7 @@ public sealed partial class MainWindow
     {
         if (closed || exiting || closeDialog) return;
         if (!WebDavOperationBusy && AutoBackupCanRead && (!editDialogOpen || refreshSyncedContext != null) && gateDialog == null &&
-            !WebDavFormEdited() && !webDavNeedsRefresh && autoSchedule.Take() is { } reason)
+            !WebDavFormEdited() && (autoBackupPreference.Dataset.HasValue || !webDavNeedsRefresh) && autoSchedule.Take() is { } reason)
         {
             await RunAutoBackup(reason);
         }
@@ -230,6 +232,11 @@ public sealed partial class MainWindow
             {
                 AdoptAutoBackupPreference(current);
                 autoBackupNotice = null;
+                return;
+            }
+            if (current.Dataset.HasValue)
+            {
+                await RunDatasetAutoBackup(source, lease, current, reason, ct);
                 return;
             }
             var binding = await ReadAutoBackupBinding(source, ct);
@@ -319,6 +326,68 @@ public sealed partial class MainWindow
         {
             AutoBackupBusy = false;
             if (!closed) PaintWebDav();
+        }
+    }
+
+    private async Task RunDatasetAutoBackup(DaemonClient source, AutoBackupProfile.Lease lease,
+        AutoBackupPreference consent, string reason, CancellationToken ct)
+    {
+        try
+        {
+            var route = await source.BindLocalDataset(ct);
+            var config = await source.DatasetConfigView(route, ct);
+            if (!AutoBackupCurrent(source, ct) || WebDavFormEdited()) return;
+            if (config == null || consent.Target != config.ExpectedTarget.Fingerprint ||
+                consent.DatasetService != route.ServiceBinding)
+            {
+                var paused = consent with { Pause = AutoBackupPause.TargetChanged };
+                lease.Save(paused);
+                AdoptAutoBackupPreference(paused);
+                autoBackupNotice = "V2 自动同步已暂停。请在 V2 核对目标和范围并重新启用。";
+                return;
+            }
+            var journal = new DatasetJournal(source.BackupConfigDirectory);
+            if (journal.Read() is { } pending)
+            {
+                autoBackupNotice = $"V2 自动同步暂停。请在原目标回查操作 {pending.OperationId}。";
+                return;
+            }
+            if (!config.Ready)
+            {
+                autoBackupNotice = "V2 自动同步暂停。请启用目标并保存同步口令。";
+                return;
+            }
+            var target = config.ExpectedTarget;
+            var plan = await source.PlanDataset(route, new("sync", target, consent.Scope!, consent.Dataset), ct);
+            if (!AutoBackupCurrent(source, ct) || WebDavFormEdited()) return;
+            if (plan.Changes.Deletions > 0)
+            {
+                autoBackupNotice = "V2 计划包含删除。请在 V2 预览并确认。\n" + plan.Changes.Display;
+                return;
+            }
+            if (!plan.Changes.HasChanges)
+            {
+                autoBackupNotice = $"V2 {reason} · 未上传\n{plan.Changes.Display}";
+                return;
+            }
+            if (await source.DatasetConfigView(route, ct) != config) throw new DaemonInstanceChangedException();
+            if (!AutoBackupCurrent(source, ct) || WebDavFormEdited()) return;
+            var request = plan.Confirm(Guid.NewGuid(), [], DateTimeOffset.UtcNow);
+            var receipt = await journal.Apply(source, route, target, request, ct);
+            if (!AutoBackupCurrent(source, ct)) return;
+            autoBackupNotice = receipt.Display;
+            if (receipt.Applied) await DatasetApplied(source);
+        }
+        catch (Exception error)
+        {
+            if (!AutoBackupCurrent(source, ct)) return;
+            if (error is DaemonApiException { Code: "target_changed" or "remote_missing" })
+            {
+                var paused = consent with { Pause = AutoBackupPause.TargetChanged };
+                lease.Save(paused);
+                AdoptAutoBackupPreference(paused);
+            }
+            autoBackupNotice = DatasetModel.Error(error);
         }
     }
 
@@ -492,12 +561,13 @@ public sealed partial class MainWindow
     private void ObserveAutoBackupTarget(DaemonClient source, DesktopWebDavConfigView view)
     {
         if (source != autoBackupSource || autoBackupProfile is not { } profile || !autoBackupPreference.Scheduled ||
+            autoBackupPreference.Dataset.HasValue ||
             autoBackupPreference.Target == AutoBackupProfile.Fingerprint(view.Target)) return;
         try
         {
             using var lease = profile.Lock();
             var current = lease.Read();
-            if (current.Scheduled && current.Target != AutoBackupProfile.Fingerprint(view.Target))
+            if (current.Scheduled && !current.Dataset.HasValue && current.Target != AutoBackupProfile.Fingerprint(view.Target))
             {
                 current = current with { Pause = AutoBackupPause.TargetChanged };
                 lease.Save(current);
@@ -512,7 +582,12 @@ public sealed partial class MainWindow
     {
         if (source != autoBackupSource || autoBackupProfile is not { } profile) return null;
         var lease = profile.Lock();
-        try { return new AutoBackupWrite(lease, view); }
+        try
+        {
+            if (lease.Read() is { Scheduled: true, Dataset: not null })
+                throw new InvalidOperationException("先关闭本机 V2 自动同步，再写入旧版备份。");
+            return new AutoBackupWrite(lease, view);
+        }
         catch
         {
             lease.Dispose();

@@ -1344,7 +1344,53 @@ agent2ssh webdav decrypt <input> <output> [--sync-password-env VAR]
 
 `<input>` 是已下载的密文文件，`<output>` 是解密后的原始 JSON 快照。命令默认从 `AGENT2SSH_SYNC_PASSWORD` 环境变量读取同步加密密码，也可以用 `--sync-password-env VAR` 指定其他变量名；请将保存的同步密码提供给该变量。输出文件必须尚不存在，命令会拒绝覆盖已有文件。整个解密过程离线运行，不访问 WebDAV，也不会把快照应用到当前配置。
 
-### CLI/daemon 版本化同步配置
+### CLI WebDAV V2 数据集
+
+`agent2ssh webdav v2` 使用所选 daemon 的数据集。默认选本机，`--daemon <alias>` 选择已登记的服务。V2 命令要求服务在线、提供 `webdav.dataset.v2` 能力并接受当前实例的管理员授权。选中的服务离线、拒绝访问或不支持 V2 时，命令直接返回错误。配置保存与口令轮换在服务设备的回环地址执行。
+
+首次配置时，先让 daemon 的凭据库可写，再通过环境变量提供同步口令。需要 WebDAV 登录时，增加 `--username USER --password-env VAR`。该设置和 `webdav.toml` 中的旧版本化同步配置分别保存。`config` 显示目标及口令是否已配置。保存目标不会开启定时同步。
+
+```bash
+agent2ssh webdav v2 configure --url https://dav.example.com/agent2ssh/ \
+  --remote-path dataset-v2/default/head.a2ssh-v2 --sync-password-env WEBDAV_SYNC_PASSPHRASE
+agent2ssh webdav v2 config --json
+agent2ssh webdav v2 plan --action join --json > plan.json
+```
+
+`plan` 和 `diff` 是同一预览命令。首次建立或接入数据集时使用 `--action join`，日常预览默认使用 `sync`，也可选择 `receive_only`、`upload_only` 或 `replace_remote`。默认作用域含可迁移凭据和受管密钥。使用 `--scope connection,profile,memory` 可缩小范围，`behavior_setting` 需明确列入。检查预览中的 `expected_target`、`dataset_id`、`scope`、变更计数、冲突及计划期限；已知数据集 ID 时可用 `--dataset-id` 核对。预览不会提交业务变更。
+
+提交时保留一个客户端生成的非零 UUID，以及同一份确认参数。以下示例将请求号存到文件，便于结束进程后查询。
+
+```bash
+uuidgen > request-id.txt
+agent2ssh webdav v2 apply --plan-id "$(jq -r .plan_id plan.json)" \
+  --scope "$(jq -r '.scope | join(",")' plan.json)" \
+  --request-id "$(cat request-id.txt)" --json
+agent2ssh webdav v2 operation --request-id "$(cat request-id.txt)" --json
+```
+
+`sync` 是 `apply` 的别名。提交会检查计划是否过期，以及目标、作用域和变更是否仍符合预览。未指定的冲突会暂缓，符合条件的其他变更仍可完成。要处理冲突，先生成新计划，再用 `--decisions-file decisions.json` 传入计划实际提供的选项，例如 `[{"conflict_id":"<计划返回的 UUID>","choice":{"type":"use_remote"}}]`。计划使用原请求号和等价参数重交时返回已有回执，换请求号重用已提交的计划会被拒绝。
+
+**自动化判断**。V2 输出 JSON，`--json` 产生单行输出和结构化运行错误。退出码 `0` 表示成功收到并解析了一份报告，脚本仍须核对 `status` 或 `state`。应用回执中的 `completed` 表示完成，`partial` 表示部分完成，`remaining` 说明剩余冲突、待补凭据和待确认项。`status` 命令的 `state: conflict` 表示仍有冲突。`outcome_unknown` 表示效果暂未确认。请求失败退出 `1`，输出 `ok: false` 和 `error.code`。已发出提交但未收到可用回应时，该错误也可为 `outcome_unknown`，并带 `error.operation_id`。用原请求号向同一服务运行 `operation`，daemon 重启后 CLI 会核对新实例。参数用法错误退出 `2`。
+
+**备份与恢复**。用 `backup plan` 预览备份，再用 `apply` 提交。回执中的 `remote.backup_id` 是历史备份 ID。`backup list` 列出已验证备份及无法读取的包数。恢复先下载验证，再预览，最后提交。
+
+```bash
+agent2ssh webdav v2 backup plan --json > plan.json
+agent2ssh webdav v2 backup list --json
+agent2ssh webdav v2 download backup "$BACKUP_ID" --json
+agent2ssh webdav v2 restore --download-id "$DOWNLOAD_ID" --json > restore-plan.json
+```
+
+历史恢复默认为合并。`--replace-scope --scope connection,memory` 会预览指定范围内的替换，需单独审核删除和冲突决定。提交 `restore-plan.json` 时使用上面的 `apply` 流程和新的请求号。`undo --request-id "$RESTORE_REQUEST_ID"` 在符合条件时撤销这笔本地应用。撤销的回应丢失时，可带原请求号再次执行 `undo` 查询回执。云端头的更改需要另行规划提交。
+
+**旧档迁移**。V2 可以从已有的桌面 V1 下载记录 `download legacy-desktop "$LEGACY_DOWNLOAD_ID"`，或从所选 daemon 已配置的 V1 CLI 地址 `download legacy-cli --url "$LEGACY_CLI_URL"` 读取完整旧版本。桌面原库可用时，可显式指定 `--use-paired-source` 及可选 `--accounts-file`（账户关联 JSON）。缺少原始认证材料时，下载或恢复结果会报告待补项。后续同样使用下载返回的 `download_id` 预览并应用。
+
+**换口令**。用新请求号运行 `rotate --request-id "$REQUEST_ID" --new-sync-password-env NEW_WEBDAV_SYNC_PASSPHRASE`。回执不确定时，用同一个请求号再次运行 `rotate`，省略 `--new-sync-password-env`。已能读取当前云端头的设备通过 `rotate` 变更口令。其他设备的旧口令读不出轮换后的云端头时，可以在服务设备的 CLI 上用 `configure` 重新接入，沿用原 URL、用户名和远端头路径，并用 `--sync-password-env` 提供新口令。daemon 会用新口令验证当前头并核对数据集身份。
+
+真实 CLI 联测使用两套独立临时凭据库和回环 WebDAV。先构建 G4 的 `agent2ssh` 和 `agent2ssh-daemon`，再用 Python 3.11 或更新版本运行 `scripts/host-context/webdav_v2_cli.py --helpers src-tauri/target/debug`。CLI 和 daemon 分开构建时，用 `--cli <path>` 指定 CLI。
+
+### CLI/daemon V1 版本化同步配置
 
 可以使用环境变量：
 
@@ -1372,20 +1418,22 @@ CLI/daemon 从自己的选项、环境变量或 `webdav.toml` 读取同步密码
 
 ```bash
 # 上传本地可同步配置。成功后远端 sync_version.json 的 global_version +1。
-agent2ssh webdav push
+agent2ssh webdav legacy push
 
 # 拉取远端版本。拉取前会先创建本地备份。
-agent2ssh webdav pull
+agent2ssh webdav legacy pull
 
 # 查看本地和远端的全局版本标记。
-agent2ssh webdav status
+agent2ssh webdav legacy status
 
 # 检查过 status 后，显式接受覆盖已分叉的一侧。
-agent2ssh webdav push --force
-agent2ssh webdav pull --force
+agent2ssh webdav legacy push --force
+agent2ssh webdav legacy pull --force
 ```
 
-三个命令都支持 `--url`、`--username`、`--password`、`--password-env`、`--sync-password`、`--sync-password-env`、`--config` 和 `--json`；`push`/`pull` 还支持显式冲突覆盖 `--force`。
+既有 `webdav push`、`webdav pull`、`webdav status` 和 `webdav decrypt` 继续作为 V1 命令使用。`webdav legacy decrypt` 同样支持离线解密 V1 文件，V2 包使用 V2 下载与恢复流程。CLI 的 V1 命令直接操作客户端自己的配置。指定其他 daemon 别名会返回错误。
+
+三个同步命令都支持 `--url`、`--username`、`--password`、`--password-env`、`--sync-password`、`--sync-password-env`、`--config` 和 `--json`；`push`/`pull` 还支持显式冲突覆盖 `--force`。
 
 ### CLI/daemon 备份与版本标记
 

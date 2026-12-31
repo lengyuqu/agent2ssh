@@ -1,0 +1,220 @@
+import Foundation
+import Testing
+@testable import Agent2SSHNative
+
+@MainActor
+struct WebDavDatasetLiveTests {
+    private struct Endpoint {
+        let daemon: Daemon
+        let service: DaemonWebDavDatasetAPI
+        let context: HostContextAPI
+        let revision: UUID
+    }
+
+    private func endpoint(_ name: String, _ env: [String: String]) async throws -> Endpoint {
+        let directory = try #require(env["WDV16_" + name + "_DIR"])
+        let address = try #require(env["WDV16_" + name + "_ADDR"])
+        let helper = try #require(env["WDV16_CLI"])
+        let daemon = Daemon(settings: try DaemonSettings(environment: [
+            "AGENT2SSH_CONFIG_DIR": directory, "AGENT2SSH_DAEMON_ADDR": address, "AGENT2SSH_NATIVE_CLI": helper,
+        ]))
+        let health = try await daemon.prepare()
+        let revision = try #require(health.revision)
+        let instance = try #require(health.instanceId)
+        let api = HostContextAPI(daemon: daemon, scope: .init(workspace: UUID(), revision: revision,
+                                                            instance: instance, context: true, memory: true))
+        return Endpoint(daemon: daemon, service: .init(daemon: daemon, revision: revision),
+                        context: api, revision: revision)
+    }
+
+    private func store(_ endpoint: Endpoint, id: String, defaults: UserDefaults) async -> WebDavDatasetStore {
+        let result = WebDavDatasetStore(defaults: defaults)
+        result.bind(endpoint.service, revision: endpoint.revision, identity: id, isLocal: true, available: { true })
+        await result.loadIfNeeded()
+        return result
+    }
+
+    private func apply(_ action: WebDavDatasetAction, using store: WebDavDatasetStore) async throws {
+        await store.prepare(action)
+        let candidate = store.preview
+        let preview = try #require(candidate, "\(store.error ?? "")")
+        #expect(preview.plan.operation == action)
+        await store.applyPreview(preview.id)
+        try #require(store.receipt?.status == .completed, "\(store.error ?? "")")
+    }
+
+    @Test func twoIndependentProfilesRoundTripThroughNativeClient() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["WDV16_LIVE_PHASE"] == "exchange" else { return }
+        let suite = "wdv16.live." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = try await endpoint("A", env)
+        let b = try await endpoint("B", env)
+        let source = await store(a, id: "profile-a", defaults: defaults)
+        var peer = await store(b, id: "profile-b", defaults: defaults)
+        let aConfig = try #require(source.config)
+        let bConfig = try #require(peer.config)
+        #expect(aConfig.expectedTarget.serviceInstanceId != bConfig.expectedTarget.serviceInstanceId)
+        #expect(aConfig.syncPasswordConfigured && bConfig.syncPasswordConfigured)
+
+        // The app's write-only update retained the stored passphrase.
+        source.edit(\.url, aConfig.expectedTarget.url + " ")
+        await source.save()
+        #expect(!source.dirty)
+        #expect(source.config?.expectedTarget.url == aConfig.expectedTarget.url)
+        #expect(source.config?.syncPasswordConfigured == true)
+        try await apply(.join, using: source)
+        #expect(source.receipt?.syncEffect == .uploaded)
+
+        await peer.prepare(.join)
+        let cancelled = try #require(peer.preview?.id)
+        peer.cancelConfirmations()
+        await peer.applyPreview(cancelled)
+        #expect(peer.receipt == nil)
+        let before = try await b.daemon.get([Agent2SSHNative.Host].self, "/hosts", revision: b.revision)
+        #expect(before.map(\.name) == ["wdv16-unique"])
+
+        try await apply(.join, using: peer)
+        let operation = try #require(peer.receipt?.operationId)
+        #expect(peer.joined)
+        let profile = try await b.context.info("portable")
+        #expect(profile.profile?.sudo == .available)
+        #expect(profile.memory?.count == 1)
+        let nativeHosts = try await b.daemon.get([Agent2SSHNative.Host].self, "/hosts", revision: b.revision)
+        #expect(nativeHosts.contains(where: { $0.name == "wdv16-unique" }))
+        #expect(nativeHosts.contains(where: { $0.name == "portable" && $0.aiAllowed != true }))
+
+        // A new store models client relaunch, loading consent only for its profile.
+        peer = await store(b, id: "profile-b", defaults: defaults)
+        #expect(peer.primaryAction == .sync)
+        await peer.lookup(operation)
+        #expect(peer.receipt?.operationId == operation)
+        #expect(peer.receipt?.local == "applied")
+        await peer.setAutomatic(true)
+        await peer.runAutomatic()
+        #expect(peer.receipt == nil)
+
+        await source.setAutomatic(true)
+        await source.runAutomatic()
+        let aHosts = try await a.daemon.get([Agent2SSHNative.Host].self, "/hosts", revision: a.revision)
+        #expect(aHosts.contains(where: { $0.name == "wdv16-unique" }))
+
+        // The new memory remains local on A until a historical backup is restored.
+        let context = HostContextModel(host: "portable", api: a.context)
+        await context.load(.memory)
+        context.newEntry()
+        context.draft?.content = .init(title: "History-only", body: "Synthetic history point")
+        await context.writeMemory(.create)
+        try #require(context.changeCount == 1)
+        try await apply(.createBackup, using: source)
+        let backup = try #require(source.receipt?.remote.backupId)
+
+        await peer.loadBackups()
+        #expect(peer.backups?.map(\.id) == [backup])
+        await peer.getBackup(id: backup)
+        #expect(peer.download != nil)
+        #expect(try await b.context.info("portable").memory?.count == 1)
+        let peerEditor = HostContextModel(host: "portable", api: b.context)
+        await peerEditor.load(.memory)
+        let transported = try #require(peerEditor.found?.first?.entryId)
+        await peerEditor.open(transported)
+        peerEditor.draft?.content.body = "Local unsaved draft"
+        try await apply(.restoreMerge, using: peer)
+        await peerEditor.refreshAfterSync(.memory)
+        #expect(peerEditor.draft?.content.body == "Local unsaved draft")
+        #expect(peerEditor.dirty)
+        #expect(try await b.context.info("portable").memory?.count == 2)
+        peer.prepareUndo()
+        let confirm = try #require(peer.undoConfirmation)
+        #expect(confirm.id == peer.receipt?.operationId)
+        await peer.confirmUndo(confirm)
+        #expect(peer.pending == nil)
+        #expect(try await b.context.info("portable").memory?.count == 1)
+
+        let localEditor = HostContextModel(host: "portable", api: b.context)
+        await localEditor.load(.memory)
+        localEditor.newEntry()
+        localEditor.draft?.content = .init(title: "Peer-only", body: "Synthetic after the backup")
+        await localEditor.writeMemory(.create)
+        try #require(localEditor.changeCount == 1)
+        await peer.prepare(.restoreReplaceScope, replacementScope: [.memory])
+        let offered = peer.preview
+        let replacement = try #require(offered, "\(peer.error ?? "")")
+        #expect(replacement.plan.scope == [.memory])
+        let deletion = try #require(replacement.plan.conflicts.first(where: { $0.object.kind == .memory }))
+        let useBackup = try #require(deletion.decisions.first(where: { $0.type == .useRemote }))
+        peer.choose(useBackup, for: deletion, planId: replacement.id)
+        await peer.applyPreview(replacement.id)
+        #expect(peer.receipt?.status == .completed)
+        let updated = try await b.context.info("portable")
+        let restored = try await b.context.search("portable", binding: updated.binding, query: "", archived: false, cursor: nil)
+        #expect(updated.profile?.sudo == .available)
+        #expect(restored.entries.contains(where: { $0.title == "History-only" }))
+        #expect(!restored.entries.contains(where: { $0.title == "Peer-only" }))
+        peer.prepareUndo()
+        await peer.confirmUndo(try #require(peer.undoConfirmation))
+        let undone = try await b.context.search("portable", binding: updated.binding, query: "", archived: false, cursor: nil)
+        #expect(!undone.entries.contains(where: { $0.title == "History-only" }))
+        #expect(undone.entries.contains(where: { $0.title == "Peer-only" }))
+    }
+
+    @Test func peerRotationResolvesOnlyTheOriginalUploadAndRequiresPreview() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["WDV16_LIVE_PHASE"] == "peer-rotation" else { return }
+        let suite = "wdv16.rotation." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let a = try await endpoint("A", env)
+        let b = try await endpoint("B", env)
+        let source = await store(a, id: "a", defaults: defaults)
+        await source.prepare(.join)
+        let preview = try #require(source.preview?.id)
+        await source.applyPreview(preview)
+        let original = try #require(source.pending?.id)
+        #expect(source.receipt?.status == .outcomeUnknown)
+
+        struct Rotation: Encodable, Sendable {
+            let expectedTarget: WebDavDatasetTarget
+            let operationId: UUID
+            let newSyncPassword: String
+        }
+        struct Result: Decodable, Sendable { let status: String }
+        let password = UUID().uuidString
+        let config = try await b.service.datasetConfig()
+        let reply = try await b.daemon.webDavDatasetSend(
+            Result.self, "rotate", method: "POST",
+            body: Rotation(expectedTarget: config.expectedTarget, operationId: UUID(), newSyncPassword: password),
+            revision: b.revision, timeout: 90)
+        try #require(reply.status == "completed")
+
+        let rebound = await store(a, id: "a", defaults: defaults)
+        #expect(rebound.pending?.id == original)
+        rebound.edit(\.syncPassword, password)
+        try #require(rebound.canSave)
+        await rebound.save()
+        #expect(rebound.receipt?.operationId == original)
+        #expect(rebound.receipt?.remote.status == "verified_head")
+        #expect(rebound.pending == nil)
+        #expect(!rebound.autoEnabled)
+        try await apply(.join, using: rebound)
+        #expect(rebound.joined)
+        #expect(try await a.service.datasetStatus().state == "in_sync")
+    }
+
+    @Test func restartedDaemonReportsItsLockWithoutWriting() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["WDV16_LIVE_PHASE"] == "locked" else { return }
+        let endpoint = try await endpoint("B", env)
+        let status = try await endpoint.service.datasetStatus()
+        #expect(status.state == "locked")
+        let config = try await endpoint.service.datasetConfig()
+        do {
+            _ = try await endpoint.service.datasetPlan(.init(operation: .join, expectedTarget: config.expectedTarget,
+                                                            scope: WebDavDatasetKind.scope(credentials: true)))
+            Issue.record("A locked daemon returned a plan")
+        } catch let failure as DaemonError {
+            #expect(failure.status == 423 && failure.code == "locked")
+        }
+    }
+}

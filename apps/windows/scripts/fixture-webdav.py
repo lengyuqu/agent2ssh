@@ -10,13 +10,16 @@ import base64
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import time
+from uuid import uuid4
+from xml.sax.saxutils import escape
 
 
 class State:
-    def __init__(self, user, password):
+    def __init__(self, user, password, v2=False):
         self.user = user
         self.password = password
+        self.v2 = v2
+        self.etags = {}
         self.lock = threading.Lock()
         self.objects = {}
         self.requests = []
@@ -32,13 +35,15 @@ def make_handler(state):
         def log_message(self, fmt, *args):
             return
 
-        def _send(self, code, body=b"", ctype="application/octet-stream"):
+        def _send(self, code, body=b"", ctype="application/octet-stream", etag=None):
             if isinstance(body, str):
                 body = body.encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Connection", "close")
+            if etag:
+                self.send_header("ETag", etag)
             self.end_headers()
             if body:
                 self.wfile.write(body)
@@ -100,6 +105,7 @@ def make_handler(state):
             if self.path == "/__ctl/reset" and method == "POST":
                 with state.lock:
                     state.objects.clear()
+                    state.etags.clear()
                     state.requests.clear()
                     state.fault = None
                 self._send(200, b"{}", "application/json")
@@ -128,21 +134,42 @@ def make_handler(state):
             if method == "MKCOL":
                 self._send(201, b"")
             elif method == "PROPFIND":
-                self._send(207, b"", "application/xml")
+                body = b""
+                if state.v2 and self.headers.get("Depth") == "1":
+                    with state.lock:
+                        paths = sorted(path for path in state.objects if path.startswith(self.path))
+                    rows = "".join(f"<D:response><D:href>{escape(path)}</D:href></D:response>" for path in paths)
+                    body = f'<D:multistatus xmlns:D="DAV:">{rows}</D:multistatus>'.encode()
+                self._send(207, body, "application/xml")
             elif method == "PUT":
                 with state.lock:
+                    old_tag = state.etags.get(self.path)
+                    expected_tag = self.headers.get("If-Match")
+                    rejected = state.v2 and (
+                        (old_tag and self.headers.get("If-None-Match") == "*") or
+                        (expected_tag and (not old_tag or expected_tag not in ("*", old_tag))))
+                    if rejected:
+                        self._send(412, b"")
+                        return
                     state.objects[self.path] = body
-                self._send(201, b"")
+                    tag = f'"{uuid4().hex}"' if state.v2 else None
+                    if tag:
+                        state.etags[self.path] = tag
+                self._send(201, b"", etag=tag)
             elif method == "GET":
                 with state.lock:
                     blob = state.objects.get(self.path)
+                    tag = state.etags.get(self.path)
                 if blob is None:
                     self._send(404, b"")
+                elif tag and self.headers.get("If-None-Match") == tag:
+                    self._send(304, etag=tag)
                 else:
-                    self._send(200, blob)
+                    self._send(200, blob, etag=tag)
             elif method == "DELETE":
                 with state.lock:
                     existed = state.objects.pop(self.path, None) is not None
+                    state.etags.pop(self.path, None)
                 self._send(204 if existed else 404, b"")
             else:
                 self._send(405, b"method not allowed", "text/plain")
@@ -173,8 +200,9 @@ def main():
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--user", default="davuser")
     parser.add_argument("--password", default="davpass")
+    parser.add_argument("--v2", action="store_true")
     args = parser.parse_args()
-    state = State(args.user, args.password)
+    state = State(args.user, args.password, args.v2)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(state))
     print(f"READY {server.server_address[1]}", flush=True)
     server.serve_forever()

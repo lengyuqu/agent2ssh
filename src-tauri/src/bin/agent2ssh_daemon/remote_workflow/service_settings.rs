@@ -13,6 +13,15 @@ pub(super) enum Operation {
     WebDavPush,
     WebDavPull,
     WebDavRestore,
+    DatasetConfig,
+    DatasetRotate,
+    DatasetPlan,
+    DatasetApply,
+    DatasetStatus,
+    DatasetOperation,
+    DatasetDownload,
+    DatasetBackups,
+    DatasetUndo,
     SnapshotList,
     SnapshotCreate,
     SnapshotRestore,
@@ -56,6 +65,35 @@ impl Operation {
                 (&Method::POST, "webdav", Some("push"), None, None, None) => Self::WebDavPush,
                 (&Method::POST, "webdav", Some("pull"), None, None, None) => Self::WebDavPull,
                 (&Method::POST, "webdav", Some("restore"), None, None, None) => Self::WebDavRestore,
+                (&Method::GET | &Method::PUT, "webdav", Some("v2"), Some("config"), None, None) => {
+                    Self::DatasetConfig
+                }
+                (&Method::GET, "webdav", Some("v2"), Some("backups"), None, None) => {
+                    Self::DatasetBackups
+                }
+                (&Method::POST, "webdav", Some("v2"), Some("undo"), None, None) => {
+                    Self::DatasetUndo
+                }
+                (&Method::POST, "webdav", Some("v2"), Some("plan"), None, None) => {
+                    Self::DatasetPlan
+                }
+                (&Method::POST, "webdav", Some("v2"), Some("rotate"), None, None) => {
+                    Self::DatasetRotate
+                }
+                (&Method::POST, "webdav", Some("v2"), Some("apply"), None, None) => {
+                    Self::DatasetApply
+                }
+                (&Method::GET, "webdav", Some("v2"), Some("status"), None, None) => {
+                    Self::DatasetStatus
+                }
+                (&Method::GET, "webdav", Some("v2"), Some("operations"), Some(id), None)
+                    if Uuid::parse_str(id).is_ok_and(|id| !id.is_nil()) =>
+                {
+                    Self::DatasetOperation
+                }
+                (&Method::POST, "webdav", Some("v2"), Some("download"), None, None) => {
+                    Self::DatasetDownload
+                }
                 (&Method::GET, "config", Some("snapshots"), None, None, None) => Self::SnapshotList,
                 (&Method::POST, "config", Some("snapshots"), None, None, None) => {
                     Self::SnapshotCreate
@@ -152,6 +190,21 @@ impl Operation {
         )
     }
 
+    pub(super) fn dataset_v2(self) -> bool {
+        matches!(
+            self,
+            Self::DatasetConfig
+                | Self::DatasetRotate
+                | Self::DatasetPlan
+                | Self::DatasetApply
+                | Self::DatasetStatus
+                | Self::DatasetOperation
+                | Self::DatasetBackups
+                | Self::DatasetUndo
+                | Self::DatasetDownload
+        )
+    }
+
     fn requires_trusted_transport(self) -> bool {
         !matches!(
             self,
@@ -167,6 +220,11 @@ impl Operation {
         Duration::from_secs(match self {
             Self::WebDavRestore => 120,
             Self::WebDavPush | Self::WebDavPull => 90,
+            Self::DatasetApply
+            | Self::DatasetBackups
+            | Self::DatasetUndo
+            | Self::DatasetOperation => 180,
+            Self::DatasetPlan | Self::DatasetStatus | Self::DatasetDownload => 90,
             Self::SnapshotRestore | Self::RecordingRead => 60,
             _ => 45,
         })
@@ -224,6 +282,15 @@ pub(super) async fn dispatch(
 ) -> Result<Response, Failure> {
     let target = registration.target()?;
     non_file::require_unrestricted(&target.scope)?;
+    if operation == Operation::DatasetRotate
+        || operation == Operation::DatasetConfig && method == Method::PUT
+    {
+        return Err(coded(
+            StatusCode::FORBIDDEN,
+            "access_denied",
+            "Manage WebDAV V2 credentials through the selected daemon's local management interface.",
+        ));
+    }
     if operation.requires_trusted_transport() && !service_management::trusted_transport(&target) {
         return Err(coded(
             StatusCode::FORBIDDEN,
@@ -255,6 +322,13 @@ pub(super) async fn dispatch(
             StatusCode::PRECONDITION_FAILED,
             "remote_settings_upgrade_required",
             "Update the selected service for this operation.",
+        ));
+    }
+    if operation.dataset_v2() && access["webdav_dataset_v2"] != true {
+        return Err(coded(
+            StatusCode::PRECONDITION_FAILED,
+            "unsupported",
+            "Update the selected daemon to use WebDAV V2.",
         ));
     }
     let data = parse_body(body)?;

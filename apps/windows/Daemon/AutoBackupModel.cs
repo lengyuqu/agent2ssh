@@ -51,7 +51,8 @@ internal sealed class AutoBackupSchedule(TimeProvider clock)
 internal enum AutoBackupPause { None, TargetChanged, OutcomeUnknown }
 
 internal sealed record AutoBackupPreference(string? Target, bool Enabled, AutoBackupPause Pause,
-    string? PendingTarget = null, string? PreviousStatusAt = null)
+    string? PendingTarget = null, string? PreviousStatusAt = null,
+    Guid? Dataset = null, string[]? Scope = null, string? DatasetService = null)
 {
     internal static AutoBackupPreference Off { get; } = new(null, false, AutoBackupPause.None);
     internal bool Scheduled => Enabled && Pause == AutoBackupPause.None;
@@ -72,6 +73,8 @@ internal sealed class AutoBackupProfile(string directory)
             var preference = JsonSerializer.Deserialize<AutoBackupPreference>(stream);
             if (preference == null || !Enum.IsDefined(preference.Pause) ||
                 (preference.Enabled && !ValidDigest(preference.Target)) ||
+                (preference.Dataset.HasValue && (preference.Dataset == Guid.Empty ||
+                    !DatasetModel.ValidScope(preference.Scope) || !ValidDigest(preference.DatasetService))) ||
                 (preference.Pause == AutoBackupPause.OutcomeUnknown && !ValidDigest(preference.PendingTarget)))
                 throw new InvalidDataException("自动备份偏好无效。");
             return preference;

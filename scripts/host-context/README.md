@@ -98,6 +98,125 @@ python3 -B scripts/host-context/compat.py --helpers /path/to/candidate --baselin
 
 ## WebDAV 备份与自动同步
 
-在构建三件套后运行 `python3 -B scripts/host-context/webdav.py --helpers src-tauri/target/debug`。使用 Python 3.11+、两个独立配置、真实 daemon 和 CLI、只监听 127.0.0.1 的内存 WebDAV 服务。测试仅在本地子进程显式允许回环 HTTP。覆盖密文上传、下载与恢复、撤销、状态合并、历史、配置隔离、同条分叉、ETag 竞争、无 ETag 回查、短写及中途本地编辑。不会访问已配置的 WebDAV 目标。
+这是 V1 回归。构建三件套后运行 `python3 -B scripts/host-context/webdav.py --helpers src-tauri/target/debug`。使用 Python 3.11+、两个独立配置、真实 daemon 和 CLI、只监听 127.0.0.1 的内存 WebDAV 服务。测试仅在本地子进程显式允许回环 HTTP。覆盖密文上传、下载与恢复、撤销、状态合并、历史、配置隔离、同条分叉、ETag 竞争、无 ETag 回查、短写及中途本地编辑。不会访问已配置的 WebDAV 目标。
 
 顺序回归使用特意打乱 UUID 排序的记忆序列，逐页比较备份前后的搜索结果。自动合并沿用云端已发布的顺序，再按本机追加顺序加入尚未发布的条目。搜索从最新追加的条目开始，编辑已有条目不会移动它。合并改变已有位置时，旧分页游标会失效，需重新从第一页查询。旧备份若只留下 UUID 排序，无法单凭备份还原更早的写入顺序。
+
+## WebDAV V2 操作与复验
+
+### 选择目标和首次接入
+
+先关闭各端 V1 自动备份，退出旧应用、daemon 和使用该配置的 Agent，私下保存完整配置目录。默认目录是 `~/.agent2ssh`，也可能由 `AGENT2SSH_CONFIG_DIR` 指定。保留旧程序、原 V1 远端文件和原口令。初始化时使用专用空路径，接入已有数据集时使用其确切路径。两种操作都先核对来源、服务、目标、范围及接收和发布数量。所有端的 CLI、应用和 daemon 都应使用支持 V2 的构建。凭据库格式有自己的版本，例如本地 `secrets.enc` 可为格式 2，V1 CLI 的 `sync_version.json` 也可为 schema 2。WebDAV V2 使用独立密文封装、`schemaVersion: 2` 和 `webdav.dataset.v2` 能力。记录应用构建 SHA、数据集和提交 ID 时分别保留这些字段。
+
+以下为 Bash 示例，使用 `jq` 和 `uuidgen`，并在私有工作目录保存预览和操作 ID。先在所选设备运行匹配构建的本机 daemon，若已有凭据库则解锁。把 URL 和用户名换成实际值。匿名 WebDAV 可省略 `--username` 和 `--password-env`。V2 目标保存和主动轮换通过服务所在设备的本机回环管理入口执行。
+
+```bash
+umask 077
+read -r -s -p 'WebDAV 登录密码: ' WDV_HTTP_PASSWORD; printf '\n'
+read -r -s -p 'V2 同步加密口令: ' WDV_SYNC_PASSWORD; printf '\n'
+export WDV_HTTP_PASSWORD WDV_SYNC_PASSWORD
+agent2ssh webdav v2 configure --url 'https://dav.example.net/sync/' \
+  --username 'sync-user' --remote-path 'dataset-v2/my-devices/head.a2ssh-v2' \
+  --password-env WDV_HTTP_PASSWORD --sync-password-env WDV_SYNC_PASSWORD
+unset WDV_HTTP_PASSWORD WDV_SYNC_PASSWORD
+
+agent2ssh webdav v2 config --json
+agent2ssh webdav v2 plan --action join --json > plan.json
+jq '{expected_target, dataset_id, scope, expires_at, changes, conflicts}' plan.json
+```
+
+已有数据集 ID 时，可在 `plan --action join` 加 `--dataset-id "$dataset_id"`。CLI 默认访问本机，若已登记 `peer`，可用 `agent2ssh --daemon peer webdav v2 config --json` 核对目标，再给同一组 `plan`、`apply`、`download`、`restore`、`operation` 等命令加相同的 `--daemon peer`。使用具备完整管理权限的 HTTPS 或回环地址。所选服务不可用、权限不足或缺少 V2 能力时，先恢复该服务或显式另选服务。V2 不会自动选择其他目标。没有可靠条件写的 WebDAV 可以读取和验证目标，但共享头写入将报告 `conditional_write_unsupported`。 如果同一秒内等长内容变化后服务仍返回原 ETag，探针也会拒绝发布。应先在测试目录验证服务对等长修改能否生成新 ETag，并拒绝已过期的 If-Match。
+
+确认预览后运行下列命令。之后的正常同步可用 `plan --action sync` 生成新计划，按相同步骤应用。已有预览在过期、服务重启、目标改变或本地和远端数据变化后须重新核对。`--scope` 使用本次预览的完整范围。客户端退出 0 表示返回了可解析的报告，自动化应检查收据的 `status`、`sync_effect`、`remaining`、`remote` 和 `local`，用 `status` 子命令查看当前同步状态。
+
+```bash
+request_id=$(uuidgen)
+printf '%s\n' "$request_id" > request-id.txt
+agent2ssh webdav v2 apply --plan-id "$(jq -er '.plan_id' plan.json)" \
+  --scope "$(jq -er '.scope | join(",")' plan.json)" --request-id "$request_id" --json
+agent2ssh webdav v2 operation --request-id "$(cat request-id.txt)" --json
+agent2ssh webdav v2 status --json
+```
+
+若一项登录凭据有冲突，可以不提交该决定，先应用独立项目。处理该项时重新预览，用最新的 `conflict_id`，并在预览中核对所属连接、依赖对象及允许的决定。下面示例只生成这一个冲突的 `keep_local` 决定，前提是本次计划明确提供这一选项。选择使用云端时，在 `decisions` 已提供 `use_remote` 的前提下改用该值。提交新计划时生成新请求 ID，在上面的 `apply` 中加 `--decisions-file decision.json`。重新输入密码应走正常的连接编辑，再生成新计划。同名连接的关联应核对登录账号和跳板，不应用同名作为关联依据。
+
+```bash
+jq '.conflicts[] | {conflict_id, label, reason, decisions, dependencies}' plan.json
+read -r -p '要保留本机值的冲突 ID: ' conflict_id
+jq -e --arg id "$conflict_id" '
+  .conflicts[] | select(.conflict_id == $id)
+  | .decisions[] | select(.type == "keep_local")
+  | [{conflict_id: $id, choice: .}]
+' plan.json > decision.json
+```
+
+如果 `apply` 断线、报告 `outcome_unknown` 或等待本机恢复，先在原服务回查保存的请求 ID。若另一台设备已经轮换口令，请保持原目标、账号及 HTTP 凭据不变，只填写新的同步口令。服务会读取同一个头，确认原同步口令失效且新口令能认证该数据集，再保存并回查原请求。命令行需手动执行 `operation --request-id` 回查。若当前已认证的头明确以原候选提交为父提交，回执可以确认原上传。此时如返回 `blocked`、`remote.status=verified_head` 和 `error=plan_stale`，说明旧计划不宜继续应用到本机。重新预览和确认同步，按需重新开启自动同步。缺少可证明的关联时保留未知状态，勿盲目补发。
+
+### 迁移 V1、创建和恢复历史备份
+
+桌面 V1 先在同一服务的旧备份页点下载并校验，取得原下载 ID。仅在原配对 `hosts.json` 和含凭据的 `secrets.enc` 可用、凭据库已解锁时，给 `legacy-desktop` 加 `--use-paired-source`。旧档中未指定 SSH 用户名的连接可同时使用 `--accounts-file` 补全账号。文件按连接别名映射到该连接的登录用户名，例如 `{"demo-host":"operator"}`。已有明确用户名的连接不要列入，文件中不填密码。仅有旧档时，默认导入非秘密部分，缺项计入 `needs_credentials`。V1 CLI 分文件迁移由 daemon 按已配置的 `webdav.toml` 或 daemon 的环境读取，传入的 URL 必须与其原目标相符，且分文件必须是校验通过的同一版本。原来仅写在 `webdav push` 命令行的选项需要先在服务所在设备配置。
+
+```bash
+read -r -p 'V1 桌面已校验下载 ID: ' legacy_download_id
+agent2ssh webdav v2 download legacy-desktop "$legacy_download_id" --json
+
+read -r -p 'V1 CLI 已保存的 WebDAV URL: ' legacy_cli_url
+agent2ssh webdav v2 download legacy-cli --url "$legacy_cli_url" --json
+```
+
+两种旧档任选对应的下载命令，记下新返回的 `download_id`，按下面的 `restore` 命令预览并应用合并。恢复在本机完成。核对导入结果后另行预览首次接入或同步，向独立 V2 路径发布。保留 V1 格式、路径和原始密文。原样恢复 V1 时，使用旧桌面备份页或原 CLI 对应的 `webdav legacy` 操作。历史的 `webdav decrypt` 只读取 V1 桌面加密格式。
+
+V2 备份使用 `backup plan` 生成计划，核对范围后按前述 `apply` 命令提交。备份 ID 可从回执的 `remote.backup_id` 或 `backup list` 取得。列表不可用时可直接指定已知 ID。
+
+```bash
+agent2ssh webdav v2 backup plan --json > plan.json
+jq '{expected_target, scope, changes, conflicts}' plan.json
+# 核对后执行前文的 apply 命令。
+agent2ssh webdav v2 backup list --json
+
+read -r -p '备份 ID: ' backup_id
+agent2ssh webdav v2 download backup "$backup_id" --json > download.json
+download_id=$(jq -er '.download_id' download.json)
+agent2ssh webdav v2 restore --download-id "$download_id" --json > plan.json
+jq '{expected_target, scope, changes, conflicts}' plan.json
+# 核对后执行前文的 apply 命令。
+```
+
+需要用历史备份覆盖指定范围时，改用 `agent2ssh webdav v2 restore --download-id "$download_id" --replace-scope --scope memory --json > plan.json`，这里用共享记忆举例。检查 `changes.deletions` 和冲突，确认后再应用。若要撤销最近一次符合条件的本机应用，在原目标执行 `agent2ssh webdav v2 undo --request-id "$(cat request-id.txt)" --json`，其中 `request-id.txt` 是要撤销的原应用回执所用请求 ID。旧的下载 ID、备份 ID 和其他操作的 ID 各有用途。若撤销断线，可用同一个原 ID 复核撤销结果。
+
+### 回退安装与云端变更
+
+- **回退已发布数据。** 保存或查回原操作回执，根据需要恢复历史备份或通过正常编辑恢复所需内容，再预览并提交一次新的 V2 同步。其他设备通过新的提交接收补偿结果。本机 `undo` 只还原本地配对快照，已发布提交仍由 V2 设备读取。
+- **回退应用。** 先关闭 V2 自动同步并退出使用该目录的应用、daemon 和 Agent。保留升级后的完整目录。下例把升级前的配置复制到隔离目录，用旧 CLI 核对主机列表和 V1 目标，`/path/to/previous` 指向升级前的工具目录。独立副本可能重新分配连接档案 ID。正式回退时，在原机器和账号中将升级前的成套副本恢复到原配置路径，用原 app 和匹配的 helper 核对主机、凭据、信任、档案与 V1 目标，再决定是否启用 V1 自动备份。
+
+```bash
+umask 077
+pre_upgrade_copy='/path/to/pre-upgrade-config'
+rollback_work=$(mktemp -d "${TMPDIR:-/tmp}/agent2ssh-rollback.XXXXXX")
+rollback_config="$rollback_work/config"
+cp -pR "$pre_upgrade_copy" "$rollback_config"
+AGENT2SSH_CONFIG_DIR="$rollback_config" /path/to/previous/agent2ssh host list --json
+AGENT2SSH_CONFIG_DIR="$rollback_config" /path/to/previous/agent2ssh webdav status
+```
+
+### 独立验收入口
+
+从仓库根运行。先确认 `python3 --version` 为 3.11 或更新，或显式指定符合版本的解释器。使用同一候选构建的三件套及一份独立的 V2 之前构建。黑盒矩阵用 Paramiko 启动回环 SSH 测试服务，会自行准备隔离配置和合成认证材料。保留每组二进制指纹、各操作效果、失败与复跑结果。
+
+```sh
+cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon \
+  --bin agent2ssh --bin agent2ssh-daemon --bin agent2ssh-mcp
+python3 -B scripts/host-context/webdav.py --helpers src-tauri/target/debug
+python3 -B scripts/host-context/webdav_v2_baseline.py --helpers src-tauri/target/debug
+python3 -B scripts/host-context/webdav_v2_daemon.py --helpers src-tauri/target/debug
+python3 -B scripts/host-context/webdav_v2_p1.py --helpers src-tauri/target/debug
+python3 -B scripts/host-context/webdav_v2_cli.py --helpers src-tauri/target/debug
+python3 -m venv /tmp/agent2ssh-wdv-venv
+/tmp/agent2ssh-wdv-venv/bin/python -m pip install 'paramiko==4.0.0'
+/tmp/agent2ssh-wdv-venv/bin/python -B scripts/host-context/webdav_v2.py --helpers src-tauri/target/debug \
+  --legacy-helpers /path/to/previous
+```
+
+G5 回归脚本 `webdav_v2_p1.py` 使用两个真实 daemon，验证密码清除与补录、四种定义删除、带密码代理同名重建、组成员并发移动、写入中断与重试、轮换口令后的原请求回查。两个依赖目录写权限的测试需要非 root 的 POSIX 环境。Rust 事务测试另在落盘中途终止子进程，核对重启恢复结果。
+
+V1 基线的跨库恢复和全量冲突拒绝是预期结果，应核对拒绝原因及零 PUT。V2 增加各端独立凭据库、真实合成 SSH 认证、分项冲突、条件竞争和中断恢复等断言。跨设备验收需在两台实际设备使用测试账号、专用 WebDAV 目录和独立配置，记录候选构建 SHA、数据集和提交 ID、脱敏对象数量、认证结果及读写次数。检查首次接入、离线并改、单条冲突时无关记忆能继续同步、重启后收敛，并在最终无变更轮次验证零 PUT。须等待一次完整的后台同步周期，期间不点立即同步。未执行的设备、提供商或后台周期逐项标为待验。Windows 需在实际 Windows 主机运行原生脚本。 [Windows 验收命令](../../apps/windows/README.md#webdav-v2-多端同步)

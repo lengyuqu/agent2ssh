@@ -55,12 +55,87 @@ pub fn decode(password: &str, encrypted: &[u8]) -> Result<Snapshot> {
 }
 
 impl Snapshot {
+    /// Migration verifies portable context against the confirmed historical
+    /// login accounts before projecting it into the logical catalog.
+    pub(crate) fn decode_history(
+        password: &str,
+        encrypted: &[u8],
+    ) -> Result<Self, crate::webdav_v2::contract::ContractError> {
+        use crate::webdav_v2::contract::ContractError as Error;
+        if encrypted.len() > MAX_BACKUP_BYTES {
+            return Err(Error::PackageTooLarge);
+        }
+        if encrypted.starts_with(crate::webdav_v2::contract::ENVELOPE_MAGIC) {
+            return Err(Error::UnsupportedSchema);
+        }
+        if !crate::backup_crypto::is_encrypted_backup(encrypted) {
+            return Err(Error::InvalidPackage);
+        }
+        let plaintext = zeroize::Zeroizing::new(
+            crate::backup_crypto::decrypt_backup(password.as_bytes(), encrypted)
+                .map_err(|_| Error::AuthenticationFailed)?,
+        );
+        let snapshot: Self =
+            serde_json::from_slice(&plaintext).map_err(|_| Error::InvalidPackage)?;
+        if snapshot.version != 1 {
+            return Err(Error::UnsupportedSchema);
+        }
+        snapshot
+            .validate_files()
+            .map_err(|_| Error::InvalidPackage)?;
+        Ok(snapshot)
+    }
+
+    pub(crate) fn from_history_files(
+        exported_at: chrono::DateTime<chrono::Utc>,
+        files: Vec<(String, zeroize::Zeroizing<Vec<u8>>)>,
+    ) -> Result<Self> {
+        let snapshot = Self {
+            version: 1,
+            exported_at: exported_at.to_rfc3339(),
+            files: files
+                .into_iter()
+                .map(|(path, mut bytes)| {
+                    Ok(SnapshotFile {
+                        bytes: bytes.len() as u64,
+                        path,
+                        content: String::from_utf8(std::mem::take(&mut *bytes)).map_err(
+                            |error| {
+                                let mut bytes = error.into_bytes();
+                                zeroize::Zeroize::zeroize(&mut bytes);
+                                anyhow!("legacy backup file is not UTF-8")
+                            },
+                        )?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+        };
+        snapshot.validate_files()?;
+        Ok(snapshot)
+    }
+
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.files
+            .iter()
+            .map(|file| (file.path.as_str(), file.content.as_bytes()))
+    }
+
+    pub(crate) fn exported_at(&self) -> Result<chrono::DateTime<chrono::Utc>> {
+        Ok(chrono::DateTime::parse_from_rfc3339(&self.exported_at)?.to_utc())
+    }
+
     pub(crate) fn capture() -> Result<Self> {
-        let _guard = hosts_file_lock()?;
-        let contents = crate::webdav_sync::capture_unlocked(MAX_BACKUP_BYTES)?;
-        if contents.is_empty() {
+        let snapshot = Self::capture_for_comparison()?;
+        if snapshot.files.is_empty() {
             bail!("no Agent2SSH configuration files are available to sync");
         }
+        Ok(snapshot)
+    }
+
+    /// An empty installation is a valid left side of a migration preview.
+    pub(crate) fn capture_for_comparison() -> Result<Self> {
+        let _guard = hosts_file_lock()?;
+        let contents = crate::webdav_sync::capture_unlocked(MAX_BACKUP_BYTES)?;
         let files = contents
             .into_iter()
             .map(|(path, data)| {
@@ -150,6 +225,12 @@ impl Snapshot {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        self.validate_files()?;
+        self.context()?;
+        Ok(())
+    }
+
+    fn validate_files(&self) -> Result<()> {
         if self.version != 1 {
             bail!("unsupported desktop backup version: {}", self.version);
         }
@@ -180,7 +261,6 @@ impl Snapshot {
                     .with_context(|| format!("invalid TOML in {}", file.path))?;
             }
         }
-        self.context()?;
         Ok(())
     }
 

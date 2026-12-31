@@ -1,0 +1,276 @@
+{
+  "fixtureVersion": 1,
+  "cases": [
+    {
+      "id": "shared-managed-key-platform-projection",
+      "kind": "managed_key",
+      "input": {
+        "sourcePath": "/Users/example/.agent2ssh/keys/Team-Key",
+        "targetDirectory": "C:\\Users\\Example\\.agent2ssh\\keys",
+        "targetOccupied": {
+          "name": "team-key",
+          "samePublicKey": false
+        },
+        "sourceManagedKey": {
+          "kind": "managed_key",
+          "id": "00000000-0000-4000-8000-000000000060"
+        },
+        "connectionRefs": [
+          {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000010"
+          },
+          {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000013"
+          }
+        ],
+        "hasPassphrase": true
+      },
+      "expected": {
+        "classification": "portable",
+        "sharedKeyCount": 1,
+        "receivesSourcePath": false,
+        "requiresDistinctTargetFilename": true,
+        "requiresPassphraseProjection": true,
+        "preserveOccupiedKey": true,
+        "deleteOnOneConnectionRemoved": false
+      }
+    },
+    {
+      "id": "external-unc-key-requires-adoption",
+      "kind": "managed_key",
+      "input": {
+        "sourcePath": "\\\\example.test\\keys\\external",
+        "managed": false,
+        "exportable": true
+      },
+      "expected": {
+        "classification": "needs_adoption",
+        "receivesSourcePath": false,
+        "containsPortableMaterial": false
+      }
+    },
+    {
+      "id": "hardware-key-requires-rebinding",
+      "kind": "managed_key",
+      "input": {
+        "sourceKind": "hardware",
+        "exportable": false
+      },
+      "expected": {
+        "classification": "needs_rebinding",
+        "containsPortableMaterial": false
+      }
+    },
+    {
+      "id": "login-and-sudo-use-one-slot",
+      "kind": "credential",
+      "input": {
+        "connectionRef": {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000010"
+        },
+        "account": "build",
+        "uses": [
+          "ssh",
+          "sudo"
+        ],
+        "comparison": "equal_values_different_local_tags"
+      },
+      "expected": {
+        "classification": "use_existing_target",
+        "credentialCount": 1,
+        "purpose": "ssh_login",
+        "preserveTargetReference": true
+      }
+    },
+    {
+      "id": "su-clear-keeps-login",
+      "kind": "credential",
+      "input": {
+        "connectionRef": {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000010"
+        },
+        "purpose": "su",
+        "targetAccount": "root",
+        "sourceState": "cleared",
+        "targetState": "present"
+      },
+      "expected": {
+        "classification": "clear_target_slot",
+        "clearedPurposes": [
+          "su"
+        ],
+        "preservedPurposes": [
+          "ssh_login"
+        ]
+      }
+    },
+    {
+      "id": "missing-v1-login-reference",
+      "kind": "credential",
+      "input": {
+        "connectionRef": {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000010"
+        },
+        "purpose": "ssh_login",
+        "sourceState": "missing",
+        "targetState": "present",
+        "origin": "v1_without_original_store"
+      },
+      "expected": {
+        "classification": "needs_rebinding",
+        "preserveTargetReference": true
+      }
+    },
+    {
+      "id": "locked-source-retains-target",
+      "kind": "credential",
+      "input": {
+        "purpose": "proxy_password",
+        "origin": "current_store",
+        "sourceRead": "locked",
+        "targetState": "present"
+      },
+      "expected": {
+        "classification": "blocked",
+        "preserveTargetReference": true,
+        "durableSourceState": null
+      }
+    },
+    {
+      "id": "different-password-without-ancestor",
+      "kind": "credential",
+      "input": {
+        "purpose": "ssh_login",
+        "comparison": "different_values",
+        "hasCommonBaseline": false
+      },
+      "expected": {
+        "classification": "conflict",
+        "preserveBothValues": true
+      }
+    },
+    {
+      "id": "changed-passphrase-owner-key",
+      "kind": "credential",
+      "input": {
+        "purpose": "private_key_passphrase",
+        "sourceOwnerRef": {
+          "kind": "managed_key",
+          "id": "00000000-0000-4000-8000-000000000060"
+        },
+        "targetOwnerRef": {
+          "kind": "managed_key",
+          "id": "00000000-0000-4000-8000-000000000061"
+        }
+      },
+      "expected": {
+        "classification": "forbidden",
+        "reason": "different_managed_key"
+      }
+    },
+    {
+      "id": "memory-archive-retains-history",
+      "kind": "memory",
+      "input": {
+        "connectionRef": {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000010"
+        },
+        "entry": {
+          "kind": "memory",
+          "id": "00000000-0000-4000-8000-000000000062"
+        },
+        "olderRevision": "00000000-0000-4000-8000-000000000063",
+        "archiveRevision": "00000000-0000-4000-8000-000000000064",
+        "sequence": [
+          "00000000-0000-4000-8000-000000000062",
+          "00000000-0000-4000-8000-000000000065"
+        ]
+      },
+      "expected": {
+        "classification": "portable",
+        "tombstone": false,
+        "retainsRevisions": [
+          "00000000-0000-4000-8000-000000000063",
+          "00000000-0000-4000-8000-000000000064"
+        ],
+        "sequence": [
+          "00000000-0000-4000-8000-000000000062",
+          "00000000-0000-4000-8000-000000000065"
+        ]
+      }
+    },
+    {
+      "id": "close-action-and-unmapped-preference",
+      "kind": "preference",
+      "input": {
+        "fields": {
+          "closeWindowAction": "quit_application",
+          "windowX": 910
+        },
+        "targetSupportsCloseWindowAction": false
+      },
+      "expected": {
+        "classification": "keep_target",
+        "portableFields": [
+          "closeWindowAction"
+        ],
+        "locallyPreservedFields": [
+          "windowX"
+        ],
+        "projectedFields": []
+      }
+    },
+    {
+      "id": "webhook-from-legacy-file",
+      "kind": "behavior_setting",
+      "input": {
+        "subtype": "webhook",
+        "availableFields": [
+          "url",
+          "secret",
+          "events"
+        ],
+        "targetConfigured": false
+      },
+      "expected": {
+        "classification": "needs_confirmation",
+        "portableFields": [
+          "events"
+        ],
+        "excludedFields": [
+          "url",
+          "secret"
+        ],
+        "activatesDelivery": false
+      }
+    },
+    {
+      "id": "playbook-risk-override-and-command",
+      "kind": "playbook",
+      "input": {
+        "name": "Greeting",
+        "steps": [
+          "printf hello"
+        ],
+        "risk_override": "low"
+      },
+      "expected": {
+        "classification": "portable",
+        "automaticFields": [
+          "name",
+          "steps"
+        ],
+        "confirmedFields": [
+          "risk_override"
+        ],
+        "runsCommand": false
+      }
+    }
+  ]
+}

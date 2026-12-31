@@ -134,6 +134,8 @@ mod terminal_input;
 mod terminal_sftp;
 #[path = "agent2ssh_daemon/terminal_sftp_advanced.rs"]
 mod terminal_sftp_advanced;
+#[path = "agent2ssh_daemon/webdav_dataset.rs"]
+mod webdav_dataset;
 #[path = "agent2ssh_daemon/work_receipts.rs"]
 mod work_receipts;
 
@@ -1947,6 +1949,7 @@ async fn health(
         .map(serde_json::Value::from),
     );
     capabilities.push(agent2ssh::privilege_contract::EXEC_CAPABILITY.into());
+    capabilities.push(webdav_dataset::CAPABILITY.into());
     if local.0 {
         capabilities.push(agent2ssh::privilege_contract::HOSTS_CAPABILITY.into());
         capabilities.push(agent2ssh::host_context::routes::CONTEXT_CAPABILITY.into());
@@ -10330,6 +10333,9 @@ async fn main() -> anyhow::Result<()> {
     agent2ssh::daemon_identity::macos::prepare_config(&config_dir)?;
     #[cfg(not(target_os = "macos"))]
     std::fs::create_dir_all(&config_dir)?;
+    if agent2ssh::webdav_v2::transaction::recover().is_err() {
+        eprintln!("warning: WebDAV V2 local transaction needs recovery");
+    }
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
 
@@ -11037,6 +11043,18 @@ async fn main() -> anyhow::Result<()> {
         .route("/webdav/push", post(webdav_push_handler))
         .route("/webdav/pull", post(webdav_pull_handler))
         .route("/webdav/restore", post(webdav_restore_handler))
+        .route("/webdav/v2/undo", post(webdav_dataset::undo))
+        .route("/webdav/v2/backups", get(webdav_dataset::backups))
+        .route("/webdav/v2/plan", post(webdav_dataset::plan))
+        .route("/webdav/v2/apply", post(webdav_dataset::apply))
+        .route("/webdav/v2/operations/{id}", get(webdav_dataset::operation))
+        .route("/webdav/v2/status", get(webdav_dataset::status))
+        .route(
+            "/webdav/v2/config",
+            get(webdav_dataset::config).put(webdav_dataset::save_config),
+        )
+        .route("/webdav/v2/download", post(webdav_dataset::download))
+        .route("/webdav/v2/rotate", post(webdav_dataset::rotate))
         .route("/secrets/status", get(get_secrets_status))
         .route("/secrets/unlock", post(post_secrets_unlock))
         .route("/secrets/change-password", post(post_change_password))

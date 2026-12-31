@@ -75,6 +75,9 @@ struct ConfigSyncSettingsView: View {
         .onChange(of: workspace.webdav.pendingConfirmation?.id, initial: true) { _, confirmation in
             if confirmation != nil, workspace.isPresentedService { section = .webdav }
         }
+        .onChange(of: workspace.webdav.dataset.palettePreviewID, initial: true) { _, request in
+            if request != nil, workspace.isPresentedService { section = .webdav }
+        }
         .task(id: workspace.instanceToken) {
             await workspace.configSync.loadIfNeeded()
             await workspace.webdav.loadIfNeeded()

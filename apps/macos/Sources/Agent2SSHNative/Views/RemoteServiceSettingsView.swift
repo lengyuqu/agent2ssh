@@ -43,7 +43,7 @@ enum RemoteServiceSettingsSection: String, CaseIterable, Identifiable {
         case .team, .sshSync, .credentials, .doctor: return workspace.supportsExtendedSettings
         case .templates: return workspace.supportsExtendedSettings && workspace.configSync.supportsTemplates
         case .snapshots: return workspace.configSync.supportsSnapshots
-        case .webdav: return workspace.webdav.supportsWebDAV
+        case .webdav: return workspace.webdav.supportsWebDAV || workspace.webdav.dataset.supported
         default: return true
         }
     }

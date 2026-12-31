@@ -182,6 +182,14 @@ fn save_playbook_documents(documents: &[serde_json::Value]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+    let raw = render_playbook_documents(&path, documents)?;
+    write_private_text(&path, &raw).map_err(|e| anyhow!("failed to write {}: {e}", path.display()))
+}
+
+fn render_playbook_documents(
+    path: &std::path::Path,
+    documents: &[serde_json::Value],
+) -> Result<String> {
     let playbooks: Vec<Playbook> = documents
         .iter()
         .cloned()
@@ -189,7 +197,7 @@ fn save_playbook_documents(documents: &[serde_json::Value]) -> Result<()> {
         .collect::<std::result::Result<_, _>>()?;
     let mirror = toml::Value::try_from(PlaybookFile { playbooks })?;
     let mut root = if path.exists() {
-        toml::from_str::<toml::Value>(&std::fs::read_to_string(&path)?)?
+        toml::from_str::<toml::Value>(&std::fs::read_to_string(path)?)?
     } else {
         toml::Value::Table(Default::default())
     };
@@ -207,8 +215,7 @@ fn save_playbook_documents(documents: &[serde_json::Value]) -> Result<()> {
         "raw_definitions_json".into(),
         toml::Value::String(serde_json::to_string(documents)?),
     );
-    let raw = toml::to_string_pretty(&root)?;
-    write_private_text(&path, &raw).map_err(|e| anyhow!("failed to write {}: {e}", path.display()))
+    Ok(toml::to_string_pretty(&root)?)
 }
 
 fn raw_name(value: &serde_json::Value) -> Option<&str> {
@@ -394,12 +401,32 @@ pub fn delete_playbook_core(name: &str) -> Result<bool> {
     if name.is_empty() {
         return Err(anyhow!("playbook name is required"));
     }
-    let _bulk_guard = crate::store::lock_config_file(".hosts.lock")?;
+    let _hosts = crate::store::store_write_lock()?;
+    let remaining = || -> Result<Option<Vec<serde_json::Value>>> {
+        let mut documents = load_playbook_documents()?;
+        let before = documents.len();
+        documents.retain(|item| raw_name(item) != Some(name));
+        Ok((documents.len() != before).then_some(documents))
+    };
+    use crate::webdav_v2::{contract::ObjectKind, definition_removals};
+    if definition_removals::has_state(&config_dir()?)? {
+        if let Some(removed) = definition_removals::delete_definition_file(
+            ObjectKind::Playbook,
+            name,
+            "playbooks.toml",
+            || {
+                let Some(documents) = remaining()? else {
+                    return Ok(None);
+                };
+                let raw = render_playbook_documents(&playbooks_path()?, &documents)?;
+                Ok(Some(raw.into_bytes()))
+            },
+        )? {
+            return Ok(removed);
+        }
+    }
     let _guard = crate::store::lock_config_file(".playbooks.lock")?;
-    let mut documents = load_playbook_documents()?;
-    let before = documents.len();
-    documents.retain(|item| raw_name(item) != Some(name));
-    if documents.len() != before {
+    if let Some(documents) = remaining()? {
         save_playbook_documents(&documents)?;
         return Ok(true);
     }

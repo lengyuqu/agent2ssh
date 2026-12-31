@@ -1,0 +1,681 @@
+{
+  "fixtureVersion": 1,
+  "datasets": {
+    "left": {
+      "datasetId": "00000000-0000-4000-8000-000000000001",
+      "namespace": "00000000-0000-4000-8000-000000000003",
+      "objects": [
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000010",
+          "epoch": "00000000-0000-4000-8000-000000000110",
+          "alias": "build-old",
+          "protocol": "ssh",
+          "address": "build.example.test",
+          "port": 22,
+          "loginAccount": "build",
+          "groupRef": {
+            "kind": "group",
+            "id": "00000000-0000-4000-8000-000000000041"
+          },
+          "jumpRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000013"
+          }
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000011",
+          "epoch": "00000000-0000-4000-8000-000000000111",
+          "alias": "db",
+          "protocol": "ssh",
+          "address": "192.0.2.22",
+          "port": 22,
+          "loginAccount": "admin"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000012",
+          "epoch": "00000000-0000-4000-8000-000000000112",
+          "alias": "deploy",
+          "protocol": "ssh",
+          "address": "  DEPLOY.example.test  ",
+          "port": null,
+          "loginAccount": "release"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000013",
+          "epoch": "00000000-0000-4000-8000-000000000113",
+          "alias": "jump-mac",
+          "protocol": "ssh",
+          "address": "hop.example.test",
+          "port": 22,
+          "loginAccount": "jump",
+          "proxyRef": {
+            "kind": "proxy",
+            "id": "00000000-0000-4000-8000-000000000040"
+          }
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000014",
+          "epoch": "00000000-0000-4000-8000-000000000114",
+          "alias": "ledger",
+          "protocol": "ssh",
+          "address": "ledger.example.test",
+          "port": 22,
+          "loginAccount": "ledger",
+          "jumpRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000013"
+          }
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000015",
+          "epoch": "00000000-0000-4000-8000-000000000115",
+          "alias": "cache",
+          "protocol": "ssh",
+          "address": "cache.example.test",
+          "port": 22,
+          "loginAccount": "cache"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000016",
+          "epoch": "00000000-0000-4000-8000-000000000116",
+          "alias": "mac-only",
+          "protocol": "ssh",
+          "address": "mac-only.example.test",
+          "port": 22,
+          "loginAccount": "maint"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000017",
+          "epoch": "00000000-0000-4000-8000-000000000117",
+          "alias": "reused",
+          "protocol": "ssh",
+          "address": "reused.example.test",
+          "port": 22,
+          "loginAccount": "maint",
+          "deletedAt": "2026-12-31T10:00:00Z"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000018",
+          "epoch": "00000000-0000-4000-8000-000000000118",
+          "alias": "rollover",
+          "protocol": "ssh",
+          "address": "rollover.example.test",
+          "port": 22,
+          "loginAccount": "maint"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000019",
+          "epoch": "00000000-0000-4000-8000-000000000119",
+          "alias": "loop",
+          "protocol": "ssh",
+          "address": "loop.example.test",
+          "port": 22,
+          "loginAccount": "maint",
+          "jumpRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000019"
+          }
+        },
+        {
+          "kind": "proxy",
+          "id": "00000000-0000-4000-8000-000000000040",
+          "name": "egress-mac",
+          "protocol": "socks5",
+          "address": "proxy.example.test",
+          "port": 1080,
+          "username": "build"
+        },
+        {
+          "kind": "group",
+          "id": "00000000-0000-4000-8000-000000000041",
+          "name": "Build",
+          "sortOrder": 3
+        },
+        {
+          "kind": "profile",
+          "id": "00000000-0000-4000-8000-000000000042",
+          "connectionRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000011"
+          },
+          "connectionEpoch": "00000000-0000-4000-8000-000000000111",
+          "sudo": "available"
+        },
+        {
+          "kind": "memory",
+          "id": "00000000-0000-4000-8000-000000000043",
+          "connectionRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000011"
+          },
+          "connectionEpoch": "00000000-0000-4000-8000-000000000111",
+          "title": "Admin runbook"
+        },
+        {
+          "kind": "credential",
+          "id": "00000000-0000-4000-8000-000000000044",
+          "ownerRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000011"
+          },
+          "ownerEpoch": "00000000-0000-4000-8000-000000000111",
+          "purpose": "ssh_login",
+          "account": "admin",
+          "state": "present"
+        },
+        {
+          "kind": "snippet",
+          "id": "00000000-0000-4000-8000-000000000045",
+          "name": "Greeting",
+          "command": "printf hello"
+        }
+      ]
+    },
+    "right": {
+      "datasetId": "00000000-0000-4000-8000-000000000002",
+      "namespace": "00000000-0000-4000-8000-000000000004",
+      "objects": [
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000020",
+          "epoch": "00000000-0000-4000-8000-000000000110",
+          "alias": "build-renamed",
+          "protocol": "ssh",
+          "address": "BUILD.example.test",
+          "port": 22,
+          "loginAccount": "build",
+          "groupRef": {
+            "kind": "group",
+            "id": "00000000-0000-4000-8000-000000000051"
+          },
+          "jumpRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000023"
+          }
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000021",
+          "epoch": "00000000-0000-4000-8000-000000000121",
+          "alias": "db",
+          "protocol": "ssh",
+          "address": "192.0.2.22",
+          "port": 22,
+          "loginAccount": "readonly"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000022",
+          "epoch": "00000000-0000-4000-8000-000000000122",
+          "alias": "release-windows",
+          "protocol": "ssh",
+          "address": "deploy.example.test",
+          "port": 22,
+          "loginAccount": "release"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000023",
+          "epoch": "00000000-0000-4000-8000-000000000113",
+          "alias": "jump-windows",
+          "protocol": "ssh",
+          "address": "hop.example.test",
+          "port": 22,
+          "loginAccount": "jump",
+          "proxyRef": {
+            "kind": "proxy",
+            "id": "00000000-0000-4000-8000-000000000050"
+          }
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000024",
+          "epoch": "00000000-0000-4000-8000-000000000124",
+          "alias": "ledger",
+          "protocol": "ssh",
+          "address": "ledger.example.test",
+          "port": 22,
+          "loginAccount": "ledger",
+          "jumpRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000025"
+          }
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000025",
+          "epoch": "00000000-0000-4000-8000-000000000125",
+          "alias": "other-hop",
+          "protocol": "ssh",
+          "address": "other-hop.example.test",
+          "port": 22,
+          "loginAccount": "jump"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000026",
+          "epoch": "00000000-0000-4000-8000-000000000126",
+          "alias": "windows-only",
+          "protocol": "ssh",
+          "address": "windows-only.example.test",
+          "port": 22,
+          "loginAccount": "maint"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000027",
+          "epoch": "00000000-0000-4000-8000-000000000127",
+          "alias": "cache-a",
+          "protocol": "ssh",
+          "address": "cache.example.test",
+          "port": 22,
+          "loginAccount": "cache"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000028",
+          "epoch": "00000000-0000-4000-8000-000000000128",
+          "alias": "cache-b",
+          "protocol": "ssh",
+          "address": "cache.example.test",
+          "port": 22,
+          "loginAccount": "cache"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000029",
+          "epoch": "00000000-0000-4000-8000-000000000129",
+          "alias": "reused",
+          "protocol": "ssh",
+          "address": "reused.example.test",
+          "port": 22,
+          "loginAccount": "maint"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000018",
+          "epoch": "00000000-0000-4000-8000-000000000118",
+          "alias": "rollover",
+          "protocol": "ssh",
+          "address": "rollover.example.test",
+          "port": 22,
+          "loginAccount": "maint"
+        },
+        {
+          "kind": "connection",
+          "id": "00000000-0000-4000-8000-000000000030",
+          "epoch": "00000000-0000-4000-8000-000000000130",
+          "alias": "loop",
+          "protocol": "ssh",
+          "address": "loop.example.test",
+          "port": 22,
+          "loginAccount": "maint"
+        },
+        {
+          "kind": "proxy",
+          "id": "00000000-0000-4000-8000-000000000050",
+          "name": "egress-windows",
+          "protocol": "socks5",
+          "address": "proxy.example.test",
+          "port": 1080,
+          "username": "build"
+        },
+        {
+          "kind": "group",
+          "id": "00000000-0000-4000-8000-000000000051",
+          "name": "Build",
+          "sortOrder": 7
+        },
+        {
+          "kind": "profile",
+          "id": "00000000-0000-4000-8000-000000000052",
+          "connectionRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000021"
+          },
+          "connectionEpoch": "00000000-0000-4000-8000-000000000121",
+          "sudo": "unknown"
+        },
+        {
+          "kind": "memory",
+          "id": "00000000-0000-4000-8000-000000000053",
+          "connectionRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000021"
+          },
+          "connectionEpoch": "00000000-0000-4000-8000-000000000121",
+          "title": "Admin runbook"
+        },
+        {
+          "kind": "credential",
+          "id": "00000000-0000-4000-8000-000000000054",
+          "ownerRef": {
+            "kind": "connection",
+            "id": "00000000-0000-4000-8000-000000000021"
+          },
+          "ownerEpoch": "00000000-0000-4000-8000-000000000121",
+          "purpose": "ssh_login",
+          "account": "readonly",
+          "state": "present"
+        },
+        {
+          "kind": "snippet",
+          "id": "00000000-0000-4000-8000-000000000055",
+          "name": "Greeting",
+          "command": "printf welcome"
+        }
+      ]
+    }
+  },
+  "acceptedMappings": [
+    {
+      "targetDatasetId": "00000000-0000-4000-8000-000000000002",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000010"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000020"
+      }
+    },
+    {
+      "targetDatasetId": "00000000-0000-4000-8000-000000000002",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000013"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000023"
+      }
+    },
+    {
+      "targetDatasetId": "00000000-0000-4000-8000-000000000002",
+      "left": {
+        "kind": "proxy",
+        "id": "00000000-0000-4000-8000-000000000040"
+      },
+      "right": {
+        "kind": "proxy",
+        "id": "00000000-0000-4000-8000-000000000050"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "confirmed-connection-rename",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000010"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000020"
+      },
+      "expected": {
+        "classification": "match",
+        "reason": "confirmed_mapping_same_lifecycle_and_route"
+      }
+    },
+    {
+      "id": "confirmed-bastion-rename",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000013"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000023"
+      },
+      "expected": {
+        "classification": "match",
+        "reason": "confirmed_mapping_same_lifecycle_and_route"
+      }
+    },
+    {
+      "id": "confirmed-proxy-rename",
+      "left": {
+        "kind": "proxy",
+        "id": "00000000-0000-4000-8000-000000000040"
+      },
+      "right": {
+        "kind": "proxy",
+        "id": "00000000-0000-4000-8000-000000000050"
+      },
+      "expected": {
+        "classification": "match",
+        "reason": "confirmed_mapping_same_proxy_identity"
+      }
+    },
+    {
+      "id": "same-alias-and-ip-different-account",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000011"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000021"
+      },
+      "expected": {
+        "classification": "forbidden",
+        "reason": "different_login_account"
+      }
+    },
+    {
+      "id": "same-ip-different-account-profile",
+      "left": {
+        "kind": "profile",
+        "id": "00000000-0000-4000-8000-000000000042"
+      },
+      "right": {
+        "kind": "profile",
+        "id": "00000000-0000-4000-8000-000000000052"
+      },
+      "expected": {
+        "classification": "forbidden",
+        "reason": "different_owner_account"
+      }
+    },
+    {
+      "id": "same-ip-different-account-memory",
+      "left": {
+        "kind": "memory",
+        "id": "00000000-0000-4000-8000-000000000043"
+      },
+      "right": {
+        "kind": "memory",
+        "id": "00000000-0000-4000-8000-000000000053"
+      },
+      "expected": {
+        "classification": "forbidden",
+        "reason": "different_owner_account"
+      }
+    },
+    {
+      "id": "same-ip-different-account-password",
+      "left": {
+        "kind": "credential",
+        "id": "00000000-0000-4000-8000-000000000044"
+      },
+      "right": {
+        "kind": "credential",
+        "id": "00000000-0000-4000-8000-000000000054"
+      },
+      "expected": {
+        "classification": "forbidden",
+        "reason": "different_owner_account"
+      }
+    },
+    {
+      "id": "equivalent-endpoint-different-namespace",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000012"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000022"
+      },
+      "expected": {
+        "classification": "candidate",
+        "reason": "same_effective_route_without_mapping"
+      }
+    },
+    {
+      "id": "same-destination-different-jump",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000014"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000024"
+      },
+      "expected": {
+        "classification": "candidate",
+        "reason": "route_changed_requires_review"
+      }
+    },
+    {
+      "id": "multiple-route-candidates-a",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000015"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000027"
+      },
+      "expected": {
+        "classification": "candidate",
+        "reason": "ambiguous_equivalent_route"
+      }
+    },
+    {
+      "id": "multiple-route-candidates-b",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000015"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000028"
+      },
+      "expected": {
+        "classification": "candidate",
+        "reason": "ambiguous_equivalent_route"
+      }
+    },
+    {
+      "id": "local-only-connection",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000016"
+      },
+      "right": null,
+      "expected": {
+        "classification": "unmatched",
+        "reason": "independent_addition"
+      }
+    },
+    {
+      "id": "remote-only-connection",
+      "left": null,
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000026"
+      },
+      "expected": {
+        "classification": "unmatched",
+        "reason": "independent_addition"
+      }
+    },
+    {
+      "id": "same-alias-recreated-after-tombstone",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000017"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000029"
+      },
+      "expected": {
+        "classification": "forbidden",
+        "reason": "different_lifecycle_after_deletion"
+      }
+    },
+    {
+      "id": "same-uuid-in-independent-datasets",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000018"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000018"
+      },
+      "expected": {
+        "classification": "forbidden",
+        "reason": "unmapped_cross_dataset_id_collision"
+      }
+    },
+    {
+      "id": "invalid-jump-cycle",
+      "left": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000019"
+      },
+      "right": {
+        "kind": "connection",
+        "id": "00000000-0000-4000-8000-000000000030"
+      },
+      "expected": {
+        "classification": "forbidden",
+        "reason": "unresolved_route"
+      }
+    },
+    {
+      "id": "same-group-name",
+      "left": {
+        "kind": "group",
+        "id": "00000000-0000-4000-8000-000000000041"
+      },
+      "right": {
+        "kind": "group",
+        "id": "00000000-0000-4000-8000-000000000051"
+      },
+      "expected": {
+        "classification": "candidate",
+        "reason": "display_name_only"
+      }
+    },
+    {
+      "id": "same-snippet-name-different-command",
+      "left": {
+        "kind": "snippet",
+        "id": "00000000-0000-4000-8000-000000000045"
+      },
+      "right": {
+        "kind": "snippet",
+        "id": "00000000-0000-4000-8000-000000000055"
+      },
+      "expected": {
+        "classification": "candidate",
+        "reason": "display_name_only"
+      }
+    }
+  ]
+}

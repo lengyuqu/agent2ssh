@@ -284,13 +284,14 @@ fn update_host_locked(
         }
     }
     config.hosts.sort_by(|a, b| a.name.cmp(&b.name));
-    save_config_with_su_unlocked(
+    crate::store::save_host_edit_unlocked(
         &config,
         host_privilege::SuEdit {
             original_name: Some(original_name),
             name: &host.name,
             change: su_change,
         },
+        clear_password,
     )?;
     // K1: the encrypted secret account is keyed by host name. On a rename,
     // `save_config` has already re-stored the secret under the new name (the
@@ -300,22 +301,19 @@ fn update_host_locked(
     if renamed {
         let old_acct = crate::secrets::host_account(original_name);
         let new_acct = crate::secrets::host_account(&host.name);
-        if !clear_password && crate::secrets::get_secret(&new_acct).is_none() {
-            if let Some(secret) = crate::secrets::get_secret(&old_acct) {
-                let _ = crate::secrets::store_secret(&new_acct, &secret);
+        if !clear_password {
+            if crate::secrets::get_secret(&new_acct).is_none() {
+                if let Some(secret) = crate::secrets::get_secret(&old_acct) {
+                    let _ = crate::secrets::store_secret(&new_acct, &secret);
+                }
             }
-        }
-        if let Err(error) = crate::secrets::delete_secret(&old_acct) {
-            // The host is already saved under its new name; failing the whole
-            // update would mislead. Record the orphan so it is still visible.
-            let _ = crate::diagnostics::append_diagnostic_log(
-                "warn",
-                "secrets",
-                &format!(
+            if let Err(error) = crate::secrets::delete_secret(&old_acct) {
+                let message = format!(
                     "failed to delete orphaned password of renamed host '{original_name}': {error}"
-                ),
-                None,
-            );
+                );
+                let _ =
+                    crate::diagnostics::append_diagnostic_log("warn", "secrets", &message, None);
+            }
         }
 
         let old_passphrase_acct = crate::secrets::host_passphrase_account(original_name);
@@ -336,10 +334,6 @@ fn update_host_locked(
             );
         }
         crate::embedded_ssh::passphrase_cache_evict(&format!("host:{original_name}"));
-    }
-    if clear_password {
-        crate::secrets::delete_secret(&crate::secrets::host_account(&host.name))
-            .context("failed to delete the stored password")?;
     }
     if clear_passphrase {
         crate::secrets::delete_secret(&crate::secrets::host_passphrase_account(&host.name))
@@ -677,7 +671,9 @@ fn remove_host_locked(mut config: crate::types::AppConfig, name: &str) -> Result
     config
         .netcatty_origins
         .retain(|_, origin| origin.alias != name);
-    save_after_host_cleanup_unlocked(&config, || clean_host_credentials(name, &profile))?;
+    if !crate::webdav_v2::removals::remove_bound_host(name)? {
+        save_after_host_cleanup_unlocked(&config, || clean_host_credentials(name, &profile))?;
+    }
     crate::embedded_ssh::passphrase_cache_evict(&format!("host:{name}"));
     Ok(())
 }
@@ -802,9 +798,24 @@ fn remove_credentials_for(name: &str, profile: &HostProfile) -> CredentialCleanu
 }
 
 pub fn save_proxy_core(proxy: ProxyProfile) -> Result<ProxyProfile> {
-    let proxy = normalize_proxy(proxy)?;
+    if proxy.password.as_deref() == Some("") {
+        return write_proxy_core(proxy);
+    }
+    let mut proxy = normalize_proxy(proxy)?;
     let _guard = store_write_lock()?;
-    save_proxy_locked(load_config()?, proxy)
+    let config = load_config()?;
+    if proxy.password.is_none() {
+        proxy.password = config
+            .proxies
+            .iter()
+            .find(|item| item.id == proxy.id)
+            .and_then(|item| item.password.clone());
+        let mut saved = save_proxy_locked(config, proxy, false)?;
+        // Preserving a masked field does not authorize reading back its value.
+        saved.password = None;
+        return Ok(saved);
+    }
+    save_proxy_locked(config, proxy, false)
 }
 
 /// The admin API uses null/omitted to preserve, empty to clear and nonempty to replace.
@@ -822,8 +833,7 @@ pub fn write_proxy_core(mut proxy: ProxyProfile) -> Result<ProxyProfile> {
     let _guard = store_write_lock()?;
     let config = load_config()?;
     let previous = config.proxies.iter().find(|item| item.id == proxy.id);
-    let has_password = previous.is_some_and(|item| item.password.is_some());
-    let clear_password = password.as_deref() == Some("") && has_password;
+    let clear_password = password.as_deref() == Some("") && previous.is_some();
     if (clear_password || password.as_deref().is_some_and(|value| !value.is_empty()))
         && !crate::secrets::can_store_credentials()
     {
@@ -837,36 +847,24 @@ pub fn write_proxy_core(mut proxy: ProxyProfile) -> Result<ProxyProfile> {
         Some(value) if value.is_empty() => None,
         Some(value) => Some(value),
     };
-    let proxy = save_proxy_locked(config, proxy)?;
-    if clear_password {
-        if let Err(error) = crate::secrets::delete_secret(&crate::secrets::proxy_account(&proxy.id))
-        {
-            // The proxy is already saved; failing the whole update would mislead.
-            // Record that the credential may still exist on disk.
-            let _ = crate::diagnostics::append_diagnostic_log(
-                "warn",
-                "secrets",
-                &format!(
-                    "failed to delete cleared password of proxy '{}': {error}",
-                    proxy.id
-                ),
-                None,
-            );
-        }
-    }
-    Ok(proxy)
+    save_proxy_locked(config, proxy, clear_password)
 }
 
 fn save_proxy_locked(
     mut config: crate::types::AppConfig,
     proxy: ProxyProfile,
+    clear_password: bool,
 ) -> Result<ProxyProfile> {
     if let Some(existing) = config.proxies.iter_mut().find(|item| item.id == proxy.id) {
         *existing = proxy.clone();
     } else {
         config.proxies.push(proxy.clone());
     }
-    save_config_unlocked(&config)?;
+    if clear_password {
+        crate::store::save_proxy_clear_unlocked(&config, &proxy.id)?;
+    } else {
+        save_config_unlocked(&config)?;
+    }
     Ok(proxy)
 }
 
@@ -894,6 +892,21 @@ fn delete_proxy(id: &str, require_unlocked: bool) -> Result<bool> {
             "unlock the credential store before deleting a proxy with a saved password".into(),
         )
         .into());
+    }
+    if let Some(proxy) = config.proxies.iter().find(|proxy| proxy.id == id) {
+        let referenced = config.hosts.iter().any(|host| {
+            host.proxy_id
+                .as_deref()
+                .is_some_and(|reference| reference.trim() == id)
+        });
+        if crate::webdav_v2::definition_removals::delete_host_definition(
+            crate::webdav_v2::contract::ObjectKind::Proxy,
+            id,
+            Some(proxy),
+            referenced,
+        )? {
+            return Ok(true);
+        }
     }
     let before = config.proxies.len();
     config.proxies.retain(|proxy| proxy.id != id);
@@ -954,6 +967,14 @@ fn delete_host_group(id: &str, match_name: bool) -> Result<bool> {
     };
     if target_id == default_host_group() {
         return Err(anyhow!("default group cannot be deleted"));
+    }
+    if crate::webdav_v2::definition_removals::delete_host_definition(
+        crate::webdav_v2::contract::ObjectKind::Group,
+        &target_id,
+        None,
+        false,
+    )? {
+        return Ok(true);
     }
     let before = config.groups.len();
     config.groups.retain(|group| group.id != target_id);
@@ -6959,6 +6980,32 @@ mod tests {
         assert_eq!(export.hosts[0].key_path, None);
         assert_eq!(export.hosts[0].password, None);
         assert_eq!(export.hosts[0].passphrase, None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn masked_proxy_edit_retains_the_slot_without_returning_it() {
+        let _dir = crate::store::TestConfigDir::new("proxy-masked-edit");
+        crate::secrets::set_up_bound_password_test_store();
+        let mut proxy = ProxyProfile {
+            id: "fixture".into(),
+            name: "before".into(),
+            protocol: crate::types::ProxyProtocol::Http,
+            host: "192.0.2.4".into(),
+            port: 8080,
+            username: None,
+            password: Some("synthetic".into()),
+        };
+        save_proxy_core(proxy.clone()).unwrap();
+        proxy.password = None;
+        proxy.name = "after".into();
+        let saved = save_proxy_core(proxy.clone()).unwrap();
+        assert!(saved.password.is_none());
+        assert!(load_config().unwrap().proxies[0].password.as_deref() == Some("synthetic"));
+        proxy.password = Some(String::new());
+        save_proxy_core(proxy).unwrap();
+        assert!(load_config().unwrap().proxies[0].password.is_none());
+        crate::secrets::clear_bound_password_test_store();
     }
 
     #[test]
