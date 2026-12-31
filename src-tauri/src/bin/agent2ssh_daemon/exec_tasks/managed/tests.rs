@@ -1016,3 +1016,58 @@ async fn native_submission_requires_start_evidence_and_cannot_restart_the_timer(
         );
     }
 }
+
+#[tokio::test]
+async fn profile_updates_need_confirmed_business_execution_not_an_approval_or_prompt() {
+    use agent2ssh::host_context::ConnectionBinding;
+    let target = ProfileWriteTarget {
+        connection: ConnectionBinding {
+            connection_id: "test".into(),
+            binding: "b1".into(),
+        },
+        expected_revision: "r1".into(),
+    };
+    for code in [
+        Code::ApprovalRejected,
+        Code::ApprovalExpired,
+        Code::AuthenticationFailed,
+        Code::OperationCancelled,
+        Code::ExecTimeout,
+        Code::RemoteOutcomeUnknown,
+    ] {
+        let task = new_task(&Registry::new());
+        let record = run(task, ShutdownToken::new(), |worker| async move {
+            if code != Code::ApprovalRejected && code != Code::ApprovalExpired {
+                authenticate(&worker, Some(OutputModeV1::Separate));
+            }
+            WorkResult::Failed(code)
+        })
+        .await;
+        assert!(record.profile_event(target.clone()).is_none(), "{code:?}");
+    }
+    for method in [PrivilegeMethodV1::Sudo, PrivilegeMethodV1::Su] {
+        for exit in [0, 1] {
+            let mut input = submission("profile-exit");
+            input.request.method = method;
+            input.plan.identity = OperationIdentityV1::Privileged {
+                method,
+                target_account: PrivilegeTargetV1::Root,
+            };
+            let registry = Registry::new();
+            let task = handle(ManagedState::reserve(&registry, &owner(), input).unwrap().0);
+            let record = run(task, ShutdownToken::new(), |worker| async move {
+                release_business(&worker);
+                worker.business_started().unwrap();
+                WorkResult::Exited(exit)
+            })
+            .await;
+            let event = record.profile_event(target.clone()).unwrap();
+            assert_eq!(event.method, method);
+            assert_eq!(event.target, target);
+            assert_eq!(
+                event.outcome,
+                ManagedPrivilegeOutcome::TargetConfirmedAndBusinessStarted
+            );
+        }
+    }
+}

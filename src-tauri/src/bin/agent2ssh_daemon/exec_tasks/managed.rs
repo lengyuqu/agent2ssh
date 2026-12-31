@@ -8,6 +8,10 @@ mod native;
 
 use super::*;
 use agent2ssh::execution_control::managed::{ManagedMethodSupport, ManagedSource};
+use agent2ssh::host_context::{
+    profile::LocalProfiles, HostContextEvents, ManagedPrivilegeOutcome, ManagedPrivilegeResult,
+    ProfileWriteTarget,
+};
 use agent2ssh::limits::{ExecutionClass, ExecutionLimitRejection};
 use agent2ssh::privilege_contract::{
     ApprovalBasisV1, BusinessResultV1, CommandStartedV1, OperationIdentityV1, OperationPlanV1,
@@ -754,12 +758,16 @@ where
     tokio::spawn(async move {
         let reservation_auth = auth.clone();
         let reserved = tokio::task::spawn_blocking(move || {
+            // A hint must never alter the execution fingerprint or admission.
+            // Only the newly reserved worker can publish an observation.
+            let profile_target = LocalProfiles.target(&input.plan.host).ok();
             ManagedState::reserve(&registry, &reservation_auth, input)
+                .map(|(task, created)| (task, created, profile_target))
         })
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))
         .and_then(|result| result);
-        let (task, created) = match reserved {
+        let (task, created, profile_target) = match reserved {
             Ok(task) => task,
             Err(error) => {
                 drain.unregister().await;
@@ -776,7 +784,18 @@ where
             };
             tokio::spawn(async move {
                 let audit = run(managed, shutdown, worker).await;
-                let _ = tokio::task::spawn_blocking(|| audit.append()).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    // finish() published the immutable result and released the
+                    // registry lock. A late status update is strictly best effort.
+                    let observation = profile_target.and_then(|target| audit.profile_event(target));
+                    audit.append();
+                    if let Some(event) = observation {
+                        if let Err(error) = LocalProfiles.record_managed_result(event) {
+                            tracing::debug!(%error,"managed profile observation skipped");
+                        }
+                    }
+                })
+                .await;
                 drain.unregister().await;
             });
         } else {
@@ -1049,6 +1068,31 @@ struct AuditRecord {
 }
 
 impl AuditRecord {
+    fn profile_event(&self, target: ProfileWriteTarget) -> Option<ManagedPrivilegeResult> {
+        let OperationIdentityV1::Privileged { method, .. } = self.identity else {
+            return None;
+        };
+        // AuthenticationFailed also covers wrong or unavailable credentials.
+        // No existing failure code proves a host-wide denial. A confirmed
+        // non-zero business exit still demonstrates use of this method.
+        if self.authentication != Authentication::Accepted
+            || self.approval.is_none()
+            || !self.dispatched
+            || self.command_started != CommandStartedV1::Yes
+            || self.outcome_unknown
+            || self.error_code.is_some()
+            || self.exit_code.is_none()
+            || self.termination.is_some()
+        {
+            return None;
+        }
+        Some(ManagedPrivilegeResult {
+            target,
+            method,
+            outcome: ManagedPrivilegeOutcome::TargetConfirmedAndBusinessStarted,
+        })
+    }
+
     fn append(self) {
         // Keep managed metadata in the existing audit reason. Business output,
         // adapter messages, prompt text, and answers never enter the record.

@@ -2760,6 +2760,11 @@ fn handler_item<'a>(daemon: &'a str, handler: &str) -> Option<&'a str> {
             include_str!("../src/bin/agent2ssh_daemon/doctor.rs"),
             format!("\npub(super) async fn {name}("),
         )
+    } else if let Some(name) = handler.strip_prefix("host_context::") {
+        (
+            include_str!("../src/bin/agent2ssh_daemon/host_context.rs"),
+            format!("\npub(super) async fn {name}("),
+        )
     } else if let Some(name) = handler.strip_prefix("host_privileges::") {
         (
             include_str!("../src/bin/agent2ssh_daemon/host_privileges.rs"),
