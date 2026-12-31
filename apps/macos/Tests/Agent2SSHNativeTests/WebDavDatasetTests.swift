@@ -14,6 +14,7 @@ private final class DatasetFixture: WebDavDatasetService {
     var applyStatus: WebDavDatasetReceipt.Status = .completed
     var dropApply = false
     var requested: [WebDavDatasetPlanRequest] = []
+    var updates: [WebDavDatasetUpdate] = []
     var sent: [WebDavDatasetApply] = []
     var undos: [WebDavDatasetUndoRequest] = []
     var failPlan: DaemonError?
@@ -31,6 +32,7 @@ private final class DatasetFixture: WebDavDatasetService {
     }
 
     func datasetUpdate(_ request: WebDavDatasetUpdate) async throws -> WebDavDatasetConfig {
+        updates.append(request)
         path = request.remotePath
         return try await datasetConfig()
     }
@@ -161,6 +163,70 @@ struct WebDavDatasetTests {
             #expect(store.needsTargetReview)
             #expect(!store.autoEnabled)
             #expect(store.primaryAction == .join)
+        }
+    }
+
+    @Test func startupChangeDebounceAndIntervalShareOneV2Scheduler() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let clock = M1601Clock()
+            let owner = WebDavStore(autoBackupDefaults: defaults, sleep: clock.sleep)
+            let store = owner.dataset
+            owner.bindDataset(service, revision: UUID(), identity: "scheduler-profile", isLocal: true) { true }
+            await store.loadIfNeeded()
+            await store.prepare(.join)
+            await store.applyPreview(try #require(store.preview?.id))
+            #expect(clock.scheduled.isEmpty)
+            service.work = false
+            await store.setAutomatic(true)
+            try await waitUntil { clock.has(.seconds(2)) && clock.has(.seconds(600)) }
+            clock.fire(.seconds(2))
+            try await waitUntil { service.requested.count == 2 && !store.working }
+            #expect(service.sent.count == 1)
+            #expect(clock.scheduled.filter { $0 == .seconds(600) }.count == 1)
+
+            owner.noteAutoBackupChange()
+            owner.noteAutoBackupChange()
+            owner.noteAutoBackupChange()
+            try await waitUntil { clock.has(.seconds(2)) }
+            clock.fire(.seconds(2))
+            try await waitUntil { service.requested.count == 3 && !store.working }
+            #expect(service.sent.count == 1)
+
+            clock.fire(.seconds(600))
+            try await waitUntil { clock.has(.seconds(2)) && clock.has(.seconds(600)) }
+            clock.fire(.seconds(2))
+            try await waitUntil { service.requested.count == 4 && !store.working }
+            #expect(service.sent.count == 1)
+            owner.reset()
+        }
+    }
+
+    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
+        for _ in 0..<1_000 {
+            if condition() { return }
+            await Task.yield()
+        }
+        try #require(condition())
+    }
+
+    @Test func verifiedPassphraseUpdateRequiresNewJoinAndAutomaticPermission() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            store.setIncludeCredentials(false)
+            await store.prepare(.join)
+            await store.applyPreview(try #require(store.preview?.id))
+            await store.setAutomatic(true)
+            #expect(store.autoEnabled)
+            store.edit(\.syncPassword, "synthetic replacement")
+            await store.save()
+            #expect(service.updates.last?.syncPassword == "synthetic replacement")
+            #expect(store.primaryAction == .join)
+            #expect(store.includeCredentials)
+            #expect(!store.autoEnabled)
+            #expect(store.draft.syncPassword == nil)
         }
     }
 

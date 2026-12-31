@@ -6079,4 +6079,5 @@
 "预览已过期或数据已变化。请重新预览并选择。" = "The preview expired or its data changed. Preview and choose again.";
 "预览版本备份…" = "Preview version backup…";
 "预览首次接入…" = "Preview initial join…";
-"已保存。请通过 V2 专用轮换更换口令。" = "Saved. Use the dedicated V2 passphrase rotation to change it.";
+"其他设备轮换后，可填写新口令重新接入。主动更换口令请使用 V2 专用轮换。" = "Enter a new passphrase to rejoin after another device rotates it. Use the dedicated V2 rotation to change a working passphrase.";
+"已验证新口令。请预览并确认重新接入。" = "New passphrase verified. Preview and confirm to rejoin.";

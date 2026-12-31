@@ -90,14 +90,14 @@ struct WebDavDatasetView: View {
                     Toggle(L("保存后清除已保存的 HTTP 密码"), isOn: field(\.clearPassword))
                 }
                 LabeledContent(L("同步加密口令")) {
-                    if config.syncPasswordConfigured {
-                        Text(L("已保存。请通过 V2 专用轮换更换口令。"))
-                            .font(.caption).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("webdav-v2-sync-password-state")
-                    } else {
-                        SecureField(L("同步加密口令"), text: secret(\.syncPassword))
-                            .accessibilityIdentifier("webdav-v2-sync-password")
-                    }
+                    SecureField(config.syncPasswordConfigured ? L("已保存，留空保留") : L("同步加密口令"),
+                                text: secret(\.syncPassword))
+                        .accessibilityIdentifier("webdav-v2-sync-password")
+                }
+                if config.syncPasswordConfigured {
+                    Text(L("其他设备轮换后，可填写新口令重新接入。主动更换口令请使用 V2 专用轮换。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("webdav-v2-sync-password-state")
                 }
                 HStack {
                     Button(L("保存配置")) { Task { await store.save() } }
