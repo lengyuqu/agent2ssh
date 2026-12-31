@@ -77,8 +77,14 @@ internal sealed partial class DaemonClient
         Endpoint.IsLoopback && DiscoveryInstanceId.HasValue &&
         (capability == null ? Supports(HostContextCapability) || Supports(HostMemoryCapability) : Supports(capability));
 
-    internal Task<HostContextSummaries> HostContextList(string[] hosts, CancellationToken ct) =>
-        HostContextPost<HostContextSummaries>(HostContextRoute + "/summaries", new { hosts }, null, ct);
+    internal async Task<HostContextSummaries> HostContextList(string[] hosts, CancellationToken ct)
+    {
+        var summary = await HostContextPost<HostContextSummaries>(HostContextRoute + "/summaries", new { hosts }, null, ct)
+            .ConfigureAwait(false);
+        if (summary.Hosts == null || Array.Exists(summary.Hosts, row => row == null))
+            throw new InvalidDataException("主机摘要响应缺少行数据。");
+        return summary;
+    }
 
     internal async Task<HostContextInfo> HostContextRead(string host, CancellationToken ct)
     {
