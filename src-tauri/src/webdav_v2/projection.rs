@@ -547,6 +547,7 @@ fn seal(
     names: &Names,
     materials: &BTreeMap<ObjectRef, SecretMaterial>,
     writes: &mut WriteSet,
+    retired_proxies: &[&str],
 ) -> Result<()> {
     let mut bindings = vec![];
     let mut edits = vec![];
@@ -614,6 +615,7 @@ fn seal(
         &encode(&output.raw)?,
         &edits,
         commit.operations,
+        retired_proxies,
     )?;
     staged.validate_preimage_under_locks(commit.view.config_space_id)?;
     output.raw = serde_json::from_slice(&staged.hosts).map_err(|_| Bad)?;
@@ -779,7 +781,25 @@ pub(super) fn stage(
             root,
         )?;
         replica.catalog.record_bindings(&output.bindings)?;
-        seal(root, commit, &mut output, &rows, &names, &materials, writes)?;
+        let retired_proxies: Vec<_> = ops
+            .upsert_objects
+            .iter()
+            .filter(|row| {
+                row.object.kind == ObjectKind::Proxy
+                    && matches!(row.state, RevisionState::Tombstone { .. })
+            })
+            .filter_map(|row| old.get(&row.object).map(String::as_str))
+            .collect();
+        seal(
+            root,
+            commit,
+            &mut output,
+            &rows,
+            &names,
+            &materials,
+            writes,
+            &retired_proxies,
+        )?;
         for row in rows
             .values()
             .filter(|r| r.object.kind == ObjectKind::Credential)

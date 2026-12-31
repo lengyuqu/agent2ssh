@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod conflict;
 pub mod contract;
 pub(crate) mod coordinator;
+pub(crate) mod definition_removals;
 pub mod downloads;
 pub(crate) mod local;
 pub(crate) mod migration;
