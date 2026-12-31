@@ -1,0 +1,9 @@
+{
+  "hosts": [
+    {
+      "name": "fixture",
+      "host": "target.invalid",
+      "user": "fixture-user"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "hosts": [
+    {
+      "id": "fixture-import-copy",
+      "label": "fixture",
+      "hostname": "other-target.invalid",
+      "username": "fixture-user"
+    }
+  ],
+  "keys": [],
+  "snippets": []
+}
