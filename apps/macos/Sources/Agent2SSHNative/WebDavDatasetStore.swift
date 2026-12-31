@@ -269,18 +269,27 @@ final class WebDavDatasetStore {
         request.url = request.url.trimmingCharacters(in: .whitespacesAndNewlines)
         request.remotePath = request.remotePath.trimmingCharacters(in: .whitespacesAndNewlines)
         if request.clearPassword || request.password?.isEmpty == true { request.password = nil }
-        if config?.syncPasswordConfigured == true || request.syncPassword?.isEmpty == true {
-            request.syncPassword = nil
-        }
+        if request.syncPassword?.isEmpty == true { request.syncPassword = nil }
+        let reconnecting = config?.syncPasswordConfigured == true && request.syncPassword != nil
         do {
             let saved = try await service.datasetUpdate(request)
             guard current == epoch, available else { return }
             dirty = false
             adopt(saved)
-            if request.password != nil || request.clearPassword || request.syncPassword != nil {
-                disableAutomatic()
+            if reconnecting {
+                if let enrollmentKey { defaults.removeObject(forKey: enrollmentKey) }
+                enrollment = nil
+                includeCredentials = true
+                status = nil
+                backups = nil
+                download = nil
+                notice = L("已验证新口令。请预览并确认重新接入。")
+            } else {
+                if request.password != nil || request.clearPassword || request.syncPassword != nil {
+                    disableAutomatic()
+                }
+                notice = L("已保存 V2 配置。")
             }
-            notice = L("已保存 V2 配置。")
         } catch { report(error, current: current) }
     }
 

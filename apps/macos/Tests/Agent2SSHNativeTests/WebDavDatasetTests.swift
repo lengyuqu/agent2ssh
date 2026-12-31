@@ -14,6 +14,7 @@ private final class DatasetFixture: WebDavDatasetService {
     var applyStatus: WebDavDatasetReceipt.Status = .completed
     var dropApply = false
     var requested: [WebDavDatasetPlanRequest] = []
+    var updates: [WebDavDatasetUpdate] = []
     var sent: [WebDavDatasetApply] = []
     var undos: [WebDavDatasetUndoRequest] = []
     var failPlan: DaemonError?
@@ -31,6 +32,7 @@ private final class DatasetFixture: WebDavDatasetService {
     }
 
     func datasetUpdate(_ request: WebDavDatasetUpdate) async throws -> WebDavDatasetConfig {
+        updates.append(request)
         path = request.remotePath
         return try await datasetConfig()
     }
@@ -206,6 +208,26 @@ struct WebDavDatasetTests {
             await Task.yield()
         }
         try #require(condition())
+    }
+
+    @Test func verifiedPassphraseUpdateRequiresNewJoinAndAutomaticPermission() async throws {
+        try await isolated { defaults in
+            let service = DatasetFixture()
+            let store = WebDavDatasetStore(defaults: defaults)
+            await bind(service, store)
+            store.setIncludeCredentials(false)
+            await store.prepare(.join)
+            await store.applyPreview(try #require(store.preview?.id))
+            await store.setAutomatic(true)
+            #expect(store.autoEnabled)
+            store.edit(\.syncPassword, "synthetic replacement")
+            await store.save()
+            #expect(service.updates.last?.syncPassword == "synthetic replacement")
+            #expect(store.primaryAction == .join)
+            #expect(store.includeCredentials)
+            #expect(!store.autoEnabled)
+            #expect(store.draft.syncPassword == nil)
+        }
     }
 
     @Test func lostApplyReplySurvivesRebindAndOnlyLooksUpTheOriginalOperation() async throws {
