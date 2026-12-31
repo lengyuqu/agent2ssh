@@ -4126,3 +4126,52 @@ fn batch4_review_pending_approval_survives_client_disconnect_and_rejection_is_pe
     );
     assert_eq!(rig.proxy.accepted(), accepted);
 }
+
+/// Authentication alone and arbitrary output provide no attested login facts.
+/// Use a normally saved alias so the service can check its durable profile.
+#[test]
+fn host_context_does_not_treat_an_ordinary_login_or_output_as_identity() {
+    let Some(mut rig) = Rig::new("context-no-inference") else {
+        return;
+    };
+    let target = target().unwrap();
+    let name = "context-login";
+    let saved = rig.api_with(
+        reqwest::Method::PUT,
+        "/hosts",
+        Some(json!({
+            "intent":"create","host":{"name":name,"host":"127.0.0.1","port":rig.proxy.port,
+            "user":target.user,"key_path":target.key}
+        })),
+    );
+    assert!(saved.status().is_success(), "{}", saved.text().unwrap());
+    let info = |rig: &Rig| -> Value {
+        rig.api_with(
+            reqwest::Method::POST,
+            "/host-context/get",
+            Some(json!({"host":name})),
+        )
+        .json()
+        .unwrap()
+    };
+    let initial = info(&rig);
+    for field in ["identity", "sudo", "su"] {
+        assert_eq!(initial["profile"][field], "unknown", "{initial}");
+    }
+    assert_eq!(rig.proxy.accepted(), 0);
+    let connected = rig.call(1, "ssh_connect", json!({"host":name}));
+    assert_eq!(
+        connected["result"]["structuredContent"]["backend"], "daemon",
+        "{connected}"
+    );
+    assert_eq!(info(&rig), initial);
+    let response = rig.call(
+        2,
+        "ssh_exec",
+        json!({"host":name,"command":"printf '0\\nroot\\n'","reason":"ordinary output fixture"}),
+    );
+    assert!(result_text(&response).contains("root"), "{response}");
+    assert_eq!(info(&rig), initial);
+    assert_eq!(rig.proxy.accepted(), 1);
+    assert!(!rig.daemon.dir.join("host_context/profiles.json").exists());
+}
