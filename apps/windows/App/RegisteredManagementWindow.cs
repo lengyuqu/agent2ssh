@@ -56,7 +56,8 @@ internal sealed partial class RegisteredManagementWindow : Window
         (Button("一次性执行", "LocalExec"), "local_exec"),
         (Button("服务活动", "Activity"), "activity"),
         (Button("连接", "Connections"), "connections"),
-        (Button("WebDAV 设置", "WebDav"), "webdav"),
+        (Button("旧版 WebDAV 设置", "WebDav"), "webdav"),
+        (Button("WebDAV V2…", "WebDavV2"), "webdav-v2"),
         (Button("WebDAV 立即同步…", "WebDavPush"), "webdav-push"),
     ];
     private readonly Button proxyForHost = Button("定位该主机的代理", "ProxyForHost");
@@ -284,6 +285,11 @@ internal sealed partial class RegisteredManagementWindow : Window
             if (await navigate(target.Connection, tool, arguments) is { } error)
                 throw new InvalidOperationException(error);
             if (NavigationCurrent(target.Connection)) status.Text = $"已定位登记服务「{target.Connection.Alias}」。";
+            return;
+        }
+        if (tool == "webdav-v2")
+        {
+            await ShowRegisteredDataset(target);
             return;
         }
         var args = RegisteredManagementModel.Arguments(arguments);

@@ -221,6 +221,25 @@ Windows 本机交互终端只使用锁定版本的微软 ConPTY。必须将同�
 - 从菜单或命令面板打开“登记服务活动”，选择服务后可切换「实时活动」「服务概览」和「连接拓扑」。概览中的七张卡片区分零值与未知状态。拓扑支持筛选和缩放。点选主机可聚焦原终端或预填执行，点选代理或隧道可按唯一标识定位。点选端点可查看关联的整组规则。打开操作表单后需另行确认。数据受对端能力和访问权限限制。切换或关闭窗口会结束原服务的事件订阅。
 - 从拓扑、隧道、代理、命令面板或受管密钥引用定位主机时，连接窗口临时显示被筛选或折叠的目标，原条件保留。点击「返回来源」恢复原目录视图并返回仍然有效的来源窗口。定位只选中主机。要改变保持状态，请在连接窗口另行确认。
 
+## WebDAV V2 多端同步
+
+在「设置 → 同步与配置 → WebDAV」打开「WebDAV V2 同步与备份」。V2 本机目标使用独立路径。首次接入先预览两端差异，默认包含凭据；行为设置可单独选中。需要补录时，在所选服务的连接或密钥管理保存后重新预览。可暂缓冲突并应用其余变更。预览失效后需重新核对差异和选项。
+
+从备份历史选择副本，或输入已知备份 ID 后下载，按该次下载 ID 预览合并或覆盖选定范围。旧版桌面下载 ID 和已保存的旧 CLI WebDAV URL 可作为导入来源。撤销使用原来已应用到本机的操作 ID。出现断线或结果未知时，打开「操作回查与撤销」，在原目标按操作 ID 查询；撤销可按原 ID 回查。
+
+完成指定目标与范围的同步预览并应用后，可以启用本机自动同步。启动、本机变更防抖和十分钟轮询复用同一个自动备份开关，启用 V2 前请先关闭旧版自动备份。目标变化后重新确认。登记服务入口位于该服务的管理窗口，要求有完整管理权限并通过 HTTPS 或回环连接。登记服务的目标和口令在该服务本机保存。其他设备完成口令轮换后，可保存新口令重新接入。主动轮换使用 V2 的专用轮换入口。旧版操作仍可在 WebDAV 设置中明确选择。
+
+Windows 实机验收先执行 `apps/windows/scripts/prepare-ghostty.ps1`，再运行以下命令。`$pkg` 是本次构建的独立包目录，`$daemon` 和 `$cli` 是该包内对应可执行文件的绝对路径。
+
+```powershell
+dotnet run --project apps/windows/Tests/VtTests.csproj
+dotnet run --project apps/windows/Tests/VtTests.csproj -- --webdav-v2-live $daemon $cli (Get-Command python.exe).Source apps/windows/scripts/fixture-webdav.py
+pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg
+pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg -SyncCheck
+pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg -MemoryCheck
+pwsh -STA -File apps/windows/scripts/review-b14-webdav.ps1 -Package $pkg -V2Check
+```
+
 ## 登记服务连接、受管密钥与 WebDAV 立即同步
 
 - 在主菜单或 `Ctrl+Shift+P` 命令面板打开「登记服务连接」。选择服务后，按主机别名或保持状态排序，搜索并刷新连接状态。自动复用和手动保持分开显示。两端支持连接管理且授权足够时，可确认保持、断开或重连。断开和重连可能中断正在使用的通道。
