@@ -340,6 +340,17 @@ impl Remote {
         prepared: PreparedPublication,
         verify: &Verify<'_>,
     ) -> Result<RemoteProgress, ContractError> {
+        self.publish_checked(prepared, verify, || Ok(())).await
+    }
+
+    /// The coordinator can recheck saved settings and local generations
+    /// after the asynchronous preconditions, just before the business PUT.
+    pub(crate) async fn publish_checked(
+        &self,
+        prepared: PreparedPublication,
+        verify: &Verify<'_>,
+        check_current: impl FnOnce() -> Result<(), ContractError> + Send,
+    ) -> Result<RemoteProgress, ContractError> {
         let PreparedPublication { record, bytes } = prepared;
         self.check_record(&record, false)?;
         let url = self.object_url(record.kind)?;
@@ -359,6 +370,7 @@ impl Remote {
             self.ensure_collections(&url).await?;
             self.backup_condition(&url).await?
         };
+        check_current()?;
         let status = match self.http.put(&url, bytes, condition).await {
             Ok(status) => status,
             Err(ContractError::OutcomeUnknown) => return Ok(record.unknown()),

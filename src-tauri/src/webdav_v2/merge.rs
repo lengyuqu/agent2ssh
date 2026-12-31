@@ -327,6 +327,17 @@ fn material_state(revision: Option<&Revision>) -> Option<MaterialState> {
 /// can be represented by the coordinator as an empty dataset for planning.
 /// The coordinator owns the head's first-commit construction in that case.
 pub fn merge(input: MergeInput<'_>) -> Result<MergeOutput, ContractError> {
+    merge_direction(input, true, true)
+}
+
+/// Use the same conflict decisions in both directions. When an operation
+/// omits a direction, advance a base only for changes its executed side can
+/// prove common with the untouched side.
+pub(crate) fn merge_direction(
+    input: MergeInput<'_>,
+    receive: bool,
+    publish: bool,
+) -> Result<MergeOutput, ContractError> {
     input.scope.validate()?;
     input.remote.validate()?;
     let dataset = input.remote.dataset_id;
@@ -433,6 +444,8 @@ pub fn merge(input: MergeInput<'_>) -> Result<MergeOutput, ContractError> {
         &results,
         &bases,
         &blocked,
+        receive,
+        publish,
     )?;
     output.changes.conflicts = conflicts.len() as u64;
     output.changes.needs_credentials = output.needs_credentials.len() as u64;
@@ -2001,11 +2014,17 @@ fn build_output(
     results: &BTreeMap<ObjectRef, ObjectMerge>,
     bases: &BTreeMap<ObjectRef, ObjectBaseline>,
     blocked: &BTreeSet<ObjectRef>,
+    receive: bool,
+    publish: bool,
 ) -> Result<MergeOutput, ContractError> {
     let mut next_baseline = input.base.clone();
     let mut next_bases = bases.clone();
     let mut local_operations = LocalOperations {
-        associations: associations.clone(),
+        associations: if receive {
+            associations.clone()
+        } else {
+            BTreeMap::new()
+        },
         ..LocalOperations::default()
     };
     let mut needs_credentials = Vec::new();
@@ -2015,10 +2034,18 @@ fn build_output(
     for (&object, item) in results {
         let old_local = local.objects.get(&object);
         let old_remote = remote.objects.get(&object);
-        let new_local = next_local.objects.get(&object);
-        let new_remote = next_remote.objects.get(&object);
         let local_origin = originals.get(&object).copied().unwrap_or(object);
         let original = original_local.objects.get(&local_origin);
+        let proposed_local = next_local.objects.get(&object);
+        let proposed_remote = next_remote.objects.get(&object);
+        let new_local = if receive {
+            proposed_local
+        } else if local_origin == object {
+            original
+        } else {
+            None
+        };
+        let new_remote = if publish { proposed_remote } else { old_remote };
         let in_scope = input.scope.0.contains(&object.kind);
         let active = in_scope && !blocked.contains(&object);
         let material = if active { item.material } else { None };
@@ -2033,7 +2060,7 @@ fn build_output(
             };
             remote_materials.insert(object, source);
         }
-        if let Some(new) = new_local.filter(|new| Some(*new) != original) {
+        if let Some(new) = new_local.filter(|new| receive && Some(*new) != original) {
             local_operations.upsert_objects.push(new.clone());
             if material_state(Some(new)) == Some(MaterialState::Present) {
                 let source = material
@@ -2076,7 +2103,11 @@ fn build_output(
                             links: BTreeMap::new(),
                         },
                     );
-                } else if let Some(base) = &item.field_base {
+                } else if let Some(base) = item
+                    .field_base
+                    .as_ref()
+                    .filter(|_| new_local == proposed_local && new_remote == proposed_remote)
+                {
                     next_bases.insert(object, base.clone());
                 }
             }
@@ -2114,11 +2145,19 @@ fn build_output(
         .collect();
     for owner in owners {
         let object = connection(owner);
-        let local_order = next_local.orders.get(&owner);
-        let remote_order = next_remote.orders.get(&owner);
         let local_origin = originals.get(&object).copied().unwrap_or(object);
         let prior = original_local.orders.get(&local_origin.id);
-        if local_order != prior {
+        let local_order = if receive {
+            next_local.orders.get(&owner)
+        } else {
+            original_local.orders.get(&owner)
+        };
+        let remote_order = if publish {
+            next_remote.orders.get(&owner)
+        } else {
+            remote.orders.get(&owner)
+        };
+        if receive && local_order != prior {
             if let Some(new) = local_order {
                 local_operations.upsert_memory_order.push(new.clone());
             } else if prior.is_some() {
@@ -2148,27 +2187,28 @@ fn build_output(
     }
     next_baseline.memory_order = order_bases.into_values().collect();
 
-    let candidate_remote =
-        if next_remote.objects != remote.objects || next_remote.orders != remote.orders {
-            let commit = Commit {
-                commit_id: input.publication.commit_id,
-                parent_commit_ids: vec![input.remote.commit.commit_id],
-                generation: input
-                    .remote
-                    .commit
-                    .generation
-                    .checked_add(1)
-                    .ok_or(ContractError::InvalidPackage)?,
-                operation_id: input.publication.operation_id,
-                created_at: input.publication.created_at,
-            };
-            let dataset = next_remote.as_dataset(input.remote, commit);
-            dataset.validate()?;
-            Some(dataset)
-        } else {
-            remote_materials.clear();
-            None
+    let candidate_remote = if publish
+        && (next_remote.objects != remote.objects || next_remote.orders != remote.orders)
+    {
+        let commit = Commit {
+            commit_id: input.publication.commit_id,
+            parent_commit_ids: vec![input.remote.commit.commit_id],
+            generation: input
+                .remote
+                .commit
+                .generation
+                .checked_add(1)
+                .ok_or(ContractError::InvalidPackage)?,
+            operation_id: input.publication.operation_id,
+            created_at: input.publication.created_at,
         };
+        let dataset = next_remote.as_dataset(input.remote, commit);
+        dataset.validate()?;
+        Some(dataset)
+    } else {
+        remote_materials.clear();
+        None
+    };
     Ok(MergeOutput {
         candidate_remote,
         local_operations,

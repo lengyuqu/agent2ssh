@@ -1,0 +1,465 @@
+//! Coordinator through real V2 encryption and HTTP against an isolated
+//! WebDAV fixture. The parent G3 exercise supplies real local transactions.
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+use super::*;
+
+#[path = "webdav_v2.rs"]
+#[allow(dead_code)]
+mod fixture;
+use fixture::{Behavior, Dav, PutFault};
+
+const PASSPHRASE: &str = "synthetic-v2-coordinator-password";
+
+#[derive(Clone)]
+struct Saved(Arc<Mutex<(ExpectedTarget, [u8; 32])>>);
+
+impl Saved {
+    fn new(target: ExpectedTarget) -> Self {
+        Self(Arc::new(Mutex::new((target, [0; 32]))))
+    }
+}
+
+impl TargetSource for Saved {
+    fn saved_target(&self) -> Result<ExpectedTarget, ContractError> {
+        Ok(self.0.lock().unwrap().0.clone())
+    }
+
+    fn connect(&self, expected: &ExpectedTarget) -> Result<TargetSecrets, ContractError> {
+        let current = self.0.lock().unwrap();
+        if *expected != current.0 {
+            return Err(ContractError::TargetChanged);
+        }
+        Ok(TargetSecrets {
+            generation: current.1,
+            http_password: None,
+            sync_password: Zeroizing::new(PASSPHRASE.to_owned()),
+        })
+    }
+
+    fn check_generation(
+        &self,
+        expected: &ExpectedTarget,
+        generation: [u8; 32],
+    ) -> Result<(), ContractError> {
+        let secrets = self.connect(expected)?;
+        if secrets.generation != generation {
+            return Err(ContractError::PlanStale);
+        }
+        Ok(())
+    }
+}
+
+struct Device {
+    id: ConfigSpaceId,
+    dataset: Option<DatasetId>,
+    rows: BTreeMap<ObjectRef, Revision>,
+    baseline: Option<MergeBaseline>,
+    generation: u64,
+    applied: BTreeSet<OperationId>,
+    fail_commit: bool,
+    secrets: BTreeMap<ObjectRef, Zeroizing<String>>,
+}
+
+#[derive(Clone)]
+struct Local(Arc<Mutex<Device>>);
+
+impl Local {
+    fn new(rows: impl IntoIterator<Item = Revision>) -> Self {
+        Self(Arc::new(Mutex::new(Device {
+            id: ConfigSpaceId::new(),
+            dataset: None,
+            rows: rows.into_iter().map(|row| (row.object, row)).collect(),
+            baseline: None,
+            generation: 0,
+            applied: BTreeSet::new(),
+            fail_commit: false,
+            secrets: BTreeMap::new(),
+        })))
+    }
+
+    fn add(&self, row: Revision) {
+        let mut local = self.0.lock().unwrap();
+        local.rows.insert(row.object, row);
+        local.generation += 1;
+    }
+
+    fn credential(&self, row: Revision, secret: &str) {
+        let mut local = self.0.lock().unwrap();
+        local
+            .secrets
+            .insert(row.object, Zeroizing::new(secret.to_owned()));
+        local.rows.insert(row.object, row);
+        local.generation += 1;
+    }
+}
+
+impl LocalDataset for Local {
+    fn binding(&self, _: &ExpectedTarget) -> Result<LocalBinding, ContractError> {
+        let state = self.0.lock().unwrap();
+        Ok(LocalBinding {
+            config_space_id: state.id,
+            dataset_id: state.dataset,
+        })
+    }
+
+    fn capture(
+        &self,
+        _: &ExpectedTarget,
+        id: DatasetId,
+        _: &Scope,
+        _: Operation,
+    ) -> Result<LocalCapture, ContractError> {
+        let state = self.0.lock().unwrap();
+        let mut handles = BTreeMap::new();
+        let mut materials = BTreeMap::new();
+        for (&object, value) in &state.secrets {
+            let handle = SecretHandle::new();
+            handles.insert(object, LocalMaterial::Available(handle));
+            materials.insert(handle, value.clone());
+        }
+        Ok(LocalCapture {
+            view: LocalView {
+                config_space_id: state.id,
+                local_generation: state.generation,
+                credential_generation: 0,
+                objects: state.rows.values().cloned().collect(),
+                memory_order: Vec::new(),
+                materials: handles,
+            },
+            baseline_generation: state.generation,
+            baseline: state
+                .baseline
+                .clone()
+                .unwrap_or_else(|| MergeBaseline::empty(id)),
+            associations: Vec::new(),
+            materials,
+        })
+    }
+
+    fn commit(&self, commit: LocalCommit<'_>) -> Result<(), ContractError> {
+        let mut state = self.0.lock().unwrap();
+        if std::mem::take(&mut state.fail_commit) {
+            return Err(ContractError::LocalRecoveryRequired);
+        }
+        if commit.binding.local_generation != state.generation {
+            return Err(ContractError::PlanStale);
+        }
+        for key in commit.operations.associations.keys() {
+            state.rows.remove(key);
+            state.secrets.remove(key);
+        }
+        for row in &commit.operations.upsert_objects {
+            state.rows.insert(row.object, row.clone());
+        }
+        state.secrets.extend(commit.materials.clone());
+        if let Some(baseline) = commit.baseline {
+            state.baseline = Some(baseline.clone());
+            state.dataset = Some(commit.dataset_id);
+        }
+        state.generation += 1;
+        state.applied.insert(commit.operation_id);
+        Ok(())
+    }
+
+    fn committed(&self, _: &ExpectedTarget, id: OperationId) -> Result<bool, ContractError> {
+        Ok(self.0.lock().unwrap().applied.contains(&id))
+    }
+
+    fn plan_restore(
+        &self,
+        _: Operation,
+        input: MergeInput<'_>,
+    ) -> Result<MergeOutput, ContractError> {
+        // G3 supplies restore::plan for the scoped tombstone policy. This
+        // double makes the replacement transport exercise independent.
+        merge::merge_direction(input, true, false)
+    }
+}
+
+fn group(name: &str) -> Revision {
+    Revision {
+        object: ObjectRef {
+            kind: ObjectKind::Group,
+            id: ObjectId::new(),
+        },
+        revision: RevisionId::new(),
+        parent_revisions: vec![],
+        updated_at: Utc::now(),
+        state: RevisionState::Live {
+            payload: ObjectPayload::Record {
+                fields: BTreeMap::from([
+                    ("name".to_owned(), name.into()),
+                    ("color".to_owned(), "#4A6CF7".into()),
+                    ("sortOrder".to_owned(), 0.into()),
+                ]),
+            },
+            references: Vec::new(),
+        },
+    }
+}
+
+fn host(name: &str) -> Revision {
+    Revision {
+        object: ObjectRef {
+            kind: ObjectKind::Connection,
+            id: ObjectId::new(),
+        },
+        revision: RevisionId::new(),
+        parent_revisions: vec![],
+        updated_at: Utc::now(),
+        state: RevisionState::Live {
+            payload: ObjectPayload::Record {
+                fields: BTreeMap::from([
+                    ("alias".to_owned(), name.into()),
+                    ("protocol".to_owned(), "ssh".into()),
+                    ("address".to_owned(), "192.0.2.15".into()),
+                    ("port".to_owned(), 22.into()),
+                    ("loginAccount".to_owned(), "synthetic".into()),
+                    ("epoch".to_owned(), uuid::Uuid::new_v4().to_string().into()),
+                ]),
+            },
+            references: Vec::new(),
+        },
+    }
+}
+
+fn credential(owner: ObjectRef) -> Revision {
+    Revision {
+        object: ObjectRef {
+            kind: ObjectKind::Credential,
+            id: ObjectId::new(),
+        },
+        revision: RevisionId::new(),
+        parent_revisions: vec![],
+        updated_at: Utc::now(),
+        state: RevisionState::Live {
+            payload: ObjectPayload::Credential {
+                owner,
+                purpose: CredentialPurpose::SshLogin {},
+                material_state: MaterialState::Present,
+            },
+            references: Vec::new(),
+        },
+    }
+}
+
+fn coordinator(root: &Path, target: Saved, local: Local) -> DatasetCoordinator<Saved, Local> {
+    DatasetCoordinator::new(target, local, root.join("operations"), "subject".to_owned())
+}
+
+fn plan(target: &ExpectedTarget, operation: Operation) -> PlanRequest {
+    PlanRequest {
+        expected_target: target.clone(),
+        operation,
+        scope: Scope(vec![ObjectKind::Group]),
+        dataset_id: None,
+        download_id: None,
+    }
+}
+
+fn apply(plan: &Plan) -> ApplyRequest {
+    ApplyRequest {
+        plan_id: plan.plan_id,
+        operation_id: OperationId::new(),
+        confirmed_scope: plan.scope.clone(),
+        decisions: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn bootstrap_receive_noop_and_independent_backup() {
+    let server = Dav::start(Behavior::default()).await;
+    let saved = Saved::new(server.target());
+    let target = saved.saved_target().unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let local_a = Local::new([group("Default"), group("Source")]);
+    let local_b = Local::new([group("Default")]);
+    let left = coordinator(a.path(), saved.clone(), local_a.clone());
+    let right = coordinator(b.path(), saved.clone(), local_b.clone());
+
+    let first_plan = left.plan(plan(&target, Operation::Join)).await.unwrap();
+    assert_eq!(server.head_puts(), 0);
+    let first_request = apply(&first_plan);
+    let receipt = left.apply(first_request.clone()).await.unwrap();
+    assert_eq!(receipt.status, OperationStatus::Completed);
+    assert_eq!(receipt.sync_effect, SyncEffect::Uploaded);
+    assert_eq!(
+        local_a.0.lock().unwrap().dataset,
+        Some(first_plan.dataset_id)
+    );
+    assert_eq!(left.apply(first_request).await.unwrap(), receipt);
+    assert_eq!(server.head_puts(), 1);
+
+    let right_plan = right
+        .plan(plan(&target, Operation::ReceiveOnly))
+        .await
+        .unwrap();
+    assert!(right_plan.conflicts.is_empty());
+    server.drain_calls();
+    let receipt = right.apply(apply(&right_plan)).await.unwrap();
+    assert_eq!(receipt.status, OperationStatus::Completed);
+    assert_eq!(receipt.sync_effect, SyncEffect::Received);
+    assert_eq!(local_b.0.lock().unwrap().rows.len(), 2);
+    assert!(!server.drain_calls().iter().any(|call| call.method == "PUT"));
+
+    let next = right.plan(plan(&target, Operation::Sync)).await.unwrap();
+    let receipt = right.apply(apply(&next)).await.unwrap();
+    assert_eq!(receipt.sync_effect, SyncEffect::Unchanged);
+    assert!(!server.drain_calls().iter().any(|call| call.method == "PUT"));
+    assert_eq!(right.status().await.unwrap().state, SyncHealth::InSync);
+
+    let unchanged_head = server.head_bytes().unwrap();
+    let backup = left
+        .plan(plan(&target, Operation::CreateBackup))
+        .await
+        .unwrap();
+    let receipt = left.apply(apply(&backup)).await.unwrap();
+    assert!(matches!(
+        receipt.remote,
+        RemoteProgress::VerifiedBackup { .. }
+    ));
+    assert_eq!(receipt.sync_effect, SyncEffect::Uploaded);
+    assert_eq!(server.head_bytes().unwrap(), unchanged_head);
+}
+
+#[tokio::test]
+async fn lost_reply_queries_once_across_restart_without_overwriting_local_edits() {
+    let server = Dav::start(Behavior {
+        head_fault: PutFault::DropAfterStore,
+        ..Behavior::default()
+    })
+    .await;
+    let saved = Saved::new(server.target());
+    let target = saved.saved_target().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let local = Local::new([group("Source")]);
+    let first = coordinator(directory.path(), saved.clone(), local.clone());
+    let preview = first.plan(plan(&target, Operation::Sync)).await.unwrap();
+    let request = apply(&preview);
+    let receipt = first.apply(request.clone()).await.unwrap();
+    assert_eq!(receipt.status, OperationStatus::OutcomeUnknown);
+    assert_eq!(local.0.lock().unwrap().dataset, None);
+    drop(first);
+
+    let orphan = group("Local edit while disconnected");
+    let orphan_id = orphan.object;
+    local.add(orphan);
+    saved.0.lock().unwrap().0.service_instance_id = ServiceInstanceId::new();
+    let restarted = coordinator(directory.path(), saved, local.clone());
+    let receipt = restarted.operation(request.operation_id).await.unwrap();
+    assert_eq!(receipt.status, OperationStatus::RecoveryRequired);
+    assert_eq!(receipt.sync_effect, SyncEffect::Uploaded);
+    assert!(local.0.lock().unwrap().rows.contains_key(&orphan_id));
+    assert_eq!(local.0.lock().unwrap().dataset, None);
+    assert_eq!(server.head_puts(), 1);
+    let mut altered = request.clone();
+    altered.plan_id = PlanId::new();
+    assert_eq!(
+        restarted.apply(altered).await,
+        Err(ContractError::OperationIdReused)
+    );
+    assert_eq!(restarted.apply(request).await.unwrap(), receipt);
+    assert_eq!(server.head_puts(), 1);
+}
+
+#[tokio::test]
+async fn local_retry_after_verified_head_updates_binding_without_second_put() {
+    let server = Dav::start(Behavior::default()).await;
+    let saved = Saved::new(server.target());
+    let target = saved.saved_target().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let local = Local::new([group("Source")]);
+    let service = coordinator(directory.path(), saved.clone(), local.clone());
+    let preview = service
+        .plan(plan(&target, Operation::UploadOnly))
+        .await
+        .unwrap();
+    let request = apply(&preview);
+    local.0.lock().unwrap().fail_commit = true;
+    let receipt = service.apply(request.clone()).await.unwrap();
+    assert_eq!(receipt.status, OperationStatus::RecoveryRequired);
+    assert_eq!(receipt.sync_effect, SyncEffect::Uploaded);
+    let receipt = service.operation(request.operation_id).await.unwrap();
+    assert_eq!(receipt.status, OperationStatus::Completed);
+    assert_eq!(receipt.sync_effect, SyncEffect::Uploaded);
+    assert_eq!(local.0.lock().unwrap().dataset, Some(preview.dataset_id));
+    assert_eq!(server.head_puts(), 1);
+}
+
+#[tokio::test]
+async fn stale_local_target_and_credential_changes_block_apply() {
+    let server = Dav::start(Behavior::default()).await;
+    let saved = Saved::new(server.target());
+    let target = saved.saved_target().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let local = Local::new([group("Source")]);
+    let service = coordinator(directory.path(), saved.clone(), local.clone());
+
+    let old = service.plan(plan(&target, Operation::Sync)).await.unwrap();
+    local.add(group("Edited"));
+    assert_eq!(
+        service.apply(apply(&old)).await,
+        Err(ContractError::PlanStale)
+    );
+
+    let old = service.plan(plan(&target, Operation::Sync)).await.unwrap();
+    saved.0.lock().unwrap().1 = [42; 32];
+    assert_eq!(
+        service.apply(apply(&old)).await,
+        Err(ContractError::PlanStale)
+    );
+
+    let old = service.plan(plan(&target, Operation::Sync)).await.unwrap();
+    saved.0.lock().unwrap().0.username = "different-account".to_owned();
+    assert_eq!(
+        service.apply(apply(&old)).await,
+        Err(ContractError::TargetChanged)
+    );
+    assert_eq!(server.head_puts(), 0);
+}
+
+#[tokio::test]
+async fn concurrent_conditional_writers_leave_one_verified_head() {
+    let server = Dav::start(Behavior::default()).await;
+    let saved = Saved::new(server.target());
+    let target = saved.saved_target().unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let local_a = Local::new([group("Prior")]);
+    let local_b = Local::new([]);
+    let left = coordinator(a.path(), saved.clone(), local_a.clone());
+    let right = coordinator(b.path(), saved.clone(), local_b.clone());
+    let seed = left.plan(plan(&target, Operation::Join)).await.unwrap();
+    left.apply(apply(&seed)).await.unwrap();
+    let receive = right
+        .plan(plan(&target, Operation::ReceiveOnly))
+        .await
+        .unwrap();
+    right.apply(apply(&receive)).await.unwrap();
+    local_a.add(group("Writer A"));
+    local_b.add(group("Writer B"));
+    let first = left.plan(plan(&target, Operation::Sync)).await.unwrap();
+    let second = right.plan(plan(&target, Operation::Sync)).await.unwrap();
+    server.enable_race();
+    let (left, right) = tokio::join!(left.apply(apply(&first)), right.apply(apply(&second)));
+    let results = [left.unwrap(), right.unwrap()];
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| result.status == OperationStatus::Completed)
+            .count(),
+        1
+    );
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| result.error == Some(ContractError::RemoteChanged))
+            .count(),
+        1
+    );
+}
