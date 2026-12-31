@@ -31,6 +31,7 @@ use crate::{
 
 const DIRECTORY: &str = "host_context";
 const RECORDS_FILE: &str = "bindings.json";
+const RECOVERY_NAMESPACE: &str = ".host-context-namespace";
 pub(crate) const MARK_FIELD: &str = "_host_context";
 
 /// Fingerprints keyed by endpoint and key algorithm. Timestamps, display
@@ -255,24 +256,99 @@ struct Directory {
 }
 
 impl Directory {
-    fn new(installation: &Path) -> Self {
+    fn new(installation: &Path, namespace: Option<Uuid>) -> Self {
         Self {
             installation: installation.to_owned(),
-            namespace: Uuid::new_v4(),
+            namespace: namespace.unwrap_or_else(Uuid::new_v4),
             records: BTreeMap::new(),
         }
     }
 
+    fn recovery_namespace(root: &Path) -> Result<Option<Uuid>> {
+        match fs::read(root.join(RECOVERY_NAMESPACE)) {
+            Ok(raw) => {
+                let namespace: Uuid = serde_json::from_slice(&raw)
+                    .context("invalid recovered connection binding namespace")?;
+                anyhow::ensure!(
+                    !namespace.is_nil(),
+                    "invalid recovered connection binding namespace"
+                );
+                Ok(Some(namespace))
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => {
+                Err(error).context("failed to read recovered connection binding namespace")
+            }
+        }
+    }
+
     fn read(root: &Path) -> Result<Option<Self>> {
+        Self::read_with_namespace(root, Self::recovery_namespace(root)?)
+    }
+
+    fn read_with_namespace(root: &Path, recovery_namespace: Option<Uuid>) -> Result<Option<Self>> {
         let directory = match fs::read(root.join(DIRECTORY).join(RECORDS_FILE)) {
             Ok(raw) => serde_json::from_slice::<Self>(&raw)
                 .context("invalid connection binding directory")?,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error).context("failed to read connection binding directory"),
         };
-        // An intentional move or full copy to another configuration directory
-        // requires fresh initialization. Portable host files carry no authority.
-        Ok((directory.installation == root && !directory.namespace.is_nil()).then_some(directory))
+        anyhow::ensure!(
+            !directory.namespace.is_nil(),
+            "invalid connection binding namespace"
+        );
+        // A moved configuration or a recovered historical directory has no
+        // authority over this installation's current marker generation.
+        Ok((directory.installation == root
+            && recovery_namespace.is_none_or(|expected| directory.namespace == expected))
+        .then_some(directory))
+    }
+
+    /// Call under the trust lock. Keep damaged material intact, and first
+    /// retire its namespace outside the binding directory. Replacing a broken
+    /// file later with an earlier valid file cannot reactivate its bindings.
+    fn recover(root: &Path, cause: anyhow::Error) -> Result<(Uuid, bool)> {
+        let namespace = Uuid::new_v4();
+        store::write_private_json(&root.join(RECOVERY_NAMESPACE), &namespace)
+            .context("failed to retire damaged connection binding namespace")?;
+        let storage = root.join(DIRECTORY);
+        let incident = storage.join(format!("bindings.quarantine-{}.json", Uuid::new_v4()));
+        let writable = match fs::rename(storage.join(RECORDS_FILE), &incident) {
+            Ok(()) => true,
+            Err(error) if error.kind() == ErrorKind::NotFound => true,
+            Err(error) => {
+                eprintln!(
+                    "could not move damaged connection binding data; retained in place: {error}"
+                );
+                false
+            }
+        };
+        eprintln!("retired damaged connection bindings: {cause}");
+        Ok((namespace, writable))
+    }
+
+    /// Mutating legacy operations can recover independently of context reads.
+    /// A namespace marker lives in the config root so a read-only binding
+    /// directory does not prevent the existing host or trust file from saving.
+    fn read_for_update(root: &Path) -> Result<DirectoryUpdate> {
+        let read = Self::recovery_namespace(root).and_then(|namespace| {
+            Self::read_with_namespace(root, namespace).map(|directory| DirectoryUpdate {
+                directory,
+                namespace,
+                writable: true,
+            })
+        });
+        match read {
+            Ok(update) => Ok(update),
+            Err(error) => {
+                let (namespace, writable) = Self::recover(root, error)?;
+                Ok(DirectoryUpdate {
+                    directory: None,
+                    namespace: Some(namespace),
+                    writable,
+                })
+            }
+        }
     }
 
     fn publish(&self, root: &Path) -> Result<()> {
@@ -289,6 +365,18 @@ impl Directory {
         store::write_private_json(&directory.join(RECORDS_FILE), self)
     }
 
+    /// If the independent store cannot be published, preserve it and remove
+    /// its authority before a legacy write continues.
+    fn publish_or_retire(&self, root: &Path) -> Result<bool> {
+        match self.publish(root) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                Self::recover(root, error)?;
+                Ok(false)
+            }
+        }
+    }
+
     fn matching(&self, marks: &HostMarks, alias: &str) -> Option<&Record> {
         let MarkState::Present(mark) = marks.state(alias) else {
             return None;
@@ -300,6 +388,12 @@ impl Directory {
             && !record.binding.is_nil())
         .then_some(record)
     }
+}
+
+struct DirectoryUpdate {
+    directory: Option<Directory>,
+    namespace: Option<Uuid>,
+    writable: bool,
 }
 
 fn absolute_root() -> Result<PathBuf> {
@@ -383,11 +477,23 @@ impl Publication {
     ) -> Result<Self> {
         let trust_lock = store::lock_config_file(".known_hosts.lock")?;
         let root = absolute_root()?;
-        let stored = Directory::read(&root)?;
+        let DirectoryUpdate {
+            directory: stored,
+            namespace,
+            writable,
+        } = Directory::read_for_update(&root)?;
+        if !writable {
+            return Ok(Self {
+                _trust_lock: trust_lock,
+                root,
+                directory: None,
+                marks: BTreeMap::new(),
+            });
+        }
         let trust = context_trust_unlocked().ok();
         let prior_routes = RouteIndex::new(&previous.config);
         let next_routes = RouteIndex::new(next);
-        let mut directory = Directory::new(&root);
+        let mut directory = Directory::new(&root, namespace);
         if let Some(stored) = &stored {
             directory.namespace = stored.namespace;
         }
@@ -488,9 +594,11 @@ impl Publication {
         })
     }
 
-    pub(crate) fn publish(&self) -> Result<()> {
+    pub(crate) fn publish(&mut self) -> Result<()> {
         if let Some(directory) = &self.directory {
-            directory.publish(&self.root)?;
+            if !directory.publish_or_retire(&self.root)? {
+                self.marks.clear();
+            }
         }
         Ok(())
     }
@@ -502,10 +610,10 @@ impl Publication {
 pub(crate) fn invalidate_for_restore_unlocked() -> Result<()> {
     let _trust = store::lock_config_file(".known_hosts.lock")?;
     let root = absolute_root()?;
-    if let Some(mut directory) = Directory::read(&root)? {
+    if let Some(mut directory) = Directory::read_for_update(&root)?.directory {
         if !directory.records.is_empty() {
             directory.records.clear();
-            directory.publish(&root)?;
+            directory.publish_or_retire(&root)?;
         }
     }
     Ok(())
@@ -522,7 +630,7 @@ pub(crate) fn publish_trust_change_unlocked(
         return Ok(());
     }
     let root = absolute_root()?;
-    let Some(mut directory) = Directory::read(&root)? else {
+    let Some(mut directory) = Directory::read_for_update(&root)?.directory else {
         return Ok(());
     };
     let mut changed = false;
@@ -550,7 +658,7 @@ pub(crate) fn publish_trust_change_unlocked(
         }
     }
     if changed {
-        directory.publish(&root)?;
+        directory.publish_or_retire(&root)?;
     }
     Ok(())
 }

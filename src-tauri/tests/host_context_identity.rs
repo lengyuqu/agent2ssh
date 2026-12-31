@@ -142,6 +142,11 @@ fn copied_and_duplicate_markers_never_resolve_by_alias_alone() {
 }
 
 #[test]
+fn damaged_binding_store_cannot_remove_credentials_before_a_failed_host_write() {
+    isolated("broken-bindings");
+}
+
+#[test]
 fn prepared_directory_ahead_of_hosts_is_safe_and_recovery_can_publish_the_prepared_pair() {
     isolated("prepared");
 }
@@ -167,6 +172,7 @@ fn storage_worker() {
         "import" => import(&dir, &hosts),
         "paired-restore" => paired_restore(&hosts),
         "duplicate" => duplicate(&hosts),
+        "broken-bindings" => broken_bindings(&dir, &hosts),
         "prepared" => prepared(&dir, &hosts),
         "concurrency" => concurrency(&dir),
         "hold" => hold(&dir),
@@ -562,6 +568,81 @@ fn duplicate(hosts: &Path) {
     initialize().unwrap();
     assert_ne!(live(ALIAS).connection_id, first.connection_id);
     assert_ne!(live("copied").connection_id, live(ALIAS).connection_id);
+}
+
+fn broken_bindings(dir: &Path, hosts: &Path) {
+    secrets::unlock_or_init("hm02-only-temporary-master").unwrap();
+    let first = new_host();
+    core::add_host_core(HostProfile {
+        name: "remove-me".into(),
+        password: Some(FIRST_PASSWORD.into()),
+        ..fixture()
+    })
+    .unwrap();
+    let remove_me = live("remove-me");
+    let storage = dir.join("host_context");
+    let directory = storage.join("bindings.json");
+    let old_directory = fs::read(&directory).unwrap();
+    let old_hosts = fs::read(hosts).unwrap();
+    let damaged = b"{broken binding directory";
+    fs::write(&directory, damaged).unwrap();
+    binding_error(ALIAS, Code::DataUnavailable);
+    assert_eq!(fs::read(&directory).unwrap(), damaged);
+
+    // Obstruct namespace retirement. A failed legacy delete must leave its
+    // credential in place as well as leaving the original hosts file intact.
+    let reset = dir.join(".host-context-namespace");
+    fs::create_dir(&reset).unwrap();
+    assert!(core::remove_host_core("remove-me").is_err());
+    assert_eq!(fs::read(hosts).unwrap(), old_hosts);
+    assert_eq!(
+        profile("remove-me").password.as_deref(),
+        Some(FIRST_PASSWORD)
+    );
+    assert_eq!(
+        secrets::get_secret(&secrets::host_account("remove-me")).as_deref(),
+        Some(FIRST_PASSWORD)
+    );
+    fs::remove_dir(&reset).unwrap();
+
+    // The malformed metadata is now recoverable without touching the
+    // existing credential mechanism or the retained diagnostic bytes.
+    core::remove_host_core("remove-me").unwrap();
+    assert!(secrets::get_secret(&secrets::host_account("remove-me")).is_none());
+    binding_error("remove-me", Code::NotFound);
+    let archived = fs::read_dir(&storage)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("bindings.quarantine-")
+        })
+        .expect("damaged directory was not retained");
+    assert_eq!(fs::read(archived.path()).unwrap(), damaged);
+    stale(&first, None);
+    stale(&remove_me, None);
+
+    core::update_host_core(
+        ALIAS,
+        HostProfile {
+            role: Some("after-recovery".into()),
+            ..profile(ALIAS)
+        },
+    )
+    .unwrap();
+    let fresh = live(ALIAS);
+    assert_ne!(fresh.connection_id, first.connection_id);
+
+    // Even restoring both old files with matching bytes cannot cross the
+    // durable namespace boundary. The new service can initialize again.
+    fs::write(&directory, old_directory).unwrap();
+    fs::write(hosts, old_hosts).unwrap();
+    binding_error(ALIAS, Code::BindingSuspended);
+    stale(&first, Some(ALIAS));
+    initialize().unwrap();
+    assert_ne!(live(ALIAS).connection_id, first.connection_id);
 }
 
 fn prepared(dir: &Path, hosts: &Path) {

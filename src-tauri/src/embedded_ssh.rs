@@ -3350,6 +3350,46 @@ mod tests {
         let _ = std::fs::remove_dir_all(&config_dir);
     }
 
+    #[test]
+    fn tofu_can_save_a_fingerprint_after_binding_directory_corruption() {
+        use crate::host_context::{identity::LocalBindings, BindingResolver, HostContextErrorCode};
+        let config = crate::store::TestConfigDir::new("tofu-after-context-corruption");
+        let host = test_host();
+        crate::core::add_host_core(host.clone()).unwrap();
+        let first = LocalBindings.resolve_binding(&host.name).unwrap();
+        let directory = config.path().join("host_context/bindings.json");
+        let damaged = b"{corrupted context";
+        std::fs::write(&directory, damaged).unwrap();
+
+        trust_or_verify_host_fingerprint(
+            &host,
+            "example.internal:22",
+            "ssh-ed25519",
+            "SHA256:first",
+        )
+        .unwrap();
+        assert_eq!(
+            context_trust_unlocked().unwrap()["example.internal:22"]["ssh-ed25519"],
+            "SHA256:first"
+        );
+        assert_eq!(
+            LocalBindings.resolve_binding(&host.name).unwrap_err().code,
+            HostContextErrorCode::BindingSuspended
+        );
+        assert_eq!(
+            LocalBindings
+                .resolve_bound(&host.name, &first.binding)
+                .unwrap_err()
+                .code,
+            HostContextErrorCode::BindingConflict
+        );
+        let storage = directory.parent().unwrap();
+        assert!(std::fs::read_dir(storage)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .any(|entry| std::fs::read(entry.path()).is_ok_and(|bytes| bytes == damaged)));
+    }
+
     /// A server that offers two host key types has two fingerprints, and which
     /// one a connection sees depends on which key the server presents for the
     /// negotiated algorithm. Keying by `host:port` alone made the second type
