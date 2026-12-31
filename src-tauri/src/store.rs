@@ -917,11 +917,20 @@ pub fn save_config(config: &AppConfig) -> Result<()> {
 }
 
 pub(crate) fn save_config_unlocked(config: &AppConfig) -> Result<()> {
-    save_config_inner(config, None, SaveIntent::Preserve)
+    save_config_inner(config, None, SaveIntent::Preserve, || Ok(()))
 }
 
 pub(crate) fn save_imported_config_unlocked(config: &AppConfig, replaced: &[String]) -> Result<()> {
-    save_config_inner(config, None, SaveIntent::Replace(replaced))
+    save_config_inner(config, None, SaveIntent::Replace(replaced), || Ok(()))
+}
+
+/// Validate the host write and prepare its binding while both locks are held,
+/// then run legacy login cleanup. The caller already holds the host lock.
+pub(crate) fn save_after_host_cleanup_unlocked(
+    config: &AppConfig,
+    cleanup: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    save_config_inner(config, None, SaveIntent::Preserve, cleanup)
 }
 
 /// Startup migration stamps only the private references. The recovered host
@@ -941,7 +950,9 @@ pub(crate) fn initialize_host_context() -> Result<()> {
         Some(bytes) => host_privilege::parse_disk_config(bytes)?,
         None => host_privilege::read_for_save(&path)?,
     };
-    let publication = Publication::prepare(&previous, &previous.config, SaveIntent::Initialize)?;
+    let mut publication =
+        Publication::prepare(&previous, &previous.config, SaveIntent::Initialize)?;
+    publication.publish()?;
     let updated = existing
         .as_ref()
         .map(|bytes| -> Result<_> {
@@ -952,7 +963,6 @@ pub(crate) fn initialize_host_context() -> Result<()> {
         })
         .transpose()?
         .flatten();
-    publication.publish()?;
     if let Some(updated) = updated {
         write_private_json(&path, &updated)?;
         HOSTS_CACHE.invalidate();
@@ -968,7 +978,7 @@ pub(crate) fn save_config_with_su_unlocked(
         from: edit.original_name.unwrap_or(edit.name),
         to: edit.name,
     };
-    save_config_inner(config, Some(edit), intent)
+    save_config_inner(config, Some(edit), intent, || Ok(()))
 }
 
 /// Removes the prepared temp file on every ordinary exit path except a
@@ -1003,6 +1013,7 @@ fn save_config_inner(
     config: &AppConfig,
     edit: Option<host_privilege::SuEdit<'_>>,
     intent: SaveIntent<'_>,
+    cleanup: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     ensure_config_dir()?;
     let path = config_path()?;
@@ -1012,8 +1023,7 @@ fn save_config_inner(
     // A config whose generation is ahead of the store was written against a
     // newer secrets.enc that has since been restored or removed. Writing it
     // back would certify dangling references as current.
-    let generation_before = crate::secrets::store_generation();
-    if let Some(store_generation) = generation_before {
+    if let Some(store_generation) = crate::secrets::store_generation() {
         if config.secrets_generation > store_generation {
             anyhow::bail!(
                 "credential store is behind hosts.json (config generation {}, store generation {}); refusing to save until secrets.enc is restored",
@@ -1025,7 +1035,7 @@ fn save_config_inner(
 
     let mut normalized = normalize_config(config.clone());
     let mut previous = host_privilege::read_for_save(&path)?;
-    let identity = Publication::prepare(&previous, &normalized, intent)?;
+    let mut identity = Publication::prepare(&previous, &normalized, intent)?;
     let mut log_started = false;
     let mut su_published = false;
     let write_result = (|| -> Result<()> {
@@ -1035,8 +1045,11 @@ fn save_config_inner(
             .open(&tmp_path)
             .with_context(|| format!("failed to open temp config {}", tmp_path.display()))?;
         temp.created = true;
-        // Reserve the configuration output before mutating the credential
-        // store. If opening it fails, the previous credentials are untouched.
+        // Reserve the configuration output and settle binding recovery before
+        // touching the credential store. If binding storage stays unavailable,
+        // the legacy write can continue with the old namespace retired.
+        cleanup()?;
+        let generation_before = crate::secrets::store_generation();
         let mut su_store = previous.prepare_su(&normalized, edit)?;
         externalize_secrets(&mut normalized, su_store.as_mut())?;
         let su_store = su_store
@@ -1052,6 +1065,9 @@ fn save_config_inner(
         normalized.secrets_generation = generation_after;
         let secrets_changed = generation_after != generation_before.unwrap_or(0);
 
+        // The prepared host bytes and recovery log must use the marks that
+        // survived binding publication.
+        identity.publish()?;
         let raw = previous.encode(&normalized, &identity.marks)?;
         file.write_all(raw.as_bytes())
             .with_context(|| format!("failed to write temp config {}", tmp_path.display()))?;
@@ -1063,9 +1079,6 @@ fn save_config_inner(
         // Only a save that actually changed the credential store needs a
         // two-file commit record. A hosts-only save is already covered by the
         // single atomic rename below.
-        // Publish the binding directory before the credential commit log
-        // permits recovery to make the prepared host bytes visible.
-        identity.publish()?;
         if secrets_changed {
             let secrets_hash = if let Some(store) = &su_store {
                 crate::store_commit::sha256_bytes(&store.bytes)
