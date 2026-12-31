@@ -1,10 +1,12 @@
 #requires -Version 7.3
 <# pwsh -STA -File review-b14-webdav.ps1 -Package <folder> -OutputDirectory <evidence>
-   -FixtureOnly checks the real daemon and backup objects without opening WinUI. #>
+   -FixtureOnly checks the real daemon and backup objects without opening WinUI.
+   -V2Check drives the V2 preview, lost-reply readback and backup flow. #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$FixtureOnly, [switch]$SyncCheck, [switch]$MemoryCheck)
+param([Parameter(Mandatory)][string]$Package, [string]$OutputDirectory, [switch]$FixtureOnly, [switch]$SyncCheck, [switch]$MemoryCheck, [switch]$V2Check)
 
 $ErrorActionPreference = 'Stop'
+if ($V2Check -and ($FixtureOnly -or $SyncCheck -or $MemoryCheck)) { throw 'Run -V2Check separately.' }
 $packageRoot = (Resolve-Path -LiteralPath $Package).Path
 $appExe = Join-Path $packageRoot 'Agent2SSHNative.exe'
 $cli = Join-Path $packageRoot 'tools/agent2ssh.exe'
@@ -348,6 +350,65 @@ function Test-ContextSync {
     Check (@(Pushes).Count -eq 1 -and @(Uploads).Count -eq 2) 'uncertain sync replayed'
     Pass 'lost-reply-readback-without-retry'
 }
+function Test-V2Ui {
+    $v2Head = 'dataset-v2/b14/head.a2ssh-v2'
+    Check ('webdav.dataset.v2' -in $health.capabilities) 'The package does not advertise WebDAV V2.'
+    $null = Api '/webdav/v2/config' PUT @{ enabled=$true; url=$davUrl; username='davuser'; remote_path=$v2Head;
+        password=$httpPassword; sync_password=$syncPassword } $health.instance_id
+    Open-SyncSettings
+    function Text-V2([string]$id) { if ($element = Ui $id -Popup) { $element.Current.Name } }
+    function V2-Writes { @((Dav-State).requests | Where-Object { $_[0] -ceq 'PUT' -and $_[1] -ceq "/$v2Head" }) }
+    Click WebDavV2Open
+    Await { (Text-V2 WebDavV2Target) -like "*$v2Head*" } 'The V2 dialog did not show the saved target.'
+    $targetText = Text-V2 WebDavV2Target
+    Check (!$targetText.Contains($httpPassword) -and !$targetText.Contains($syncPassword)) 'V2 target displayed a password.'
+    Click WebDavV2Plan -Popup
+    Await { (Text-V2 WebDavV2Preview) -like '*发布*拟删除*' } 'The V2 diff preview was missing.'
+    Check (@(V2-Writes).Count -eq 0) 'A preview wrote a WebDAV head.'
+    Click CloseButton -Popup
+    Await { !(Ui WebDavV2Dialog -Popup) } 'The preview did not close.'
+    Check (@(V2-Writes).Count -eq 0) 'Cancel submitted a V2 operation.'
+    Pass 'v2-preview-and-cancel'
+
+    Click WebDavV2Open
+    Click WebDavV2Plan -Popup
+    $null = Relay set @{ rules = @{ '/webdav/v2/apply' = @{ mode='drop'; method='POST'; times=1; exact=$true } } }
+    Click WebDavV2Apply -Popup
+    Await { (Text-V2 WebDavV2Pending) -like '*操作*回查*' } 'Missing operation ID after dropping the V2 apply reply.'
+    Await { @(V2-Writes).Count -eq 1 } 'V2 join did not publish a single head.'
+    $section = Ui WebDavV2Operations -Popup
+    $section.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Click WebDavV2Lookup -Popup
+    Await { (Text-V2 WebDavV2Status) -like '*已完成*已验证同步头*' } 'The V2 operation receipt did not resolve.'
+    Check (@((Relay stats).requests | Where-Object { $_.method -ceq 'POST' -and $_.path -ceq '/webdav/v2/apply' }).Count -eq 1 -and
+        @(V2-Writes).Count -eq 1) 'Readback resubmitted V2 apply.'
+    Pass 'v2-lost-apply-reply-resolved-by-id'
+
+    $selector = Ui WebDavV2Action -Popup
+    $selector.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $option = Ui WebDavV2Option-create_backup -Popup
+    $option.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Click WebDavV2Plan -Popup
+    Click WebDavV2Apply -Popup
+    Await { (Text-V2 WebDavV2Status) -like '*已验证备份*备份 ID*' } 'The V2 backup was not confirmed.'
+    $backup = @( (Api '/webdav/v2/backups' GET $null $health.instance_id).backups ) | Select-Object -First 1
+    Check ($backup.backup_id) 'No backup was returned by the history API.'
+    $history = Ui WebDavV2History -Popup
+    $history.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    Click WebDavV2LoadBackups -Popup
+    Await { (Text-V2 WebDavV2Status) -like '*已读取*1*备份*' } 'Backup history did not show the new item.'
+    $source = Ui WebDavV2SourceId -Popup
+    $source.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($backup.backup_id)
+    Click WebDavV2Download -Popup
+    Await { (Text-V2 WebDavV2DownloadState) -like '*已验证下载*' } 'The selected V2 backup was not verified.'
+    Click WebDavV2Plan -Popup
+    Await { (Text-V2 WebDavV2Preview) -like '*下载 ID*' } 'Restore did not use the specified download.'
+    Click WebDavV2Apply -Popup
+    Await { (Text-V2 WebDavV2Status) -like '*已完成*云端：无需写入*' } 'Scoped V2 restore was not confirmed.'
+    Check (@(V2-Writes).Count -eq 1) 'Backup or restore replaced the V2 head.'
+    Pass 'v2-backup-history-and-specific-download-restore'
+    Click CloseButton -Popup
+}
 function Test-Ui {
     $app = Start-Fixture $appExe @() $relayAddress
     $loaded = @{}
@@ -361,6 +422,7 @@ function Test-Ui {
     $window = $loaded.window
     [void][B14WebDav.Win32]::SetForegroundWindow($app.MainWindowHandle)
     $null = Relay reset
+    if ($V2Check) { Test-V2Ui; return }
     if ($SyncCheck) { Test-ContextSync; return }
     if ($MemoryCheck) { Test-ContextPages; return }
 
@@ -455,8 +517,10 @@ try {
     $davUrl = "http://127.0.0.1:$davPort"
     $daemonAddress = "127.0.0.1:$daemonPort"
     $relayAddress = "127.0.0.1:$relayPort"
-    $null = Start-Fixture $python @('-u', (Join-Path $PSScriptRoot 'fixture-webdav.py'), '--port', "$davPort",
+    $davArgs = @('-u', (Join-Path $PSScriptRoot 'fixture-webdav.py'), '--port', "$davPort",
         '--user', 'davuser', '--password', $httpPassword)
+    if ($V2Check) { $davArgs += '--v2' }
+    $null = Start-Fixture $python $davArgs
     Await { $null -ne (Dav-State).objects } 'Loopback WebDAV did not start.'
     @{ schema_version = 1; hosts = @(@{ name = 'b14-webdav-fixture-host'; host = '127.0.0.2'; port = 22; user = 'fixture' }) } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $originalHosts -Encoding utf8NoBOM
@@ -476,10 +540,10 @@ try {
     if ($FixtureOnly) { Test-BoundProtocol } else { Test-Ui }
 
     $trace = @((Relay stats).requests)
-    if (!$SyncCheck) {
+    if (!$SyncCheck -and !$V2Check) {
         Check (@($trace | Where-Object { $_.path -like '/webdav/*' -and $_.method -ne 'GET' -and $_.path -ne '/webdav/push' }).Count -eq 0) 'The quick flow saved settings, downloaded or restored through the app relay.'
     }
-    Check ((Get-FileHash -LiteralPath $originalHosts).Hash -ceq $hostHash) 'The fixture hosts changed.'
+    if (!$V2Check) { Check ((Get-FileHash -LiteralPath $originalHosts).Hash -ceq $hostHash) 'The fixture hosts changed.' }
 }
 catch {
     $failure = "$($_.Exception.Message) $($_.ScriptStackTrace)"
@@ -488,7 +552,7 @@ finally {
     $requests = @(); $actualDav = $null
     try { if ($controlPort) { $requests = @((Relay stats).requests | Where-Object { $_.path -like '/webdav/*' }) } } catch {}
     try { if ($davUrl) { $actualDav = Dav-State } } catch {}
-    @{ fixture_only = $FixtureOnly.IsPresent; stages = $stages; error = $failure; daemon_requests = $requests; dav = $actualDav } |
+    @{ fixture_only = $FixtureOnly.IsPresent; v2_check = $V2Check.IsPresent; stages = $stages; error = $failure; daemon_requests = $requests; dav = $actualDav } |
         ConvertTo-Json -Depth 13 | Set-Content -LiteralPath (Join-Path $outputDir 'b14-webdav.json') -Encoding utf8NoBOM
     if ($daemonStarted) {
         try {

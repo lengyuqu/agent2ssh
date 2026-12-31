@@ -28,6 +28,23 @@ internal sealed partial class RegisteredManagementWindow
     private RegisteredWebDavDownload? downloaded;
 
     private WebDavTarget WebDavDraft => new(davUrl.Text, davUser.Text, davPath.Text, davEnabled.IsChecked == true);
+    private async Task ShowRegisteredDataset(RegisteredManagementBinding selection)
+    {
+        if (broker is not { } source || root.XamlRoot is not { } xamlRoot) return;
+        var fresh = await source.BindRegisteredManagement(selection.Connection.Alias, lifetime.Token, selection.Connection);
+        var route = DaemonClient.BindRegisteredDataset(fresh);
+        bool Current() => NavigationCurrent(selection.Connection);
+        if (!Current()) return;
+        var journal = new DatasetJournal(source.BackupConfigDirectory, selection.Connection.Alias);
+        var dialog = new WebDavDatasetDialog(source, route, journal, xamlRoot, Current,
+            async () =>
+            {
+                var updated = await source.BindRegisteredManagement(fresh.Connection.Alias, lifetime.Token, fresh.Connection);
+                if (Current()) { current = updated; Paint(); }
+            }, lifetime.Token, legacyDownload: downloaded?.Result.Id);
+        await dialog.Show();
+    }
+
     private bool WebDavEdited => section == "webdav" && dav != null &&
         WebDavModel.FormEdited(dav.Target, WebDavDraft, davPassword.Password.Length != 0 || davSync.Password.Length != 0,
             davClearPassword.IsChecked == true || davClearSync.IsChecked == true);

@@ -11,7 +11,7 @@ public sealed partial class MainWindow
     internal bool WebDavQuickSyncBusy { get; private set; }
     internal bool WebDavQuickSyncUnknown { get; private set; }
 
-    internal async void OpenWebDavQuickSync()
+    internal async void OpenWebDavQuickSync(bool legacy = false, bool dataset = false, string? legacyDownload = null)
     {
         if (closed || exiting || closeDialog || WebDavQuickSyncBusy) return;
         ClosePalette();
@@ -25,7 +25,7 @@ public sealed partial class MainWindow
             ReportWebDavQuickSync(WebDavModel.DraftNotice, openSettings: true);
             return;
         }
-        if (AutoBackupUnknown)
+        if (AutoBackupUnknown && !dataset)
         {
             ReportWebDavQuickSync("上次 WebDAV 写入结果未知。请在 WebDAV 设置中只读回查后再继续。", openSettings: true);
             return;
@@ -46,6 +46,15 @@ public sealed partial class MainWindow
         {
             var health = await source.ReadLocalMonitorHealth(lifecycle);
             if (!Current()) return;
+            if (!legacy && (dataset || autoBackupPreference.Dataset.HasValue || DaemonClient.SupportsDataset(health)))
+            {
+                var route = await source.BindLocalDataset(lifecycle, health);
+                if (dataset || autoBackupPreference.Dataset.HasValue || await source.DatasetConfigView(route, lifecycle) != null)
+                {
+                    if (Current()) await ShowLocalDataset(source, route, Current, lifecycle, legacyDownload);
+                    return;
+                }
+            }
             if (!SupportsWebDavQuickSync(health) || health.InstanceId is not { } instance || instance == Guid.Empty)
             {
                 ReportWebDavQuickSync("本机 daemon 无法绑定 WebDAV 上传目标。请升级 daemon 后再试。", openSettings: true);
@@ -83,7 +92,8 @@ public sealed partial class MainWindow
         catch (Exception error)
         {
             if (!closed && !exiting && !closeDialog)
-                ReportWebDavQuickSync(WebDavQuickReadFailure(error), openSettings: Current());
+                ReportWebDavQuickSync(dataset || autoBackupPreference.Dataset.HasValue ? DatasetModel.Error(error) : WebDavQuickReadFailure(error),
+                    openSettings: Current());
         }
         finally
         {

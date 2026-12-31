@@ -945,6 +945,13 @@
                     <!-- Synchronization and destructive replacement are separate operations. -->
                     <StackPanel x:Name="SettingsWebDavPane" x:FieldModifier="internal" Spacing="16" Visibility="Collapsed"
                                 AutomationProperties.AutomationId="SettingsWebDavPane">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="WebDAV V2 同步与备份…" Click="OpenWebDavDatasetClick"
+                                    Style="{StaticResource SettingsPrimaryButtonStyle}" AutomationProperties.AutomationId="WebDavV2Open"/>
+                            <Button Content="导入旧版已下载备份到 V2…" Click="ImportWebDavDatasetClick"
+                                    Style="{StaticResource SettingsSecondaryButtonStyle}" AutomationProperties.AutomationId="WebDavV2Import"/>
+                        </StackPanel>
+                        <TextBlock Text="旧版 WebDAV" FontSize="16" FontWeight="SemiBold"/>
                         <TextBlock x:Name="WebDavMissingNote" x:FieldModifier="internal" Visibility="Collapsed" FontSize="12"
                                    Foreground="{StaticResource RiskMediumBrush}" TextWrapping="Wrap"
                                    AutomationProperties.AutomationId="WebDavMissingNote"/>
@@ -961,7 +968,7 @@
                                         <TextBlock x:Name="WebDavLast" x:FieldModifier="internal" TextWrapping="Wrap" FontSize="12"
                                                    Foreground="{StaticResource Text2Brush}" AutomationProperties.AutomationId="WebDavLast"/>
                                     </StackPanel>
-                                    <Button Grid.Column="1" x:Name="WebDavSyncNow" x:FieldModifier="internal" Content="立即同步…"
+                                    <Button Grid.Column="1" x:Name="WebDavSyncNow" x:FieldModifier="internal" Content="旧版立即同步…"
                                             Click="SyncWebDavClick" Style="{StaticResource SettingsPrimaryButtonStyle}"
                                             IsEnabled="False" AutomationProperties.AutomationId="WebDavSyncNow"/>
                                 </Grid>
