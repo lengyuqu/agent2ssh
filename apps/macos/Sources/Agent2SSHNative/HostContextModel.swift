@@ -328,7 +328,11 @@ final class HostContextModel {
         guard pending == nil, let routeReview else { return }
         self.routeReview = nil
         await perform {
-            try await api.confirm(routeReview)
+            do {
+                try await api.confirm(routeReview)
+            } catch let failure as HostContextIssue where failure.code == "result_unknown" {
+                throw HostContextIssue(code: "route_result_unknown")
+            }
             changeCount += 1
             try await reloadInfo(adoptingRoute: !dirty)
             if tab == .memory { try await searchPage(cursor: nil) }

@@ -245,7 +245,6 @@ struct HostPrivilegeLiveTests {
         }
     }
 
-    @MainActor
     @Test(.enabled(if: environment["AGENT2SSH_HM_MAC_LIVE"] == "1", "Requires a host-context daemon"))
     func hostContextLivePreservesDraftsAndSharesHistoryAcrossClients() async throws {
         let fixture = try TestDaemon(path: #require(Self.candidate))
@@ -319,6 +318,7 @@ struct HostPrivilegeLiveTests {
         #expect(!restored.archived && restored.body == body && restored.revision != entry.revision)
     }
 
+    @MainActor
     private final class TestDaemon {
         struct StoredReferences: Equatable {
             let login: String?

@@ -5957,3 +5957,4 @@
 "查看连接档案和绑定状态" = "View the connection profile and binding";
 "读取共享记忆" = "Read Shared Memory";
 "连接档案、共享记忆、转发、剧本、片段和高级文件操作" = "Connection profiles, shared memory, forwards, playbooks, snippets, and advanced file operations";
+"路线确认结果待核对。请刷新连接档案。" = "The route confirmation is unverified. Refresh the connection profile.";
