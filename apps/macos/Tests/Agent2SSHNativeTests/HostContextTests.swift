@@ -66,6 +66,21 @@ struct HostContextTests {
         #expect(restore["body"] == nil && restore["restore_revision"] as? String == "v1")
     }
 
+    @Test func summaryRequestInvalidatesWhenTheSameAliasChangesTarget() {
+        let scope = HostContextScope(workspace: UUID(), revision: UUID(), instance: "test",
+                                     context: true, memory: true)
+        let original = Host(name: "lab", host: "fixture.invalid", user: "user-a")
+        var changed = original
+        let refresh = UUID()
+        let initial = HostSidebar.ContextBatch(scope: scope, hosts: [original], refresh: refresh)
+        changed.user = "user-b"
+        let otherUser = HostSidebar.ContextBatch(scope: scope, hosts: [changed], refresh: refresh)
+        changed.host = "new.fixture.invalid"
+        let otherAddress = HostSidebar.ContextBatch(scope: scope, hosts: [changed], refresh: refresh)
+        #expect(initial.aliases == otherUser.aliases && otherUser.aliases == otherAddress.aliases)
+        #expect(initial != otherUser && otherUser != otherAddress)
+    }
+
     @Test func paletteSeparatesCapabilitiesAndRejectsRemoteEvenWithSameHost() throws {
         let local = Workspace()
         let host = Host(name: "Lab Node", host: "fixture.invalid")
