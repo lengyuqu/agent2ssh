@@ -529,6 +529,7 @@ pub(crate) async fn push_webdav_sync_inner(
 
 async fn upload(config: &WebDavSyncConfig, automatic: bool) -> Result<WebDavSyncStatus, String> {
     require_webdav_config(config, true)?;
+    ensure_legacy_upload_isolated(config)?;
     ensure_http_credentials_available(config)?;
     // Resolve the vault entry before collecting files or making any request.
     // An old enabled configuration with no sync password must fail closed.
@@ -611,6 +612,7 @@ async fn upload(config: &WebDavSyncConfig, automatic: bool) -> Result<WebDavSync
         context_sync::check_current(&original).map_err(|e| e.to_string())?;
         request = request.header(name, tag);
     }
+    ensure_legacy_upload_isolated(config)?;
     let response = request
         .header("Content-Type", "application/octet-stream")
         .body(payload)
@@ -1559,6 +1561,490 @@ pub async fn desktop_restore(
     })
 }
 
+// Dataset V2 uses its own saved settings and target-scoped credential slots.
+use crate::webdav_v2::{
+    contract::{ContractError as DatasetError, ExpectedTarget as DatasetTarget, ServiceInstanceId},
+    coordinator::{TargetSecrets, TargetSource},
+};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use zeroize::Zeroizing;
+
+const DATASET_SETTINGS_FILE: &str = "webdav_v2.json";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DatasetConfig {
+    enabled: bool,
+    url: String,
+    #[serde(default)]
+    username: String,
+    remote_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatasetConfigUpdate {
+    pub enabled: bool,
+    pub url: String,
+    #[serde(default)]
+    pub username: String,
+    pub remote_path: String,
+    #[serde(default, deserialize_with = "dataset_optional_secret")]
+    pub password: Option<Zeroizing<String>>,
+    #[serde(default, deserialize_with = "dataset_optional_secret")]
+    pub sync_password: Option<Zeroizing<String>>,
+    #[serde(default)]
+    pub clear_password: bool,
+    #[serde(default)]
+    pub clear_sync_password: bool,
+}
+
+#[derive(Serialize)]
+pub struct DatasetConfigView {
+    pub expected_target: DatasetTarget,
+    pub password_configured: bool,
+    pub sync_password_configured: bool,
+}
+
+fn dataset_optional_secret<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Zeroizing<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(|value| value.map(Zeroizing::new))
+}
+
+impl DatasetConfig {
+    fn load(root: &Path) -> Result<Self, DatasetError> {
+        let raw = match fs::read(root.join(DATASET_SETTINGS_FILE)) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(DatasetError::Unsupported)
+            }
+            Err(_) => return Err(DatasetError::LocalRecoveryRequired),
+        };
+        serde_json::from_slice(&raw).map_err(|_| DatasetError::InvalidRequest)
+    }
+
+    fn target(
+        self,
+        service_id: &str,
+        service_instance_id: ServiceInstanceId,
+    ) -> Result<DatasetTarget, DatasetError> {
+        let target = DatasetTarget {
+            service_id: service_id.to_owned(),
+            service_instance_id,
+            url: dataset_base(&self.url)?.to_string(),
+            username: self.username,
+            remote_path: self.remote_path,
+            enabled: self.enabled,
+        };
+        target.validate()?;
+        Ok(target)
+    }
+}
+
+fn dataset_base(raw: &str) -> Result<reqwest::Url, DatasetError> {
+    let normalized = format!("{}/", raw.trim().trim_end_matches('/'));
+    let url = reqwest::Url::parse(&normalized).map_err(|_| DatasetError::InvalidRequest)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(DatasetError::InvalidRequest);
+    }
+    Ok(url)
+}
+
+fn dataset_operation_root(root: &Path) -> PathBuf {
+    root.join("webdav-v2").join("operations")
+}
+
+/// The secret slot is bound to the canonical URL, account and collection.
+/// Run and authorization IDs are deliberately outside the on-disk identity.
+pub fn dataset_credential_accounts(
+    target: &DatasetTarget,
+) -> Result<(String, String), DatasetError> {
+    target.validate()?;
+    let data = serde_json::to_vec(&(&target.url, &target.username, &target.remote_path))
+        .map_err(|_| DatasetError::InvalidRequest)?;
+    let hash = hex::encode(Sha256::digest(data));
+    Ok((
+        format!("webdav:v2:{hash}:http"),
+        format!("webdav:v2:{hash}:sync"),
+    ))
+}
+
+fn dataset_target_at(
+    root: &Path,
+    service_id: &str,
+    instance: ServiceInstanceId,
+) -> Result<DatasetTarget, DatasetError> {
+    let target = DatasetConfig::load(root)?.target(service_id, instance)?;
+    ensure_dataset_isolated(root, &target)?;
+    Ok(target)
+}
+
+pub fn saved_dataset_target(
+    service_id: &str,
+    instance: ServiceInstanceId,
+) -> Result<DatasetTarget, DatasetError> {
+    let root = config_dir().map_err(|_| DatasetError::LocalRecoveryRequired)?;
+    dataset_target_at(&root, service_id, instance)
+}
+
+fn ensure_dataset_isolated(root: &Path, target: &DatasetTarget) -> Result<(), DatasetError> {
+    let base = dataset_base(&target.url)?;
+    let dataset = base
+        .join(&target.remote_path)
+        .and_then(|head| head.join("./"))
+        .map_err(|_| DatasetError::InvalidRequest)?;
+
+    // Refuse an occupied namespace even when the V1 config is disabled. A V1
+    // manual upload can otherwise address a V2 object by its literal URL.
+    match fs::read(root.join(DESKTOP_SYNC_CONFIG_FILE)) {
+        Ok(raw) => {
+            let old: WebDavSyncConfig =
+                serde_json::from_slice(&raw).map_err(|_| DatasetError::InvalidRequest)?;
+            if old.configured() {
+                let old = webdav_target_url(&old).map_err(|_| DatasetError::InvalidRequest)?;
+                if url_contains(&dataset, &old) || url_contains(&old, &dataset) {
+                    return Err(DatasetError::TargetChanged);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(DatasetError::LocalRecoveryRequired),
+    }
+
+    let cli_file = match fs::read_to_string(root.join("webdav.toml")) {
+        Ok(raw) => {
+            let configuration = raw
+                .parse::<toml::Value>()
+                .map_err(|_| DatasetError::InvalidRequest)?;
+            configuration
+                .get("url")
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err(DatasetError::LocalRecoveryRequired),
+    };
+    for url in std::env::var("AGENT2SSH_WEBDAV_URL")
+        .ok()
+        .into_iter()
+        .chain(cli_file)
+    {
+        if url.trim().is_empty() {
+            continue;
+        }
+        let cli = dataset_base(&url)?;
+        let overlap = url_contains(&dataset, &cli)
+            || ["sync_version.json", "files/", "versions/"]
+                .iter()
+                .any(|path| cli.join(path).is_ok_and(|old| url_contains(&old, &dataset)));
+        if overlap {
+            return Err(DatasetError::TargetChanged);
+        }
+    }
+    Ok(())
+}
+
+fn ensure_legacy_upload_isolated(config: &WebDavSyncConfig) -> Result<(), String> {
+    let root = config_dir().map_err(|error| error.to_string())?;
+    let Ok(dataset) = DatasetConfig::load(&root)
+        .and_then(|saved| saved.target("local", ServiceInstanceId::new()))
+    else {
+        return Ok(());
+    };
+    let legacy = webdav_target_url(config)?;
+    let head = reqwest::Url::parse(&dataset.url)
+        .and_then(|base| base.join(&dataset.remote_path))
+        .and_then(|head| head.join("./"))
+        .map_err(|_| "invalid dataset V2 URL".to_owned())?;
+    if url_contains(&head, &legacy) || url_contains(&legacy, &head) {
+        return Err("WebDAV V1 upload overlaps the saved dataset V2 collection".to_owned());
+    }
+    Ok(())
+}
+
+fn url_contains(parent: &reqwest::Url, child: &reqwest::Url) -> bool {
+    if parent.origin() != child.origin() {
+        return false;
+    }
+    // WebDAV servers commonly normalize percent-encoded path bytes before
+    // looking up resources. Compare decoded segments, keeping boundaries.
+    let components = |url: &reqwest::Url| -> Option<Vec<Vec<u8>>> {
+        let mut bytes = url.path().as_bytes().iter().copied();
+        let mut path = Vec::new();
+        while let Some(byte) = bytes.next() {
+            if byte == b'%' {
+                let high = (bytes.next()? as char).to_digit(16)? as u8;
+                let low = (bytes.next()? as char).to_digit(16)? as u8;
+                path.push(high << 4 | low);
+            } else {
+                path.push(byte);
+            }
+        }
+        let mut values = Vec::new();
+        for part in path.split(|byte| matches!(*byte, b'/' | b'\\')) {
+            match part {
+                b"" | b"." => {}
+                b".." => {
+                    values.pop()?;
+                }
+                _ => values.push(part.to_vec()),
+            }
+        }
+        Some(values)
+    };
+    match (components(parent), components(child)) {
+        (Some(parent), Some(child)) => child.starts_with(&parent),
+        _ => true,
+    }
+}
+
+struct SavedDatasetSource {
+    root: PathBuf,
+    service_id: String,
+    instance: ServiceInstanceId,
+}
+
+impl SavedDatasetSource {
+    fn new(root: PathBuf, service_id: String, instance: ServiceInstanceId) -> Self {
+        Self {
+            root,
+            service_id,
+            instance,
+        }
+    }
+
+    fn credentials(
+        &self,
+        expected: &DatasetTarget,
+    ) -> Result<(String, String, [u8; 32]), DatasetError> {
+        let current = match self.saved_target() {
+            Err(DatasetError::Unsupported) => return Err(DatasetError::TargetChanged),
+            result => result?,
+        };
+        if current != *expected {
+            return Err(DatasetError::TargetChanged);
+        }
+        if !current.enabled {
+            return Err(DatasetError::Unsupported);
+        }
+        let (http, sync) = dataset_credential_accounts(&current)?;
+        let tags = secrets::entry_tags();
+        let http_tag = tags.get(&http);
+        let sync_tag = tags.get(&sync);
+        if sync_tag.is_none() {
+            return Err(if secrets::secret_exists(&sync) {
+                DatasetError::Locked
+            } else {
+                DatasetError::NeedsCredentials
+            });
+        }
+        if http_tag.is_none() && secrets::secret_exists(&http) {
+            return Err(DatasetError::Locked);
+        }
+        let stamp = serde_json::to_vec(&(&http, http_tag, &sync, sync_tag))
+            .map_err(|_| DatasetError::InvalidRequest)?;
+        Ok((http, sync, Sha256::digest(stamp).into()))
+    }
+}
+
+impl TargetSource for SavedDatasetSource {
+    fn saved_target(&self) -> Result<DatasetTarget, DatasetError> {
+        dataset_target_at(&self.root, &self.service_id, self.instance)
+    }
+
+    fn connect(&self, expected: &DatasetTarget) -> Result<TargetSecrets, DatasetError> {
+        let (http, sync, generation) = self.credentials(expected)?;
+        let http_password = if expected.username.is_empty() {
+            None
+        } else {
+            secrets::get_secret(&http).map(Zeroizing::new)
+        };
+        if !expected.username.is_empty() && secrets::secret_exists(&http) && http_password.is_none()
+        {
+            return Err(DatasetError::Locked);
+        }
+        let sync_password = secrets::get_secret(&sync)
+            .filter(|secret| !secret.is_empty())
+            .map(Zeroizing::new)
+            .ok_or(DatasetError::Locked)?;
+        self.check_generation(expected, generation)?;
+        Ok(TargetSecrets {
+            generation,
+            http_password,
+            sync_password,
+        })
+    }
+
+    fn check_generation(
+        &self,
+        expected: &DatasetTarget,
+        generation: [u8; 32],
+    ) -> Result<(), DatasetError> {
+        let (_, _, current) = self.credentials(expected)?;
+        if current != generation {
+            return Err(DatasetError::PlanStale);
+        }
+        if !secrets::is_unlocked() {
+            return Err(DatasetError::Locked);
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn dataset_target_secrets(
+    expected: &DatasetTarget,
+) -> Result<TargetSecrets, DatasetError> {
+    let root = config_dir().map_err(|_| DatasetError::LocalRecoveryRequired)?;
+    SavedDatasetSource::new(
+        root,
+        expected.service_id.clone(),
+        expected.service_instance_id,
+    )
+    .connect(expected)
+}
+
+fn dataset_config_result(target: DatasetTarget) -> Result<DatasetConfigView, DatasetError> {
+    let (http, sync) = dataset_credential_accounts(&target)?;
+    Ok(DatasetConfigView {
+        expected_target: target,
+        password_configured: secrets::secret_exists(&http),
+        sync_password_configured: secrets::secret_exists(&sync),
+    })
+}
+
+pub fn dataset_config_view(
+    service_id: &str,
+    instance: ServiceInstanceId,
+) -> Result<DatasetConfigView, DatasetError> {
+    dataset_config_result(saved_dataset_target(service_id, instance)?)
+}
+
+pub async fn save_dataset_config(
+    service_id: &str,
+    instance: ServiceInstanceId,
+    request: DatasetConfigUpdate,
+) -> Result<DatasetConfigView, DatasetError> {
+    let root = config_dir().map_err(|_| DatasetError::LocalRecoveryRequired)?;
+    let _serial =
+        crate::webdav_v2::operations::OperationStore::lock_root(dataset_operation_root(&root))
+            .await?;
+    let config = DatasetConfig {
+        enabled: request.enabled,
+        url: dataset_base(&request.url)?.to_string(),
+        username: request.username.trim().to_owned(),
+        remote_path: request.remote_path.trim().to_owned(),
+    };
+    let raw = serde_json::to_vec(&config).map_err(|_| DatasetError::InvalidRequest)?;
+    let target = config.target(service_id, instance)?;
+    ensure_dataset_isolated(&root, &target)?;
+
+    let (http, sync) = dataset_credential_accounts(&target)?;
+    let changes = [
+        (&http, request.password, request.clear_password),
+        (&sync, request.sync_password, request.clear_sync_password),
+    ];
+    if changes.iter().any(|(_, value, clear)| {
+        value
+            .as_ref()
+            .is_some_and(|value| *clear || value.is_empty())
+    }) {
+        return Err(DatasetError::InvalidRequest);
+    }
+    if target.enabled
+        && (request.clear_sync_password || changes[1].1.is_none() && !secrets::secret_exists(&sync))
+    {
+        return Err(DatasetError::NeedsCredentials);
+    }
+    if !target.enabled
+        && changes
+            .iter()
+            .all(|(_, value, clear)| value.is_none() && !clear)
+    {
+        write_private_bytes(&root.join(DATASET_SETTINGS_FILE), &raw)
+            .map_err(|_| DatasetError::LocalRecoveryRequired)?;
+        return dataset_config_result(target);
+    }
+    let operations: Vec<_> = changes
+        .into_iter()
+        .filter_map(|(account, value, clear)| {
+            if value.is_some() || clear && secrets::secret_exists(account) {
+                Some((account, value))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let mut originals = Vec::new();
+    for (account, _) in &operations {
+        let old = if secrets::secret_exists(account) {
+            Some(Zeroizing::new(
+                secrets::get_secret(account).ok_or(DatasetError::Locked)?,
+            ))
+        } else {
+            None
+        };
+        originals.push((*account, old));
+    }
+    if !operations.is_empty() && !secrets::is_unlocked() && !secrets::try_unlock_from_env() {
+        return Err(DatasetError::Locked);
+    }
+    let publish = || -> Result<(), DatasetError> {
+        for (account, value) in &operations {
+            write_dataset_credential(account, value.as_deref())?;
+        }
+        write_private_bytes(&root.join(DATASET_SETTINGS_FILE), &raw)
+            .map_err(|_| DatasetError::LocalRecoveryRequired)
+    };
+    if let Err(error) = publish() {
+        for (account, value) in originals {
+            write_dataset_credential(account, value.as_deref())
+                .map_err(|_| DatasetError::LocalRecoveryRequired)?;
+        }
+        return Err(error);
+    }
+    dataset_config_result(target)
+}
+
+fn write_dataset_credential(account: &str, value: Option<&String>) -> Result<(), DatasetError> {
+    let result = match value {
+        Some(secret) => secrets::store_secret(account, secret),
+        None => secrets::delete_secret(account),
+    };
+    result.map_err(|_| {
+        if secrets::is_unlocked() {
+            DatasetError::LocalRecoveryRequired
+        } else {
+            DatasetError::Locked
+        }
+    })
+}
+
+pub fn dataset_service(
+    service_id: String,
+    service_instance_id: ServiceInstanceId,
+    subject: String,
+) -> Result<impl crate::webdav_v2::DatasetService, DatasetError> {
+    use crate::webdav_v2::{coordinator::DatasetCoordinator, local::LocalStore};
+    if service_id.trim().is_empty() || subject.trim().is_empty() {
+        return Err(DatasetError::AccessDenied);
+    }
+    let root = config_dir().map_err(|_| DatasetError::LocalRecoveryRequired)?;
+    let identity =
+        serde_json::to_vec(&(&service_id, &subject)).map_err(|_| DatasetError::InvalidRequest)?;
+    Ok(DatasetCoordinator::new(
+        SavedDatasetSource::new(root.clone(), service_id, service_instance_id),
+        LocalStore::new(root.clone(), subject),
+        dataset_operation_root(&root),
+        hex::encode(Sha256::digest(identity)),
+    ))
+}
 /// Read only an existing V1 download through its original validation path.
 pub(crate) fn legacy_dataset_download(id:&str)->Result<(Vec<u8>,zeroize::Zeroizing<String>),crate::webdav_v2::contract::ContractError>{
     use crate::webdav_v2::contract::ContractError as Error;
