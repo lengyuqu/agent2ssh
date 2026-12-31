@@ -112,6 +112,13 @@ pub(crate) fn is_bare_file_name(name: &str) -> bool {
             == Some(name)
 }
 
+/// Ordinary writes and startup finish the multi-file journal before entering
+/// the legacy protocol. The V2 recovery path refuses overlapping journals.
+pub(crate) fn recover_all_under_hosts_lock() -> Result<Recovery> {
+    crate::webdav_v2::transaction::recover_under_hosts_lock(&config_dir()?)?;
+    recover()
+}
+
 /// Resolve a commit left behind by a crashed writer. **Must** be called while
 /// holding `.hosts.lock`, so no other writer can interleave with the replay.
 pub fn recover() -> Result<Recovery> {

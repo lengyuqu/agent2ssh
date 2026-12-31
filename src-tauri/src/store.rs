@@ -42,9 +42,9 @@ pub struct FileLockGuard {
 /// await, but the advisory file lock still serializes them with every other
 /// writer because all writers use this same `.hosts.lock` file.
 pub fn hosts_file_lock() -> Result<FileLockGuard> {
-    let guard = lock_config_file(".hosts.lock")?;
-    let recovery = crate::store_commit::recover()
-        .context("failed to recover a pending hosts/secrets commit")?;
+    let guard = lock_config_file_raw(".hosts.lock", false)?;
+    let recovery = crate::store_commit::recover_all_under_hosts_lock()
+        .context("failed to recover a pending local configuration commit")?;
     if recovery.replayed {
         HOSTS_CACHE.invalidate();
     }
@@ -73,18 +73,49 @@ fn audit_write_lock() -> Result<FileLockGuard> {
 /// the CLI/MCP/daemon/desktop processes, so concurrent writers cannot interleave
 /// or race a rotation.
 pub fn lock_config_file(name: &str) -> Result<FileLockGuard> {
-    let (file, path) = open_lock_file(name)?;
-    file.lock_exclusive()
-        .with_context(|| format!("failed to lock {}", path.display()))?;
-    Ok(FileLockGuard { _file: file })
+    lock_with_v2_recovery(name, false)
 }
 
-/// Shared (reader) variant of [`lock_config_file`]: many holders at once, but
-/// excluded while a writer holds the exclusive lock on the same file.
+/// Shared readers wait for a V2 generation already publishing or recover it
+/// before they can open its files. Legacy recovery retains its own entry rules.
 pub fn lock_config_file_shared(name: &str) -> Result<FileLockGuard> {
+    lock_with_v2_recovery(name, true)
+}
+
+fn lock_with_v2_recovery(name: &str, shared: bool) -> Result<FileLockGuard> {
+    use crate::webdav_v2::transaction;
+    loop {
+        let guard = lock_config_file_raw(name, shared)?;
+        if name != ".hosts.lock" && !transaction::is_leaf_lock(name) {
+            return Ok(guard);
+        }
+        let root = config_dir()?;
+        if !transaction::pending(&root)? {
+            return Ok(guard);
+        }
+        if name == ".hosts.lock" && !shared {
+            transaction::recover_under_hosts_lock(&root)?;
+            return Ok(guard);
+        }
+        // The V2 writer takes all leaf locks before creating its journal. If
+        // this lock succeeded while a journal is pending, publication has
+        // stopped. Drop the reader/leaf lock before taking the hosts lock.
+        drop(guard);
+        let hosts = lock_config_file_raw(".hosts.lock", false)?;
+        transaction::recover_under_hosts_lock(&root)?;
+        drop(hosts);
+    }
+}
+
+/// Recovery takes locks without recursively entering the recovery gate.
+pub(crate) fn lock_config_file_raw(name: &str, shared: bool) -> Result<FileLockGuard> {
     let (file, path) = open_lock_file(name)?;
-    file.lock_shared()
-        .with_context(|| format!("failed to lock {}", path.display()))?;
+    if shared {
+        file.lock_shared()
+    } else {
+        file.lock_exclusive()
+    }
+    .with_context(|| format!("failed to lock {}", path.display()))?;
     Ok(FileLockGuard { _file: file })
 }
 
@@ -247,7 +278,7 @@ fn migrate_config(mut config: AppConfig) -> AppConfig {
 /// changes only on explicit host edits. The `(mtime, len)` signature picks up
 /// cross-process edits (CLI/desktop) automatically, and `save_config_unlocked`
 /// invalidates after every in-process write so a save is observed immediately.
-static HOSTS_CACHE: crate::config_cache::ConfigCache<AppConfig> =
+static HOSTS_CACHE: crate::config_cache::ConfigCache<(uuid::Uuid, AppConfig)> =
     crate::config_cache::ConfigCache::new();
 
 pub fn audit_path() -> Result<PathBuf> {
@@ -564,33 +595,58 @@ fn resolve_windows_user_principal() -> Result<String> {
     ))
 }
 
+// A disk publication can change a credential or passphrase without changing
+// the hosts file's mtime or length. Track the visible V2 epoch per config root.
+static HOSTS_V2_EPOCH: Mutex<Option<(PathBuf, uuid::Uuid)>> = Mutex::new(None);
+
 pub fn load_config() -> Result<AppConfig> {
+    use crate::webdav_v2::transaction;
     ensure_config_dir()?;
+    let root = config_dir()?;
     let path = config_path()?;
-    // Recovery or key rotation in another process can change the resolved
-    // credentials without changing hosts.json. Discard both stale plaintext
-    // and unresolved references in that case.
-    if crate::secrets::credentials_need_refresh() {
-        HOSTS_CACHE.invalidate();
-    }
-    HOSTS_CACHE.load_with(&path, || {
-        if !path.exists() {
-            return Ok(normalize_config(AppConfig::default()));
+    loop {
+        let epoch = transaction::visible_epoch(&root)?;
+        let changed = {
+            let mut observed = HOSTS_V2_EPOCH.lock().unwrap_or_else(|err| err.into_inner());
+            if observed
+                .as_ref()
+                .is_some_and(|(dir, known)| dir == &root && *known == epoch)
+            {
+                false
+            } else {
+                *observed = Some((root.clone(), epoch));
+                true
+            }
+        };
+        if changed || crate::secrets::credentials_need_refresh() {
+            HOSTS_CACHE.invalidate();
         }
-        // save_config uses temp-file + atomic rename, so agent2ssh's own writes
-        // never expose a half-written file to readers. The retry below covers
-        // the residual case of an *external* non-atomic write (e.g. a text
-        // editor truncating then writing hosts.json) racing with our read.
-        // On parse failure, wait briefly and try once more — if it still fails
-        // we surface the error rather than silently returning a default.
-        match load_config_from_disk(&path) {
-            Ok(config) => Ok(config),
-            Err(first_err) => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                load_config_from_disk(&path).map_err(|_| first_err)
+        if changed && !epoch.is_nil() {
+            crate::embedded_ssh::passphrase_cache_clear();
+        }
+        let loaded = HOSTS_CACHE.load_with(&path, || {
+            if !path.exists() {
+                return Ok((epoch, normalize_config(AppConfig::default())));
+            }
+            // An external editor may truncate instead of atomically replacing.
+            let config = match load_config_from_disk(&path) {
+                Ok(config) => config,
+                Err(first_err) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    load_config_from_disk(&path).map_err(|_| first_err)?
+                }
+            };
+            Ok((epoch, config))
+        });
+        if transaction::visible_epoch(&root)? == epoch {
+            match loaded {
+                Ok((cached, config)) if cached == epoch => return Ok(config),
+                Err(error) => return Err(error),
+                _ => {}
             }
         }
-    })
+        HOSTS_CACHE.invalidate();
+    }
 }
 
 /// A cached profile may contain unresolved references from before an in-process unlock.

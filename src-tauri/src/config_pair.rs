@@ -211,7 +211,74 @@ fn check_field(
 
 /// Decide whether `hosts_bytes` may be written over the current `secrets.enc`.
 pub fn verify_hosts_restore(hosts_bytes: &[u8]) -> RestoreVerdict {
-    let tags = secrets::entry_tags();
+    verify_hosts_restore_against(hosts_bytes, &secrets::entry_tags())
+}
+
+/// Check the exact staged hosts/credential pair without reading live files,
+/// decrypting credentials, or allowing a future hosts generation.
+pub(crate) fn validate_staged_pair(hosts: Option<&[u8]>, sealed: Option<&[u8]>) -> Result<()> {
+    let (generation, tags) = match sealed {
+        Some(raw) => {
+            let value: Value =
+                serde_json::from_slice(raw).context("invalid staged credential store")?;
+            let generation = value.get("generation").and_then(Value::as_u64).unwrap_or(0);
+            let mut tags = std::collections::HashMap::new();
+            match value.get("version").and_then(Value::as_u64) {
+                Some(1) => {
+                    anyhow::ensure!(
+                        value.get("ciphertext").and_then(Value::as_str).is_some()
+                            && value.get("nonce").and_then(Value::as_str).is_some(),
+                        "invalid legacy credential store"
+                    );
+                }
+                Some(2) => {
+                    let entries = value
+                        .get("entries")
+                        .and_then(Value::as_object)
+                        .context("staged credential store has no entries")?;
+                    for (account, entry) in entries {
+                        if let Some(tag) = entry
+                            .get("tag")
+                            .and_then(Value::as_str)
+                            .filter(|tag| secrets::is_valid_tag(tag))
+                        {
+                            tags.insert(account.clone(), tag.to_owned());
+                        }
+                    }
+                }
+                _ => anyhow::bail!("unsupported staged credential store version"),
+            }
+            anyhow::ensure!(
+                value.get("salt").and_then(Value::as_str).is_some()
+                    && value.get("kdf").and_then(Value::as_str).is_some(),
+                "invalid staged credential store"
+            );
+            (generation, tags)
+        }
+        None => (0, std::collections::HashMap::new()),
+    };
+    if let Some(raw) = hosts {
+        let parsed = crate::store::host_privilege::parse_disk_config(raw)
+            .context("invalid staged hosts configuration")?;
+        anyhow::ensure!(
+            parsed.config.secrets_generation <= generation,
+            "staged credential store is behind hosts configuration"
+        );
+        anyhow::ensure!(
+            !matches!(
+                verify_hosts_restore_against(raw, &tags),
+                RestoreVerdict::Refused(_)
+            ),
+            "staged hosts and credential store have mismatched reference tags"
+        );
+    }
+    Ok(())
+}
+
+fn verify_hosts_restore_against(
+    hosts_bytes: &[u8],
+    tags: &std::collections::HashMap<String, String>,
+) -> RestoreVerdict {
     let mut legacy = Vec::new();
     let mut refused = Vec::new();
 
@@ -228,7 +295,7 @@ pub fn verify_hosts_restore(hosts_bytes: &[u8]) -> RestoreVerdict {
                     record.reference(),
                     &secrets::host_su_account(&name),
                     &format!("host '{name}' su password"),
-                    &tags,
+                    tags,
                     &mut legacy,
                     &mut refused,
                 );
@@ -244,7 +311,7 @@ pub fn verify_hosts_restore(hosts_bytes: &[u8]) -> RestoreVerdict {
                 host.get("password").and_then(Value::as_str),
                 &secrets::host_account(name),
                 &format!("host '{name}' password"),
-                &tags,
+                tags,
                 &mut legacy,
                 &mut refused,
             );
@@ -252,7 +319,7 @@ pub fn verify_hosts_restore(hosts_bytes: &[u8]) -> RestoreVerdict {
                 host.get("passphrase").and_then(Value::as_str),
                 &secrets::host_passphrase_account(name),
                 &format!("host '{name}' passphrase"),
-                &tags,
+                tags,
                 &mut legacy,
                 &mut refused,
             );
@@ -265,7 +332,7 @@ pub fn verify_hosts_restore(hosts_bytes: &[u8]) -> RestoreVerdict {
                 proxy.get("password").and_then(Value::as_str),
                 &secrets::proxy_account(id),
                 &format!("proxy '{id}' password"),
-                &tags,
+                tags,
                 &mut legacy,
                 &mut refused,
             );
