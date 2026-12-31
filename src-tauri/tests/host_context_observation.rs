@@ -137,6 +137,42 @@ fn first_connection_only_fills_gaps_without_modifying_su() {
     }
 }
 
+#[test]
+fn non_root_uid_and_host_wide_denial_preserve_known_root_and_sudo_available() {
+    let current = Profile {
+        identity: LoginIdentity::Root,
+        sudo: PrivilegeState::Available,
+        su: PrivilegeState::Unknown,
+    };
+    let observation = Observation {
+        effective_uid: Some(201),
+        sudo: SudoObservation::HostWideDenied,
+    };
+    assert_eq!(fill_unknown(current, observation), current);
+}
+
+#[test]
+fn offline_input_accepts_only_normalized_facts() {
+    let normalized = serde_json::json!({"effective_uid": null, "sudo": "inconclusive"});
+    assert!(serde_json::from_value::<Observation>(normalized.clone()).is_ok());
+
+    for (field, value) in [
+        ("login_name", serde_json::json!("root")),
+        ("groups", serde_json::json!(["sudo"])),
+        ("exit_code", serde_json::json!(1)),
+        ("credential_saved", serde_json::json!(true)),
+        ("output", serde_json::json!("sudo: password required")),
+        ("su", serde_json::json!("allowed")),
+    ] {
+        let mut raw = normalized.clone();
+        raw[field] = value;
+        assert!(
+            serde_json::from_value::<Observation>(raw).is_err(),
+            "{field}"
+        );
+    }
+}
+
 // A single in-memory test cell exercises the conditional update expected of
 // HM-03. The handle belongs to the final target at observation start.
 #[derive(Clone, Copy, PartialEq, Eq)]
