@@ -6,12 +6,8 @@ version: 0.4.12
 
 # Agent2SSH Skill
 
-Use this skill to operate remote machines over SSH through Agent2SSH — the
-`agent2ssh` CLI or its MCP tools — and to run commands on the local machine in a
-named terminal environment.
-
-This file holds what always applies. The detail for each area is in
-`references/`: read the one file the task needs, not all of them.
+Use `agent2ssh` or its MCP tools for SSH and local jobs. Read the relevant
+file under `references/` for details.
 
 ## Rules that always apply
 
@@ -87,9 +83,7 @@ it is not on `PATH`), then call `tools/list` and look for `ssh_list_hosts`,
 `ssh_exec`, `ssh_sftp_ls` and `ssh_risk_check`. `agent2ssh integrate list` shows
 which clients are registered.
 
-Inside an Agent2SSH source checkout, after a build, the binaries are also at
-`src-tauri/target/debug/` and `src-tauri/target/release/` — a development
-convenience, not an install location.
+Development binaries live in `src-tauri/target/{debug,release}/`.
 
 ## Risk Levels
 
