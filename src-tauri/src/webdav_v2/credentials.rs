@@ -385,6 +385,7 @@ fn with_local_files<T>(f: impl FnOnce(LocalFiles) -> Result<T>) -> Result<T> {
 pub(crate) struct CredentialSnapshot {
     config_space: ConfigSpaceId,
     operation: Operation,
+    includes_credentials: bool,
     preimage: Preimage,
     entries: BTreeMap<ObjectRef, Observed>,
 }
@@ -483,6 +484,7 @@ impl CredentialSnapshot {
         Ok(Self {
             config_space,
             operation,
+            includes_credentials: scope.0.contains(&ObjectKind::Credential),
             preimage: files.preimage(),
             entries,
         })
@@ -736,7 +738,14 @@ impl CredentialSnapshot {
         edits: &[CredentialEdit<'_>],
     ) -> Result<StagedCredentials> {
         self.with_current(|files| {
-            Self::stage_locked(self, space, projected_hosts, edits, files, &BTreeMap::new())
+            Self::stage_locked(
+                self,
+                space,
+                projected_hosts,
+                edits,
+                files,
+                &Default::default(),
+            )
         })
     }
 
@@ -746,7 +755,7 @@ impl CredentialSnapshot {
         space: ConfigSpaceId,
         projected_hosts: &[u8],
         edits: &[CredentialEdit<'_>],
-        associations: &BTreeMap<ObjectRef, ObjectRef>,
+        operations: &super::merge::LocalOperations,
     ) -> Result<StagedCredentials> {
         Self::stage_locked(
             self,
@@ -754,7 +763,7 @@ impl CredentialSnapshot {
             projected_hosts,
             edits,
             LocalFiles::read()?,
-            associations,
+            operations,
         )
     }
 
@@ -764,7 +773,7 @@ impl CredentialSnapshot {
         projected_hosts: &[u8],
         edits: &[CredentialEdit<'_>],
         files: LocalFiles,
-        associations: &BTreeMap<ObjectRef, ObjectRef>,
+        operations: &super::merge::LocalOperations,
     ) -> Result<StagedCredentials> {
         if matches!(
             self.operation,
@@ -788,10 +797,18 @@ impl CredentialSnapshot {
         if before.config.secrets_generation > store.generation() {
             return Err(Error::NeedsCredentials);
         }
+        let before = retire_slots(
+            &mut prior,
+            before,
+            &mut store,
+            operations,
+            self.includes_credentials,
+        )?;
         // Only the plan's verified local-to-canonical association can
         // replace a disk mark. Ordinary owner, route and reference checks
         // below still compare the two disk configurations.
-        for (from, to) in associations
+        for (from, to) in operations
+            .associations
             .iter()
             .filter(|(from, _)| from.kind == ObjectKind::Connection)
         {
@@ -888,6 +905,65 @@ impl CredentialSnapshot {
             ciphertext,
         })
     }
+}
+
+/// Unlink only the locally verified slots of explicitly retired owners.
+/// A later connection can reuse an alias without inheriting a vault entry.
+/// The vault edits and the host projection share the undoable transaction.
+fn retire_slots(
+    prior: &mut Value,
+    before: DiskConfig,
+    store: &mut PortableSecretStore,
+    operations: &super::merge::LocalOperations,
+    includes_credentials: bool,
+) -> Result<DiskConfig> {
+    let deleted: BTreeSet<_> = operations
+        .upsert_objects
+        .iter()
+        .filter(|r| {
+            r.object.kind == ObjectKind::Connection
+                && matches!(r.state, RevisionState::Tombstone { .. })
+        })
+        .map(|r| r.object.id.as_uuid())
+        .collect();
+    if deleted.is_empty() {
+        return Ok(before);
+    }
+    let marks = marked_hosts(prior);
+    let mut retired = BTreeSet::new();
+    for id in deleted {
+        let Some(Some((alias, _))) = marks.get(&id) else {
+            continue;
+        };
+        let name = (*alias).to_owned();
+        for slot in [
+            Slot::Login(name.clone()),
+            Slot::Su(name.clone()),
+            Slot::Passphrase(name.clone()),
+        ] {
+            if let Reference::Tagged(reference) = slot.reference(&before)? {
+                if !includes_credentials {
+                    return Err(Error::NeedsCredentials);
+                }
+                store.read(&slot, reference, before.config.secrets_generation)?;
+                store.remove(&slot);
+            }
+        }
+        retired.insert(name);
+    }
+    if retired.is_empty() {
+        return Ok(before);
+    }
+    prior["hosts"]
+        .as_array_mut()
+        .ok_or(Error::InvalidPackage)?
+        .retain(|r| {
+            !r["name"]
+                .as_str()
+                .is_some_and(|name| retired.contains(name))
+        });
+    parse_disk_config(&serde_json::to_vec(prior).map_err(|_| Error::InvalidRequest)?)
+        .map_err(|_| Error::NeedsCredentials)
 }
 
 /// Index connection IDs even for malformed marks. A duplicate or malformed

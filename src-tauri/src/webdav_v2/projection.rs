@@ -613,7 +613,7 @@ fn seal(
         commit.view.config_space_id,
         &encode(&output.raw)?,
         &edits,
-        &commit.operations.associations,
+        commit.operations,
     )?;
     staged.validate_preimage_under_locks(commit.view.config_space_id)?;
     output.raw = serde_json::from_slice(&staged.hosts).map_err(|_| Bad)?;

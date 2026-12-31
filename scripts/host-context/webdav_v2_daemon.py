@@ -449,6 +449,14 @@ class Exchange(Sync):
             self.assertNotIn(HOST, self.hosts(s))
             self.assertEqual(self.apply(s, self.plan(s))["sync_effect"], "unchanged")
 
+        a.put_host({"name": HOST, "host": "192.0.2.15", "user": "different",
+                    "password": uuid4().hex})
+        for s in a, b:
+            self.apply(s, self.plan(s))
+            self.assertEqual(self.hosts(s)[HOST]["user"], "different")
+            self.assertEqual(self.info(s)["memory"]["count"], 0)
+        self.assertEqual(self.apply(b, self.plan(b))["sync_effect"], "unchanged")
+
     def test_edit_after_preview(self):
         a = self.a
         plan = self.plan(a, "join")
