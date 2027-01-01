@@ -1,8 +1,8 @@
-# Agent2SSH Native for Windows · 0.7.0
+# Agent2SSH Native for Windows · 0.7.8
 
 Win11 x64 原生控制台。WinUI 3 提供窗口和输入法宿主，Ghostty VT 1.1.0 维护屏幕和输入模式，Win2D 绘制网格。启动时发现本地 daemon，必要时使用包内版本启动。工作区显示首次连接引导或已配置的主机。打开远端终端后，**输入会真实发送给 SSH 主机**。
 
-**Windows 原生客户端版本为 0.7.0。** 主机和凭据管理、终端文件管理均依据 daemon 在 `/health` 声明的能力启用。借用 SSH 窗格的文件连接需要 `sftp.terminal`。旧进程也可能报告版本 0.6.0，复用时请核对其构建来源。
+**Windows 原生客户端版本为 0.7.8。** 主机和凭据管理、终端文件管理均依据 daemon 在 `/health` 声明的能力启用。借用 SSH 窗格的文件连接需要 `sftp.terminal`。旧进程也可能报告版本 0.6.0，复用时请核对其构建来源。
 
 ## 本机终端
 
@@ -18,7 +18,7 @@ Windows 本机交互终端只使用锁定版本的微软 ConPTY。必须将同�
 
 ## 安装与卸载
 
-在 Windows 11 x64 上运行 `Agent2SSH-Native-0.7.0-win-x64-Setup.exe`。安装向导默认写入当前用户的 `%LOCALAPPDATA%\Programs\Agent2SSH Native`，创建开始菜单快捷方式。需要桌面快捷方式时在向导中勾选。应用和工具均随包安装，无需单独安装 .NET。
+在 Windows 11 x64 上运行 `Agent2SSH-Native-0.7.8-win-x64-Setup.exe`。安装向导默认写入当前用户的 `%LOCALAPPDATA%\Programs\Agent2SSH Native`，创建开始菜单快捷方式。需要桌面快捷方式时在向导中勾选。应用和工具均随包安装，无需单独安装 .NET。
 
 更新或卸载前建议先保存工作。重新运行安装包覆盖安装或执行卸载时，会自动尝试优雅停止并清理目标安装目录内仍在运行的 `Agent2SSHNative.exe` 与 `tools\` 进程。可从 Windows「设置 → 应用 → 已安装的应用」卸载 Agent2SSH Native。卸载保留用户配置和凭据，不改动 PATH。
 

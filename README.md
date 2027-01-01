@@ -83,7 +83,7 @@ V2 syncs connections, groups, proxies, supported preferences, snippets, playbook
 
 ## Platform support
 
-The project maintains native clients for Apple Silicon Macs (arm64) and Windows 11 x86-64 (x64). macOS 0.7.0 marks the end of Tauri desktop support. The Tauri sources remain in the repository. No release is planned for this milestone.
+The project maintains native clients for Apple Silicon Macs (arm64) and Windows 11 x86-64 (x64). Version 0.7.8 is the final release retaining the Tauri sources; subsequent versions will remove them. The 0.7.8 desktop packages use the native clients.
 
 **Linux desktop** builds and maintenance are on hold. The project will reconsider Linux desktop support if users want a native Linux client and community members step forward to build and maintain it. SSH connections to Linux hosts are unaffected.
 
@@ -92,7 +92,7 @@ The project maintains native clients for Apple Silicon Macs (arm64) and Windows 
 | What to run | How to get it |
 | --- | --- |
 | **Native macOS 0.7.8** · Apple Silicon | Build the app bundle from the source tree with `apps/macos/scripts/build-app.sh release`. CI verifies the arm64 ZIP and DMG. [macOS build and launch guide](apps/macos/README.md) |
-| **Native Windows 0.7.0** · Windows 11 x64 | Extract the CI artifact and run `Agent2SSH-Native-0.7.0-win-x64-Setup.exe`. The per-user installer includes WinUI and the Rust helpers. [Windows installation and build guide](apps/windows/README.md) |
+| **Native Windows 0.7.8** · Windows 11 x64 | Extract the CI artifact and run `Agent2SSH-Native-0.7.8-win-x64-Setup.exe`. The per-user installer includes WinUI and the Rust helpers. [Windows installation and build guide](apps/windows/README.md) |
 | **Earlier releases** | Find previous Tauri and standalone tool packages in [GitHub Releases](https://github.com/lengyuqu/agent2ssh/releases). Existing installations can continue using the CLI, MCP server and browser console. [Web console guide](docs/guides/web-console-guide.md) |
 
 Download native builds from the Artifacts section of the corresponding GitHub Actions run. Both packages include the CLI, daemon and MCP server from the same Rust source. To build all three command-line binaries from the same checkout, run the following commands from the repository root.

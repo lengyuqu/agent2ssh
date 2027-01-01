@@ -7,7 +7,7 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Only the two native packages are built. Each includes its own Rust helpers.
+# The native desktop packages include Rust helpers; Linux ships a standalone daemon.
 # Artifacts stay on the workflow run. No tags, release assets or updater feeds.
 permissions:
   contents: read
@@ -177,3 +177,37 @@ jobs:
           path: ${{ runner.temp }}/windows-native/
           if-no-files-found: error
           compression-level: 0
+
+  linux-daemon:
+    name: Linux daemon (x86-64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and test standalone daemon
+        run: |
+          test "$(uname -m)" = x86_64
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --bin agent2ssh-daemon
+          cargo build --locked --release --manifest-path src-tauri/Cargo.toml --no-default-features --features daemon --bin agent2ssh-daemon
+          test "$(src-tauri/target/release/agent2ssh-daemon --version)" = "agent2ssh-daemon 0.7.8"
+          mkdir -p "$RUNNER_TEMP/linux-daemon"
+          cp src-tauri/target/release/agent2ssh-daemon "$RUNNER_TEMP/linux-daemon/"
+          cp LICENSE "$RUNNER_TEMP/linux-daemon/"
+          tar -C "$RUNNER_TEMP/linux-daemon" -czf "$RUNNER_TEMP/agent2ssh-daemon-0.7.8-linux-amd64.tar.gz" agent2ssh-daemon LICENSE
+          cd "$RUNNER_TEMP"
+          sha256sum agent2ssh-daemon-0.7.8-linux-amd64.tar.gz > SHA256SUMS-linux-amd64.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Agent2SSH-daemon-linux-amd64
+          path: |
+            ${{ runner.temp }}/agent2ssh-daemon-0.7.8-linux-amd64.tar.gz
+            ${{ runner.temp }}/SHA256SUMS-linux-amd64.txt
+          if-no-files-found: error

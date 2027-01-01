@@ -8,6 +8,8 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 
 ## [Unreleased]
 
+## [0.7.8] - 2027-01-02
+
 ### WebDAV V2
 
 - **Preview, pending physical cross-device and Windows acceptance.** Explicitly clearing an SSH or proxy password now records a change tied to that connection or proxy. Deleting a synced group, proxy, snippet or playbook preserves the deleted identity across restarts and same-name recreation. Host deletion commits the local configuration, vault, binding and deletion record together. If a peer rotates its passphrase during an uncertain publication, the original operation can now be checked using the verified new passphrase. A confirmed successor requires a new preview for outstanding local changes.
@@ -20,7 +22,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 - Windows can open named shells in ConPTY tabs and splits, browse local files without SSH and transfer files through a chosen SSH pane or an independent connection.
 - macOS can open named local environments in tabs and splits, preserving their working directory, variables and startup command. The file panel works without an SSH connection and can pair a local pane with an SSH destination for transfers.
 - macOS can open a local interactive shell from the host sidebar, a new tab or a split, even with no SSH profiles. The daemon advertises `terminal.local` and applies terminal input policies, auditing and optional recording to the shell.
-- The macOS native client now reports 0.7.8. Windows stays at 0.7.0 and the bundled Rust helpers retain their shared package version.
+- The macOS and Windows native clients, daemon, CLI and MCP server report 0.7.8.
 - macOS 0.7.8 adds interface theme previews and clearer focus indicators for hosts, tabs and split panes. Toolbar counts, file columns and task feedback adapt to available space. Command palette, approval and activity scrolling respect Reduce Motion.
 - macOS 0.7.7 scopes system menus to the active window and adds named tab switching, terminal pinch and keyboard zoom, separate window placement for four tools, Dock and status menus, Finder reveal for local selections, and keyboard navigation in Settings.
 - macOS 0.7.6 keeps the original service and target visible across approvals, command results, background tasks and related audit searches. Copyable references omit commands and output. The inspector can locate a task by its exact ID, and audit searches can restore the previous filters.
@@ -32,7 +34,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 - macOS checks the active SSH pane before execution, requires review of hidden or restored batch targets and protects unsaved host edits. Transfer summaries show both endpoints. Failed directory changes preserve the last successful listing and label its path.
 - macOS scopes approval feedback to the originating context, explains SSH connection failures and restores command palette, MCP and related navigation while respecting sheets and input method composition.
 - Windows now links the registered service overview and connection graph to the selected host, terminal, execution form, proxy and tunnels. Tab moves stay within their service workspace.
-- CI now builds only the native Apple Silicon and Windows x86-64 clients and retains packages as workflow artifacts. CNB checks documentation only. Tauri desktop support ends after the macOS 0.7.0 milestone. Future Linux desktop support depends on community maintainers for a native client.
+- Version 0.7.8 publishes native Apple Silicon and Windows x86-64 clients and a standalone Linux x86-64 daemon. It is the last release retaining Tauri sources; subsequent versions will remove them.
 
 ### Added
 - MCP gains `ssh_sftp_chmod` with octal permission strings and supports `ssh_load_tools` with `groups: ["all"]`. The default list remains at 35 tools, with 96 available overall.
@@ -41,7 +43,7 @@ Entries below are a record of what shipped. Paths they cite under `docs/plans/` 
 - **Netcatty backups with `safeStorage-gzip-v1` import directly.** Netcatty compresses the vault JSON inside `safeStorage` in newer backups; the importer now base64-decodes and gunzips it through the same OS credential-store path as `safeStorage-v1`, bounded at 25 MiB compressed and 128 MiB expanded, and verifies the gzip trailer and every envelope field instead of treating a malformed envelope as an empty bare payload. Sealed passwords accept both the legacy marker and content-tagged references on first save and after restart.
 
 ### Changed
-- The daemon, CLI and MCP server now report 0.7.0. The native applications keep their independent versions.
+- The daemon, CLI and MCP server now report 0.7.8.
 - MCP tools `ssh_list_hosts` and `ssh_connection_status` combine `ip` (IPv4, IPv6 or CIDR), exact `host` and `group` filters and case-insensitive `keyword` search. SFTP upload and download schemas flag `timeout_secs` as incompatible with `managed: true`. Successful transfers report `phase: "completed"` in both status and list responses.
 - Managed SFTP transfers, terminal transfers and SSH exchanges prefer SHA-256 on the connected host for full-file checks. Status reports `remote_sha256` or `sftp_readback`. A missing or unauthorized tool falls back to SFTP. A mismatched digest stops publication.
 - Managed SFTP uploads and downloads accept missing destinations with `replace: true`. They report verification progress separately from copied bytes and can recheck a fully staged file after interruption without sending the payload again.
